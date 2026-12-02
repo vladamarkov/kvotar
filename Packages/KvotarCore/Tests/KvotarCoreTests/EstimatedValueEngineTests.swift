@@ -276,8 +276,8 @@ final class EstimatedValueEngineTests: XCTestCase {
                        "priced as if the whole total were 1-hour — never more, never negative")
     }
 
-    /// Codex has no cache-write charge at all (REV-62 §5.1) and its `cacheCreationTokens` holds
-    /// cached *input*, not a write. The tier split must not leak across the fork.
+    /// Codex cache writes are not modelled (REV-62 §5.1; session logs give no write counts) and its
+    /// `cacheCreationTokens` holds cached *input*, not a write. The tier split must not leak across the fork.
     func testCodexIsUntouchedByTheTierSplit() {
         let totals = SQLiteStore.ModelTokenTotals(
             model: "gpt-5.5", inputTokens: 1_000_000, outputTokens: 0,
