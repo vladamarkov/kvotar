@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+- Connect the Claude app to read account quota when no Claude Code credential exists. Only the
+  Connect or Retry click may ask macOS for Keychain access; background activity stays silent.
 - Kvotar finds Codex inside the current ChatGPT app again, for people who have only the desktop
   app.
 - Estimated values use current prices: Claude Fable 5.2, Claude Haiku 5.5, GPT-6.2 Astra and three
