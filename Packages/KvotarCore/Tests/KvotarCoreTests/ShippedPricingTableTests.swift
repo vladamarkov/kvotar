@@ -250,8 +250,8 @@ final class ShippedPricingTableTests: XCTestCase {
     }
 
     /// **`gpt-5.6-sol` is the heaviest Codex row** (409M input tokens in 30 days on this corpus).
-    /// Its promotional price ended on 2026-11-21; the standard price OpenAI prints since is
-    /// $5.00 in / $0.50 cached / $30.00 out. Pinned so a slip on the biggest row cannot pass.
+    /// Its promotional price was guaranteed only through 2026-11-21; the standard price OpenAI
+    /// prints, verified on 2026-12-02, is $5.00 in / $0.50 cached / $30.00 out. Pinned so a slip on the biggest row cannot pass.
     func testSolCarriesItsStandardRate() throws {
         let row = try XCTUnwrap(try shippedTable().models["gpt-5.6-sol"], "gpt-5.6-sol has no row")
         XCTAssertEqual(try XCTUnwrap(row.inputPerMtok), 5.00, accuracy: 0.000_001)
@@ -278,14 +278,20 @@ final class ShippedPricingTableTests: XCTestCase {
             "claude-3-5-sonnet-20241022": [3.00, 15.00, 3.75, 6.00, 0.30],
             "claude-3-5-sonnet-20240620": [3.00, 15.00, 3.75, 6.00, 0.30],
             "claude-3-opus-20240229": [15.00, 75.00, 18.75, 30.00, 1.50],
+            "claude-3-7-sonnet-latest": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-sonnet-latest": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-4-sonnet-20250514": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-haiku-latest": [0.80, 4.00, 1.00, 1.60, 0.08],
+            "claude-3-opus-latest": [15.00, 75.00, 18.75, 30.00, 1.50],
+            "claude-4-opus-20250514": [15.00, 75.00, 18.75, 30.00, 1.50],
         ]
         let codex: [String: [Double]] = [
             "gpt-6.2-astra": [8.00, 40.00, 0.40],
             "gpt-6.2-sol": [2.00, 10.00, 0.10],
             "gpt-6.1-terra": [1.00, 5.00, 0.05],
             "gpt-5.6-sol": [5.00, 30.00, 0.50],
-            // Not on OpenAI's page any more. It was Sol's twin, so the maintainer mapped it to
-            // Sol's standard price rather than keep an expired promotion.
+            // No row of its own in OpenAI's price table: the GPT-5.6 Sol page says the alias
+            // routes to Sol, so the maintainer gave it Sol's standard price.
             "gpt-5.6": [5.00, 30.00, 0.50],
             "gpt-5.2-codex": [1.75, 14.00, 0.175],
             "gpt-5.1-codex-max": [1.25, 10.00, 0.125],
@@ -323,6 +329,8 @@ final class ShippedPricingTableTests: XCTestCase {
             "o1-2024-12-17": [15.00, 60.00, 7.50],
             "o1-mini": [1.10, 4.40, 0.55],
             "o1-mini-2024-09-12": [1.10, 4.40, 0.55],
+            "o1-preview": [15.00, 60.00, 7.50],
+            "o1-preview-2024-09-12": [15.00, 60.00, 7.50],
             "gpt-4.5-preview": [75.00, 150.00, 37.50],
             "gpt-4.5-preview-2025-02-27": [75.00, 150.00, 37.50],
         ]
