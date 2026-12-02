@@ -137,6 +137,15 @@
       "cache_read_per_mtok": 1.50,
       "currency": "USD"
     },
+    "claude-4-opus-20250514": {
+      "provider": "claude",
+      "input_per_mtok": 15.00,
+      "output_per_mtok": 75.00,
+      "cache_write_5m_per_mtok": 18.75,
+      "cache_write_1h_per_mtok": 30.00,
+      "cache_read_per_mtok": 1.50,
+      "currency": "USD"
+    },
     "claude-opus-4-0": {
       "provider": "claude",
       "input_per_mtok": 15.00,
@@ -200,6 +209,15 @@
       "cache_read_per_mtok": 0.30,
       "currency": "USD"
     },
+    "claude-4-sonnet-20250514": {
+      "provider": "claude",
+      "input_per_mtok": 3.00,
+      "output_per_mtok": 15.00,
+      "cache_write_5m_per_mtok": 3.75,
+      "cache_write_1h_per_mtok": 6.00,
+      "cache_read_per_mtok": 0.30,
+      "currency": "USD"
+    },
     "claude-sonnet-4-0": {
       "provider": "claude",
       "input_per_mtok": 3.00,
@@ -245,7 +263,25 @@
       "cache_read_per_mtok": 0.10,
       "currency": "USD"
     },
+    "claude-3-7-sonnet-latest": {
+      "provider": "claude",
+      "input_per_mtok": 3.00,
+      "output_per_mtok": 15.00,
+      "cache_write_5m_per_mtok": 3.75,
+      "cache_write_1h_per_mtok": 6.00,
+      "cache_read_per_mtok": 0.30,
+      "currency": "USD"
+    },
     "claude-3-7-sonnet-20250219": {
+      "provider": "claude",
+      "input_per_mtok": 3.00,
+      "output_per_mtok": 15.00,
+      "cache_write_5m_per_mtok": 3.75,
+      "cache_write_1h_per_mtok": 6.00,
+      "cache_read_per_mtok": 0.30,
+      "currency": "USD"
+    },
+    "claude-3-5-sonnet-latest": {
       "provider": "claude",
       "input_per_mtok": 3.00,
       "output_per_mtok": 15.00,
@@ -272,6 +308,15 @@
       "cache_read_per_mtok": 0.30,
       "currency": "USD"
     },
+    "claude-3-opus-latest": {
+      "provider": "claude",
+      "input_per_mtok": 15.00,
+      "output_per_mtok": 75.00,
+      "cache_write_5m_per_mtok": 18.75,
+      "cache_write_1h_per_mtok": 30.00,
+      "cache_read_per_mtok": 1.50,
+      "currency": "USD"
+    },
     "claude-3-opus-20240229": {
       "provider": "claude",
       "input_per_mtok": 15.00,
@@ -279,6 +324,15 @@
       "cache_write_5m_per_mtok": 18.75,
       "cache_write_1h_per_mtok": 30.00,
       "cache_read_per_mtok": 1.50,
+      "currency": "USD"
+    },
+    "claude-3-5-haiku-latest": {
+      "provider": "claude",
+      "input_per_mtok": 0.80,
+      "output_per_mtok": 4.00,
+      "cache_write_5m_per_mtok": 1.00,
+      "cache_write_1h_per_mtok": 1.60,
+      "cache_read_per_mtok": 0.08,
       "currency": "USD"
     },
     "claude-3-5-haiku-20241022": {
@@ -739,6 +793,22 @@
       "currency": "USD"
     },
     "o1-2024-12-17": {
+      "provider": "codex",
+      "input_per_mtok": 15.00,
+      "output_per_mtok": 60.00,
+      "cache_creation_per_mtok": 7.50,
+      "cache_read_per_mtok": 7.50,
+      "currency": "USD"
+    },
+    "o1-preview": {
+      "provider": "codex",
+      "input_per_mtok": 15.00,
+      "output_per_mtok": 60.00,
+      "cache_creation_per_mtok": 7.50,
+      "cache_read_per_mtok": 7.50,
+      "currency": "USD"
+    },
+    "o1-preview-2024-09-12": {
       "provider": "codex",
       "input_per_mtok": 15.00,
       "output_per_mtok": 60.00,
