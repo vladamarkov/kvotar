@@ -13,6 +13,17 @@ final class CodexBinaryCandidatesTests: XCTestCase {
             appBundle: appBundle, home: home, isExecutable: { present.contains($0) })
     }
 
+    /// The current desktop app keeps its program in a `codex-cli` folder, and a user who has only
+    /// that app, kept outside `/Applications`, must still be found through the resolved bundle.
+    func testDesktopOnlyUserWithCurrentAppResolvesThroughTheBundle() {
+        let bundle = URL(fileURLWithPath: "/Users/tester/Applications/ChatGPT.app")
+        let result = resolve([
+            "/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        ], appBundle: bundle)
+        XCTAssertEqual(result.url?.path,
+                       "/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+    }
+
     func testChatGPTBundleBeatsLegacyCodexApp() {
         let result = resolve([
             "/Applications/ChatGPT.app/Contents/Resources/codex",
