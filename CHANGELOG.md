@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+## [0.3.0 beta.12 (21)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.12) — 2026-12-02
+
 - Connect the Claude app to read account quota when no Claude Code credential exists. Only the
   Connect or Retry click may ask macOS for Keychain access; background activity stays silent.
 - Kvotar finds Codex inside the current ChatGPT app again, for people who have only the desktop
