@@ -5,6 +5,10 @@ the line of their change.
 
 ## Unreleased
 
+- Estimated values use current prices: Claude Fable 5.2, Claude Haiku 5.5, GPT-6.2 Astra and three
+  other new models are priced exactly, older and retired models found in past sessions are priced
+  exactly instead of at a general rate, and GPT-5.6 Sol and Claude Sonnet 5.5 cache reads follow
+  their current published rates.
 - The History window's charts were redrawn. On Explore quota, dates sit along the axis at the
   weekly resets, the card appears as soon as the pointer moves over the chart, the weekly limit
   has its own chart above the strip with each week drawn from the readings Kvotar recorded, and
