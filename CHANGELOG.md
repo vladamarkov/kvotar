@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+- Kvotar finds Codex inside the current ChatGPT app again, for people who have only the desktop
+  app.
 - Estimated values use current prices: Claude Fable 5.2, Claude Haiku 5.5, GPT-6.2 Astra and three
   other new models are priced exactly, older and retired models found in past sessions are priced
   exactly instead of at a general rate, and GPT-5.6 Sol and Claude Sonnet 5.5 cache reads follow

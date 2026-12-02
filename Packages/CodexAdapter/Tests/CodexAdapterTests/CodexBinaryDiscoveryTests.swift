@@ -31,6 +31,19 @@ final class CodexBinaryDiscoveryTests: XCTestCase {
         XCTAssertFalse(result.searched.contains("which codex"))
     }
 
+    /// The exact path shows the supplied bundle was used, even on a machine that also has a
+    /// standalone Codex installed.
+    func testLocatorFindsTheCurrentDesktopLayout() {
+        let bundle = URL(fileURLWithPath: "/Users/tester/Applications/ChatGPT.app")
+        let hit = "/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+        let locator = DefaultCodexBinaryLocator(
+            appBundleURL: { bundle },
+            isExecutable: { $0 == hit },
+            home: URL(fileURLWithPath: "/Users/tester"))
+
+        XCTAssertEqual(locator.locate().url?.path, hit)
+    }
+
     func testLocatorFallsBackToWhichAndSaysSo() {
         let locator = DefaultCodexBinaryLocator(
             appBundleURL: { nil },
