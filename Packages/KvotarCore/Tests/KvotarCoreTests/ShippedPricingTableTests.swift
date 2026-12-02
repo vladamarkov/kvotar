@@ -261,7 +261,8 @@ final class ShippedPricingTableTests: XCTestCase {
     }
 
     /// Every row added or corrected when the table became 1.5.0 (rates checked against the two
-    /// providers' pricing pages on 2026-12-02), compared with the shipped file. Membership and
+    /// providers' pricing and model pages on 2026-12-02), retired models and dated variants
+    /// included, compared with the shipped file. Membership and
     /// shape tests cannot catch a missing row or a mistyped rate that still fits the multiples;
     /// this can. Claude rates are in / out / 5-minute write / 1-hour write / cache read; Codex
     /// rates are in / out / cached input (held in both cache fields).
@@ -273,6 +274,10 @@ final class ShippedPricingTableTests: XCTestCase {
             // The rate for prompts up to 100 000 tokens; the higher tier above it is not modelled.
             "claude-haiku-5-5": [0.10, 0.50, 0.125, 0.20, 0.01],
             "claude-sonnet-5-5": [2.00, 10.00, 2.50, 4.00, 0.10],
+            "claude-3-7-sonnet-20250219": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-sonnet-20241022": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-sonnet-20240620": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-opus-20240229": [15.00, 75.00, 18.75, 30.00, 1.50],
         ]
         let codex: [String: [Double]] = [
             "gpt-6.2-astra": [8.00, 40.00, 0.40],
@@ -293,6 +298,33 @@ final class ShippedPricingTableTests: XCTestCase {
             "gpt-5-mini-2025-08-07": [0.25, 2.00, 0.025],
             "gpt-5-nano-2025-08-07": [0.05, 0.40, 0.005],
             "gpt-5.4-nano-2026-03-17": [0.20, 1.25, 0.02],
+            "gpt-5.5-2026-04-23": [5.00, 30.00, 0.50],
+            "gpt-5.4-2026-03-05": [2.50, 15.00, 0.25],
+            "gpt-5.4-mini-2026-03-17": [0.75, 4.50, 0.075],
+            "gpt-5.2-2025-12-11": [1.75, 14.00, 0.175],
+            "gpt-4.1": [2.00, 8.00, 0.50],
+            "gpt-4.1-2025-04-14": [2.00, 8.00, 0.50],
+            "gpt-4.1-mini": [0.40, 1.60, 0.10],
+            "gpt-4.1-mini-2025-04-14": [0.40, 1.60, 0.10],
+            "gpt-4.1-nano": [0.10, 0.40, 0.025],
+            "gpt-4.1-nano-2025-04-14": [0.10, 0.40, 0.025],
+            "gpt-4o": [2.50, 10.00, 1.25],
+            "gpt-4o-2024-11-20": [2.50, 10.00, 1.25],
+            "gpt-4o-2024-08-06": [2.50, 10.00, 1.25],
+            "gpt-4o-mini": [0.15, 0.60, 0.075],
+            "gpt-4o-mini-2024-07-18": [0.15, 0.60, 0.075],
+            "o3": [2.00, 8.00, 0.50],
+            "o3-2025-04-16": [2.00, 8.00, 0.50],
+            "o3-mini": [1.10, 4.40, 0.55],
+            "o3-mini-2025-01-31": [1.10, 4.40, 0.55],
+            "o4-mini": [1.10, 4.40, 0.275],
+            "o4-mini-2025-04-16": [1.10, 4.40, 0.275],
+            "o1": [15.00, 60.00, 7.50],
+            "o1-2024-12-17": [15.00, 60.00, 7.50],
+            "o1-mini": [1.10, 4.40, 0.55],
+            "o1-mini-2024-09-12": [1.10, 4.40, 0.55],
+            "gpt-4.5-preview": [75.00, 150.00, 37.50],
+            "gpt-4.5-preview-2025-02-27": [75.00, 150.00, 37.50],
         ]
 
         for (name, rates) in claude.sorted(by: { $0.key < $1.key }) {
