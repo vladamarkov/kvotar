@@ -45,14 +45,16 @@ final class HistoryReportReaderTests: XCTestCase {
 
     private func event(tool: Tool = .claude, session: String = "s1", key: String,
                        project: String? = "/u/proj-a", model: String? = "claude-sonnet-4-6",
+                       now base: Date? = nil,
                        daysAgo: Double, input: Int = 1_000, output: Int = 100,
                        cacheCreation: Int = 0, cacheRead: Int = 0) -> TokenEvent {
-        TokenEvent(tool: tool, sessionId: session, project: project, model: model,
-                   surfaceBucket: tool == .claude ? "Claude Code" : "Desktop",
-                   startedAt: now.addingTimeInterval(-daysAgo * 86_400),
-                   inputTokens: input, outputTokens: output,
-                   cacheCreationTokens: cacheCreation, cacheReadTokens: cacheRead,
-                   recordedAt: now.addingTimeInterval(-daysAgo * 86_400), dedupKey: key)
+        let anchor = base ?? now
+        return TokenEvent(tool: tool, sessionId: session, project: project, model: model,
+                          surfaceBucket: tool == .claude ? "Claude Code" : "Desktop",
+                          startedAt: anchor.addingTimeInterval(-daysAgo * 86_400),
+                          inputTokens: input, outputTokens: output,
+                          cacheCreationTokens: cacheCreation, cacheReadTokens: cacheRead,
+                          recordedAt: anchor.addingTimeInterval(-daysAgo * 86_400), dedupKey: key)
     }
 
     private func makeReader(_ events: [TokenEvent]) async throws -> (HistoryReportReader, SQLiteStore) {
@@ -757,13 +759,18 @@ final class HistoryReportReaderTests: XCTestCase {
     /// End to end: two recorded blocks joined to the rollups the cleanup job wrote, plus the hour
     /// profile beside them, both read off the same period as the day strip.
     func testTheReportCarriesBlocksAndAnHourProfileInLocalTime() async throws {
+        // This test alone runs on the real clock, not the file's fixed `now`: it calls
+        // `runRetentionCleanup()`, which has no injected clock and deletes notification events
+        // older than 90 days by the real date. A fixed date would age out of that window.
+        let now = Date()
         let cal = calendar("UTC")
         let h0 = Int(now.addingTimeInterval(-3 * 86_400).timeIntervalSince1970)
         let hourStart = h0 - h0 % 3600
         let fired = hourStart + 600
         let reset = hourStart + 3_000
         let (reader, store) = try await makeReader([
-            event(key: "a", daysAgo: Double(Int(now.timeIntervalSince1970) - (hourStart + 120)) / 86_400,
+            event(key: "a", now: now,
+                  daysAgo: Double(Int(now.timeIntervalSince1970) - (hourStart + 120)) / 86_400,
                   input: 1_000, output: 0),
         ])
         try await store.writeNotificationEvent(
@@ -781,7 +788,7 @@ final class HistoryReportReaderTests: XCTestCase {
                 try db.execute(sql: """
                     INSERT INTO poll_snapshots (tool, polled_at, primary_used_pct)
                     VALUES ('claude', ?, 4)
-                    """, arguments: [Int(Date().timeIntervalSince1970)])
+                    """, arguments: [Int(now.timeIntervalSince1970)])
             }
         }
         try await store.runRetentionCleanup()
@@ -789,8 +796,9 @@ final class HistoryReportReaderTests: XCTestCase {
         let report = await reader.report(now: now, calendar: cal)
         let claude = try XCTUnwrap(report.tools.first { $0.tool == .claude })
         XCTAssertEqual(claude.limitBlocks.count, 1)
-        XCTAssertEqual(claude.limitBlocks[0].lockoutSeconds, 2_400)
-        XCTAssertEqual(claude.limitBlocks[0].windowSeconds, 18_000)
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertEqual(block.lockoutSeconds, 2_400)
+        XCTAssertEqual(block.windowSeconds, 18_000)
         XCTAssertEqual(claude.limitHitCount, 1, "the tally is derived from the same list")
         XCTAssertEqual(claude.lastLimitHitAt,
                        Date(timeIntervalSince1970: TimeInterval(fired)))

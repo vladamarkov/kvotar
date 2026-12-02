@@ -61,9 +61,11 @@ final class ShippedPricingTableTests: XCTestCase {
         }
     }
 
-    /// OpenAI publishes **one** cached-input rate and **no** cache-write charge at all. Kvotar's
-    /// two cache columns hold that single quantity under two storage conventions (Baseline §8.4),
-    /// so the two rates must be equal or half the stored corpus prices at the wrong one.
+    /// Kvotar prices **one** cached-input rate on Codex. OpenAI now prints cache-write prices for
+    /// the GPT-5.6 and GPT-6 families, but session logs carry no write counts or durations, so
+    /// they are not modelled. Kvotar's two cache columns hold that single cached-input quantity
+    /// under two storage conventions (Baseline §8.4), so the two rates must be equal or half the
+    /// stored corpus prices at the wrong one.
     func testCodexRowsCarryOneCachedRateInBothColumns() throws {
         let table = try shippedTable()
         let codexRows = table.models.filter { $0.value.provider == "codex" }
@@ -108,8 +110,10 @@ final class ShippedPricingTableTests: XCTestCase {
                        accuracy: 0.000_001)
     }
 
-    /// OpenAI publishes no cache-write charge at all, so a Codex row carrying a write tier would be
-    /// an invented price. Its `cache_creation_per_mtok` is the cached-input rate, not a write.
+    /// Codex cache writes are not modelled: OpenAI prints write prices for some families, but the
+    /// session logs give no write counts or durations to apply them to, so a Codex row carrying a
+    /// write tier would price tokens Kvotar cannot see. Its `cache_creation_per_mtok` is the
+    /// cached-input rate, not a write.
     func testCodexRowsCarryNoCacheWriteTier() throws {
         let table = try shippedTable()
         for (name, row) in table.models.filter({ $0.value.provider == "codex" }) {
@@ -195,26 +199,28 @@ final class ShippedPricingTableTests: XCTestCase {
         let table = try shippedTable()
         for model in ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-fable-5-1",
                       "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
-                      "claude-haiku-4-5", "claude-opus-5-5",
+                      "claude-haiku-4-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
                       "gpt-5.5", "gpt-5.4", "gpt-5.3-codex",
-                      "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra"] {
+                      "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6.2-astra"] {
             XCTAssertNotNil(table.models[model], "\(model) has no exact pricing row")
         }
     }
 
-    /// **Cache reads are 0.1× input on every Claude model except three.** Anthropic prices hits and
-    /// refreshes on Claude Fable 5.1 and Claude Mythos 5.1 at **0.025×** — a quarter of what the
-    /// same tier costs on Claude Fable 5, which stays at $1.00. Nothing else in the suite looks at
+    /// **Cache reads are 0.1× input on every Claude model except the ones named here.** Anthropic
+    /// prices hits and refreshes on Claude Fable 5.1, Mythos 5.1, Fable 5.2 and Mythos 5.2 at
+    /// **0.025×** — a quarter of what the same tier costs on Claude Fable 5, which stays at $1.00. Nothing else in the suite looks at
     /// a Claude cache-read rate, so before this test a maintainer re-deriving the row from the
     /// usual multiple would have written $1.00 and nothing would have objected: on the dogfood
     /// corpus `claude-fable-5-1` carries 115.7M cache-read tokens in 30 days, so that slip prices
     /// $28.93 of reads at $115.73. The exception is asserted by name, and the rule is asserted for
     /// everyone else, so a future model inherits whichever branch it actually belongs in.
-    /// Claude Opus 5.5 is the third exception, at **0.05×** ($0.20 on a $4.00 input).
-    func testClaudeCacheReadsAreATenthOfInputExceptOnFable51Mythos51AndOpus55() throws {
+    /// Claude Opus 5.5 and Claude Sonnet 5.5 are the other exceptions, at **0.05×** ($0.20 on a
+    /// $4.00 input, $0.10 on a $2.00 input).
+    func testClaudeCacheReadsAreATenthOfInputExceptOnTheNamedModels() throws {
         let table = try shippedTable()
-        let quarterPercentModels: Set<String> = ["claude-fable-5-1", "claude-mythos-5-1"]
-        let halfTenthModels: Set<String> = ["claude-opus-5-5"]
+        let quarterPercentModels: Set<String> = ["claude-fable-5-1", "claude-mythos-5-1",
+                                                 "claude-fable-5-2", "claude-mythos-5-2"]
+        let halfTenthModels: Set<String> = ["claude-opus-5-5", "claude-sonnet-5-5"]
 
         for name in quarterPercentModels {
             let row = try XCTUnwrap(table.models[name], "\(name) has no pricing row")
@@ -234,8 +240,8 @@ final class ShippedPricingTableTests: XCTestCase {
             && !quarterPercentModels.contains(name) && !halfTenthModels.contains(name) {
             let input = try XCTUnwrap(row.inputPerMtok, "\(name) has no input rate")
             XCTAssertEqual(try XCTUnwrap(row.cacheReadPerMtok), input * 0.1, accuracy: 0.000_001,
-                           "\(name): cache reads are 0.1× input on every model but Fable/Mythos 5.1 "
-                           + "and Opus 5.5")
+                           "\(name): cache reads are 0.1× input on every model but Fable/Mythos "
+                           + "5.1 and 5.2, Opus 5.5 and Sonnet 5.5")
         }
 
         let fallback = try XCTUnwrap(table.fallback["claude"])
@@ -243,34 +249,117 @@ final class ShippedPricingTableTests: XCTestCase {
                        try XCTUnwrap(fallback.inputPerMtok) * 0.1, accuracy: 0.000_001)
     }
 
-    /// **`gpt-5.6-sol` is priced at a promotion that expires.** $4.00 / $0.40 / $20.00 has been
-    /// OpenAI's published rate since 2026-08-21 and is guaranteed only through **2026-11-21**;
-    /// what follows is unannounced, and secondary sources put the list price at $5 / $30. Sol is
-    /// the heaviest model in this corpus (409M input tokens in 30 days), so a lapse quietly
-    /// underprices the biggest row on the Codex tab. The table's own staleness assertion is no
-    /// help here: a 2026-09-08 stamp does not go stale until 2026-12-07, sixteen days after the
-    /// guarantee ends. This fails on the day the guarantee does.
-    ///
-    /// When this fails: re-check gpt-5.6-sol on OpenAI's pricing page, correct the row if it
-    /// moved, and move `solPromotionalRateGuaranteedThrough` to the next guaranteed date (or
-    /// delete this test if the rate has become permanent).
-    func testSolPromotionalRateIsStillWithinItsGuaranteedWindow() throws {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC")!
-        let guaranteedThrough = utc.date(from: DateComponents(year: 2026, month: 11, day: 21))!
+    /// **`gpt-5.6-sol` is the heaviest Codex row** (409M input tokens in 30 days on this corpus).
+    /// Its promotional price was guaranteed only through 2026-11-21; the standard price OpenAI
+    /// prints, verified on 2026-12-02, is $5.00 in / $0.50 cached / $30.00 out. Pinned so a slip on the biggest row cannot pass.
+    func testSolCarriesItsStandardRate() throws {
+        let row = try XCTUnwrap(try shippedTable().models["gpt-5.6-sol"], "gpt-5.6-sol has no row")
+        XCTAssertEqual(try XCTUnwrap(row.inputPerMtok), 5.00, accuracy: 0.000_001)
+        XCTAssertEqual(try XCTUnwrap(row.cacheCreationPerMtok), 0.50, accuracy: 0.000_001)
+        XCTAssertEqual(try XCTUnwrap(row.cacheReadPerMtok), 0.50, accuracy: 0.000_001)
+        XCTAssertEqual(try XCTUnwrap(row.outputPerMtok), 30.00, accuracy: 0.000_001)
+    }
 
-        XCTAssertLessThanOrEqual(
-            Date(), guaranteedThrough,
-            """
-            gpt-5.6-sol's promotional rate ($4.00 in / $0.40 cached / $20.00 out) was guaranteed \
-            only through 2026-11-21. Re-verify it on OpenAI's pricing page, correct \
-            Resources/pricing.json if it moved, and re-stamp `updated`.
-            """)
+    /// Every row added or corrected when the table became 1.5.0 (rates checked against the two
+    /// providers' pricing and model pages on 2026-12-02), retired models and dated variants
+    /// included, compared with the shipped file. Membership and
+    /// shape tests cannot catch a missing row or a mistyped rate that still fits the multiples;
+    /// this can. Claude rates are in / out / 5-minute write / 1-hour write / cache read; Codex
+    /// rates are in / out / cached input (held in both cache fields).
+    func testRowsAddedOrCorrectedIn150CarryTheirPublishedRates() throws {
+        let table = try shippedTable()
+        let claude: [String: [Double]] = [
+            "claude-fable-5-2": [8.00, 40.00, 10.00, 16.00, 0.20],
+            "claude-mythos-5-2": [8.00, 40.00, 10.00, 16.00, 0.20],
+            // The rate for prompts up to 100 000 tokens; the higher tier above it is not modelled.
+            "claude-haiku-5-5": [0.10, 0.50, 0.125, 0.20, 0.01],
+            "claude-sonnet-5-5": [2.00, 10.00, 2.50, 4.00, 0.10],
+            "claude-3-7-sonnet-20250219": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-sonnet-20241022": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-sonnet-20240620": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-opus-20240229": [15.00, 75.00, 18.75, 30.00, 1.50],
+            "claude-3-7-sonnet-latest": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-sonnet-latest": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-4-sonnet-20250514": [3.00, 15.00, 3.75, 6.00, 0.30],
+            "claude-3-5-haiku-latest": [0.80, 4.00, 1.00, 1.60, 0.08],
+            "claude-3-opus-latest": [15.00, 75.00, 18.75, 30.00, 1.50],
+            "claude-4-opus-20250514": [15.00, 75.00, 18.75, 30.00, 1.50],
+        ]
+        let codex: [String: [Double]] = [
+            "gpt-6.2-astra": [8.00, 40.00, 0.40],
+            "gpt-6.2-sol": [2.00, 10.00, 0.10],
+            "gpt-6.1-terra": [1.00, 5.00, 0.05],
+            "gpt-5.6-sol": [5.00, 30.00, 0.50],
+            // No row of its own in OpenAI's price table: the GPT-5.6 Sol page says the alias
+            // routes to Sol, so the maintainer gave it Sol's standard price.
+            "gpt-5.6": [5.00, 30.00, 0.50],
+            "gpt-5.2-codex": [1.75, 14.00, 0.175],
+            "gpt-5.1-codex-max": [1.25, 10.00, 0.125],
+            "gpt-5.1-codex": [1.25, 10.00, 0.125],
+            "gpt-5.1-codex-mini": [0.25, 2.00, 0.025],
+            "gpt-5-codex": [1.25, 10.00, 0.125],
+            "codex-mini-latest": [1.50, 6.00, 0.375],
+            "gpt-5-2025-08-07": [1.25, 10.00, 0.125],
+            "gpt-5.1-2025-11-13": [1.25, 10.00, 0.125],
+            "gpt-5-mini-2025-08-07": [0.25, 2.00, 0.025],
+            "gpt-5-nano-2025-08-07": [0.05, 0.40, 0.005],
+            "gpt-5.4-nano-2026-03-17": [0.20, 1.25, 0.02],
+            "gpt-5.5-2026-04-23": [5.00, 30.00, 0.50],
+            "gpt-5.4-2026-03-05": [2.50, 15.00, 0.25],
+            "gpt-5.4-mini-2026-03-17": [0.75, 4.50, 0.075],
+            "gpt-5.2-2025-12-11": [1.75, 14.00, 0.175],
+            "gpt-4.1": [2.00, 8.00, 0.50],
+            "gpt-4.1-2025-04-14": [2.00, 8.00, 0.50],
+            "gpt-4.1-mini": [0.40, 1.60, 0.10],
+            "gpt-4.1-mini-2025-04-14": [0.40, 1.60, 0.10],
+            "gpt-4.1-nano": [0.10, 0.40, 0.025],
+            "gpt-4.1-nano-2025-04-14": [0.10, 0.40, 0.025],
+            "gpt-4o": [2.50, 10.00, 1.25],
+            "gpt-4o-2024-11-20": [2.50, 10.00, 1.25],
+            "gpt-4o-2024-08-06": [2.50, 10.00, 1.25],
+            "gpt-4o-mini": [0.15, 0.60, 0.075],
+            "gpt-4o-mini-2024-07-18": [0.15, 0.60, 0.075],
+            "o3": [2.00, 8.00, 0.50],
+            "o3-2025-04-16": [2.00, 8.00, 0.50],
+            "o3-mini": [1.10, 4.40, 0.55],
+            "o3-mini-2025-01-31": [1.10, 4.40, 0.55],
+            "o4-mini": [1.10, 4.40, 0.275],
+            "o4-mini-2025-04-16": [1.10, 4.40, 0.275],
+            "o1": [15.00, 60.00, 7.50],
+            "o1-2024-12-17": [15.00, 60.00, 7.50],
+            "o1-mini": [1.10, 4.40, 0.55],
+            "o1-mini-2024-09-12": [1.10, 4.40, 0.55],
+            "o1-preview": [15.00, 60.00, 7.50],
+            "o1-preview-2024-09-12": [15.00, 60.00, 7.50],
+            "gpt-4.5-preview": [75.00, 150.00, 37.50],
+            "gpt-4.5-preview-2025-02-27": [75.00, 150.00, 37.50],
+        ]
 
-        // The row this is guarding, so a rate edit without a date edit cannot pass unnoticed.
-        let row = try XCTUnwrap(try shippedTable().models["gpt-5.6-sol"])
-        XCTAssertEqual(try XCTUnwrap(row.inputPerMtok), 4.00, accuracy: 0.000_001)
-        XCTAssertEqual(try XCTUnwrap(row.cacheCreationPerMtok), 0.40, accuracy: 0.000_001)
-        XCTAssertEqual(try XCTUnwrap(row.outputPerMtok), 20.00, accuracy: 0.000_001)
+        for (name, rates) in claude.sorted(by: { $0.key < $1.key }) {
+            guard let row = table.models[name] else {
+                XCTFail("\(name) has no pricing row"); continue
+            }
+            XCTAssertEqual(row.provider, "claude", "\(name) is not a Claude row")
+            let shipped = [row.inputPerMtok, row.outputPerMtok, row.cacheWrite5mPerMtok,
+                           row.cacheWrite1hPerMtok, row.cacheReadPerMtok]
+            for (field, (actual, expected)) in zip(["in", "out", "write 5m", "write 1h", "read"],
+                                                   zip(shipped, rates)) {
+                XCTAssertEqual(actual ?? -1, expected, accuracy: 0.000_001, "\(name) \(field)")
+            }
+        }
+
+        for (name, rates) in codex.sorted(by: { $0.key < $1.key }) {
+            guard let row = table.models[name] else {
+                XCTFail("\(name) has no pricing row"); continue
+            }
+            XCTAssertEqual(row.provider, "codex", "\(name) is not a Codex row")
+            let shipped = [row.inputPerMtok, row.outputPerMtok, row.cacheCreationPerMtok,
+                           row.cacheReadPerMtok]
+            let expected = [rates[0], rates[1], rates[2], rates[2]]
+            for (field, (actual, want)) in zip(["in", "out", "cached (creation)", "cached (read)"],
+                                               zip(shipped, expected)) {
+                XCTAssertEqual(actual ?? -1, want, accuracy: 0.000_001, "\(name) \(field)")
+            }
+        }
     }
 }

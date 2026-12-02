@@ -93,8 +93,10 @@ retry after a 401 or 403. (`CodexAccountAdapter.health(for:)`, `CodexWhamHTTPCli
 **Discovery, first executable wins** (duplicates dropped, order kept):
 
 1. Inside the app bundle that LaunchServices resolves for the bundle id `com.openai.codex`:
-   `Contents/Resources/codex`, then `Contents/MacOS/codex`.
-2. `/Applications/ChatGPT.app/Contents/Resources/codex`.
+   `Contents/Resources/codex-cli/bin/codex`, then `Contents/Resources/codex`, then
+   `Contents/MacOS/codex`.
+2. `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`, then
+   `/Applications/ChatGPT.app/Contents/Resources/codex` (an install not yet updated).
 3. `/Applications/Codex.app/Contents/Resources/codex` (an older install).
 4. `~/.local/bin/codex`, then `~/.codex/packages/standalone/current/bin/codex` (the standalone
    installer).
@@ -103,7 +105,7 @@ retry after a 401 or 403. (`CodexAccountAdapter.health(for:)`, `CodexWhamHTTPCli
 
 (`Packages/KvotarCore/Sources/KvotarCore/Adapters/CodexBinaryCandidates.swift`;
 `DefaultCodexBinaryLocator.locate`; the bundle lookup is injected by `App/AppDelegate.swift`; tests
-`CodexBinaryDiscoveryTests`) Reasons: the binary's path has moved more than once but the bundle id has not, and packages may not import LaunchServices, so the App target resolves it. The standalone paths are literal because a Finder-launched app's `PATH` contains none of them, which also makes `which` weak. `Contents/Frameworks` holds Electron helpers and is not searched. The diagnostics version line uses the same literal list, without the bundle lookup.
+`CodexBinaryDiscoveryTests`) Reasons: the binary's path has moved more than once but the bundle id has not, and packages may not import LaunchServices, so the App target resolves it. The current app keeps the program in a `codex-cli` folder whose `bin/codex` is the declared entry point; the older in-bundle paths stay for installs that have not updated. The standalone paths are literal because a Finder-launched app's `PATH` contains none of them, which also makes `which` weak. `Contents/Frameworks` holds Electron helpers and is not searched. The diagnostics version line uses the same literal list, without the bundle lookup.
 
 **A lookup result is cached for 300 s**, a miss included, and dropped whenever a start fails, so a
 Codex update that moves the binary recovers without a relaunch. A miss is logged once per episode, with every path tried. (`CodexRPCClient.resolveBinary`; tests

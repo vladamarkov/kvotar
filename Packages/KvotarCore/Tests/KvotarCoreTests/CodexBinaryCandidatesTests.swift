@@ -13,6 +13,35 @@ final class CodexBinaryCandidatesTests: XCTestCase {
             appBundle: appBundle, home: home, isExecutable: { present.contains($0) })
     }
 
+    /// The current desktop app keeps its program in a `codex-cli` folder, and a user who has only
+    /// that app, kept outside `/Applications`, must still be found through the resolved bundle.
+    func testDesktopOnlyUserWithCurrentAppResolvesThroughTheBundle() {
+        let bundle = URL(fileURLWithPath: "/Users/tester/Applications/ChatGPT.app")
+        let result = resolve([
+            "/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        ], appBundle: bundle)
+        XCTAssertEqual(result.url?.path,
+                       "/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+    }
+
+    /// What diagnostics passes: no bundle lookup. This proves candidate selection only, not the
+    /// version probe.
+    func testDesktopOnlyUserWithCurrentAppResolvesWithoutTheBundleLookup() {
+        let result = resolve(["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"])
+        XCTAssertEqual(result.url?.path,
+                       "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+    }
+
+    func testCurrentLayoutBeatsTheOlderInBundlePath() {
+        let bundle = URL(fileURLWithPath: "/Applications/ChatGPT.app")
+        let result = resolve([
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+            "/Applications/ChatGPT.app/Contents/Resources/codex",
+        ], appBundle: bundle)
+        XCTAssertEqual(result.url?.path,
+                       "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+    }
+
     func testChatGPTBundleBeatsLegacyCodexApp() {
         let result = resolve([
             "/Applications/ChatGPT.app/Contents/Resources/codex",
@@ -71,7 +100,8 @@ final class CodexBinaryCandidatesTests: XCTestCase {
         let candidates = CodexBinaryCandidates.candidates(
             appBundle: URL(fileURLWithPath: "/Applications/ChatGPT.app"), home: home)
         XCTAssertEqual(candidates.count, Set(candidates).count)
-        XCTAssertEqual(candidates.first, "/Applications/ChatGPT.app/Contents/Resources/codex")
+        XCTAssertEqual(candidates.first,
+                       "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
     }
 
     /// Pins the order itself. Bundled installs first: on the dogfood machine the bundle carries
@@ -79,6 +109,7 @@ final class CodexBinaryCandidatesTests: XCTestCase {
     /// desktop app uses against the same `~/.codex` state.
     func testOrderIsPinned() {
         XCTAssertEqual(CodexBinaryCandidates.candidates(appBundle: nil, home: home), [
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
             "/Applications/ChatGPT.app/Contents/Resources/codex",
             "/Applications/Codex.app/Contents/Resources/codex",
             "/Users/tester/.local/bin/codex",

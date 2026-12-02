@@ -60,12 +60,13 @@ public struct PricingTable: Sendable, Codable, Equatable {
 /// exactly 2×. Its presence read as though reasoning were separately priced, which is the trap;
 /// the field is removed rather than populated.
 ///
-/// **Cache writes are tiered on Claude and absent on Codex** *(STEP_96)*. Anthropic charges
+/// **Cache writes are tiered on Claude and not modelled on Codex** *(STEP_96)*. Anthropic charges
 /// 1.25× input for a 5-minute cache write and 2× for a 1-hour one, so Claude rows carry
 /// `cache_write_5m_per_mtok` / `cache_write_1h_per_mtok` and **no** `cache_creation_per_mtok` —
 /// a single field at 1.25× under-charged 84.3% of this corpus's writes. Codex rows are the
-/// mirror image: OpenAI publishes no cache-write charge at all, so they carry neither tier
-/// field, and their `cache_creation_per_mtok` is not a write price — it is the one cached-input
+/// mirror image: OpenAI prints cache-write prices for some model families, but Codex session logs
+/// give no write counts or durations, so Codex rows carry neither tier field, and their
+/// `cache_creation_per_mtok` is not a write price — it is the one cached-input
 /// rate, held in both cache fields because the app's storage has two conventions for that same
 /// quantity (Baseline §8.4). `cache_creation_per_mtok` is still read on Claude as the 5-minute
 /// rate when an older bundled table predates the tier split.

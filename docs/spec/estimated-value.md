@@ -65,7 +65,7 @@ stated yardstick is read against the monthly plan fee.
   (`ExplanationRegistry`, `.estTokenValue`). The maintainer confirmed this rule on 2026-10-04.
   Real money a provider reports is a different thing with its own form (`Fmt.money`) and its own
   page ([credits and monthly limits](credits-and-monthly-limits.md)).
-- **Computed locally.** Prices come from the bundled table; no tool such as ccusage runs at
+- **Computed locally.** Prices come from the bundled table; no third-party tool runs at
   runtime ([PATTERNS.md](../../PATTERNS.md) Do / don't table).
 
 ## The price table
@@ -107,9 +107,12 @@ Why the two tools differ:
   1-hour one. A single write rate underpriced the common 1-hour write. The untiered field is gone
   from Claude rows because two fields holding one rate drift apart
   (`ShippedPricingTableTests.testClaudeRowsCarryBothCacheWriteTiersAtTheirPublishedMultiples`).
-- **OpenAI publishes one cached-input rate and no write charge.** A Codex row carries that rate
-  in both cache fields, because stored Codex rows keep the cached count in either column depending
-  on when they were written (`ShippedPricingTableTests.testCodexRowsCarryOneCachedRateInBothColumns`,
+- **Kvotar prices one cached-input rate on Codex and no write charge.** OpenAI now prints
+  30-minute and 12-hour cache-write prices for the GPT-5.6 and GPT-6 families (for example $10 and
+  $20 per million tokens for GPT-6.2 Astra). Kvotar does not model them: Codex session logs give no
+  write counts or durations, and modelling them would be a separate decision. A Codex row carries
+  the cached-input rate in both cache fields, because stored Codex rows keep the cached count in
+  either column depending on when they were written (`ShippedPricingTableTests.testCodexRowsCarryOneCachedRateInBothColumns`,
   `testCodexRowsCarryNoCacheWriteTier`).
 - **There is no reasoning rate.** Both providers bill reasoning as output once; a separate rate
   would charge it twice (`ModelPricing` has no such field).
@@ -124,18 +127,20 @@ Each is enforced by `ShippedPricingTableTests`, the only unit tests that open th
 | No rate is negative | A negative rate credits the user | `testEveryShippedRateIsNonNegative` |
 | No row is all zero or all missing | It would show real work as free, and a zero local rate makes an active Mac look idle to the monthly split | `testNoShippedRowIsEntirelyNull` |
 | Claude write tiers are exactly 1.25 × and 2 × the row's own input rate | A rate edit cannot leave the write rates behind | `testClaudeRowsCarryBothCacheWriteTiersAtTheirPublishedMultiples` |
-| Claude cache reads are 0.1 × input, except the models the test names by name | The exceptions cannot be re-derived from a multiple, so each is pinned | `testClaudeCacheReadsAreATenthOfInputExceptOnFable51Mythos51AndOpus55` |
+| Claude cache reads are 0.1 × input, except the models the test names by name | The exceptions cannot be re-derived from a multiple, so each is pinned | `testClaudeCacheReadsAreATenthOfInputExceptOnTheNamedModels` |
 | Codex cached rate is below the input rate | Otherwise splitting the input term does nothing | `testCodexCachedRateIsBelowInputRate` |
 | The models this project runs have exact rows | They were once priced at the fallback | `testModelsObservedOnThisMachineHaveExactRows` |
+| Every row added or corrected in the last re-check carries its published rates, and `gpt-5.6-sol`, the heaviest Codex row, is pinned at its standard rate | A missing row or a mistyped rate that still fits the multiples passes every shape test. The bare `gpt-5.6` is the one row not taken from a price table: OpenAI's GPT-5.6 Sol page says the `gpt-5.6` alias routes to GPT-5.6 Sol, so it carries Sol's rates (the maintainer approved this) | `testRowsAddedOrCorrectedIn150CarryTheirPublishedRates`, `testSolCarriesItsStandardRate` |
 | `updated` is a real date and `version` is not empty | The age check needs a date | `testUpdatedParsesAsADate` |
 | `updated` is at most 90 days old (`PricingTable.stalenessLimitDays`) | No provider publishes an effective date, so a silently changed rate is caught only by re-checking on a schedule. This test fails on a clock, on purpose | `testShippedTableIsNotStale`, `testStalenessBoundary`, `testUnparseableUpdatedReturnsNil` |
-| A promotional rate with an end date has a dated test | The 90-day check alone would fire after the promotion ends | `testSolPromotionalRateIsStillWithinItsGuaranteedWindow` |
+| A promotional rate with an end date has a dated test | The 90-day check alone would fire after the promotion ends | None today: no shipped rate has an end date |
 
 When the age test fails: re-check every rate against the providers' published pricing pages,
 correct any row that moved, set `updated` to the check date, and bump `version` if any rate changed
-(`ShippedPricingTableTests.testShippedTableIsNotStale` comment). Add a row for every model either
-provider publishes with a full rate set, including retired ones, because the local history is
-permanent and is priced again whenever History opens. A model string is its own key: an alias or a
+(`ShippedPricingTableTests.testShippedTableIsNotStale` comment). Add a row for every general-purpose
+and coding model either provider publishes with a full rate set, retired ones and dated variants
+included, because the local history is permanent and is priced again whenever History opens.
+Specialised variants, such as OpenAI's cyber, research, law and healthcare models, are not added. A model string is its own key: an alias or a
 dated variant needs its own row.
 
 ## Matching a model to a price
@@ -244,7 +249,9 @@ max(0, input − cached) × input_rate
 - The Claude write tiers never apply to Codex (`testCodexIsUntouchedByTheTierSplit`).
 
 Not modelled: service tiers other than standard (batch and flex cannot serve interactive use;
-fast mode is an opt-in premium), long-context surcharges, regional uplifts.
+fast mode is an opt-in premium), long-context surcharges (Claude Haiku 5.5's higher price for
+prompts over 100 000 tokens is one; its row carries the standard rate), regional uplifts, and
+OpenAI's cache-write prices.
 
 ## Spans and where each figure shows
 
@@ -316,7 +323,7 @@ bill.` (`HistoryDisplay.pricingNote`, `HistoryDisplay.recapNotABill`); its layou
   always detectable and the maintainer ruled the question out; the note names the yardstick instead.
 - **Calling the figure `API-equivalent`, or `Cost`.** Interpretation the figure cannot support;
   `Est. token value` is the one label.
-- **A runtime dependency on ccusage.** Prices are computed locally from the bundled table.
+- **A runtime dependency on a third-party usage tool.** Prices are computed locally from the bundled table.
 - **Backfilling the cache-write split on older rows.** Declined; they keep the 5-minute price.
 
 ## Known gaps
@@ -325,6 +332,7 @@ bill.` (`HistoryDisplay.pricingNote`, `HistoryDisplay.recapNotABill`); its layou
 |---|---|---|
 | A missing or unreadable price table shows `$0.00` | `loadPricingTable` logs one warning; every figure is then $0. `Today` reads `$0.00`, and the 7-day and 30-day rows read `$0.00` whenever an attribution exists (a current session or a surface share), which reads as "no work" | When `tableStamp()` is nil, show `—` in the value rows; a test with an empty bundle |
 | No check that every model seen locally has an exact row | The record had a coverage check over the local database; this repository has none. A miss shows only in `unpriced_models`, the log and a diagnostics bundle | A `kvotar` CLI line or a debug-log summary listing unpriced pairs whose count rose recently |
+| Two older Claude models have no row | `claude-3-haiku-20240307` (its rates are printed only on an archived pricing page and do not follow the write and read multiples the tests assert) and `claude-mythos-preview` (input and output are published; its cache rates would have to be computed) are valued at the Claude fallback rate | Decide whether an archived page and computed cache rates are acceptable sources; if so, add both rows with named test exceptions |
 | `currency` is decoded and never read | Every rate is assumed USD; a row in another currency would be summed as dollars | A `ShippedPricingTableTests` case asserting `USD` on every row |
 | Claude Team seats get the personal note | `planType(from:)` never yields `team`, so `isOrganizationPlan` is false on a Claude Team seat | Close the [Claude account](claude-account.md#known-gaps) row "Team plan string not decoded" |
 | The 7-day and 30-day hover card says "calendar days" | `ExplanationRegistry` `.rollingHorizons` says "the last 7 and 30 calendar days"; the figures are rolling 7 × 24 and 30 × 24 hours | Say "the last 7 and 30 days" in the card, with [explanations](explanations.md) |
