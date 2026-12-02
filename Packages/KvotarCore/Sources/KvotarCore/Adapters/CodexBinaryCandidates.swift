@@ -8,10 +8,12 @@ import Foundation
 /// cannot see one another — and that is exactly how both copies came to name an app that no longer
 /// exists. KvotarCore is the one module both can reach, so the list lives here.
 ///
-/// **The path is not stable and must never be recorded as "confirmed" again.** It has moved three
-/// times in three months: `/Applications/Codex.app/Contents/Resources/codex` (the original §8.6
+/// **The path is not stable and must never be recorded as "confirmed" again.** It has moved four
+/// times in four months: `/Applications/Codex.app/Contents/Resources/codex` (the original §8.6
 /// path) → inside `/Applications/ChatGPT.app` (noted in §20 P1-30, 2026-08-18) →
-/// `/Applications/ChatGPT.app/Contents/Resources/codex` (`codex-cli 0.153.4`, observed 2026-09-09).
+/// `/Applications/ChatGPT.app/Contents/Resources/codex` (`codex-cli 0.153.4`, observed 2026-09-09)
+/// → `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (seen 2026-12-02 on app
+/// 26.1111.71025).
 /// The durable handle is the **bundle identifier**, which ChatGPT.app carries on its top-level
 /// `Info.plist`. Resolving an identifier to a bundle needs LaunchServices, which neither this
 /// package nor CodexAdapter may import, so the App target resolves it and injects the URL — and
@@ -28,7 +30,14 @@ public enum CodexBinaryCandidates {
     /// P1-30 recorded a path there as the binary; it is not. That directory holds the Electron
     /// helpers (`Codex (Renderer).app`, `Codex (GPU).app`, …) under a version-numbered
     /// `Versions/<n>/` directory, so hardcoding it would be the same mistake a fourth time.
+    ///
+    /// `codex-cli/bin/codex` is the entry point the app's own `codex-cli/codex-package.json`
+    /// names. It is a small shell wrapper that execs the real binary inside a nested `CodexCLI.app`;
+    /// the wrapper is probed rather than that nested binary because the declared entry point is the
+    /// path most likely to survive the next reshuffle, and `Process` runs a script like a binary.
+    /// The older in-bundle paths stay for installs that have not updated.
     public static let bundleRelativePaths = [
+        "Contents/Resources/codex-cli/bin/codex",
         "Contents/Resources/codex",
         "Contents/MacOS/codex",
     ]
@@ -41,6 +50,8 @@ public enum CodexBinaryCandidates {
     /// `which` finds nothing that a user's interactive shell finds easily.
     static func literalCandidates(home: URL) -> [String] {
         [
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+            // An install that has not updated to the `codex-cli` layout.
             "/Applications/ChatGPT.app/Contents/Resources/codex",
             // Legacy. Kept because a tester who has not updated Codex Desktop still has it.
             "/Applications/Codex.app/Contents/Resources/codex",
@@ -55,7 +66,7 @@ public enum CodexBinaryCandidates {
     /// install the user is actually running, wherever they keep it.
     ///
     /// Duplicates are dropped while order is preserved — an injected bundle URL is very often
-    /// `/Applications/ChatGPT.app`, which is also the first literal.
+    /// `/Applications/ChatGPT.app`, whose in-bundle paths are also the first literals.
     public static func candidates(appBundle: URL?, home: URL) -> [String] {
         var ordered: [String] = []
         if let appBundle {
