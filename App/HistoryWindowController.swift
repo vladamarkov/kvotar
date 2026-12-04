@@ -37,6 +37,13 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// The tool's account changed: an open window loads again and keeps the reader's place. A
+    /// closed one loads at its next open anyway.
+    func refreshIfOpen() {
+        guard window?.isVisible == true else { return }
+        viewModel.reloadAfterChange()
+    }
+
     private func makeWindow() -> NSWindow {
         let hosting = NSHostingController(rootView: HistoryView(viewModel: viewModel))
         let window = NSWindow(contentViewController: hosting)

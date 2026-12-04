@@ -132,10 +132,10 @@ public actor StateEngine {
     private var glyphDemoteStreaks: [Tool: Int] = [:]
     /// §13.4 dominant-agent slot selection — fed the hysteresis-resolved state each evaluation.
 
-    private let windowResetContinuation: AsyncStream<Tool>.Continuation
+    private let windowResetContinuation: AsyncStream<WindowReset>.Continuation
 
     /// 5-hour window reset bus — clears per-window notification state (Baseline §13.2).
-    public nonisolated let windowResets: AsyncStream<Tool>
+    public nonisolated let windowResets: AsyncStream<WindowReset>
 
     public init(store: SQLiteStore? = nil) {
         self.store = store
@@ -147,6 +147,15 @@ public actor StateEngine {
         currentStates[tool] = nil; lastSuccessfulPollAt[tool] = nil
         lastPrimaryResetsAt[tool] = nil; lastLivePrimaryUsedPct[tool] = nil
         calmStreaks[tool] = nil; currentGlyphs[tool] = nil; glyphDemoteStreaks[tool] = nil
+    }
+
+    /// After `resetAccount`, gives the engine the reset anchor of the account now live: its own
+    /// last reading's reset and utilization (decision record 0006). An account that returns after
+    /// its window rolled over is then seen as an ordinary rollover on its first reading, and one
+    /// that returns inside the same window is not. Nothing else of the old reading is restored.
+    public func seedResetAnchor(tool: Tool, resetsAt: Date?, usedPct: Double?) {
+        lastPrimaryResetsAt[tool] = resetsAt
+        lastLivePrimaryUsedPct[tool] = resetsAt == nil ? nil : usedPct
     }
 
     public func currentState(for tool: Tool) -> AppState? { currentStates[tool] }
@@ -190,7 +199,9 @@ public actor StateEngine {
                     },
                     oldValue: String(Int(moment.oldResetsAt.timeIntervalSince1970)),
                     newValue: moment.newResetsAt.map { String(Int($0.timeIntervalSince1970)) },
-                    utilizationPct: moment.utilizationPct)])
+                    utilizationPct: moment.utilizationPct)],
+                // The account whose window it was: the reading that showed the reset.
+                account: inputs.snapshot?.accountKey)
         }
 
         // §9.3 window-reset invalidation: while serving *cached* data (pollFailure trigger), a
@@ -291,7 +302,8 @@ public actor StateEngine {
         if let store {
             try? await store.writeStateTransition(
                 tool: tool, from: effectivePrevious, to: newState,
-                triggeredBy: inputs.trigger, utilizationPct: util)
+                triggeredBy: inputs.trigger, utilizationPct: util,
+                account: inputs.snapshot?.accountKey)
         }
         return StateEvaluation(state: newState, change: change,
                                moneyGlyph: glyph, blockEpisode: episode)
@@ -374,7 +386,8 @@ public actor StateEngine {
             return WindowResetMoment(eventType: .windowDemolished, oldResetsAt: old,
                                      newResetsAt: nil, utilizationPct: utilAtCrossing)
         }
-        windowResetContinuation.yield(tool)
+        windowResetContinuation.yield(
+            WindowReset(tool: tool, account: inputs.snapshot?.accountKey))
         Logger.debug("Window reset detected", component: .stateEngine,
                      metadata: ["tool": tool.rawValue])
         // new = the payload's anchor only when it actually advanced — on a pure expiry fire a
@@ -618,5 +631,18 @@ public actor StateEngine {
         guard let resetsAt = snapshot.primaryResetsAt else { return nil }
         let minutes = resetsAt.timeIntervalSince(now) / 60
         return minutes >= 0 ? minutes : nil
+    }
+}
+
+/// A primary window of `tool` reset, as seen on a reading of `account` (nil for a tool that
+/// names no account). The account travels with the event so a reset that is still queued when
+/// the tool's account changes is applied to the account it came from, or not at all.
+public struct WindowReset: Sendable, Equatable {
+    public let tool: Tool
+    public let account: AccountKey?
+
+    public init(tool: Tool, account: AccountKey? = nil) {
+        self.tool = tool
+        self.account = account
     }
 }

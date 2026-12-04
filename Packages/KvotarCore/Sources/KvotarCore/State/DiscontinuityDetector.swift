@@ -8,6 +8,12 @@ public struct DiscontinuityObservation: Sendable, Equatable {
         case limitChanged = "limit_changed"
         case planChanged = "plan_changed"
         case accountRebound = "account_rebound"
+        /// The tool is now signed in to another account (decision record 0006): another login, or
+        /// the same login in another workspace. `oldValue` and `newValue` are the two account
+        /// keys, which are digests. Written by `SQLiteStore.writePoll` in the same transaction as
+        /// the new account's first reading, never by the detector: a switch is not a change
+        /// inside one account, so it is never compared. **No migration** — `event_type` is `TEXT`.
+        case accountSwitched = "account_switched"
         case creditsToggled = "credits_toggled"
         case windowReset = "window_reset"
         /// A **live** window the provider took back (REV-64 §5 / STEP_102) — distinct from a reset,

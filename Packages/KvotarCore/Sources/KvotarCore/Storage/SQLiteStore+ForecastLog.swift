@@ -32,8 +32,8 @@ extension SQLiteStore {
                              forecast_tier, "trigger", app_version,
                              displayed_state, warning_first_shown_at,
                              shadow_version, blend_rate_pct_per_min, rise_probability,
-                             rise_p10_pct, rise_p90_pct)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             rise_p10_pct, rise_p90_pct, account_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, arguments: [
                             entry.tool.rawValue,
                             Int(entry.computedAt.timeIntervalSince1970),
@@ -52,6 +52,7 @@ extension SQLiteStore {
                             entry.shadow?.riseProbability,
                             entry.shadow?.riseP10,
                             entry.shadow?.riseP90,
+                            entry.accountKey?.rawValue,
                         ])
                 }
             }
@@ -75,9 +76,17 @@ extension SQLiteStore {
     /// Half-open, like `quotaSeriesRange` and `discontinuityEvents`, so two adjacent periods
     /// partition the log without counting a row twice. Rows with no window anchor are skipped:
     /// there is nothing to key an exposure to.
-    public func forecastLogWindowExposure(tool: Tool, since: Date,
-                                          until: Date) throws -> [WindowExposure] {
-        try withPool { pool in
+    public func forecastLogWindowExposure(tool: Tool, since: Date, until: Date,
+                                          owner: AccountKey?? = nil) throws -> [WindowExposure] {
+        var filter = ""
+        var arguments: StatementArguments = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT primary_resets_at,
@@ -85,13 +94,10 @@ extension SQLiteStore {
                            MIN(warning_first_shown_at) AS warned_at
                       FROM forecast_log
                     WHERE tool = ? AND computed_at >= ? AND computed_at < ?
-                      AND primary_resets_at IS NOT NULL
+                      AND primary_resets_at IS NOT NULL \(filter)
                     GROUP BY primary_resets_at
                     ORDER BY primary_resets_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: arguments)
                 .map { row in
                     WindowExposure(
                         anchor: Date(timeIntervalSince1970:

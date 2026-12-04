@@ -16,7 +16,8 @@ extension SQLiteStore {
         from: AppState,
         to: AppState,
         triggeredBy: StateTrigger,
-        utilizationPct: Double?
+        utilizationPct: Double?,
+        account: AccountKey? = nil
     ) throws {
         let now = Int(Date().timeIntervalSince1970)
         do {
@@ -24,11 +25,12 @@ extension SQLiteStore {
                 try pool.write { db in
                     try db.execute(sql: """
                         INSERT INTO state_transitions
-                            (tool, timestamp, from_state, to_state, triggered_by, utilization_pct)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                            (tool, timestamp, from_state, to_state, triggered_by, utilization_pct,
+                             account_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """, arguments: [
                             tool.rawValue, now, from.rawValue, to.rawValue,
-                            triggeredBy.rawValue, utilizationPct,
+                            triggeredBy.rawValue, utilizationPct, account?.rawValue,
                         ])
                 }
             }

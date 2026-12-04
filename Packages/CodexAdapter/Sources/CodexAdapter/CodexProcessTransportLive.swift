@@ -22,20 +22,42 @@ public final class CodexProcessTransportLive: CodexProcessTransport, @unchecked 
     /// Cap on the retained stderr tail. We want the first error line, not a transcript.
     private static let stderrTailLimit = 2048
 
+    /// One started child and everything that belongs to it. The stdout, stderr and exit callbacks
+    /// of a child act on its own `Child` and on nothing else, so a child that exits or writes
+    /// after its replacement started cannot close the new child's stream or reach its buffer.
+    /// Before this, those callbacks acted on whatever was installed at the time they ran. All
+    /// fields are guarded by the transport's `lock`, which is what `@unchecked Sendable` rests on.
+    final class Child: @unchecked Sendable {
+        let process: Process
+        let stdin: FileHandle
+        var continuation: AsyncStream<String>.Continuation?
+        var buffer = Data()
+        var stderrTail = Data()
+        /// Retained so `finish` can detach both readability handlers. Left attached, they keep the
+        /// descriptors alive across every crash-recovery restart — the REV-71 leak class.
+        var readHandles: [FileHandle]
+
+        init(process: Process, stdin: FileHandle,
+             continuation: AsyncStream<String>.Continuation, readHandles: [FileHandle]) {
+            self.process = process
+            self.stdin = stdin
+            self.continuation = continuation
+            self.readHandles = readHandles
+        }
+    }
+
     private let lock = NSLock()
-    private var process: Process?
-    private var stdin: FileHandle?
-    private var continuation: AsyncStream<String>.Continuation?
-    private var buffer = Data()
-    private var stderrTail = Data()
-    /// Retained so `finish()` can detach both readability handlers. Left attached, they keep the
-    /// descriptors alive across every crash-recovery restart — the REV-71 leak class.
-    private var readHandles: [FileHandle] = []
+    /// The child started last. It stays here after it finished, because the failure path reads its
+    /// stderr tail after the stream has ended.
+    private var current: Child?
+
+    /// Test-facing: the child started last.
+    var currentChild: Child? { lock.withLock { current } }
 
     public init() {}
 
     public var isRunning: Bool {
-        lock.withLock { process?.isRunning ?? false }
+        lock.withLock { current?.process.isRunning ?? false }
     }
 
     public func start(binary: URL) throws -> AsyncStream<String> {
@@ -55,31 +77,36 @@ public final class CodexProcessTransportLive: CodexProcessTransport, @unchecked 
         process.standardError = stderrPipe
 
         let (stream, continuation) = AsyncStream.makeStream(of: String.self)
-        lock.withLock {
-            self.process = process
-            self.stdin = stdinPipe.fileHandleForWriting
-            self.continuation = continuation
-            self.buffer = Data()
-            // Cleared here, not in `finish()` — the failure path reads the tail *after* the stream
-            // has finished, which is the whole point of keeping it.
-            self.stderrTail = Data()
-            self.readHandles = [
-                stdoutPipe.fileHandleForReading, stderrPipe.fileHandleForReading,
-            ]
+        let child = Child(
+            process: process, stdin: stdinPipe.fileHandleForWriting, continuation: continuation,
+            readHandles: [stdoutPipe.fileHandleForReading, stderrPipe.fileHandleForReading])
+        let previous = lock.withLock { () -> Child? in
+            let existing = current
+            current = child
+            return existing
+        }
+        // The caller terminates before it restarts; this covers a start without one, so a replaced
+        // child is never left running with its handlers attached.
+        if let previous {
+            if previous.process.isRunning { previous.process.terminate() }
+            finish(previous)
         }
 
-        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // Weak on the child as well: once it is replaced and finished nothing else holds it, and a
+        // callback that arrives later finds nothing to act on.
+        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self, weak child] handle in
             let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            self?.ingest(chunk)
+            guard !chunk.isEmpty, let child else { return }
+            self?.ingest(chunk, from: child)
         }
-        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self, weak child] handle in
             let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            self?.appendStderr(chunk)
+            guard !chunk.isEmpty, let child else { return }
+            self?.appendStderr(chunk, from: child)
         }
-        process.terminationHandler = { [weak self] _ in
-            self?.finish()
+        process.terminationHandler = { [weak self, weak child] _ in
+            guard let child else { return }
+            self?.finish(child)
         }
 
         try process.run()
@@ -87,36 +114,38 @@ public final class CodexProcessTransportLive: CodexProcessTransport, @unchecked 
     }
 
     public func send(_ line: String) throws {
-        let handle = lock.withLock { stdin }
+        let handle = lock.withLock { current?.stdin }
         guard let handle else { throw CocoaError(.fileWriteUnknown) }
         try handle.write(contentsOf: Data((line + "\n").utf8))
     }
 
     public func terminate() {
-        let process = lock.withLock { self.process }
-        process?.terminate()
-        finish()
+        guard let child = lock.withLock({ current }) else { return }
+        if child.process.isRunning { child.process.terminate() }
+        finish(child)
     }
 
     // MARK: - stdout framing
 
-    /// Appends bytes and yields any complete newline-delimited lines. Runs on the pipe's
-    /// `DispatchQueue`; buffer access is locked so partial frames survive across chunks.
-    private func ingest(_ chunk: Data) {
-        let lines: [String] = lock.withLock {
-            buffer.append(chunk)
+    /// Appends bytes to the child's own buffer and yields any complete newline-delimited lines to
+    /// its own stream. Runs on the pipe's `DispatchQueue`; buffer access is locked so partial
+    /// frames survive across chunks. Bytes from a child that has finished are dropped.
+    func ingest(_ chunk: Data, from child: Child) {
+        let (lines, continuation) = lock.withLock {
+            () -> ([String], AsyncStream<String>.Continuation?) in
+            guard let continuation = child.continuation else { return ([], nil) }
+            child.buffer.append(chunk)
             var out: [String] = []
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let lineData = buffer[buffer.startIndex..<newline]
-                buffer.removeSubrange(buffer.startIndex...newline)
+            while let newline = child.buffer.firstIndex(of: 0x0A) {
+                let lineData = child.buffer[child.buffer.startIndex..<newline]
+                child.buffer.removeSubrange(child.buffer.startIndex...newline)
                 if let text = String(data: lineData, encoding: .utf8) {
                     let trimmed = text.trimmingCharacters(in: .whitespaces)
                     if !trimmed.isEmpty { out.append(trimmed) }
                 }
             }
-            return out
+            return (out, continuation)
         }
-        let continuation = lock.withLock { self.continuation }
         for line in lines { continuation?.yield(line) }
     }
 
@@ -124,19 +153,19 @@ public final class CodexProcessTransportLive: CodexProcessTransport, @unchecked 
     /// which is not stdout's — so the critical section is an append and a trim and nothing else. It
     /// must never touch `continuation`: stderr bytes are diagnostics, and yielding them would feed
     /// non-NDJSON garbage into the client's line handler.
-    private func appendStderr(_ chunk: Data) {
+    private func appendStderr(_ chunk: Data, from child: Child) {
         lock.withLock {
-            stderrTail.append(chunk)
-            if stderrTail.count > Self.stderrTailLimit {
-                stderrTail.removeFirst(stderrTail.count - Self.stderrTailLimit)
+            child.stderrTail.append(chunk)
+            if child.stderrTail.count > Self.stderrTailLimit {
+                child.stderrTail.removeFirst(child.stderrTail.count - Self.stderrTailLimit)
             }
         }
     }
 
-    /// First non-empty stderr line since the last `start`, capped. Read by `CodexRPCClient` on the
-    /// start/initialize failure path so a future argument break names itself.
+    /// First non-empty stderr line of the child started last, capped. Read by `CodexRPCClient` on
+    /// the start/initialize failure path so a future argument break names itself.
     public var recentStderr: String? {
-        let data = lock.withLock { stderrTail }
+        let data = lock.withLock { current?.stderrTail ?? Data() }
         guard let text = String(data: data, encoding: .utf8) else { return nil }
         let first = text.split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -145,13 +174,14 @@ public final class CodexProcessTransportLive: CodexProcessTransport, @unchecked 
         return String(first.prefix(300))
     }
 
-    private func finish() {
+    /// Ends one child's stream and detaches its handlers. Safe to call more than once.
+    private func finish(_ child: Child) {
         let (continuation, handles) = lock.withLock {
             () -> (AsyncStream<String>.Continuation?, [FileHandle]) in
-            let existing = self.continuation
-            self.continuation = nil
-            let open = self.readHandles
-            self.readHandles = []
+            let existing = child.continuation
+            child.continuation = nil
+            let open = child.readHandles
+            child.readHandles = []
             return (existing, open)
         }
         for handle in handles { handle.readabilityHandler = nil }

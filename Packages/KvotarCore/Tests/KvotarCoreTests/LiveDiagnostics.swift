@@ -101,11 +101,11 @@ final class LiveDiagnostics: XCTestCase {
     private struct NoopLocalAdapter: LocalAdapter {
         let tokenEvents: AsyncStream<[TokenEvent]>
         let deltaSignals: AsyncStream<LocalDeltaSignal>
-        let localWrites: AsyncStream<Date>
+        let localWrites: AsyncStream<LocalWrite>
         init() {
             (tokenEvents, _) = AsyncStream.makeStream(of: [TokenEvent].self)
             (deltaSignals, _) = AsyncStream.makeStream(of: LocalDeltaSignal.self)
-            (localWrites, _) = AsyncStream.makeStream(of: Date.self)
+            (localWrites, _) = AsyncStream.makeStream(of: LocalWrite.self)
         }
         func startWatching() async {}
         func stopWatching() async {}

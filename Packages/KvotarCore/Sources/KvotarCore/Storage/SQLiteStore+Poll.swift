@@ -22,15 +22,31 @@ extension SQLiteStore {
     /// compares them — REV-53/STEP_76). `lastLocalActivityAt` is the §12 liveness timestamp the
     /// caller already holds for this tool; it rides onto the series row so the §12.2 walk and the
     /// `Local source` row read one clock (STEP_173).
+    ///
+    /// **The account boundary (decision record 0006).** A snapshot that names its account is
+    /// stored under it, and this same transaction moves the tool's live account when the
+    /// snapshot's account is not the one stored: the live pointer, the account's own row in
+    /// `known_accounts`, the reading and the `account_switched` event are written together or not
+    /// at all. So a crash or a failed write leaves either the previous account or the complete
+    /// switch, and a retry gives exactly one event. The first account ever proven for a tool moves
+    /// the pointer without an event. The returned value says which of these happened.
+    @discardableResult
     public func writePoll(snapshot: QuotaSnapshot, lastLocalActivityAt: Date? = nil,
-                          now nowDate: Date = Date()) throws {
+                          now nowDate: Date = Date()) throws -> PollWrite {
         let tool = snapshot.tool.rawValue
         let now = Int(nowDate.timeIntervalSince1970)
+        let accountKey = snapshot.accountKey?.rawValue
         do {
-            try withPool { pool in
+            return try withPool { pool in
             try pool.write { db in
-                // accounts — upsert identity only when we actually have it this poll.
-                if snapshot.email != nil || snapshot.planType != nil {
+                var outcome = PollWrite(account: snapshot.accountKey, previousAccount: nil,
+                                        change: .none)
+                if let accountKey {
+                    outcome = try Self.writeAccount(
+                        db, snapshot: snapshot, accountKey: accountKey, now: now)
+                } else if snapshot.email != nil || snapshot.planType != nil {
+                    // No account named (Claude): identity is upserted only when the poll has it,
+                    // and the live pointer is left alone.
                     try db.execute(sql: """
                         INSERT INTO accounts (tool, email, plan_type, updated_at)
                         VALUES (?, ?, ?, ?)
@@ -54,8 +70,9 @@ extension SQLiteStore {
                         ratelimit_limit, ratelimit_remaining, ratelimit_reset,
                         monthly_limit, monthly_used, monthly_remaining_pct, monthly_resets_at,
                         monthly_currency, monthly_exponent,
-                        primary_window_seconds
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        primary_window_seconds,
+                        account_key, plan_type
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: [
                         tool,
                         now,
@@ -86,12 +103,21 @@ extension SQLiteStore {
                         // The provider-reported window width (P1-28 — STEP_101). NULL on Claude,
                         // which reports none, and on any Codex payload that omits it.
                         snapshot.primaryWindowSeconds,
+                        // Whose reading this is, and the plan it was read under (decision record
+                        // 0006). Both NULL on Claude's rows until Claude names its account.
+                        accountKey,
+                        snapshot.planType,
                     ])
 
                 // quota_series — the permanent off-machine recompute substrate (REV-53). Only
                 // window polls land here: a pct without a resets_at can't be attributed to a
-                // window. INSERT OR REPLACE because two polls can share a second (tripwire +
-                // scheduled) and a PK conflict must not roll back the whole poll write.
+                // window. Two polls can share a second (tripwire + scheduled) and a PK conflict
+                // must not roll back the whole poll write, so the later one replaces the earlier
+                // — **when both belong to the same account.** A row of another account at that
+                // second is left untouched and this reading adds no sample to the series for that
+                // second (decision record 0006): the key allows one row per tool and second, and
+                // one account's sample must never be overwritten by another's. `poll_snapshots`
+                // still holds the reading.
                 //
                 // `last_local_activity_at` (STEP_173) is the §12 liveness timestamp as of this
                 // poll — the same value the burn card renders `Local source` from — so the §12.2
@@ -117,11 +143,21 @@ extension SQLiteStore {
                 if let usedPct = snapshot.primaryUsedPct,
                    let resetsAt = snapshot.primaryResetsAt {
                     try db.execute(sql: """
-                        INSERT OR REPLACE INTO quota_series
+                        INSERT INTO quota_series
                             (tool, polled_at, primary_used_pct, primary_resets_at,
                              last_local_activity_at, primary_window_seconds,
-                             secondary_used_pct, secondary_resets_at, secondary_window_seconds)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             secondary_used_pct, secondary_resets_at, secondary_window_seconds,
+                             account_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(tool, polled_at) DO UPDATE SET
+                            primary_used_pct = excluded.primary_used_pct,
+                            primary_resets_at = excluded.primary_resets_at,
+                            last_local_activity_at = excluded.last_local_activity_at,
+                            primary_window_seconds = excluded.primary_window_seconds,
+                            secondary_used_pct = excluded.secondary_used_pct,
+                            secondary_resets_at = excluded.secondary_resets_at,
+                            secondary_window_seconds = excluded.secondary_window_seconds
+                        WHERE quota_series.account_key IS excluded.account_key
                         """, arguments: [
                             tool, now, usedPct, Int(resetsAt.timeIntervalSince1970),
                             lastLocalActivityAt.map { Int($0.timeIntervalSince1970) },
@@ -129,15 +165,21 @@ extension SQLiteStore {
                             snapshot.secondaryUsedPct,
                             snapshot.secondaryResetsAt.map { Int($0.timeIntervalSince1970) },
                             snapshot.secondaryWindowSeconds,
+                            accountKey,
                         ])
+                    if db.changesCount == 0 {
+                        Logger.info("quota_series sample left out — another account holds this second",
+                                    component: .sqliteStore, metadata: ["tool": tool])
+                    }
                 }
 
                 // model_limit_series — every model allowance this poll reported, one row per
                 // reported window (STEP_209). Not gated on the main primary window: an allowance is
                 // reported whether or not a five-hour window is running. A window with nothing in
                 // it writes no row, and an allowance with neither an id nor a name has no key and
-                // writes none (the Claude adapter already drops those). INSERT OR REPLACE for the
-                // same shared-second reason as `quota_series` above.
+                // writes none (the Claude adapter already drops those). The same shared-second
+                // rule as `quota_series` above: the same account replaces, another account's row
+                // is left untouched.
                 for limit in snapshot.additionalRateLimits {
                     guard let key = limit.id ?? limit.name else { continue }
                     let windows: [(slot: String, window: AdditionalRateLimit.Window?)] = [
@@ -146,18 +188,32 @@ extension SQLiteStore {
                     for (slot, window) in windows {
                         guard let window, !window.isEmpty else { continue }
                         try db.execute(sql: """
-                            INSERT OR REPLACE INTO model_limit_series
+                            INSERT INTO model_limit_series
                                 (tool, polled_at, limit_key, limit_id, limit_name, window_slot,
-                                 used_pct, resets_at, window_seconds)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 used_pct, resets_at, window_seconds, account_key)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(tool, polled_at, limit_key, window_slot) DO UPDATE SET
+                                limit_id = excluded.limit_id,
+                                limit_name = excluded.limit_name,
+                                used_pct = excluded.used_pct,
+                                resets_at = excluded.resets_at,
+                                window_seconds = excluded.window_seconds
+                            WHERE model_limit_series.account_key IS excluded.account_key
                             """, arguments: [
                                 tool, now, key, limit.id, limit.name, slot,
                                 window.usedPercent,
                                 window.resetsAt.map { Int($0.timeIntervalSince1970) },
                                 window.windowSeconds,
+                                accountKey,
                             ])
+                        if db.changesCount == 0 {
+                            Logger.info(
+                                "model_limit_series sample left out — another account holds this second",
+                                component: .sqliteStore, metadata: ["tool": tool])
+                        }
                     }
                 }
+                return outcome
             }
             }
         } catch {
@@ -180,7 +236,15 @@ extension SQLiteStore {
     /// `Weekly used`, and could not evaluate the §11.3 shape backstop at all. Rows written before
     /// `v18` still read NULL and behave as before; Claude rows are NULL permanently.
     /// Returns nil when no poll has ever been persisted.
-    public func readLatestPollSnapshot(tool: Tool) throws -> (snapshot: QuotaSnapshot, polledAt: Date)? {
+    ///
+    /// **An exact-owner read (decision record 0006).** It returns the newest row of `account` and
+    /// of nothing else; `nil` means the rows with no account, which is Claude's ordinary history
+    /// and what Codex recorded before accounts were tracked. The email comes from that account's
+    /// own row and the plan from the reading itself, never from another account. The restored
+    /// snapshot carries `account` as its key.
+    public func readLatestPollSnapshot(
+        tool: Tool, account: AccountKey? = nil
+    ) throws -> (snapshot: QuotaSnapshot, polledAt: Date)? {
         try withPool { pool in
             try pool.read { db in
                 guard let row = try Row.fetchOne(db, sql: """
@@ -191,13 +255,17 @@ extension SQLiteStore {
                            ps.monthly_limit, ps.monthly_used, ps.monthly_remaining_pct,
                            ps.monthly_resets_at, ps.monthly_currency, ps.monthly_exponent,
                            ps.primary_window_seconds,
-                           a.email, a.plan_type
+                           CASE WHEN ps.account_key IS NULL THEN a.email ELSE k.email END AS email,
+                           CASE WHEN ps.account_key IS NULL THEN a.plan_type
+                                ELSE COALESCE(ps.plan_type, k.plan_type) END AS plan_type
                     FROM poll_snapshots ps
                     LEFT JOIN accounts a ON a.tool = ps.tool
-                    WHERE ps.tool = ?
+                    LEFT JOIN known_accounts k
+                        ON k.tool = ps.tool AND k.account_key = ps.account_key
+                    WHERE ps.tool = ? AND ps.account_key IS ?
                     ORDER BY ps.polled_at DESC, ps.id DESC
                     LIMIT 1
-                    """, arguments: [tool.rawValue]) else { return nil }
+                    """, arguments: [tool.rawValue, account?.rawValue]) else { return nil }
                 // Monthly limit restores only when all four columns are present (they are written
                 // together or not at all); `source` is not persisted — nil by design (REV-38).
                 var monthlyLimit: MonthlyLimit?
@@ -236,7 +304,8 @@ extension SQLiteStore {
                     rateLimitResetCreditsCount: row["rate_limit_reset_credits_count"],
                     monthlyLimit: monthlyLimit,
                     email: row["email"],
-                    planType: row["plan_type"])
+                    planType: row["plan_type"],
+                    accountKey: account)
                 let polledAt = Date(timeIntervalSince1970: TimeInterval(row["polled_at"] as Int? ?? 0))
                 return (snapshot, polledAt)
             }
@@ -246,15 +315,22 @@ extension SQLiteStore {
     /// Recent primary-window observations used to rehydrate `ForecastEngine` after relaunch.
     /// Returns raw, oldest-first evidence; reset/drop validation and width-aware trimming remain
     /// the engine's responsibility so persistence cannot define forecast behaviour.
-    public func readForecastSeedSamples(tool: Tool, since: Date) throws -> [ForecastEngine.SeedSample] {
+    ///
+    /// An exact-owner read, like `readLatestPollSnapshot`: only `account`'s own samples, so one
+    /// account's burn rate is never seeded from another's readings.
+    public func readForecastSeedSamples(
+        tool: Tool, since: Date, account: AccountKey? = nil
+    ) throws -> [ForecastEngine.SeedSample] {
         try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, primary_window_seconds
                     FROM poll_snapshots
-                    WHERE tool = ? AND primary_used_pct IS NOT NULL AND polled_at >= ?
+                    WHERE tool = ? AND account_key IS ?
+                      AND primary_used_pct IS NOT NULL AND polled_at >= ?
                     ORDER BY polled_at ASC, id ASC
-                    """, arguments: [tool.rawValue, Int(since.timeIntervalSince1970)])
+                    """, arguments: [tool.rawValue, account?.rawValue,
+                                     Int(since.timeIntervalSince1970)])
                 .compactMap { row in
                     guard let usedPct = row["primary_used_pct"] as Double?,
                           let polledAt = row["polled_at"] as Int? else { return nil }
@@ -274,14 +350,22 @@ extension SQLiteStore {
     /// a passive read of already-persisted polls (the ~65-min lookback sits comfortably inside
     /// the 2h `poll_snapshots` retention). Cycle filtering and the rate math live in
     /// `MonthlySpendRate.compute` — this returns raw samples.
-    public func readMonthlyUsedSamples(tool: Tool, since: Date) throws -> [MonthlyUsedSample] {
+    public func readMonthlyUsedSamples(tool: Tool, since: Date,
+                                       owner: AccountKey?? = nil) throws -> [MonthlyUsedSample] {
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, Int(since.timeIntervalSince1970)]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return
         try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, monthly_used, monthly_resets_at FROM poll_snapshots
-                    WHERE tool = ? AND monthly_used IS NOT NULL AND polled_at >= ?
+                    WHERE tool = ? AND monthly_used IS NOT NULL AND polled_at >= ? \(filter)
                     ORDER BY polled_at ASC, id ASC
-                    """, arguments: [tool.rawValue, Int(since.timeIntervalSince1970)])
+                    """, arguments: arguments)
                 .map { row in
                     MonthlyUsedSample(
                         polledAt: Date(timeIntervalSince1970: TimeInterval(row["polled_at"] as Int? ?? 0)),

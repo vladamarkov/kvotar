@@ -599,6 +599,11 @@ public enum HistoryDisplay {
             switch change.kind {
             case .accountRebound:
                 return ("Claude account changed", "Connected again to the Claude app")
+            case .accountSwitched:
+                let name = DeltaLine.accountNameParts(email: change.email,
+                                                      planType: change.planType)
+                return (DeltaLine.codexAccountChanged,
+                        name.isEmpty ? "—" : name.joined(separator: " · "))
             case .planChanged:
                 return (planChangedLabel, "\(change.oldValue ?? "—") → \(change.newValue ?? "—")")
             case .windowWidthChanged:
@@ -670,7 +675,7 @@ public enum HistoryDisplay {
             text = "\(lead) \(value)"
         case .single(let change):
             switch change.kind {
-            case .accountRebound:
+            case .accountRebound, .accountSwitched:
                 text = lead
             case .planChanged, .windowWidthChanged:
                 text = "\(lead) \(value)"

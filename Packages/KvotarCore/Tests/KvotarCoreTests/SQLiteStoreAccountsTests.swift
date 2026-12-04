@@ -1,0 +1,422 @@
+import XCTest
+import GRDB
+@testable import KvotarCore
+
+/// The account boundary in storage (decision record 0006, migration `v26_account_boundary`).
+/// Account keys are digests of made-up ids.
+final class SQLiteStoreAccountsTests: XCTestCase {
+
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private let personal = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001", workspaceId: "workspace-synthetic-personal")
+    private let business = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001", workspaceId: "workspace-synthetic-business")
+
+    private var dbPath: String!
+    private var store: SQLiteStore!
+
+    override func setUpWithError() throws {
+        dbPath = NSTemporaryDirectory().appending("kvotar-accounts-\(UUID().uuidString).db")
+        store = try SQLiteStore(path: dbPath)
+    }
+
+    override func tearDown() {
+        store = nil
+        for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
+    }
+
+    private func snapshot(_ account: AccountKey?, used: Double = 10, email: String? = nil,
+                          plan: String? = nil, tool: Tool = .codex,
+                          limits: [AdditionalRateLimit] = []) -> QuotaSnapshot {
+        QuotaSnapshot(
+            tool: tool, primaryUsedPct: used,
+            primaryResetsAt: base.addingTimeInterval(18_000), primaryWindowSeconds: 18_000,
+            secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: false,
+            additionalRateLimits: limits, email: email, planType: plan, accountKey: account)
+    }
+
+    private func count(_ sql: String) async throws -> Int {
+        try await store.withPool { pool in try pool.read { db in try Int.fetchOne(db, sql: sql) ?? -1 } }
+    }
+
+    private func switchEvents() async throws -> [(old: String?, new: String?, account: String?)] {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT old_value, new_value, account_key FROM discontinuity_events
+                    WHERE event_type = 'account_switched' ORDER BY id
+                    """).map { ($0["old_value"], $0["new_value"], $0["account_key"]) }
+            }
+        }
+    }
+
+    // MARK: The migration
+
+    /// A database written by the previous version keeps every row, and the new columns are NULL.
+    func testV26KeepsOldRowsAndAddsNullColumns() throws {
+        let path = NSTemporaryDirectory().appending("kvotar-v26-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+
+        var migrator = DatabaseMigrator()
+        SQLiteStore.registerMigrations(&migrator)
+        let pool = try DatabasePool(path: path)
+        try migrator.migrate(pool, upTo: "v25_model_limit_series")
+        try pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO accounts (tool, email, plan_type, updated_at)
+                VALUES ('codex', 'name@example.com', 'prolite', 1700000000)
+                """)
+            try db.execute(sql: """
+                INSERT INTO poll_snapshots (tool, polled_at, primary_used_pct)
+                VALUES ('codex', 1700000000, 41.0)
+                """)
+            try db.execute(sql: """
+                INSERT INTO quota_series (tool, polled_at, primary_used_pct, primary_resets_at)
+                VALUES ('codex', 1700000000, 41.0, 1700018000)
+                """)
+        }
+
+        try migrator.migrate(pool)
+
+        try pool.read { db in
+            XCTAssertEqual(try String.fetchOne(
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "26")
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM known_accounts"), 0)
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_snapshots"), 1)
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM quota_series"), 1)
+            let account = try XCTUnwrap(try Row.fetchOne(db, sql: "SELECT * FROM accounts"))
+            XCTAssertEqual(account["email"] as String?, "name@example.com")
+            XCTAssertNil(account["account_key"] as String?)
+            for table in SQLiteStore.accountKeyedTables {
+                XCTAssertTrue(try db.columns(in: table).contains { $0.name == "account_key" },
+                              "\(table) has no account_key")
+            }
+            XCTAssertEqual(try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM poll_snapshots WHERE account_key IS NULL AND plan_type IS NULL
+                """), 1)
+            XCTAssertEqual(try Int.fetchOne(
+                db, sql: "SELECT COUNT(*) FROM quota_series WHERE account_key IS NULL"), 1)
+        }
+    }
+
+    /// No raw id reaches the new storage: the marker is the digest and the table has no column
+    /// for an id or a workspace name.
+    func testAccountStorageHoldsNoRawId() async throws {
+        try await store.writePoll(snapshot: snapshot(personal, email: "name@example.com"), now: base)
+        let expected = personal.rawValue
+        try await store.withPool { pool in
+            try pool.read { db in
+                let columns = try db.columns(in: "known_accounts").map(\.name)
+                XCTAssertEqual(Set(columns), [
+                    "tool", "account_key", "kind", "email", "plan_type", "first_seen_at",
+                    "last_seen_at", "adopted_history_before", "baseline_pending",
+                ])
+                let dump = try Row.fetchAll(db, sql: """
+                    SELECT account_key FROM known_accounts
+                    UNION ALL SELECT account_key FROM accounts
+                    UNION ALL SELECT account_key FROM poll_snapshots
+                    UNION ALL SELECT account_key FROM quota_series
+                    """).compactMap { $0["account_key"] as String? }
+                XCTAssertFalse(dump.isEmpty)
+                for value in dump {
+                    XCTAssertEqual(value, expected)
+                    XCTAssertFalse(value.contains("user-synthetic"))
+                    XCTAssertFalse(value.contains("workspace-synthetic"))
+                }
+            }
+        }
+    }
+
+    // MARK: First proof and switch
+
+    func testFirstProvenAccountIsNotASwitch() async throws {
+        let write = try await store.writePoll(
+            snapshot: snapshot(personal, email: "name@example.com", plan: "prolite"), now: base)
+
+        XCTAssertEqual(write.change, .firstProof)
+        XCTAssertNil(write.previousAccount)
+        let events = try await switchEvents()
+        XCTAssertTrue(events.isEmpty)
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, personal)
+
+        let again = try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(60))
+        XCTAssertEqual(again.change, .none)
+        let stillNone = try await switchEvents()
+        XCTAssertTrue(stillNone.isEmpty)
+    }
+
+    /// The live pointer, the account's row, its first reading and the event are one transaction:
+    /// a failure writes none of them, and the retry gives exactly one event.
+    func testSwitchAccountAndFirstReadingWrittenTogether() async throws {
+        try await store.writePoll(snapshot: snapshot(personal, used: 9, plan: "prolite"), now: base)
+
+        // The last statement of the write fails.
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_series BEFORE INSERT ON quota_series
+                    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END
+                    """)
+            }
+        }
+        do {
+            try await store.writePoll(snapshot: snapshot(business, used: 0, plan: "team"),
+                                      now: base.addingTimeInterval(60))
+            XCTFail("expected the write to fail")
+        } catch {}
+
+        var live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, personal, "the previous account stays live")
+        var events = try await switchEvents()
+        XCTAssertTrue(events.isEmpty)
+        var readings = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(readings, 1)
+        var known = try await count("SELECT COUNT(*) FROM known_accounts")
+        XCTAssertEqual(known, 1)
+
+        // The retry.
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TRIGGER fail_series") }
+        }
+        let write = try await store.writePoll(snapshot: snapshot(business, used: 0, plan: "team"),
+                                              now: base.addingTimeInterval(120))
+
+        XCTAssertEqual(write.change, .switched)
+        XCTAssertEqual(write.previousAccount, personal)
+        live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, business)
+        events = try await switchEvents()
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.old, personal.rawValue)
+        XCTAssertEqual(events.first?.new, business.rawValue)
+        XCTAssertEqual(events.first?.account, business.rawValue)
+        readings = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(readings, 2)
+        known = try await count("SELECT COUNT(*) FROM known_accounts")
+        XCTAssertEqual(known, 2)
+    }
+
+    func testSwitchThereAndBackGivesTwoEvents() async throws {
+        try await store.writePoll(snapshot: snapshot(personal), now: base)
+        try await store.writePoll(snapshot: snapshot(business), now: base.addingTimeInterval(60))
+        try await store.writePoll(snapshot: snapshot(business), now: base.addingTimeInterval(120))
+        try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(180))
+
+        let events = try await switchEvents()
+        XCTAssertEqual(events.map(\.new), [business.rawValue, personal.rawValue])
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertEqual(known.map(\.key), [personal, business])
+        XCTAssertEqual(known.first?.lastSeenAt, base.addingTimeInterval(180))
+    }
+
+    // MARK: No borrowed label
+
+    func testSwitchMovesPointerWhenEmailAndPlanAreMissing() async throws {
+        try await store.writePoll(
+            snapshot: snapshot(personal, email: "name@example.com", plan: "prolite"), now: base)
+        try await store.writePoll(snapshot: snapshot(business), now: base.addingTimeInterval(60))
+
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, business)
+        try await store.withPool { pool in
+            try pool.read { db in
+                let row = try XCTUnwrap(try Row.fetchOne(
+                    db, sql: "SELECT email, plan_type FROM accounts WHERE tool = 'codex'"))
+                XCTAssertNil(row["email"] as String?, "the previous account's email is not kept")
+                XCTAssertNil(row["plan_type"] as String?)
+            }
+        }
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertNil(known.last?.email)
+        XCTAssertEqual(known.first?.email, "name@example.com", "and the previous account keeps its own")
+    }
+
+    func testRestoredReadingCarriesItsOwnPlanAndEmail() async throws {
+        try await store.writePoll(
+            snapshot: snapshot(personal, used: 9, email: "name@example.com", plan: "prolite"),
+            now: base)
+        try await store.writePoll(snapshot: snapshot(business, used: 0, plan: "team"),
+                                  now: base.addingTimeInterval(60))
+
+        let mine = try await store.readLatestPollSnapshot(tool: .codex, account: personal)
+        XCTAssertEqual(mine?.snapshot.primaryUsedPct, 9)
+        XCTAssertEqual(mine?.snapshot.planType, "prolite")
+        XCTAssertEqual(mine?.snapshot.email, "name@example.com")
+        XCTAssertEqual(mine?.snapshot.accountKey, personal)
+
+        let theirs = try await store.readLatestPollSnapshot(tool: .codex, account: business)
+        XCTAssertEqual(theirs?.snapshot.primaryUsedPct, 0)
+        XCTAssertEqual(theirs?.snapshot.planType, "team")
+        XCTAssertNil(theirs?.snapshot.email, "no email was reported for it, so none is shown")
+    }
+
+    // MARK: Exact-owner reads
+
+    /// A relaunch between switches: restore and the forecast seed read the live account only.
+    func testRestoreAndSeedReadOnlyTheLiveAccount() async throws {
+        // A row from before accounts were tracked.
+        try await store.writePoll(snapshot: snapshot(nil, used: 77), now: base)
+        try await store.writePoll(snapshot: snapshot(personal, used: 9), now: base.addingTimeInterval(60))
+        try await store.writePoll(snapshot: snapshot(business, used: 1), now: base.addingTimeInterval(120))
+        try await store.writePoll(snapshot: snapshot(personal, used: 11), now: base.addingTimeInterval(180))
+
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, personal)
+        let restored = try await store.readLatestPollSnapshot(tool: .codex, account: live)
+        XCTAssertEqual(restored?.snapshot.primaryUsedPct, 11)
+
+        let seed = try await store.readForecastSeedSamples(
+            tool: .codex, since: base.addingTimeInterval(-1), account: personal)
+        XCTAssertEqual(seed.map(\.usedPct), [9, 11])
+        let other = try await store.readForecastSeedSamples(
+            tool: .codex, since: base.addingTimeInterval(-1), account: business)
+        XCTAssertEqual(other.map(\.usedPct), [1])
+    }
+
+    func testExactOwnerReadsNeverReturnNullRows() async throws {
+        try await store.writePoll(snapshot: snapshot(nil, used: 77), now: base)
+
+        let named = try await store.readLatestPollSnapshot(tool: .codex, account: personal)
+        XCTAssertNil(named, "a row with no account belongs to no named account")
+        let seed = try await store.readForecastSeedSamples(
+            tool: .codex, since: base.addingTimeInterval(-1), account: personal)
+        XCTAssertTrue(seed.isEmpty)
+
+        // And the rows with no account are still read as such (Claude's ordinary history).
+        let unnamed = try await store.readLatestPollSnapshot(tool: .codex)
+        XCTAssertEqual(unnamed?.snapshot.primaryUsedPct, 77)
+    }
+
+    /// A snapshot that names no account leaves the live pointer alone.
+    func testUnnamedSnapshotDoesNotMoveThePointer() async throws {
+        try await store.writePoll(snapshot: snapshot(personal), now: base)
+        let write = try await store.writePoll(
+            snapshot: snapshot(nil, email: "name@example.com"), now: base.addingTimeInterval(60))
+        XCTAssertEqual(write.change, .none)
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, personal)
+
+        try await store.writePoll(snapshot: snapshot(nil, tool: .claude), now: base)
+        let claude = try await store.liveAccountKey(tool: .claude)
+        XCTAssertNil(claude)
+    }
+
+    // MARK: Adoption mark
+
+    func testOnlyOneAdopterPerToolAndNeverUnidentified() async throws {
+        // History from before accounts were tracked.
+        try await store.writePoll(snapshot: snapshot(nil, used: 50), now: base)
+
+        try await store.writePoll(snapshot: snapshot(.unidentified), now: base.addingTimeInterval(60))
+        try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(120))
+        try await store.writePoll(snapshot: snapshot(business), now: base.addingTimeInterval(180))
+        try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(240))
+
+        let known = try await store.knownAccounts(tool: .codex)
+        let adopters = known.filter { $0.adoptedHistoryBefore != nil }
+        XCTAssertEqual(adopters.map(\.key), [personal])
+        XCTAssertEqual(adopters.first?.adoptedHistoryBefore, base.addingTimeInterval(120),
+                       "the mark is the moment of first proof and does not move")
+    }
+
+    func testNoAdoptionWithoutOlderHistory() async throws {
+        try await store.writePoll(snapshot: snapshot(personal), now: base)
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertNil(known.first?.adoptedHistoryBefore)
+    }
+
+    private func insertHourlySummary() async throws {
+        let hour = Int(base.timeIntervalSince1970) - 7_200
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO history_rollups (tool, hour_start, snapshot_count, last_polled_at)
+                    VALUES ('codex', ?, 1, ?)
+                    """, arguments: [hour, hour])
+            }
+        }
+    }
+
+    /// Hourly summaries alone are older history, and the first named account shows them.
+    func testHourlySummariesAloneAreAdopted() async throws {
+        try await insertHourlySummary()
+        try await store.writePoll(snapshot: snapshot(personal), now: base)
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertNotNil(known.first?.adoptedHistoryBefore)
+    }
+
+    /// Once the tool has run with no sign-in file, its hourly summaries may be that mode's.
+    /// That history is never merged into a named account, so they are not adopted.
+    func testSummariesOfTheNoSignInFileModeAreNotAdopted() async throws {
+        try await store.writePoll(snapshot: snapshot(.unidentified), now: base)
+        try await insertHourlySummary()
+        try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(60))
+
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertTrue(known.allSatisfy { $0.adoptedHistoryBefore == nil })
+    }
+
+    // MARK: A write never replaces another account's row (approved point 7)
+
+    private func seriesRows() async throws -> [(account: String?, used: Double)] {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT account_key, primary_used_pct FROM quota_series ORDER BY polled_at
+                    """).map { ($0["account_key"], $0["primary_used_pct"]) }
+            }
+        }
+    }
+
+    func testTwoOwnersInOneSecondFirstRowSurvives() async throws {
+        let spark = AdditionalRateLimit(
+            id: "codex_bengalfox", name: "Spark", usedPercent: 4,
+            resetsAt: base.addingTimeInterval(9_000), primaryWindowSeconds: 18_000)
+        let sparkLater = AdditionalRateLimit(
+            id: "codex_bengalfox", name: "Spark", usedPercent: 60,
+            resetsAt: base.addingTimeInterval(9_000), primaryWindowSeconds: 18_000)
+
+        try await store.writePoll(snapshot: snapshot(personal, used: 9, limits: [spark]), now: base)
+        try await store.writePoll(snapshot: snapshot(business, used: 1, limits: [sparkLater]), now: base)
+
+        let rows = try await seriesRows()
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.account, personal.rawValue)
+        XCTAssertEqual(rows.first?.used, 9, "the first account's sample is untouched")
+
+        let expected = personal.rawValue
+        try await store.withPool { pool in
+            try pool.read { db in
+                let model = try Row.fetchAll(
+                    db, sql: "SELECT account_key, used_pct FROM model_limit_series")
+                XCTAssertEqual(model.count, 1)
+                XCTAssertEqual(model.first?["account_key"] as String?, expected)
+                XCTAssertEqual(model.first?["used_pct"] as Double?, 4)
+            }
+        }
+        // The second reading is still stored, and the switch happened.
+        let readings = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(readings, 2)
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, business)
+    }
+
+    func testSameOwnerSameSecondReplaces() async throws {
+        try await store.writePoll(snapshot: snapshot(personal, used: 9), now: base)
+        try await store.writePoll(snapshot: snapshot(personal, used: 12), now: base)
+        let rows = try await seriesRows()
+        XCTAssertEqual(rows.map(\.used), [12])
+
+        // Rows with no account behave as they always did.
+        try await store.writePoll(snapshot: snapshot(nil, used: 30, tool: .claude), now: base)
+        try await store.writePoll(snapshot: snapshot(nil, used: 31, tool: .claude), now: base)
+        let claude = try await store.withPool { pool in
+            try pool.read { db in
+                try Double.fetchAll(
+                    db, sql: "SELECT primary_used_pct FROM quota_series WHERE tool = 'claude'")
+            }
+        }
+        XCTAssertEqual(claude, [31])
+    }
+}

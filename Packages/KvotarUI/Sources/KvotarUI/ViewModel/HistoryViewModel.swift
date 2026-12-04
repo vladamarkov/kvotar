@@ -310,6 +310,8 @@ public final class HistoryViewModel: ObservableObject {
 
     private let load: () async -> HistoryReport?
     private var inFlight: Task<Void, Never>?
+    /// The rows changed under a running load: load once more when it ends.
+    private var reloadWhenDone = false
 
     public init(load: @escaping () async -> HistoryReport?) {
         self.load = load
@@ -339,7 +341,17 @@ public final class HistoryViewModel: ObservableObject {
             }
             self.isLoading = false
             self.inFlight = nil
+            if self.reloadWhenDone {
+                self.reloadWhenDone = false
+                self.reload()
+            }
         }
+    }
+
+    /// For a change the running load may have missed, such as the tool's account changing: a
+    /// load in flight is followed by one more, never dropped.
+    public func reloadAfterChange() {
+        if inFlight != nil { reloadWhenDone = true } else { reload() }
     }
 
     /// Pointer entered (`hovering == true`) or left a day column.

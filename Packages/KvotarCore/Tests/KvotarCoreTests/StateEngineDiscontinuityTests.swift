@@ -315,7 +315,7 @@ final class StateEngineDiscontinuityTests: XCTestCase {
                                          at: 6_860))
 
         var iterator = engine.windowResets.makeAsyncIterator()
-        let tool = await iterator.next()
+        let tool = await iterator.next()?.tool
         XCTAssertEqual(tool, .claude,
                        "a withdrawn window must not announce a reset — nothing rolled over")
     }

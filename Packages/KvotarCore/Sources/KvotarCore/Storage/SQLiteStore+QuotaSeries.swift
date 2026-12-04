@@ -111,19 +111,25 @@ extension SQLiteStore {
     ///
     /// Half-open on both sides, matching `discontinuityEvents(tool:since:until:types:)`, so two
     /// adjacent periods partition the series without double-counting a poll.
-    public func quotaSeriesRange(tool: Tool, since: Date, until: Date) throws -> [QuotaSeriesPoint] {
-        try withPool { pool in
+    public func quotaSeriesRange(tool: Tool, since: Date, until: Date,
+                                 owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
+        var filter = ""
+        var arguments: StatementArguments = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ? AND polled_at >= ? AND polled_at < ?
+                    WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: arguments)
                 .map(Self.seriesPoint(from:))
             }
         }

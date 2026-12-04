@@ -20,6 +20,7 @@ public actor CodexAccountAdapter: AccountAdapter {
 
     private let rpc: CodexRPCPolling
     private let wham: CodexWhamClient
+    private let auth: CodexTokenProvider
     private let metadataReader: CodexSQLiteMetadataReader
     private let overallBudget: Duration
 
@@ -47,16 +48,38 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// interleave observations into this pair.
     private var lastRawAnchor: (askedAt: Date, resetsAt: Date)?
 
+    // MARK: Account boundary (decision record 0006)
+
+    /// The owner of the last accepted reading. When a reading arrives under another key, the
+    /// cached email and plan and the raw reset anchor are cleared before it is normalized, so the
+    /// new account borrows nothing from the previous one.
+    private var lastOwner: AccountKey?
+
+    /// The sign-in file's fingerprint when the child was last started, as far as this adapter
+    /// knows. A child keeps the sign-in it started with, so a different fingerprint means the
+    /// child may be out of date and is restarted once. Memory only: never stored, never logged.
+    private var childFingerprint: CodexSignInFile.Fingerprint?
+
+    /// Polls in a row that found the child answering for a workspace other than the sign-in
+    /// file's. After `maxMismatchPolls` the child is no longer restarted for it; the poll fails
+    /// until the file changes.
+    private var mismatchPolls = 0
+    static let maxMismatchPolls = 3
+
     /// - Parameter overallBudget: total wall-clock budget across the RPC + wham legs of one poll
     ///   (Baseline §13.3: 18s; RPC worst case ≈12s + wham 10s would otherwise reach ≈22s).
+    /// - Parameter auth: the sign-in file, read passively around every poll. It has no default on
+    ///   purpose: a default would read the real `~/.codex/auth.json` from any test that forgot it.
     public init(
         rpc: CodexRPCPolling,
         wham: CodexWhamClient,
+        auth: CodexTokenProvider,
         metadataReader: CodexSQLiteMetadataReader = CodexSQLiteMetadataReader(),
         overallBudget: Duration = .seconds(18)
     ) {
         self.rpc = rpc
         self.wham = wham
+        self.auth = auth
         self.metadataReader = metadataReader
         self.overallBudget = overallBudget
     }
@@ -100,36 +123,232 @@ public actor CodexAccountAdapter: AccountAdapter {
     }
 
     private func fetchQuotaSnapshotInner() async throws -> QuotaSnapshot {
+        let file = auth.signInFile()
+        let outcome: ChildOutcome
         do {
-            let (account, rateLimits) = try await rpc.poll()
-            var snapshot = normalize(account: account, rateLimits: rateLimits)
-            snapshot = await supplementMonthlyLimitIfNeeded(snapshot)
+            outcome = try await readChild(file: file)
+        } catch let error as AccountAdapterError {
+            currentHealth = Self.health(for: error)
+            Logger.warning("Codex reading not accepted", component: .codexAccountAdapter,
+                           metadata: Logger.metadata(for: error))
+            throw error
+        }
+
+        switch outcome {
+        case .accepted(let account, let rateLimits, let owner):
+            noteOwner(owner)
+            var snapshot = normalize(account: account, rateLimits: rateLimits, accountKey: owner)
+            do {
+                snapshot = try await supplementMonthlyLimitIfNeeded(snapshot, file: file)
+            } catch let error as AccountAdapterError {
+                currentHealth = Self.health(for: error)
+                Logger.warning("Codex reading not accepted", component: .codexAccountAdapter,
+                               metadata: Logger.metadata(for: error))
+                throw error
+            }
             snapshot = applyUsageLimitedSignal(to: snapshot)
             currentHealth = .healthy
             logPoll("RPC", snapshot)
             return snapshot
-        } catch {
+        case .useWeb(let reason):
             Logger.info("Codex RPC unavailable — falling through to wham/usage",
-                        component: .codexAccountAdapter, metadata: ["error": "\(error)"])
+                        component: .codexAccountAdapter, metadata: ["error": reason])
             return try await fetchViaWham()
         }
     }
 
+    // MARK: - Owner of a reading (decision record 0006)
+
+    private enum ChildOutcome {
+        /// Both calls answered and the reading has an owner.
+        case accepted(CodexAccountRead, CodexRateLimits, AccountKey)
+        /// The child did not answer, or its replies do not say whose they are. The web path reads
+        /// the sign-in file itself and its reply names its own owner.
+        case useWeb(reason: String)
+    }
+
+    /// The two app-server calls, with the restart rules around them.
+    ///
+    /// 1. The sign-in file differs from the one the child started under: restart before the calls,
+    ///    once per fingerprint. This covers a switch, a sign-out and sign-in, and token rotation.
+    /// 2. The child's workspace differs from the file's: the child is out of date. Restart it and
+    ///    ask once more; the overall poll deadline bounds the second attempt.
+    /// 3. The two calls name different workspaces: the same as 2.
+    /// 4. The file changed while the calls ran: the result is dropped and the poll fails. The next
+    ///    poll starts with rule 1.
+    ///
+    /// A conflict (2, 3 after the retry, or 4) throws `ownerNotEstablished` and does not use the
+    /// web path; neither does a cancelled poll. Only a child that did not answer, or whose replies
+    /// carry no owner, falls through to the web path, as before.
+    private func readChild(file: CodexSignInFile) async throws -> ChildOutcome {
+        if let startedUnder = childFingerprint, startedUnder != file.fingerprint {
+            childFingerprint = file.fingerprint
+            mismatchPolls = 0
+            Logger.info("Codex sign-in file changed — restarting the app-server child",
+                        component: .codexAccountAdapter)
+            do {
+                try await rpc.restart()
+            } catch {
+                try Self.rethrowIfCancelled(error)
+                return .useWeb(reason: "\(error)")
+            }
+        } else if childFingerprint == nil {
+            childFingerprint = file.fingerprint
+        }
+
+        var retried = false
+        while true {
+            let account: CodexAccountRead
+            let rateLimits: CodexRateLimits
+            do {
+                (account, rateLimits) = try await rpc.poll()
+            } catch {
+                try Self.rethrowIfCancelled(error)
+                if retried {
+                    throw AccountAdapterError.ownerNotEstablished(
+                        "app-server child failed after a conflict")
+                }
+                return .useWeb(reason: "\(error)")
+            }
+
+            guard auth.signInFile().fingerprint == file.fingerprint else {
+                throw AccountAdapterError.ownerNotEstablished("sign-in file changed during the poll")
+            }
+
+            let fileWorkspace: String?
+            switch file.status {
+            case .absent:
+                // The app-server answers and there is no file to check it against: one history,
+                // "account not identified", with no switch detection.
+                return .accepted(account, rateLimits, .unidentified)
+            case .unreadable, .malformed:
+                // Not the "not identified" mode: the file is there, Kvotar could not use it, and
+                // without it the child's workspace cannot be checked.
+                throw AccountAdapterError.ownerNotEstablished("sign-in file could not be used")
+            case .present(let workspaceId):
+                fileWorkspace = workspaceId
+            }
+
+            // A blank id is a missing id: an empty user id would give two logins in one
+            // workspace the same key.
+            let userId = Self.nonBlank(account.userId)
+            let childWorkspace = Self.nonBlank(account.workspaceRouting?.chatgptAccountId)
+            let limitsWorkspace = Self.nonBlank(rateLimits.accountId)
+
+            // A conflict is looked for first, among whatever workspace ids are present: two
+            // ids that disagree are a conflict also when a third id is missing.
+            let named = [childWorkspace, limitsWorkspace, Self.nonBlank(fileWorkspace)]
+                .compactMap { $0 }
+            let conflict = Set(named).count > 1
+
+            if !conflict {
+                guard let userId, let childWorkspace, limitsWorkspace != nil else {
+                    if retried {
+                        // The conflict that caused the restart was real. A child that now names
+                        // no owner has not cleared it, so the web path is not taken.
+                        throw AccountAdapterError.ownerNotEstablished(
+                            "app-server child names no owner after a conflict")
+                    }
+                    // Missing ids are not a conflict and not a reason to restart (the workspace
+                    // field is experimental upstream).
+                    return .useWeb(reason: "app-server replies carry no owner")
+                }
+                mismatchPolls = 0
+                return .accepted(account, rateLimits, AccountKey.identified(
+                    tool: .codex, userId: userId, workspaceId: childWorkspace))
+            }
+
+            // Nothing from this reading is kept.
+            if retried || mismatchPolls >= Self.maxMismatchPolls {
+                throw AccountAdapterError.ownerNotEstablished(
+                    "app-server child answers for another workspace")
+            }
+            retried = true
+            mismatchPolls += 1
+            Logger.info("Codex app-server child is out of date — restarting it",
+                        component: .codexAccountAdapter,
+                        metadata: ["attempt": "\(mismatchPolls)"])
+            do {
+                try await rpc.restart()
+            } catch {
+                try Self.rethrowIfCancelled(error)
+                // A known conflict never falls through to the web path, also when the restart
+                // or the call after it fails.
+                throw AccountAdapterError.ownerNotEstablished(
+                    "app-server child could not be restarted after a conflict")
+            }
+        }
+    }
+
+    private static func nonBlank(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return value
+    }
+
+    private static func rethrowIfCancelled(_ error: Error) throws {
+        if error is CancellationError || Task.isCancelled { throw CancellationError() }
+    }
+
+    /// The owner a web reply names for itself. The reply must carry both ids, and its workspace
+    /// must be the one the request asked for.
+    private static func webOwner(_ result: CodexWhamResult) throws -> AccountKey {
+        guard let userId = nonBlank(result.usage.userId),
+              let workspaceId = nonBlank(result.usage.accountId) else {
+            throw AccountAdapterError.ownerNotEstablished("web reply carries no owner")
+        }
+        if let sent = result.sentWorkspaceId, sent != workspaceId {
+            throw AccountAdapterError.ownerNotEstablished("web reply is for another workspace")
+        }
+        return AccountKey.identified(tool: .codex, userId: userId, workspaceId: workspaceId)
+    }
+
+    /// Clears what belongs to the previous account before a reading of another one is normalized:
+    /// the cached email and plan, and the raw reset anchor. Token rotation keeps the key, so it
+    /// clears nothing.
+    private func noteOwner(_ owner: AccountKey) {
+        guard owner != lastOwner else { return }
+        if lastOwner != nil {
+            Logger.info("Codex reading belongs to another account — cached identity cleared",
+                        component: .codexAccountAdapter)
+        }
+        lastOwner = owner
+        cachedEmail = nil
+        cachedPlanType = nil
+        lastRawAnchor = nil
+        wasUnanchored = false
+    }
+
     private func fetchViaWham() async throws -> QuotaSnapshot {
+        let file = auth.signInFile()
         do {
             let result = try await wham.fetchUsage()
-            let snapshot = applyUsageLimitedSignal(to: normalize(wham: result.usage, headers: result.headers))
+            guard auth.signInFile().fingerprint == file.fingerprint else {
+                throw AccountAdapterError.ownerNotEstablished(
+                    "sign-in file changed during the web call")
+            }
+            let owner = try Self.webOwner(result)
+            noteOwner(owner)
+            let snapshot = applyUsageLimitedSignal(
+                to: normalize(wham: result.usage, headers: result.headers, accountKey: owner))
             currentHealth = .healthy
             logPoll("wham", snapshot)
             return snapshot
-        } catch let error as AccountAdapterError {
-            currentHealth = Self.health(for: error)
-            throw error
         } catch {
-            currentHealth = .unknown
+            try Self.rethrowIfCancelled(error)
+            // A failure that belongs to the previous sign-in says nothing about the current one:
+            // it must not mark the account signed out or set its health.
+            let failure: Error = auth.signInFile().fingerprint == file.fingerprint
+                ? error
+                : AccountAdapterError.ownerNotEstablished(
+                    "the web call failed while the sign-in file changed")
+            if let adapterError = failure as? AccountAdapterError {
+                currentHealth = Self.health(for: adapterError)
+            } else {
+                currentHealth = .unknown
+            }
             Logger.warning("Codex wham/usage fallback failed",
-                           component: .codexAccountAdapter, metadata: Logger.metadata(for: error))
-            throw error
+                           component: .codexAccountAdapter, metadata: Logger.metadata(for: failure))
+            throw failure
         }
     }
 
@@ -143,7 +362,7 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// remains wham-only here — the RPC body does carry them, but nothing below maps them.
     /// An **unanchored** primary window loses its reset here (REV-57 §4/§5).
     func normalize(account: CodexAccountRead, rateLimits: CodexRateLimits,
-                   now: Date = Date()) -> QuotaSnapshot {
+                   now: Date = Date(), accountKey: AccountKey? = nil) -> QuotaSnapshot {
         mergeIdentity(email: account.account.email,
                       planType: account.account.planType ?? rateLimits.rateLimits.planType)
 
@@ -197,7 +416,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             monthlyLimit: Self.monthlyLimit(from: limits.individualLimit),
             source: .appServerRPC,
             email: cachedEmail,
-            planType: cachedPlanType
+            planType: cachedPlanType,
+            accountKey: accountKey
         )
     }
 
@@ -205,14 +425,36 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// `individualLimit`, while `wham/usage` carries the monthly workspace limit. Treat wham as a
     /// field supplement in that narrow shape instead of letting the next RPC poll erase the monthly
     /// layout. Supplement failure is non-fatal: the RPC poll remains healthy.
-    private func supplementMonthlyLimitIfNeeded(_ snapshot: QuotaSnapshot) async -> QuotaSnapshot {
+    ///
+    /// The supplement is a second request, so it can answer for another account when a switch
+    /// happens between the two: it is merged only when its own ids give the reading's key and the
+    /// sign-in file did not change meanwhile. Otherwise it is discarded and the RPC poll stands.
+    ///
+    /// A sign-in file that changed while the supplement ran, or a cancelled call, fails the whole
+    /// poll: the reading was taken for an account that may no longer be the one signed in, and it
+    /// must not be published as healthy after the change.
+    private func supplementMonthlyLimitIfNeeded(
+        _ snapshot: QuotaSnapshot, file: CodexSignInFile
+    ) async throws -> QuotaSnapshot {
         guard snapshot.monthlyLimit == nil,
               snapshot.isNullWindow,
               Self.isPeriodQuotaPlan(snapshot.planType)
         else { return snapshot }
 
         do {
-            let result = try await wham.fetchUsage()
+            let fetched: Result<CodexWhamResult, Error>
+            do { fetched = .success(try await wham.fetchUsage()) } catch { fetched = .failure(error) }
+            if case .failure(let error) = fetched { try Self.rethrowIfCancelled(error) }
+            guard auth.signInFile().fingerprint == file.fingerprint else {
+                throw AccountAdapterError.ownerNotEstablished(
+                    "sign-in file changed during the monthly supplement")
+            }
+            let result = try fetched.get()
+            guard let owner = try? Self.webOwner(result), owner == snapshot.accountKey else {
+                Logger.info("Codex monthly supplement is for another account — discarded",
+                            component: .codexAccountAdapter)
+                return snapshot
+            }
             guard let monthly = Self.monthlyLimit(from: result.usage.spendControl?.individualLimit) else {
                 return snapshot
             }
@@ -221,6 +463,10 @@ public actor CodexAccountAdapter: AccountAdapter {
                         metadata: ["plan": snapshot.planType ?? "unknown"])
             return Self.mergeWhamSupplement(into: snapshot, usage: result.usage,
                                             headers: result.headers, monthly: monthly, now: Date())
+        } catch let error as AccountAdapterError where error.isOwnerNotEstablished {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             Logger.info("Codex monthly supplement unavailable — keeping RPC poll",
                         component: .codexAccountAdapter,
@@ -265,7 +511,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: .wham,
             nullWindowSource: snapshot.nullWindowSource,
             email: snapshot.email ?? usage.email,
-            planType: snapshot.planType ?? usage.planType
+            planType: snapshot.planType ?? usage.planType,
+            accountKey: snapshot.accountKey
         )
     }
 
@@ -352,7 +599,7 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// `headers` are the rate-limit headers observed on the same response (Step 10, §9.2) — the
     /// RPC path has no HTTP headers, so `normalize(account:rateLimits:)` never populates these.
     func normalize(wham usage: CodexWhamUsage, headers: CodexRateLimitHeaders = .empty,
-                   now: Date = Date()) -> QuotaSnapshot {
+                   now: Date = Date(), accountKey: AccountKey? = nil) -> QuotaSnapshot {
         mergeIdentity(email: usage.email, planType: usage.planType)
 
         let rateLimit = usage.rateLimit
@@ -398,7 +645,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             monthlyLimit: Self.monthlyLimit(from: usage.spendControl?.individualLimit),
             source: .wham,
             email: cachedEmail,
-            planType: cachedPlanType
+            planType: cachedPlanType,
+            accountKey: accountKey
         )
     }
 
@@ -433,8 +681,21 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// opportunistic secondary over-quota detection alongside the primary RPC/wham windows.
     /// Only ever turns `rateLimitReached` on; a normal/empty `thread_goals` table never clears
     /// a `true` that RPC/wham already reported.
+    ///
+    /// The goals database is shared by every account that used this Codex home, so for an
+    /// identified account a goal counts only when its thread's session file is tagged with that
+    /// account. A missing, untagged or unreadable file is skipped. A reading with no identified
+    /// account keeps the plain "any row" rule.
     private func applyUsageLimitedSignal(to snapshot: QuotaSnapshot) -> QuotaSnapshot {
-        guard metadataReader.hasUsageLimitedGoal() else { return snapshot }
+        if let account = snapshot.accountKey, !account.isUnidentified {
+            let parser = CodexJSONLParser()
+            let limited = metadataReader.usageLimitedRolloutPaths().contains {
+                parser.sessionOwner(ofFileAtPath: $0) == account
+            }
+            guard limited else { return snapshot }
+        } else {
+            guard metadataReader.hasUsageLimitedGoal() else { return snapshot }
+        }
         return QuotaSnapshot(
             tool: snapshot.tool,
             primaryUsedPct: snapshot.primaryUsedPct,
@@ -455,7 +716,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             monthlyLimit: snapshot.monthlyLimit,
             source: snapshot.source,
             email: snapshot.email,
-            planType: snapshot.planType
+            planType: snapshot.planType,
+            accountKey: snapshot.accountKey
         )
     }
 
@@ -616,6 +878,9 @@ public actor CodexAccountAdapter: AccountAdapter {
         // Codex never throws `.credentialExpired` (its auth posture differs — the expiry gate is
         // Claude-only, §8.0.1/STEP_48); mapped for exhaustiveness only.
         case .credentialExpired, .httpStatus, .decoding: return .unknown
+        // The tool answered; the reading has no proven owner. A failed poll like any other: the
+        // retained numbers stay, labelled as their own account's last reading.
+        case .ownerNotEstablished: return .unknown
         }
     }
 

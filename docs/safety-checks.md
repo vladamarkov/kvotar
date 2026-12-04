@@ -29,6 +29,7 @@ make test    # every test suite, with live access disabled
 | KvotarCore | `SQLiteStoreDiagnosticsCaptureTests.testParseAnomalyStoresNamesNotValues` | An undecodable line is recorded by field names, never values |
 | ClaudeAdapter, CodexAdapter | `ClaudeParseAnomalyTests` / `CodexParseAnomalyTests.testAnomalyCarriesFieldNamesButNeverValues` | The parsers report names only |
 | ClaudeAdapter | `ClaudeAccountAdapterTests.testRateLimited429BodyRedactsBearerToken` | A captured error body has the access token removed |
+| KvotarCore, CodexAdapter | `SQLiteStoreAccountsTests.testAccountStorageHoldsNoRawId`, `CodexJSONLParserTests.testSessionMetaTagBecomesKey` | An account is stored as a digest of its login and workspace ids; no table holds a raw id, and a session file's tag becomes the same digest |
 | KvotarCore | `LoggerTests.testRateLimitDetailsBodyNeverReachesTheDescription` | A response body never reaches a log line |
 | KvotarCore | `SQLiteStorePollHealthTests.testWriteCredentialExpiredReclassifiedRowDropsResponseContent`, `EndpointRejectionSinkTests.testHealthRowNeverStoresBodyWhenExtendedCaptureIsOn` | Health records keep no response headers or bodies |
 

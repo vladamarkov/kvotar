@@ -437,9 +437,20 @@ final class CodexAccountAdapterTests: XCTestCase {
         // Live regression, 2026-07-16: `account/rateLimits/read` succeeded with Enterprise
         // identity and null session windows, but omitted `individualLimit`; `wham/usage` carried
         // the monthly workspace limit. The RPC success must not erase the monthly layout.
+        // The supplement is merged only when it is for the same account, so both sources carry
+        // the fixture's ids and the sign-in file names the same workspace.
+        let owned: (String) -> String = { json in
+            json.replacingOccurrences(
+                of: "{", with: """
+                {"userId": "user-fixture", "accountId": "acct-fixture",
+                 "workspaceRouting": {"chatgptAccountId": "acct-fixture"},
+                """, range: json.range(of: "{"))
+        }
         let adapter = CodexAccountAdapter(
-            rpc: try FakeCodexRPC.healthy(),
+            rpc: ScriptedCodexRPC(try rpcReply("account_read_healthy_enterprise",
+                                               "ratelimits_null_window_enterprise", edit: owned)),
             wham: try FakeWhamClient.fixture("wham_monthly_limit_enterprise"),
+            auth: ScriptedCodexAuth(ScriptedCodexAuth.present(workspace: "acct-fixture")),
             metadataReader: Self.isolatedMetadataReader)
         let snap = try await adapter.fetchQuotaSnapshot()
 

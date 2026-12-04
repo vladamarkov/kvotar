@@ -1175,7 +1175,60 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "25", Int(Date().timeIntervalSince1970)])
         }
+
+        // The account boundary (decision record 0006). An account is one login in one workspace;
+        // Kvotar shows one live account per tool and remembers the others.
+        //
+        // `known_accounts` is one row per account ever proven. `account_key` is a digest of the
+        // user id and the workspace id (`AccountKey`), never a raw id, and there is no workspace
+        // name. `kind` is `identified` or `unidentified` (the "no sign-in file" mode).
+        // `adopted_history_before` is set on at most one account per tool, the first identified
+        // one: rows recorded before this migration are shown under it, marked as assumed, and are
+        // never rewritten.
+        //
+        // `accounts.account_key` is the live account per tool. The nullable `account_key` on the
+        // quota tables says whose row it is. Rows written before this migration keep NULL, and
+        // NULL stays Claude's one ordinary history. `poll_snapshots.plan_type` is the plan at
+        // poll time, so an hour keeps the plan it was recorded under.
+        //
+        // Additive: nothing is rebuilt and nothing is backfilled.
+        migrator.registerMigration("v26_account_boundary") { db in
+            try db.create(table: "known_accounts") { t in
+                t.column("tool", .text).notNull()
+                t.column("account_key", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("email", .text)
+                t.column("plan_type", .text)
+                t.column("first_seen_at", .integer).notNull()
+                t.column("last_seen_at", .integer).notNull()
+                t.column("adopted_history_before", .integer)
+                // Set in the switch transaction, cleared when the account's silent notification
+                // baseline has been recorded. A process that ends in between finds it at launch.
+                t.column("baseline_pending", .integer).notNull().defaults(to: 0)
+                t.primaryKey(["tool", "account_key"])
+            }
+            try db.alter(table: "accounts") { t in
+                t.add(column: "account_key", .text)
+            }
+            for table in SQLiteStore.accountKeyedTables {
+                try db.alter(table: table) { t in
+                    t.add(column: "account_key", .text)
+                }
+            }
+            try db.alter(table: "poll_snapshots") { t in
+                t.add(column: "plan_type", .text)
+            }
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "26", Int(Date().timeIntervalSince1970)])
+        }
     }
+
+    /// The quota tables whose rows belong to an account since `v26_account_boundary`.
+    static let accountKeyedTables = [
+        "poll_snapshots", "quota_series", "model_limit_series", "discontinuity_events",
+        "notification_events", "state_transitions", "forecast_log", "quota_limit_events",
+    ]
 
     /// `?, ?, ?` for an `IN` list of `count` bound values.
     private static func databaseQuestionMarks(count: Int) -> String {

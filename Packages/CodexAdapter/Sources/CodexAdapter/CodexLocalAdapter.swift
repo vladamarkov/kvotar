@@ -57,7 +57,11 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// is the `session_meta` line's own timestamp when it carries a fork marker (STEP_103) —
     /// the anchor for the parser's inherited-history drop window — and `nil` otherwise.
     private var fileOriginators:
-        [String: (originator: String, surfaceBucket: String, forkMarkerAt: Date?)] = [:]
+        [String: (originator: String, surfaceBucket: String, forkMarkerAt: Date?,
+                  account: AccountKey?)] = [:]
+    /// The owners of the files written since the last flush (decision record 0006); nil stands
+    /// for a file with no tag. One write is reported per owner.
+    private var pendingWriteOwners: [AccountKey?] = []
     /// Per-file `state_5.sqlite` lookup (task Step 12, §8.5). Refreshed on every flush — `threads.model`
     /// changes when the user switches model mid-session, so this holds the *last resolved* value only
     /// as a fallback for a transient miss (the row can be briefly absent/locked while Codex writes),
@@ -92,8 +96,8 @@ public actor CodexLocalAdapter: LocalAdapter {
     private let tokenContinuation: AsyncStream<[TokenEvent]>.Continuation
     public nonisolated let deltaSignals: AsyncStream<LocalDeltaSignal>
     private let deltaContinuation: AsyncStream<LocalDeltaSignal>.Continuation
-    public nonisolated let localWrites: AsyncStream<Date>
-    private let writeContinuation: AsyncStream<Date>.Continuation
+    public nonisolated let localWrites: AsyncStream<LocalWrite>
+    private let writeContinuation: AsyncStream<LocalWrite>.Continuation
 
     public init(
         roots: [URL]? = nil,
@@ -113,7 +117,7 @@ public actor CodexLocalAdapter: LocalAdapter {
             debounceInterval: debounceInterval)
         (tokenEvents, tokenContinuation) = AsyncStream.makeStream(of: [TokenEvent].self)
         (deltaSignals, deltaContinuation) = AsyncStream.makeStream(of: LocalDeltaSignal.self)
-        (localWrites, writeContinuation) = AsyncStream.makeStream(of: Date.self)
+        (localWrites, writeContinuation) = AsyncStream.makeStream(of: LocalWrite.self)
     }
 
     // MARK: - LocalAdapter
@@ -191,16 +195,23 @@ public actor CodexLocalAdapter: LocalAdapter {
         )
         if let model = batch.lastTurnContextModel { fileTurnContextModel[path] = model }
         backfillCumulativeTotal[path] = batch.lastCumulativeTotal
-        return batch.events
+        return Self.stamped(batch.events, account: resolved?.account)
     }
 
     // MARK: - Parsing + emission (Codex-specific)
 
     private func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
-        pendingQuota429s.append(contentsOf: parser.detectQuota429(
-            data, sourceFile: (path as NSString).lastPathComponent))
         let sessionId = Self.sessionId(forFilePath: path)
+        // A file first seen empty, or with half a header, had nothing to read then. Its header
+        // is read again now that a complete line has arrived, so the session is not left
+        // without its surface and its owner for good.
+        if fileOriginators[path] == nil { captureOriginator(path) }
         let resolved = fileOriginators[path]
+        if !pendingWriteOwners.contains(where: { $0 == resolved?.account }) {
+            pendingWriteOwners.append(resolved?.account)
+        }
+        pendingQuota429s.append(contentsOf: parser.detectQuota429(
+            data, sourceFile: (path as NSString).lastPathComponent, account: resolved?.account))
         let metadata = resolveMetadata(filePath: path)
         let batch = parser.parseTokenEvents(
             data,
@@ -216,14 +227,24 @@ public actor CodexLocalAdapter: LocalAdapter {
         )
         if let model = batch.lastTurnContextModel { fileTurnContextModel[path] = model }
         fileCumulativeTotal[path] = batch.lastCumulativeTotal
-        return batch.events
+        return Self.stamped(batch.events, account: resolved?.account)
+    }
+
+    /// The events with their session's owner on them.
+    private static func stamped(_ events: [TokenEvent], account: AccountKey?) -> [TokenEvent] {
+        guard let account else { return events }
+        return events.map { var event = $0; event.accountKey = account; return event }
     }
 
     private func emit(_ batch: [TokenEvent]) {
         // The watcher calls this only when a watched file gained completed lines (`sawData`), so
         // reaching here *is* the local-write fact — token-bearing or not (STEP_170). Liveness
         // only: no tokens, no tripwire, no turn-boundary hook.
-        writeContinuation.yield(Date())
+        // One write per owner of the files that grew; the reader decides whose liveness it is.
+        let at = Date()
+        let owners = pendingWriteOwners.isEmpty ? [nil] : pendingWriteOwners
+        pendingWriteOwners.removeAll()
+        for owner in owners { writeContinuation.yield(LocalWrite(at: at, accountKey: owner)) }
         if !batch.isEmpty { tokenContinuation.yield(batch) }
         emitDelta(for: batch)
     }
@@ -236,26 +257,9 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// the watcher's `onNewFile` hook.
     private func captureOriginator(_ path: String) {
         guard fileOriginators[path] == nil else { return }
-        guard let handle = FileHandle(forReadingAtPath: path) else { return }
-        defer { try? handle.close() }
-        // First line only, but session_meta is not always short: it embeds the session's
-        // instructions/config and is regularly larger than a single small read (20 KB observed on
-        // real data). Accumulate fixed-size chunks until the first newline rather than reading a
-        // bounded prefix — a prefix that stops mid-line finds no newline and the originator/surface
-        // silently never resolve (session shows the `Unknown` bucket). Cap the scan so a file with
-        // no newline at all can't drive an unbounded read.
-        var buffer = Data()
-        let chunkSize = 64 * 1024
-        let scanLimit = 1 << 20   // 1 MiB — far beyond any real session_meta line
-        while buffer.count < scanLimit {
-            guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
-            buffer.append(chunk)
-            guard let newlineIndex = buffer.firstIndex(of: 0x0A) else { continue }
-            let firstLine = buffer[buffer.startIndex..<newlineIndex]
-            guard let resolved = parser.parseSessionMeta(Data(firstLine)) else { return }
-            fileOriginators[path] = resolved
-            return
-        }
+        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path),
+              let resolved = parser.parseSessionMeta(firstLine) else { return }
+        fileOriginators[path] = resolved
     }
 
     /// Clears per-path caches for a deleted/renamed file (watcher `onEvict` hook) so a path that is

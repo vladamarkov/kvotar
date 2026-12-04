@@ -925,7 +925,7 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
 
             let version = try String.fetchOne(
                 db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-            XCTAssertEqual(version, "25")
+            XCTAssertEqual(version, "26")
         }
     }
 }

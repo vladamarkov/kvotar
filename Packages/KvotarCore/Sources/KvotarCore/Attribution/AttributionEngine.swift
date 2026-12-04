@@ -126,6 +126,12 @@ public actor AttributionEngine {
     /// carries meaningful deltas, and its "seen buckets" sets are cumulative). `tokenEvents` has a
     /// single consumer by construction, so the notice is a hook rather than a second stream.
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
+    /// The account each tool is on (decision record 0006); absent for a tool that names none.
+    private var liveAccounts: [Tool: AccountKey] = [:]
+    /// Surface bucket → newest event seen in memory, per tool, from the live account's own
+    /// sessions. For an identified account this is what makes a surface "active": the stored
+    /// totals are still per tool and cannot say whose session an event came from.
+    private var surfaceSeen: [Tool: [String: Date]] = [:]
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -167,8 +173,8 @@ public actor AttributionEngine {
             // hook, and a token-less append is neither a turn nor a token.
             let writes = adapter.localWrites
             consumerTasks.append(Task { [weak self] in
-                for await at in writes {
-                    await self?.noteLocalWrite(tool: tool, at: at)
+                for await write in writes {
+                    await self?.noteLocalWrite(tool: tool, write: write)
                 }
             })
         }
@@ -183,13 +189,45 @@ public actor AttributionEngine {
         started = false
     }
 
+    // MARK: - Account boundary
+
+    /// The tool is now on `account`. What was held in memory — recent tokens, subagents seen,
+    /// the last event and the last write — described the previous account, so it is dropped;
+    /// the store keeps every row. The tool's adapter is told too.
+    public func setLiveAccount(tool: Tool, account: AccountKey?) async {
+        guard liveAccounts[tool] != account else { return }
+        liveAccounts[tool] = account
+        recentTokens[tool] = nil
+        subagentSeen[tool] = nil
+        lastEventAt[tool] = nil
+        lastWriteAt[tool] = nil
+        surfaceSeen[tool] = nil
+    }
+
+    /// The tool's live account when it is an identified one; nil for a tool that names no
+    /// account or whose account is not identified, where nothing is told apart.
+    private func identifiedLiveAccount(_ tool: Tool) -> AccountKey? {
+        guard let live = liveAccounts[tool], !live.isUnidentified else { return nil }
+        return live
+    }
+
+    /// Whether a signal owned by `owner` counts as activity of the tool's live account. For an
+    /// identified account only a signal whose session is tagged with that account does: another
+    /// account's work must not keep this one "active", and a signal with no tag proves nothing.
+    private func countsForLiveAccount(_ owner: AccountKey?, tool: Tool) -> Bool {
+        guard let live = identifiedLiveAccount(tool) else { return true }
+        return owner == live
+    }
+
     // MARK: - Liveness
 
     /// Records that a watched file for `tool` gained completed lines at `at` (STEP_170).
     ///
     /// Monotone: a rescan re-draining an already-seen file cannot walk the timestamp backwards.
     /// Nothing else is touched — the caller's whole contract is "a local surface is alive".
-    private func noteLocalWrite(tool: Tool, at: Date) {
+    private func noteLocalWrite(tool: Tool, write: LocalWrite) {
+        guard countsForLiveAccount(write.accountKey, tool: tool) else { return }
+        let at = write.at
         if at > (lastWriteAt[tool] ?? .distantPast) { lastWriteAt[tool] = at }
     }
 
@@ -207,6 +245,9 @@ public actor AttributionEngine {
                                     "events": "\(events.count)"])
         }
 
+        // Every event was stored above. Only the live account's count as its activity.
+        let events = events.filter { countsForLiveAccount($0.accountKey, tool: tool) }
+        guard !events.isEmpty else { return }
         var tokens = recentTokens[tool] ?? []
         for event in events {
             tokens.append((at: event.recordedAt, tokens: event.inputTokens + event.outputTokens))
@@ -215,6 +256,10 @@ public actor AttributionEngine {
             }
             if event.recordedAt > (lastEventAt[tool] ?? .distantPast) {
                 lastEventAt[tool] = event.recordedAt
+            }
+            let seen = surfaceSeen[tool]?[event.surfaceBucket] ?? .distantPast
+            if event.recordedAt > seen {
+                surfaceSeen[tool, default: [:]][event.surfaceBucket] = event.recordedAt
             }
         }
         let rateCutoff = Date().addingTimeInterval(-Self.rateWindow)
@@ -264,7 +309,12 @@ public actor AttributionEngine {
         // STEP_170 adds the third term: a watched file that gained completed lines is a live
         // surface even when none of them carried token accounting. Codex writes a turn's
         // `token_count` twenty to thirty minutes late, so without it a working machine reads idle.
-        let storedLastEventAt = (try? await store.mostRecentEventAt(tool: tool)) ?? nil
+        // For an identified account the stored term is left out: the stored rows do not say
+        // whose session they came from yet, and another account's event must not read as this
+        // one's liveness. After a relaunch liveness then starts at the first matching write.
+        let identified = identifiedLiveAccount(tool) != nil
+        let storedLastEventAt = identified
+            ? nil : (try? await store.mostRecentEventAt(tool: tool)) ?? nil
         let liveness = [lastEventAt[tool], storedLastEventAt, lastWriteAt[tool]]
             .compactMap { $0 }.max()
 
@@ -295,11 +345,19 @@ public actor AttributionEngine {
         guard let totals = try? await store.tokenTotalsBySurface(tool: tool, since: windowStart) else { return [] }
         let sum = totals.reduce(0) { $0 + $1.totalTokens }
         guard sum > 0 else { return [] }
+        // The shares are the tool's stored totals. Which of them is *active* is, for an
+        // identified account, decided by the events seen in memory from that account's own
+        // sessions; the stored newest-event time could be another account's.
+        let ownSeen: [String: Date]? =
+            identifiedLiveAccount(tool) != nil ? (surfaceSeen[tool] ?? [:]) : nil
         return totals
             .filter { $0.totalTokens > 0 }
             .sorted { $0.totalTokens > $1.totalTokens }
-            .map { SurfaceShare(label: $0.surfaceBucket, fraction: Double($0.totalTokens) / Double(sum),
-                                lastEventAt: $0.lastEventAt) }
+            .map { total in
+                SurfaceShare(label: total.surfaceBucket,
+                             fraction: Double(total.totalTokens) / Double(sum),
+                             lastEventAt: ownSeen.map { $0[total.surfaceBucket] } ?? total.lastEventAt)
+            }
     }
 
     private func subagentCount(tool: Tool, now: Date) -> Int {

@@ -187,6 +187,10 @@ public struct HistoryReport: Sendable, Equatable {
         public enum Kind: String, Sendable, CaseIterable {
             case planChanged = "plan_changed"
             case accountRebound = "account_rebound"
+            /// The tool is signed in to another account (decision record 0006). `oldValue` and
+            /// `newValue` are account keys, never shown; `email` and `planType` name the account
+            /// arrived at.
+            case accountSwitched = "account_switched"
             case windowAdded = "window_added"
             case windowRemoved = "window_removed"
             case windowWidthChanged = "window_width_changed"
@@ -200,14 +204,21 @@ public struct HistoryReport: Sendable, Equatable {
         public let windowType: String?
         public let oldValue: String?
         public let newValue: String?
+        /// On `accountSwitched` only: the email and the raw plan of the account arrived at, each
+        /// nil when it is not known. Always the new account's own, never the previous one's.
+        public let email: String?
+        public let planType: String?
 
         public init(at: Date, kind: Kind, windowType: String? = nil,
-                    oldValue: String? = nil, newValue: String? = nil) {
+                    oldValue: String? = nil, newValue: String? = nil,
+                    email: String? = nil, planType: String? = nil) {
             self.at = at
             self.kind = kind
             self.windowType = windowType
             self.oldValue = oldValue
             self.newValue = newValue
+            self.email = email
+            self.planType = planType
         }
     }
 

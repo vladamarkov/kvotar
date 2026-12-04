@@ -1,0 +1,488 @@
+import XCTest
+import GRDB
+@testable import KvotarCore
+
+private final class AccountPresenter: NotificationPresenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _decisions: [NotificationDecision] = []
+    func present(_ decision: NotificationDecision) async {
+        lock.withLock { _decisions.append(decision) }
+    }
+    private var _resets: [AccountKey?] = []
+    func windowDidReset(_ tool: Tool, account: AccountKey?) async {
+        lock.withLock { _resets.append(account) }
+    }
+    var resets: [AccountKey?] { lock.withLock { _resets } }
+    var requestIDs: [String] { lock.withLock { _decisions.map(\.stableRequestID) } }
+    var kinds: [NotificationEventType] { lock.withLock { _decisions.map(\.eventType) } }
+    var variants: [String?] { lock.withLock { _decisions.map(\.copyVariant) } }
+}
+
+/// Notification state belongs to an account (decision record 0006): arriving on an account
+/// sends nothing, what the arrival showed counts as seen, and each account keeps and resumes
+/// its own episodes. The account keys are digests of made-up ids.
+final class NotificationEngineAccountTests: XCTestCase {
+
+    private var dbPath: String!
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private let accountA = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001",
+        workspaceId: "00000000-0000-4000-8000-0000000000a1")
+    private let accountB = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001",
+        workspaceId: "00000000-0000-4000-8000-0000000000b2")
+
+    override func setUp() {
+        super.setUp()
+        dbPath = NSTemporaryDirectory().appending("kvotar-notif-account-\(UUID().uuidString).db")
+    }
+
+    override func tearDown() {
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: dbPath + suffix)
+        }
+        dbPath = nil
+        super.tearDown()
+    }
+
+    private func makeEngine(_ store: SQLiteStore) -> (NotificationEngine, AccountPresenter) {
+        let presenter = AccountPresenter()
+        return (NotificationEngine(store: store, presenter: presenter,
+                                   weeklyLadderEnabled: true), presenter)
+    }
+
+    private var resetsAt: Date { base.addingTimeInterval(3 * 3600) }
+
+    private func weekly(tier: LongLimitAssessment.Tier, used: Double,
+                        limit: BlockEpisode.Limit = .secondary) -> LongLimitAssessment {
+        LongLimitAssessment(limit: limit, tier: tier, usedPct: used, elapsedPct: 30,
+                            resetsAt: base.addingTimeInterval(4 * 86_400),
+                            periodSeconds: 7 * 86_400)
+    }
+
+    private func signal(state: AppState, util: Double, episode: BlockEpisode? = nil,
+                        longLimit: LongLimitAssessment? = nil,
+                        weekly: LongLimitAssessment? = nil) -> NotificationSignal {
+        NotificationSignal(
+            tool: .codex, state: state, utilizationPct: util, runwayMinutes: nil,
+            resetsAt: resetsAt, primaryWindowSeconds: 18_000, blockEpisode: episode,
+            longLimit: longLimit, weekly: weekly, now: base)
+    }
+
+    private func change(to: AppState, from: AppState = .idleFallback, util: Double,
+                        episode: BlockEpisode? = nil,
+                        longLimit: LongLimitAssessment? = nil) -> StateChange {
+        StateChange(tool: .codex, previous: from, new: to, utilizationPct: util,
+                    runwayMinutes: nil, resetsAt: resetsAt, extraUsageEnabled: nil,
+                    extraUsageUsedCredits: nil, extraUsageMonthlyLimit: nil,
+                    extraUsageIsCached: false, blockEpisode: episode, longLimit: longLimit)
+    }
+
+    private func rows(_ store: SQLiteStore, _ sql: String) async throws -> Int {
+        try await store.withPool { pool in try pool.read { db in try Int.fetchOne(db, sql: sql) ?? 0 } }
+    }
+
+    // MARK: The silent baseline
+
+    func testArrivalBlockedStaysSilentAndNextUnchangedPollToo() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        let episode = BlockEpisode(tool: .codex, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+
+        await engine.resetAccount(tool: .codex, account: accountB)
+        await engine.establishBaseline(signal: blocked)
+        // The next poll: unchanged, and the state engine now reports its first block transition.
+        await engine.evaluateCycle(change: change(to: .overQuota, util: 100, episode: episode),
+                                   signal: blocked, now: base.addingTimeInterval(120))
+
+        XCTAssertEqual(presenter.kinds, [])
+        let written = try await rows(store, "SELECT COUNT(*) FROM notification_events")
+        XCTAssertEqual(written, 0, "the baseline writes no notification row")
+
+        // A later, different block on this account is news.
+        let next = BlockEpisode(tool: .codex, limit: .primary,
+                                limitResetsAt: base.addingTimeInterval(9 * 86_400))
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: next),
+            signal: signal(state: .overQuota, util: 100, episode: next),
+            now: base.addingTimeInterval(240))
+        XCTAssertEqual(presenter.kinds, [.overQuota])
+    }
+
+    func testArrivalNearlySpentOnSecondaryIsSilent() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        let spent = weekly(tier: .nearlySpent, used: 93)
+
+        await engine.resetAccount(tool: .codex, account: accountB)
+        await engine.establishBaseline(
+            signal: signal(state: .limitNearlySpent, util: 40, longLimit: spent, weekly: spent))
+        await engine.evaluateCycle(
+            change: change(to: .limitNearlySpent, util: 40, longLimit: spent),
+            signal: signal(state: .limitNearlySpent, util: 40, longLimit: spent, weekly: spent),
+            now: base.addingTimeInterval(120))
+
+        XCTAssertEqual(presenter.kinds, [])
+    }
+
+    func testArrivalPastWeeklyStepIsSilentThenLaterCrossingNotifies() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        let half = weekly(tier: .aheadOfPace, used: 55)
+        XCTAssertEqual(WeeklyLadder.step(for: half), .half)
+
+        await engine.resetAccount(tool: .codex, account: accountB)
+        await engine.establishBaseline(
+            signal: signal(state: .limitAheadOfPace, util: 20, longLimit: half, weekly: half))
+        await engine.evaluateCycle(
+            change: nil,
+            signal: signal(state: .limitAheadOfPace, util: 20, longLimit: half, weekly: half),
+            now: base.addingTimeInterval(120))
+        XCTAssertEqual(presenter.kinds, [], "the step the arrival showed counts as seen")
+
+        // The account goes on to the next step: that one is its own news.
+        let quarter = weekly(tier: .aheadOfPace, used: StateEngine.weeklySecondNoticePct + 2)
+        XCTAssertEqual(WeeklyLadder.step(for: quarter), .quarter)
+        await engine.evaluateCycle(
+            change: nil,
+            signal: signal(state: .limitAheadOfPace, util: 20, longLimit: quarter,
+                           weekly: quarter),
+            now: base.addingTimeInterval(240))
+        XCTAssertEqual(presenter.kinds, [.limitAheadOfPace])
+        XCTAssertEqual(presenter.variants, [WeeklyLadder.Step.quarter.rawValue])
+    }
+
+    /// Two engines over one store are two launches.
+    func testBaselineSurvivesRelaunch() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let episode = BlockEpisode(tool: .codex, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+        let (first, _) = makeEngine(store)
+        await first.resetAccount(tool: .codex, account: accountB)
+        await first.establishBaseline(signal: blocked)
+
+        let (second, presenter) = makeEngine(store)
+        await second.resetAccount(tool: .codex, account: accountB)
+        await second.evaluateCycle(change: change(to: .overQuota, util: 100, episode: episode),
+                                   signal: blocked, now: base.addingTimeInterval(600))
+
+        XCTAssertEqual(presenter.kinds, [])
+    }
+
+    // MARK: Each account has its own state
+
+    /// What one account announced is not announced for another, and is still remembered when
+    /// the first returns.
+    func testEachAccountKeepsAndResumesItsOwnEpisode() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        let episode = BlockEpisode(tool: .codex, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+
+        await engine.resetAccount(tool: .codex, account: accountA)
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: blocked, now: base)
+        XCTAssertEqual(presenter.kinds, [.overQuota])
+        let owned = try await rows(
+            store, "SELECT COUNT(*) FROM notification_events WHERE account_key = '\(accountA.rawValue)'")
+        XCTAssertEqual(owned, 1, "the row carries the account it fired for")
+
+        // On B nothing of A's is stored under B's keys.
+        await engine.resetAccount(tool: .codex, account: accountB)
+        let underB = try await store.readSetting(
+            key: AccountKey.settingsKey(BlockEpisode.settingsKey(for: .codex), account: accountB))
+        XCTAssertNil(underB)
+
+        // Back on A: the same block is the same episode.
+        await engine.resetAccount(tool: .codex, account: accountA)
+        await engine.evaluateCycle(change: change(to: .overQuota, util: 100, episode: episode),
+                                   signal: blocked, now: base.addingTimeInterval(600))
+        XCTAssertEqual(presenter.kinds, [.overQuota], "A resumes its own episode")
+    }
+
+    /// A dismissal reaches only a notice of the live account, in its own window.
+    func testDismissingPreviousAccountsNoticeLeavesNewAccountsAlone() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, _) = makeEngine(store)
+        let episode = BlockEpisode(tool: .codex, limit: .primary, limitResetsAt: resetsAt)
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+
+        // Both accounts fire a block inside windows that share one start.
+        for account in [accountA, accountB] {
+            await engine.resetAccount(tool: .codex, account: account)
+            await engine.evaluateCycle(
+                change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+                signal: blocked, now: base)
+        }
+        // B is live. The dismissal of a notice is recorded on B's row only.
+        await engine.markDismissed(tool: .codex, eventType: .overQuota,
+                                   now: base.addingTimeInterval(60))
+
+        let dismissedA = try await rows(store, """
+            SELECT COUNT(*) FROM notification_events
+            WHERE account_key = '\(accountA.rawValue)' AND dismissed_at IS NOT NULL
+            """)
+        let dismissedB = try await rows(store, """
+            SELECT COUNT(*) FROM notification_events
+            WHERE account_key = '\(accountB.rawValue)' AND dismissed_at IS NOT NULL
+            """)
+        XCTAssertEqual(dismissedA, 0)
+        XCTAssertEqual(dismissedB, 1)
+    }
+
+    /// A tool that names no account keeps its plain keys: nothing changes for Claude.
+    func testToolWithoutAccountKeepsPlainSettingsKeys() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        let episode = BlockEpisode(tool: .claude, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = StateChange(
+            tool: .claude, previous: .healthy, new: .overQuota, utilizationPct: 100,
+            runwayMinutes: nil, resetsAt: resetsAt, extraUsageEnabled: nil,
+            extraUsageUsedCredits: nil, extraUsageMonthlyLimit: nil, extraUsageIsCached: false,
+            blockEpisode: episode, longLimit: nil)
+
+        await engine.evaluateCycle(change: blocked, signal: nil, now: base)
+
+        XCTAssertEqual(presenter.kinds, [.overQuota])
+        let stored = try await store.readSetting(key: BlockEpisode.settingsKey(for: .claude))
+        XCTAssertEqual(stored, episode.key)
+    }
+
+    // MARK: Review fixes: crash recovery, pre-reset, the notice's own account
+
+    private func reading(_ account: AccountKey, used: Double, blocked: Bool = false,
+                         resetsAt: Date? = nil) -> QuotaSnapshot {
+        QuotaSnapshot(tool: .codex, primaryUsedPct: used,
+                      primaryResetsAt: resetsAt ?? self.resetsAt, primaryWindowSeconds: 18_000,
+                      secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: blocked,
+                      email: "name@example.com", planType: "prolite", accountKey: account)
+    }
+
+    /// The switch is on disk, and the process ended before the arrival's first evaluation. The
+    /// next launch still owes the baseline: nothing is sent from the restore or from the first
+    /// reading, and later news notifies as usual.
+    func testSwitchWithoutBaselineIsRecoveredSilentlyAtNextLaunch() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writePoll(snapshot: reading(accountA, used: 10), now: base)
+        try await store.writePoll(snapshot: reading(accountB, used: 100, blocked: true),
+                                  now: base.addingTimeInterval(60))
+        var pending = try await store.isBaselinePending(tool: .codex, account: accountB)
+        XCTAssertTrue(pending, "the mark is written with the switch")
+        let firstProof = try await store.isBaselinePending(tool: .codex, account: accountA)
+        XCTAssertFalse(firstProof, "the first proven account owes none")
+
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountB)
+        let episode = BlockEpisode(tool: .codex, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+        // The launch restore: a transition and no reading.
+        await engine.evaluateCycle(change: change(to: .overQuota, util: 100, episode: episode),
+                                   signal: nil, now: base.addingTimeInterval(120))
+        // The first reading, then an unchanged one.
+        await engine.evaluateCycle(change: change(to: .overQuota, util: 100, episode: episode),
+                                   signal: blocked, now: base.addingTimeInterval(180))
+        await engine.evaluateCycle(change: nil, signal: blocked,
+                                   now: base.addingTimeInterval(300))
+
+        XCTAssertEqual(presenter.kinds, [])
+        pending = try await store.isBaselinePending(tool: .codex, account: accountB)
+        XCTAssertFalse(pending, "consumed by the first reading")
+
+        let next = BlockEpisode(tool: .codex, limit: .primary,
+                                limitResetsAt: base.addingTimeInterval(9 * 86_400))
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: next),
+            signal: signal(state: .overQuota, util: 100, episode: next),
+            now: base.addingTimeInterval(420))
+        XCTAssertEqual(presenter.kinds, [.overQuota])
+    }
+
+    private func nearReset(minutes: Double, now: Date) -> NotificationSignal {
+        NotificationSignal(
+            tool: .codex, state: .atRisk, utilizationPct: 90, runwayMinutes: nil,
+            resetsAt: base.addingTimeInterval(minutes * 60), primaryWindowSeconds: 18_000,
+            now: now)
+    }
+
+    /// Arriving on an account that is in a warning state minutes before its reset: the
+    /// "resets soon" notice counts as sent for that window. Without the baseline the same two
+    /// polls do send it, which is what makes this test mean something.
+    func testArrivalShortlyBeforeResetDoesNotSendResetsSoonOnTheNextPoll() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writeSetting(key: NotificationGroup.windowReset.settingsKey, value: "true")
+
+        let (control, controlPresenter) = makeEngine(store)
+        await control.resetAccount(tool: .codex, account: accountA)
+        await control.evaluateCycle(change: nil, signal: nearReset(minutes: 12, now: base), now: base)
+        let later = base.addingTimeInterval(120)
+        await control.evaluateCycle(change: nil, signal: nearReset(minutes: 12, now: later),
+                                    now: later)
+        XCTAssertEqual(controlPresenter.kinds, [.windowResetPre], "the control does send it")
+
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountB)
+        await engine.establishBaseline(signal: nearReset(minutes: 12, now: base))
+        await engine.evaluateCycle(change: nil, signal: nearReset(minutes: 12, now: later),
+                                   now: later)
+        XCTAssertEqual(presenter.kinds, [])
+
+        // And it survives a relaunch inside the same window.
+        let (relaunched, relaunchedPresenter) = makeEngine(store)
+        await relaunched.resetAccount(tool: .codex, account: accountB)
+        let evenLater = base.addingTimeInterval(240)
+        await relaunched.evaluateCycle(change: nil, signal: nearReset(minutes: 12, now: evenLater),
+                                       now: evenLater)
+        await relaunched.evaluateCycle(
+            change: nil, signal: nearReset(minutes: 12, now: evenLater.addingTimeInterval(60)),
+            now: evenLater.addingTimeInterval(60))
+        XCTAssertEqual(relaunchedPresenter.kinds, [])
+    }
+
+    /// A delivered notice names its account and window. Dismissing A's notice while B is live
+    /// marks A's row, and the two accounts' notices never share an identifier.
+    func testDismissingAsDeliveredNoticeWhileBIsLiveMarksAsRow() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        let episode = BlockEpisode(tool: .codex, limit: .primary, limitResetsAt: resetsAt)
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+        for account in [accountA, accountB] {
+            await engine.resetAccount(tool: .codex, account: account)
+            await engine.evaluateCycle(
+                change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+                signal: blocked, now: base)
+        }
+        XCTAssertEqual(presenter.requestIDs.count, 2)
+        XCTAssertEqual(Set(presenter.requestIDs).count, 2,
+                       "same tool, event and window, two accounts: two identifiers")
+
+        let window = try await rows(store, "SELECT window_start FROM notification_events LIMIT 1")
+        await engine.markDismissed(tool: .codex, eventType: .overQuota, account: accountA,
+                                   windowStart: window, now: base.addingTimeInterval(60))
+
+        let dismissedA = try await rows(store, """
+            SELECT COUNT(*) FROM notification_events
+            WHERE account_key = '\(accountA.rawValue)' AND dismissed_at IS NOT NULL
+            """)
+        let dismissedB = try await rows(store, """
+            SELECT COUNT(*) FROM notification_events
+            WHERE account_key = '\(accountB.rawValue)' AND dismissed_at IS NOT NULL
+            """)
+        XCTAssertEqual(dismissedA, 1)
+        XCTAssertEqual(dismissedB, 0)
+    }
+
+    /// A window reset seen on A's reading and still queued when B became live is dropped; B's
+    /// own reset withdraws B's notices only.
+    func testQueuedResetOfPreviousAccountIsDropped() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountB)
+
+        await engine.handleWindowReset(WindowReset(tool: .codex, account: accountA))
+        XCTAssertEqual(presenter.resets, [])
+
+        await engine.handleWindowReset(WindowReset(tool: .codex, account: accountB))
+        XCTAssertEqual(presenter.resets, [accountB])
+    }
+
+    /// A window reset and a state transition are stored with the account whose reading showed
+    /// them, and the reset on the bus names it too.
+    func testResetAndTransitionRowsCarryTheirAccount() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let state = StateEngine(store: store)
+        func inputs(_ snapshot: QuotaSnapshot, at now: Date) -> StateInputs {
+            StateInputs(tool: .codex, snapshot: snapshot, health: .healthy,
+                        forecast: Forecast(tool: .codex, tier: .unknown, runwayMinutes: nil,
+                                           burnRatePerMin: nil, isEstimate: false, pollCount: 0),
+                        trigger: .poll, now: now)
+        }
+        _ = await state.evaluate(inputs(
+            reading(accountB, used: 90, resetsAt: base.addingTimeInterval(1800)), at: base))
+        let after = base.addingTimeInterval(120)
+        _ = await state.evaluate(inputs(
+            reading(accountB, used: 2, resetsAt: after.addingTimeInterval(5 * 3600)), at: after))
+
+        // A block is a transition whatever came before it.
+        let blockedAt = after.addingTimeInterval(120)
+        _ = await state.evaluate(inputs(
+            reading(accountB, used: 100, blocked: true,
+                    resetsAt: after.addingTimeInterval(5 * 3600)), at: blockedAt))
+
+        var iterator = state.windowResets.makeAsyncIterator()
+        let reset = await iterator.next()
+        XCTAssertEqual(reset, WindowReset(tool: .codex, account: accountB))
+        let resetRows = try await rows(store, """
+            SELECT COUNT(*) FROM discontinuity_events
+            WHERE event_type = 'window_reset' AND account_key = '\(accountB.rawValue)'
+            """)
+        XCTAssertEqual(resetRows, 1)
+        let unowned = try await rows(
+            store, "SELECT COUNT(*) FROM state_transitions WHERE account_key IS NULL")
+        let owned = try await rows(store, """
+            SELECT COUNT(*) FROM state_transitions WHERE account_key = '\(accountB.rawValue)'
+            """)
+        XCTAssertEqual(unowned, 0)
+        XCTAssertGreaterThan(owned, 0)
+    }
+
+    // MARK: Fresh state and caps per account
+
+    /// The "no sign-in file" account takes nothing from what was recorded before accounts were
+    /// tracked: an episode stored under the plain key does not count as already told for it.
+    func testUnidentifiedStartsWithFreshSettingsState() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let episode = BlockEpisode(tool: .codex, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+        let blockChange = change(to: .overQuota, from: .healthy, util: 100, episode: episode)
+
+        // Before accounts were tracked: told once, then quiet.
+        let (before, beforePresenter) = makeEngine(store)
+        await before.evaluateCycle(change: blockChange, signal: blocked, now: base)
+        await before.evaluateCycle(change: nil, signal: blocked, now: base.addingTimeInterval(60))
+        XCTAssertEqual(beforePresenter.kinds, [.overQuota])
+
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: .unidentified)
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(120))
+        XCTAssertEqual(presenter.kinds, [.overQuota], "its own first block is news")
+        let own = try await rows(store, """
+            SELECT COUNT(*) FROM notification_events WHERE account_key = 'unidentified'
+            """)
+        XCTAssertEqual(own, 1)
+    }
+
+    /// The per-window cap is counted per account: A's notice does not use up B's, and A is
+    /// still capped when it returns in the same window.
+    func testNotificationCapsAreCountedPerAccount() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        // A block with no episode is held to one notice per window.
+        let blocked = signal(state: .overQuota, util: 100)
+        let blockChange = change(to: .overQuota, from: .healthy, util: 100)
+
+        await engine.resetAccount(tool: .codex, account: accountA)
+        await engine.evaluateCycle(change: blockChange, signal: blocked, now: base)
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(60))
+        XCTAssertEqual(presenter.kinds, [.overQuota], "A is capped at one")
+
+        await engine.resetAccount(tool: .codex, account: accountB)
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(120))
+        XCTAssertEqual(presenter.kinds, [.overQuota, .overQuota], "B has its own count")
+
+        await engine.resetAccount(tool: .codex, account: accountA)
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(180))
+        XCTAssertEqual(presenter.kinds, [.overQuota, .overQuota], "A is still capped")
+    }
+}

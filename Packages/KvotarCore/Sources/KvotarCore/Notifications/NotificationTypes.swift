@@ -166,9 +166,18 @@ public struct NotificationDecision: Sendable, Equatable {
 
     /// Stable `UNNotificationRequest` identifier: a re-fire of the same event in the same window
     /// replaces the delivered banner in place instead of stacking (UI Spec §4.2 "no stacking").
+    ///
+    /// For a tool that names its account the identifier carries the account too: two accounts
+    /// can share a window start, and one's banner must not replace or stand for the other's.
     public var stableRequestID: String {
-        "\(tool.rawValue)-\(eventType.rawValue)-\(windowStart)"
+        let base = "\(tool.rawValue)-\(eventType.rawValue)-\(windowStart)"
+        return accountKey.map { "\(base)-\($0.rawValue.prefix(16))" } ?? base
     }
+
+    /// The account the notification was decided for (decision record 0006), set when it fires;
+    /// nil for a tool that names none. It travels with the delivered notice, so a dismissal or a
+    /// withdrawal reaches only the account and window the notice came from.
+    public var accountKey: AccountKey?
 
     public init(
         tool: Tool,
@@ -222,12 +231,13 @@ public protocol NotificationPresenter: Sendable {
     func present(_ decision: NotificationDecision) async
     /// The tool's primary window just reset (D-128 — STEP_226). The presenter withdraws the
     /// delivered notices about the window that ended. Must never throw or block the engine.
-    func windowDidReset(_ tool: Tool) async
+    /// `account` is the account whose window reset; only its notices are withdrawn.
+    func windowDidReset(_ tool: Tool, account: AccountKey?) async
 }
 
 public extension NotificationPresenter {
     /// Default: nothing delivered to withdraw (test doubles, headless presenters).
-    func windowDidReset(_ tool: Tool) async {}
+    func windowDidReset(_ tool: Tool, account: AccountKey?) async {}
 }
 
 /// Per-poll input to `NotificationEngine.handlePoll` — everything Path 2 (signal/re-arm) needs

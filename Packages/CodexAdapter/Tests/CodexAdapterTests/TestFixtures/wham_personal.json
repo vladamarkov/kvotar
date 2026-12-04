@@ -1,0 +1,26 @@
+{
+  "user_id": "user-synthetic-0001",
+  "account_id": "00000000-0000-4000-8000-0000000000a1",
+  "email": "name@example.com",
+  "plan_type": "prolite",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 9,
+      "limit_window_seconds": 604800,
+      "reset_at": 1900000000
+    },
+    "secondary_window": null
+  },
+  "additional_rate_limits": null,
+  "credits": null,
+  "spend_control": {
+    "reached": false,
+    "individual_limit": null
+  },
+  "rate_limit_reached_type": null,
+  "rate_limit_reset_credits": {
+    "available_count": 0
+  }
+}

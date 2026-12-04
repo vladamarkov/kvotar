@@ -168,6 +168,17 @@ public actor OffMachineEstimator {
         self.store = store
     }
 
+    /// Forgets the tool's window in memory. Called when the tool's account changes (decision
+    /// record 0006): the last attribution and the window it described belong to the previous
+    /// account.
+    public func reset(tool: Tool) {
+        lastAttribution[tool] = nil
+        lastResetsAt[tool] = nil
+        lastWindowSeconds[tool] = nil
+        memorySeries[tool] = nil
+        memoryResetsAt[tool] = nil
+    }
+
     // MARK: - Record
 
     /// Folds one poll into the window recompute and returns the current `WindowAttribution`

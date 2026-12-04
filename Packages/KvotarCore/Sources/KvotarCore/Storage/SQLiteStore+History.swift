@@ -197,17 +197,24 @@ extension SQLiteStore {
     }
 
     /// Plan changes for `tool` observed in `[since, until)`, oldest first.
-    public func planChanges(tool: Tool, since: Date, until: Date) throws -> [PlanChange] {
+    public func planChanges(tool: Tool, since: Date, until: Date,
+                            owner: AccountKey?? = nil) throws -> [PlanChange] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, start, end]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT observed_at, old_value, new_value FROM discontinuity_events
                     WHERE tool = ? AND event_type = 'plan_changed'
-                      AND observed_at >= ? AND observed_at < ?
+                      AND observed_at >= ? AND observed_at < ? \(filter)
                     ORDER BY observed_at ASC
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: arguments)
                 .map { row in
                     let at: Int = row["observed_at"]
                     return PlanChange(at: Date(timeIntervalSince1970: TimeInterval(at)),

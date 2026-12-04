@@ -14,22 +14,28 @@ extension SQLiteStore {
 
     /// Appends one fired-notification row. `eventType`/`copyVariant` are raw strings matching the
     /// column's documented value list (§17.1). `dismissed_at` starts null.
+    /// `account` on these four is the exact owner (decision record 0006): a row belongs to the
+    /// account it fired for, and caps, cooldowns and dismissals read that account's rows only.
+    /// Nil is a tool that names no account; its rows carry none.
     public func writeNotificationEvent(
         tool: Tool,
         eventType: NotificationEventType,
         firedAt: Int,
         windowStart: Int,
-        copyVariant: String?
+        copyVariant: String?,
+        account: AccountKey? = nil
     ) throws {
         do {
             try withPool { pool in
                 try pool.write { db in
                     try db.execute(sql: """
                         INSERT INTO notification_events
-                            (tool, event_type, fired_at, window_start, dismissed_at, copy_variant)
-                        VALUES (?, ?, ?, ?, NULL, ?)
+                            (tool, event_type, fired_at, window_start, dismissed_at, copy_variant,
+                             account_key)
+                        VALUES (?, ?, ?, ?, NULL, ?, ?)
                         """, arguments: [
                             tool.rawValue, eventType.rawValue, firedAt, windowStart, copyVariant,
+                            account?.rawValue,
                         ])
                 }
             }
@@ -45,14 +51,17 @@ extension SQLiteStore {
     public func countNotificationEvents(
         tool: Tool,
         eventType: NotificationEventType,
-        windowStart: Int
+        windowStart: Int,
+        account: AccountKey? = nil
     ) throws -> Int {
         try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
                     SELECT COUNT(*) FROM notification_events
                     WHERE tool = ? AND event_type = ? AND window_start = ?
-                    """, arguments: [tool.rawValue, eventType.rawValue, windowStart]) ?? 0
+                      AND account_key IS ?
+                    """, arguments: [tool.rawValue, eventType.rawValue, windowStart,
+                                     account?.rawValue]) ?? 0
             }
         }
     }
@@ -62,15 +71,18 @@ extension SQLiteStore {
     public func lastNotificationEvent(
         tool: Tool,
         eventType: NotificationEventType,
-        windowStart: Int
+        windowStart: Int,
+        account: AccountKey? = nil
     ) throws -> (firedAt: Int, dismissedAt: Int?)? {
         try withPool { pool in
             try pool.read { db in
                 guard let row = try Row.fetchOne(db, sql: """
                     SELECT fired_at, dismissed_at FROM notification_events
                     WHERE tool = ? AND event_type = ? AND window_start = ?
+                      AND account_key IS ?
                     ORDER BY fired_at DESC LIMIT 1
-                    """, arguments: [tool.rawValue, eventType.rawValue, windowStart]) else {
+                    """, arguments: [tool.rawValue, eventType.rawValue, windowStart,
+                                     account?.rawValue]) else {
                     return nil
                 }
                 return (firedAt: row["fired_at"], dismissedAt: row["dismissed_at"])
@@ -84,7 +96,8 @@ extension SQLiteStore {
         tool: Tool,
         eventType: NotificationEventType,
         windowStart: Int,
-        dismissedAt: Int
+        dismissedAt: Int,
+        account: AccountKey? = nil
     ) throws {
         do {
             try withPool { pool in
@@ -94,9 +107,11 @@ extension SQLiteStore {
                         WHERE id = (
                             SELECT id FROM notification_events
                             WHERE tool = ? AND event_type = ? AND window_start = ?
+                              AND account_key IS ?
                             ORDER BY fired_at DESC LIMIT 1
                         )
-                        """, arguments: [dismissedAt, tool.rawValue, eventType.rawValue, windowStart])
+                        """, arguments: [dismissedAt, tool.rawValue, eventType.rawValue, windowStart,
+                                         account?.rawValue])
                 }
             }
         } catch {

@@ -1,0 +1,43 @@
+{
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "primary": {
+      "usedPercent": 0,
+      "windowDurationMins": 300,
+      "resetsAt": 1899500000
+    },
+    "secondary": {
+      "usedPercent": 0,
+      "windowDurationMins": 10080,
+      "resetsAt": 1900000000
+    },
+    "credits": null,
+    "individualLimit": null,
+    "planType": "team",
+    "rateLimitReachedType": null,
+    "spendControlReached": false
+  },
+  "rateLimitsByLimitId": {
+    "codex": {
+      "limitId": "codex",
+      "limitName": null,
+      "primary": {
+        "usedPercent": 0,
+        "windowDurationMins": 300,
+        "resetsAt": 1899500000
+      },
+      "secondary": {
+        "usedPercent": 0,
+        "windowDurationMins": 10080,
+        "resetsAt": 1900000000
+      },
+      "credits": null,
+      "individualLimit": null,
+      "planType": "team",
+      "rateLimitReachedType": null,
+      "spendControlReached": false
+    }
+  },
+  "accountId": "00000000-0000-4000-8000-0000000000b2"
+}

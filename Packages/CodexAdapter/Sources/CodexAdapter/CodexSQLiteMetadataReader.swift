@@ -90,6 +90,37 @@ public struct CodexSQLiteMetadataReader: Sendable {
         return sqlite3_step(prepared.statement) == SQLITE_ROW
     }
 
+    /// The session files of every thread whose goal is `usage_limited`: each row of
+    /// `thread_goals` resolved through `threads.id` to its `rollout_path`. A row whose thread is
+    /// gone, or has no path, is left out. The caller reads each file's own tag to learn whose
+    /// limit it was (decision record 0006); a goal is not the live account's just for existing.
+    public func usageLimitedRolloutPaths() -> [String] {
+        let goalsSQL = "SELECT thread_id FROM thread_goals WHERE status = 'usage_limited'"
+        guard let goals = prepareReadOnly(goalsPath, sql: goalsSQL, context: "thread_goals")
+        else { return [] }
+        var threadIds: [String] = []
+        while sqlite3_step(goals.statement) == SQLITE_ROW {
+            if let id = columnText(goals.statement, 0) { threadIds.append(id) }
+        }
+        goals.close()
+        guard !threadIds.isEmpty else { return [] }
+
+        let threadSQL = "SELECT rollout_path FROM threads WHERE id = ? LIMIT 1"
+        guard let threads = prepareReadOnly(statePath, sql: threadSQL, context: "threads")
+        else { return [] }
+        defer { threads.close() }
+        var paths: [String] = []
+        for id in threadIds {
+            sqlite3_reset(threads.statement)
+            sqlite3_bind_text(threads.statement, 1, id, -1, Self.transient)
+            if sqlite3_step(threads.statement) == SQLITE_ROW,
+               let path = columnText(threads.statement, 0), !path.isEmpty {
+                paths.append(path)
+            }
+        }
+        return paths
+    }
+
     // MARK: - Helpers
 
     /// `SQLITE_TRANSIENT` — tells sqlite3 to copy the bound string rather than assume it

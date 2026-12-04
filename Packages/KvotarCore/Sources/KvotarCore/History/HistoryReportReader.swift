@@ -231,6 +231,13 @@ public struct HistoryReportReader: Sendable {
             rows.filter { $0.eventType == HistoryReport.AccountChange.Kind.planChanged.rawValue }
                 .map { PlanTransition(at: $0.at, from: $0.oldValue, to: $0.newValue) })
         let kept = Set(plans.map(\.at))
+        // A switch row holds account keys. The name shown is the arrived-at account's own email
+        // and plan, read from its row in `known_accounts`.
+        let switched = HistoryReport.AccountChange.Kind.accountSwitched.rawValue
+        let known: [String: SQLiteStore.KnownAccount] = rows.contains { $0.eventType == switched }
+            ? Dictionary(uniqueKeysWithValues: ((try? await store.knownAccounts(tool: tool)) ?? [])
+                .map { ($0.key.rawValue, $0) })
+            : [:]
         return rows.compactMap { row in
             guard let kind = HistoryReport.AccountChange.Kind(rawValue: row.eventType) else {
                 return nil
@@ -238,8 +245,10 @@ public struct HistoryReportReader: Sendable {
             // A collapsed plan row keeps its instant, so identity by instant is enough — and two
             // plan rows at the same second would be the same disagreement anyway.
             if kind == .planChanged, !kept.contains(row.at) { return nil }
+            let account = kind == .accountSwitched ? row.newValue.flatMap { known[$0] } : nil
             return HistoryReport.AccountChange(at: row.at, kind: kind, windowType: row.windowType,
-                                               oldValue: row.oldValue, newValue: row.newValue)
+                                               oldValue: row.oldValue, newValue: row.newValue,
+                                               email: account?.email, planType: account?.planType)
         }
     }
 
@@ -354,7 +363,11 @@ public struct HistoryReportReader: Sendable {
                                                oldValue: $0.oldValue, newValue: $0.newValue) }
         // The width the provider currently reports for the primary window — Codex carries one on
         // every poll and the rollups do not keep it (STEP_101/P1-28: `poll_snapshots` does).
-        let width = (try? await store.readLatestPollSnapshot(tool: tool))??.snapshot.primaryWindowSeconds
+        // Read from the live account's last reading: the width is what that account's window
+        // is now, and the default read would find only rows that name no account.
+        let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
+        let width = (try? await store.readLatestPollSnapshot(tool: tool, account: account))??
+            .snapshot.primaryWindowSeconds
         return WorkPerPercentSeries.compute(tool: tool, rollups: rollups, hourly: work,
                                             markers: markers, until: end,
                                             primaryWindowSeconds: width, calendar: calendar)

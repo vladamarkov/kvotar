@@ -649,4 +649,40 @@ final class CodexJSONLParserTests: XCTestCase {
         XCTAssertEqual(batch.lastCumulativeTotal, 20,
                        "the dropped inherited block must not become the carry")
     }
+
+    // MARK: The session's owner (decision record 0006)
+
+    /// The session's tag gives the same key the account adapter gives a reading of that login
+    /// and workspace.
+    func testSessionMetaTagBecomesKey() throws {
+        let meta = #"{"type":"session_meta","payload":{"originator":"codex_cli_rs","creator_user_id":"user-synthetic-0001","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}}"#
+        let resolved = try XCTUnwrap(parser.parseSessionMeta(Data(meta.utf8)))
+        XCTAssertEqual(resolved.account, SyntheticAccount.personalKey)
+        XCTAssertFalse(try XCTUnwrap(resolved.account).rawValue.contains("user-synthetic"),
+                       "the key is a digest, never a raw id")
+    }
+
+    /// No tag, half a tag or a tag of the wrong shape: the file has no owner, and nothing else
+    /// about it is lost.
+    func testUntaggedFileHasNoKey() throws {
+        for payload in [
+            #"{"originator":"codex_cli_rs"}"#,
+            #"{"originator":"codex_cli_rs","creator_user_id":"user-synthetic-0001"}"#,
+            #"{"originator":"codex_cli_rs","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}"#,
+            #"{"originator":"codex_cli_rs","creator_user_id":7,"creator_account_id":{"id":1}}"#,
+        ] {
+            let meta = #"{"type":"session_meta","payload":"# + payload + "}"
+            let resolved = try XCTUnwrap(parser.parseSessionMeta(Data(meta.utf8)), payload)
+            XCTAssertNil(resolved.account, payload)
+            XCTAssertEqual(resolved.originator, "codex_cli_rs")
+        }
+    }
+
+    /// A limit event carries the owner of the file it was seen in.
+    func testQuota429ObservationCarriesTheSessionsOwner() {
+        let line = #"{"type":"error","payload":{"type":"error"},"message":"usage limit reached 429"}"#
+        let seen = parser.detectQuota429(Data(line.utf8), sourceFile: "rollout-a.jsonl",
+                                         account: SyntheticAccount.businessKey)
+        XCTAssertEqual(seen.map(\.accountKey), [SyntheticAccount.businessKey])
+    }
 }

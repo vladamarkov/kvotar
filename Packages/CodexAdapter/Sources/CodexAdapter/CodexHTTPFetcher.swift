@@ -15,9 +15,21 @@ public struct CodexURLSessionFetcher: CodexHTTPFetcher {
     private let session: URLSession
 
     public init(timeout: TimeInterval = 10) {
+        self.init(timeout: timeout, protocolClasses: nil)
+    }
+
+    /// One session lives as long as the app and serves whichever account is signed in, so it must
+    /// keep nothing of one account for the next: no response cache, no cookies. The request
+    /// headers carry the sign-in on every call.
+    init(timeout: TimeInterval, protocolClasses: [AnyClass]?) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         self.session = URLSession(configuration: config)
     }
 

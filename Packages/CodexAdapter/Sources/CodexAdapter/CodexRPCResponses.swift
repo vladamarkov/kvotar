@@ -17,8 +17,33 @@ public struct CodexAccountRead: Decodable, Sendable, Equatable {
         public let planType: String?
     }
 
+    /// Experimental upstream, so it can be absent: then the owner of the reading is not
+    /// established from this call (decision record 0006).
+    public struct WorkspaceRouting: Decodable, Sendable, Equatable {
+        public let chatgptAccountId: String?
+    }
+
     public let account: Account
     public let requiresOpenaiAuth: Bool?
+    /// The login behind the reading. With the workspace id it makes the account key; the raw
+    /// value never leaves the adapter and is never stored or logged.
+    public let userId: String?
+    public let workspaceRouting: WorkspaceRouting?
+
+    private enum CodingKeys: String, CodingKey {
+        case account, requiresOpenaiAuth, userId, workspaceRouting
+    }
+
+    /// The two identity fields decode leniently: an unexpected shape leaves the owner not
+    /// established, which the adapter handles, instead of failing the whole call.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        account = try container.decode(Account.self, forKey: .account)
+        requiresOpenaiAuth = try container.decodeIfPresent(Bool.self, forKey: .requiresOpenaiAuth)
+        userId = (try? container.decodeIfPresent(String.self, forKey: .userId)) ?? nil
+        workspaceRouting =
+            (try? container.decodeIfPresent(WorkspaceRouting.self, forKey: .workspaceRouting)) ?? nil
+    }
 }
 
 /// `credits` sub-object shared by the RPC and wham shapes (Baseline §8.2; UI Spec §2.4 Codex).
@@ -160,13 +185,17 @@ public struct CodexRateLimits: Decodable, Sendable, Equatable {
     /// Feeds the §2.7 additional-limits section only — a secondary display, so an unexpected
     /// shape here degrades the section rather than the poll (REV-91).
     public let rateLimitsByLimitId: [String: Limits]?
+    /// The workspace the numbers belong to. Compared with `account/read`'s workspace id: a reading
+    /// is accepted only when both calls of a poll name the same one (decision record 0006).
+    public let accountId: String?
 
-    private enum CodingKeys: String, CodingKey { case rateLimits, rateLimitsByLimitId }
+    private enum CodingKeys: String, CodingKey { case rateLimits, rateLimitsByLimitId, accountId }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         rateLimits = try container.decode(Limits.self, forKey: .rateLimits)
         rateLimitsByLimitId =
             (try? container.decodeIfPresent([String: Limits].self, forKey: .rateLimitsByLimitId)) ?? nil
+        accountId = (try? container.decodeIfPresent(String.self, forKey: .accountId)) ?? nil
     }
 }

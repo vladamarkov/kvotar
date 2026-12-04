@@ -7,19 +7,21 @@ final class AttributionEngineTests: XCTestCase {
     private final class FakeLocalAdapter: LocalAdapter, @unchecked Sendable {
         let tokenEvents: AsyncStream<[TokenEvent]>
         let deltaSignals: AsyncStream<LocalDeltaSignal>
-        let localWrites: AsyncStream<Date>
+        let localWrites: AsyncStream<LocalWrite>
         private let continuation: AsyncStream<[TokenEvent]>.Continuation
-        private let writeContinuation: AsyncStream<Date>.Continuation
+        private let writeContinuation: AsyncStream<LocalWrite>.Continuation
         init() {
             (tokenEvents, continuation) = AsyncStream.makeStream(of: [TokenEvent].self)
             (deltaSignals, _) = AsyncStream.makeStream(of: LocalDeltaSignal.self)
-            (localWrites, writeContinuation) = AsyncStream.makeStream(of: Date.self)
+            (localWrites, writeContinuation) = AsyncStream.makeStream(of: LocalWrite.self)
         }
         func startWatching() async {}
         func stopWatching() async {}
         func emit(_ events: [TokenEvent]) { continuation.yield(events) }
         /// A flush that appended completed lines carrying no token accounting (STEP_170).
-        func emitWrite(at: Date) { writeContinuation.yield(at) }
+        func emitWrite(at: Date, account: AccountKey? = nil) {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: account))
+        }
     }
 
     private var dbPath: String!
@@ -517,5 +519,67 @@ final class AttributionEngineTests: XCTestCase {
         let at = Date()
         let rate = await engine.localValuePerMin(for: .claude, from: at, until: at)
         XCTAssertNil(rate, "zero-length span has no rate")
+    }
+
+    // MARK: Local signals belong to an account (decision record 0006)
+
+    /// For an identified account only its own sessions' signals are its activity. Another
+    /// account's event or write, and one with no tag, are stored but move neither liveness, the
+    /// token rate nor which surfaces are active, also when they were queued before the switch.
+    func testOtherAccountsSessionDoesNotKeepLiveAccountActive() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let codex = FakeLocalAdapter()
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(), codex: codex,
+                                       bundle: try pricingBundle())
+        await engine.start()
+        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000b2")
+
+        // A is live and works on two surfaces.
+        await engine.setLiveAccount(tool: .codex, account: accountA)
+        var cli = codexEvent(session: "a-cli", dedup: "x", surface: "Codex CLI", tokens: 500)
+        cli.accountKey = accountA
+        var desktop = codexEvent(session: "a-app", dedup: "y", surface: "Codex Desktop", tokens: 400)
+        desktop.accountKey = accountA
+        codex.emit([cli, desktop])
+        let underA = await waitForAttribution(engine, tool: .codex)
+        let activeA = SurfaceWorkSplit(underA?.surfaceShares ?? []).activeSurfaces(now: Date())
+        XCTAssertEqual(activeA.count, 2)
+        XCTAssertNotNil(underA?.lastActivityAt)
+
+        // The switch to B. A write of A's file that was queued, and one with no tag, arrive after.
+        await engine.setLiveAccount(tool: .codex, account: accountB)
+        codex.emitWrite(at: Date(), account: accountA)
+        codex.emitWrite(at: Date(), account: nil)
+        var lateA = codexEvent(session: "a-cli", dedup: "z", surface: "Codex CLI", tokens: 100)
+        lateA.accountKey = accountA
+        codex.emit([lateA])
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let underB = await engine.attribution(for: .codex)
+        XCTAssertNotNil(underB, "A's sessions are still recorded")
+        XCTAssertNil(underB?.lastActivityAt, "but none of it is B's liveness")
+        XCTAssertTrue(SurfaceWorkSplit(underB?.surfaceShares ?? []).activeSurfaces(now: Date()).isEmpty,
+                      "and A's surfaces are not active for B")
+        var inMemory = await engine.lastActivityAt(for: .codex)
+        XCTAssertNil(inMemory)
+        let recent = await engine.localTokensLast2Min(for: .codex)
+        XCTAssertEqual(recent, 0)
+
+        // B's own write is B's liveness.
+        codex.emitWrite(at: Date(), account: accountB)
+        var live: Date?
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            live = await engine.attribution(for: .codex)?.lastActivityAt
+            if live != nil { break }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        XCTAssertNotNil(live)
+        inMemory = await engine.lastActivityAt(for: .codex)
+        XCTAssertNil(inMemory, "a write is liveness, not a token event")
+        await engine.stop()
     }
 }

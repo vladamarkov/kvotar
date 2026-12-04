@@ -42,8 +42,8 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     private let tokenContinuation: AsyncStream<[TokenEvent]>.Continuation
     public nonisolated let deltaSignals: AsyncStream<LocalDeltaSignal>
     private let deltaContinuation: AsyncStream<LocalDeltaSignal>.Continuation
-    public nonisolated let localWrites: AsyncStream<Date>
-    private let writeContinuation: AsyncStream<Date>.Continuation
+    public nonisolated let localWrites: AsyncStream<LocalWrite>
+    private let writeContinuation: AsyncStream<LocalWrite>.Continuation
 
     public init(root: URL? = nil, debounceInterval: DispatchTimeInterval = .seconds(5),
                 diagnostics: DiagnosticsSink? = nil) {
@@ -58,7 +58,7 @@ public actor ClaudeLocalAdapter: LocalAdapter {
             debounceInterval: debounceInterval)
         (tokenEvents, tokenContinuation) = AsyncStream.makeStream(of: [TokenEvent].self)
         (deltaSignals, deltaContinuation) = AsyncStream.makeStream(of: LocalDeltaSignal.self)
-        (localWrites, writeContinuation) = AsyncStream.makeStream(of: Date.self)
+        (localWrites, writeContinuation) = AsyncStream.makeStream(of: LocalWrite.self)
     }
 
     // MARK: - LocalAdapter
@@ -125,7 +125,7 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         // The watcher calls this only when a watched file gained completed lines (`sawData`), so
         // reaching here *is* the local-write fact — token-bearing or not (STEP_170). Liveness
         // only: no tokens, no tripwire, no turn-boundary hook.
-        writeContinuation.yield(Date())
+        writeContinuation.yield(LocalWrite(at: Date()))
         if !batch.isEmpty { tokenContinuation.yield(batch) }
         emitDelta(for: batch)
     }

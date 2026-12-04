@@ -32,7 +32,7 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
     /// not depend on a second reading of the same signal.
     var onOpenWindow: (@Sendable @MainActor () -> Void)?
     /// User saw the notification (opened or dismissed) — arms at-risk re-arm via the engine.
-    var onAcknowledge: (@Sendable (Tool, NotificationEventType) -> Void)?
+    var onAcknowledge: (@Sendable (Tool, NotificationEventType, AccountKey?, Int?) -> Void)?
     /// §4.2: project name in the body by default; the opt-out is the settings key
     /// `notification_project_name_enabled` read by `AppDelegate` at startup (toggle UI is
     /// Step 30). STEP_27.
@@ -76,8 +76,14 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
         content.title = Self.title(for: decision)
         content.body = Self.body(for: decision, includeProject: includeProjectName)
         content.categoryIdentifier = Self.categoryID
-        content.userInfo = ["tool": decision.tool.rawValue, "event": decision.eventType.rawValue,
-                            Self.withdrawKey: Self.withdrawsAtReset(decision)]
+        var info: [String: Any] = ["tool": decision.tool.rawValue,
+                                   "event": decision.eventType.rawValue,
+                                   Self.windowKey: decision.windowStart,
+                                   Self.withdrawKey: Self.withdrawsAtReset(decision)]
+        // The account the notice is about, as its stored digest: a dismissal or a withdrawal
+        // then reaches only this account's notice.
+        if let account = decision.accountKey { info[Self.accountKey] = account.rawValue }
+        content.userInfo = info
         // D-126 (STEP_224): until this line no notification carried a sound, so macOS had nothing
         // to play (`hasSound: false`) and every warning was a silent banner.
         if Self.isAudible(decision.eventType) { content.sound = .default }
@@ -108,6 +114,9 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
     // MARK: Withdrawal at window reset (D-128 — STEP_226)
 
     static let withdrawKey = "withdraw_at_reset"
+    /// The account (its stored digest) and the window start the notice fired for.
+    static let accountKey = "account"
+    static let windowKey = "window"
 
     /// Whether this notice is about the tool's primary window, so its reset makes it untrue.
     /// Kept: a weekly or monthly block (still true after a five-hour rollover), nearly spent,
@@ -125,12 +134,13 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
     }
 
     /// Only notices delivered **before** the reset go: one fired in the new window is current.
-    func windowDidReset(_ tool: Tool) async {
+    func windowDidReset(_ tool: Tool, account: AccountKey?) async {
         let now = Date()
         let delivered = await center.deliveredNotifications()
         let ids = delivered.filter { n in
             let info = n.request.content.userInfo
             return info["tool"] as? String == tool.rawValue
+                && info[Self.accountKey] as? String == account?.rawValue
                 && info[Self.withdrawKey] as? Bool == true
                 && n.date < now
         }.map(\.request.identifier)
@@ -193,7 +203,9 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
         }
         if let t = info["tool"] as? String, let tool = Tool(rawValue: t),
            let e = info["event"] as? String, let event = NotificationEventType(rawValue: e) {
-            onAcknowledge?(tool, event)
+            onAcknowledge?(tool, event,
+                           (info[Self.accountKey] as? String).map(AccountKey.init(rawValue:)),
+                           info[Self.windowKey] as? Int)
         }
         if response.actionIdentifier == Self.openActionID
             || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
