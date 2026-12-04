@@ -43,14 +43,23 @@ extension SQLiteStore {
 
     /// The tool's live account, as last committed. Nil before any account was proven (and always
     /// for Claude, which names none yet).
+    ///
+    /// Also nil on a database from before accounts were tracked, which the command-line tool can
+    /// meet: it reads without migrating, and may run before the updated app's first launch.
     public func liveAccountKey(tool: Tool) throws -> AccountKey? {
         try withPool { pool in
             try pool.read { db in
-                try String.fetchOne(
+                guard try Self.tracksAccounts(db) else { return nil }
+                return try String.fetchOne(
                     db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
                     arguments: [tool.rawValue]).map(AccountKey.init(rawValue:))
             }
         }
+    }
+
+    /// Whether this database has the account columns (migration `v26_account_boundary`).
+    static func tracksAccounts(_ db: Database) throws -> Bool {
+        try db.columns(in: "poll_snapshots").contains { $0.name == "account_key" }
     }
 
     /// Whether `account` arrived by a switch and its silent notification baseline has not been
@@ -62,6 +71,47 @@ extension SQLiteStore {
                     SELECT baseline_pending FROM known_accounts WHERE tool = ? AND account_key = ?
                     """, arguments: [tool.rawValue, account.rawValue]) ?? false
             }
+        }
+    }
+
+    /// Records an arrival's silent baseline: the `settings` values that say "already seen" and
+    /// the end of the "baseline owed" mark, in one transaction. Either all of it is on disk or
+    /// none, so the mark can never be gone while a value it stands for is missing.
+    public func commitBaseline(tool: Tool, account: AccountKey?,
+                               settings: [(key: String, value: String?)]) throws {
+        let now = Int(Date().timeIntervalSince1970)
+        do {
+            try withPool { pool in
+                try pool.write { db in
+                    for entry in settings {
+                        let existing = try Row.fetchOne(
+                            db, sql: "SELECT value FROM settings WHERE key = ?",
+                            arguments: [entry.key])
+                        let oldValue: String? = existing?["value"]
+                        if existing != nil, oldValue == entry.value { continue }
+                        try db.execute(sql: """
+                            INSERT OR REPLACE INTO settings (key, value, updated_at)
+                            VALUES (?, ?, ?)
+                            """, arguments: [entry.key, entry.value, now])
+                        try db.execute(sql: """
+                            INSERT INTO settings_changes (changed_at, key, old_value, new_value)
+                            VALUES (?, ?, ?, ?)
+                            """, arguments: [now, entry.key, oldValue, entry.value])
+                    }
+                    if let account {
+                        try db.execute(sql: """
+                            UPDATE known_accounts SET baseline_pending = 0
+                            WHERE tool = ? AND account_key = ?
+                            """, arguments: [tool.rawValue, account.rawValue])
+                    }
+                }
+            }
+        } catch {
+            // Nothing was written and the mark stays, so the account's next evaluation is
+            // silent once more. Never the other way round.
+            Logger.error("Notification baseline not written", component: .sqliteStore,
+                         metadata: ["tool": tool.rawValue, "error": "\(error)"])
+            throw error
         }
     }
 

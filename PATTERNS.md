@@ -27,7 +27,7 @@ Use `async/await` for all network calls, subprocess I/O, and Keychain reads. Use
 
 ```swift
 // Event stream — StateEngine publishes, a consumer subscribes
-let windowResets: AsyncStream<Tool>
+let windowResets: AsyncStream<WindowReset>   // the tool, its account, the window that ended
 
 // Adapters return values, not publishers
 func fetchQuotaSnapshot() async throws -> QuotaSnapshot
@@ -328,7 +328,7 @@ count in `cache_read_tokens` for rows written before 2026-07-13 and in `cache_cr
 `SQLiteStore.ModelTokenTotals.codexCachedInputTokens`, which is a union over conventions. Fixtures
 must not be drawn from pre-boundary data.
 
-Originator: read **first line only** of each JSONL file (`type == "session_meta"`). Extract `payload.originator` and `payload.source`. Apply to all subsequent token events in that file — do not re-read originator from token_count events.
+Originator: read **first line only** of each JSONL file (`type == "session_meta"`). Extract `payload.originator` and `payload.source`. Apply to all subsequent token events in that file — do not re-read originator from token_count events. The same line carries the session's owner, `payload.creator_user_id` and `payload.creator_account_id`: read them independently of the originator, turn them into an `AccountKey` at once, and pass on only the key, never the raw ids.
 
 **Also extract `payload.thread_source`** (`"user"` | `"subagent"`) and, when `payload.source` is a
 nested subagent object, its `agent_nickname` *(REV-63, 2026-08-12)*. **`source` is not always a

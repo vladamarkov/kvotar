@@ -133,16 +133,33 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
         }
     }
 
+    /// Whether a delivered notice is about the window that ended. Told by the window the notice
+    /// names; a notice that names none (one delivered by an earlier version), or a reset that
+    /// does not say which window ended, falls back to "delivered before now".
+    static func belongsToEndedWindow(window: Int?, endedBefore: Int?,
+                                     deliveredBeforeNow: Bool) -> Bool {
+        guard let window, let endedBefore else { return deliveredBeforeNow }
+        return window < endedBefore
+    }
+
     /// Only notices delivered **before** the reset go: one fired in the new window is current.
-    func windowDidReset(_ tool: Tool, account: AccountKey?) async {
+    func windowDidReset(_ tool: Tool, account: AccountKey?, endedResetsAt: Date?) async {
         let now = Date()
+        // A notice of the window that ended names a window that began before that window's
+        // reset. One of the next window does not, and stays, however late this runs. The margin
+        // is the provider's wobble on a reset time.
+        let endedBefore = endedResetsAt.map {
+            Int($0.timeIntervalSince1970 - QuotaSnapshot.resetJitterTolerance)
+        }
         let delivered = await center.deliveredNotifications()
         let ids = delivered.filter { n in
             let info = n.request.content.userInfo
             return info["tool"] as? String == tool.rawValue
                 && info[Self.accountKey] as? String == account?.rawValue
                 && info[Self.withdrawKey] as? Bool == true
-                && n.date < now
+                && Self.belongsToEndedWindow(window: info[Self.windowKey] as? Int,
+                                             endedBefore: endedBefore,
+                                             deliveredBeforeNow: n.date < now)
         }.map(\.request.identifier)
         guard !ids.isEmpty else { return }
         center.removeDeliveredNotifications(withIdentifiers: ids)

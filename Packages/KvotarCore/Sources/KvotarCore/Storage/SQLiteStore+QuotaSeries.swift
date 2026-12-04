@@ -60,20 +60,30 @@ extension SQLiteStore {
     /// a `polled_at` range — because each row records the reset the endpoint itself attributed
     /// the reading to, which stays correct across the rollover edge and endpoint ±1s wobble
     /// (REV-53/STEP_76; tolerance mirrors `OffMachineEstimator.resetJitterToleranceUnix`).
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none). Two accounts
+    /// can share a reset time, and one's readings are not the other's window.
     public func quotaSeries(tool: Tool, resetsAtNear resetsAt: Date,
-                            tolerance: TimeInterval = 60) throws -> [QuotaSeriesPoint] {
+                            tolerance: TimeInterval = 60,
+                            owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
         let target = Int(resetsAt.timeIntervalSince1970)
+        var filter = ""
+        var arguments: StatementArguments = [
+            tool.rawValue, target - Int(tolerance), target + Int(tolerance),
+        ]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ? AND primary_resets_at BETWEEN ? AND ?
+                    WHERE tool = ? AND primary_resets_at BETWEEN ? AND ? \(filter)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue, target - Int(tolerance), target + Int(tolerance),
-                    ])
+                    """, arguments: arguments)
                 .map(Self.seriesPoint(from:))
             }
         }
@@ -83,17 +93,24 @@ extension SQLiteStore {
     /// a restart (REV-53/STEP_76: a nil-window poll must still be able to return the last
     /// window's attribution, which the REV-46 idle retrospective renders). Returns nil when no
     /// window poll was ever persisted.
-    public func latestQuotaSeriesPoint(tool: Tool) throws -> QuotaSeriesPoint? {
-        try withPool { pool in
+    public func latestQuotaSeriesPoint(tool: Tool,
+                                       owner: AccountKey?? = nil) throws -> QuotaSeriesPoint? {
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchOne(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ?
+                    WHERE tool = ? \(filter)
                     ORDER BY polled_at DESC
                     LIMIT 1
-                    """, arguments: [tool.rawValue])
+                    """, arguments: arguments)
                 .map(Self.seriesPoint(from:))
             }
         }
@@ -169,8 +186,9 @@ extension SQLiteStore {
     /// time in the `Window` row. Returning nil lands on D-41's specced no-prior-window path.
     /// Read-only — a passive read of already-persisted polls; no write, no refresh. Returns nil
     /// when no active window was ever persisted (fresh install).
-    public func lastActiveWindow(tool: Tool, now: Date = Date()) throws -> DateInterval? {
-        guard let latest = try latestQuotaSeriesPoint(tool: tool),
+    public func lastActiveWindow(tool: Tool, now: Date = Date(),
+                                 owner: AccountKey?? = nil) throws -> DateInterval? {
+        guard let latest = try latestQuotaSeriesPoint(tool: tool, owner: owner),
               latest.resetsAt <= now else { return nil }
         return DateInterval(start: latest.resetsAt.addingTimeInterval(-18_000), end: latest.resetsAt)
     }

@@ -274,6 +274,46 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         XCTAssertEqual(written.map(\.accountKey), [SyntheticAccount.businessKey])
     }
 
+    /// A session file cut back and written again under the same path may be another account's
+    /// session. Its new header replaces the remembered one, so what follows carries the new
+    /// owner and not the old.
+    func testFileRewrittenUnderTheSamePathTakesItsNewOwner() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aptest-codex-\(UUID().uuidString)", isDirectory: true)
+        let sessionsDir = root.appendingPathComponent("sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = sessionsDir.appendingPathComponent("rollout.jsonl")
+        func header(_ workspace: String) -> String {
+            #"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli","creator_user_id":"\#(SyntheticAccount.user)","creator_account_id":"\#(workspace)"}}"# + "\n"
+        }
+        let longer = header(SyntheticAccount.personal)
+            + String(repeating: midTurnLine, count: 8)
+        try Data(longer.utf8).write(to: file)
+
+        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let collector = Collector()
+        let tokens = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
+        let writes = Task { for await w in adapter.localWrites { await collector.add(w) } }
+        defer { tokens.cancel(); writes.cancel() }
+
+        await adapter.startWatching()
+        try Data((header(SyntheticAccount.business) + tokenCountLine).utf8).write(to: file)
+        await adapter.flush()
+        let delivered = await waitFor(collector, timeout: 3) {
+            let hasEvent = await $0.count > 0
+            let hasWrite = await $0.writeCount > 0
+            return hasEvent && hasWrite
+        }
+        await adapter.stopWatching()
+
+        XCTAssertTrue(delivered)
+        let events = await collector.events
+        XCTAssertEqual(events.map(\.accountKey), [SyntheticAccount.businessKey])
+        let written = await collector.writes
+        XCTAssertEqual(Set(written.map(\.accountKey)), [SyntheticAccount.businessKey])
+    }
+
     /// A file with no tag reports its write with no owner; the reader decides what that proves.
     func testUntaggedFileWriteCarriesNoOwner() async throws {
         let (root, file) = try makeRoot()

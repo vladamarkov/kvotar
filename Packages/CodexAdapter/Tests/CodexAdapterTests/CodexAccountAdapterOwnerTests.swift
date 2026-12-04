@@ -175,7 +175,7 @@ final class CodexAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(rpc.restartCount, 0)
     }
 
-    /// Approved point 5: a file that is there and cannot be used is a failed poll, never the
+    /// A file that is there and cannot be used is a failed poll, never the
     /// "account not identified" mode.
     func testMalformedOrUnreadableFileIsNotUnidentified() async throws {
         for status in [CodexSignInFile.Status.malformed, .unreadable] {
@@ -514,6 +514,31 @@ final class CodexAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(after.accountKey, SyntheticAccount.businessKey)
         XCTAssertEqual(after.source, .appServerRPC)
         XCTAssertEqual(rpc.restartCount, 2, "one fresh child per change of the file")
+    }
+
+    /// A child that answers and names no owner sends the poll to the web call for proof. When
+    /// that call says "sign in again" under an unchanged sign-in, the owner is not established:
+    /// the working child contradicts "signed out". A wait the endpoint asks for is passed on.
+    func testWebFailureAfterAnOwnerlessChildIsAnUnprovenPoll() async throws {
+        let ownerless = try rpcReply("account_read_personal", "ratelimits_personal") {
+            $0.replacingOccurrences(of: SyntheticAccount.user, with: "\\n")
+        }
+        let auth = ScriptedCodexAuth(ScriptedCodexAuth.present(workspace: SyntheticAccount.personal))
+
+        let rejected = adapter(ScriptedCodexRPC(ownerless),
+                               ScriptedWham([.failure(AccountAdapterError.reauthRequired)]), auth)
+        await assertOwnerNotEstablished(rejected)
+        let health = await rejected.health
+        XCTAssertNotEqual(health, .reauthRequired)
+
+        let waiting = adapter(ScriptedCodexRPC(ownerless), ScriptedWham([.failure(
+            AccountAdapterError.rateLimited(retryAfter: 120, details: nil))]), auth)
+        do {
+            _ = try await waiting.fetchQuotaSnapshot()
+            XCTFail("expected the endpoint's wait")
+        } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+            XCTAssertEqual(retryAfter, 120)
+        }
     }
 
     /// The destination shares the source's workspace (another user) or its reset time. It is

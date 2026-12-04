@@ -1,6 +1,6 @@
 import XCTest
 import Foundation
-import KvotarCore
+@testable import KvotarCore
 @testable import KvotarCLI
 
 /// `status` reads the last reading of the account the tool is on, not a reading recorded before
@@ -55,5 +55,37 @@ final class StatusReaderAccountTests: XCTestCase {
         let status = try await StatusReader.read(tool: .codex, from: store, now: now)
 
         XCTAssertEqual(status.snapshot?.primaryUsedPct, 50)
+    }
+
+    /// The command-line tool runs before the updated app's first launch: the database is still
+    /// the earlier version's, with no account columns, and is opened without migrating. Status
+    /// reads the tool's last reading as it always did.
+    func testStatusOnADatabaseFromBeforeAccounts() async throws {
+        let now = Date()
+        let polled = Int(now.timeIntervalSince1970) - 60
+        let resets = Int(now.timeIntervalSince1970) + 10_000
+        try SQLiteStore.createDatabaseForTesting(
+            path: dbPath, through: "v25_model_limit_series"
+        ) { db in
+            try db.execute(sql: """
+                INSERT INTO poll_snapshots
+                    (tool, polled_at, primary_used_pct, primary_resets_at, rate_limit_reached,
+                     primary_window_seconds)
+                VALUES ('codex', ?, 50, ?, 0, 18000)
+                """, arguments: [polled, resets])
+            try db.execute(sql: """
+                INSERT INTO accounts (tool, email, plan_type, updated_at)
+                VALUES ('codex', 'name@example.com', 'prolite', ?)
+                ON CONFLICT(tool) DO UPDATE SET email = excluded.email, plan_type = excluded.plan_type
+                """, arguments: [polled])
+        }
+        let store = try SQLiteStore(path: dbPath, readOnly: true)
+
+        let status = try await StatusReader.read(tool: .codex, from: store, now: now)
+
+        XCTAssertEqual(status.snapshot?.primaryUsedPct, 50)
+        XCTAssertEqual(status.snapshot?.email, "name@example.com")
+        XCTAssertEqual(status.snapshot?.planType, "prolite")
+        XCTAssertNil(status.snapshot?.accountKey)
     }
 }

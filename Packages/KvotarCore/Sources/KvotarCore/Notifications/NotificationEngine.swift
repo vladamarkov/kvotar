@@ -79,9 +79,19 @@ public actor NotificationEngine {
     private var accounts: [Tool: AccountKey] = [:]
     /// Whether the tool's account still owes its silent baseline; nil until read from the store.
     private var baselinePending: [Tool: Bool] = [:]
+    /// Raised each time the tool is pointed at an account. A cycle that was suspended while the
+    /// account changed finds another value when it resumes and sends nothing: what it decided
+    /// was about the account before.
+    private var accountGeneration: [Tool: Int] = [:]
+    /// Tests only: runs once a cycle has chosen what to send and before it is sent, the point
+    /// where a cycle can be suspended while the tool's account changes.
+    private var beforeDelivery: (@Sendable () async -> Void)?
+    func setBeforeDeliveryForTesting(_ hook: (@Sendable () async -> Void)?) {
+        beforeDelivery = hook
+    }
     /// Mirror of the stored pre-reset mark. No entry: not read yet. An entry of nil: read, and
     /// there is none.
-    private var preResetSeen: [Tool: Int?] = [:]
+    private var preResetSeen: [Tool: PreResetMark?] = [:]
 
     private var observationTasks: [Task<Void, Never>] = []
 
@@ -121,6 +131,7 @@ public actor NotificationEngine {
     /// deleted: the previous account's stored episodes wait under its own keys.
     public func resetAccount(tool: Tool, account: AccountKey?) {
         accounts[tool] = account
+        accountGeneration[tool, default: 0] += 1
         windowStartByTool[tool] = nil
         lastResetsAt[tool] = nil
         lastWindowSeconds[tool] = nil
@@ -132,19 +143,53 @@ public actor NotificationEngine {
         preResetSeen.removeValue(forKey: tool)
     }
 
+    /// Whether the tool's account still owes its silent baseline. When the mark cannot be read
+    /// the answer is yes, and it is asked again next time: an unreadable mark must never let an
+    /// arrival's notification through.
     private func isBaselinePending(_ tool: Tool) async -> Bool {
         if let known = baselinePending[tool] { return known }
-        var pending = false
-        if let account = accounts[tool], let store {
-            pending = (try? await store.isBaselinePending(tool: tool, account: account)) ?? false
+        guard let account = accounts[tool], let store else {
+            baselinePending[tool] = false
+            return false
+        }
+        guard let pending = try? await store.isBaselinePending(tool: tool, account: account) else {
+            return true
         }
         baselinePending[tool] = pending
         return pending
     }
 
-    /// `settings` key for "the pre-reset notice of this window counts as sent": the window start
-    /// it was true in on arrival.
+    /// `settings` key for "the pre-reset notice of this window counts as sent": the reset and
+    /// the width of the window it was true in on arrival.
     private static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
+
+    /// The window a pre-reset mark stands for. The reset is compared within the provider's
+    /// jitter, since it wobbles by a second inside one window, and the width must be the same:
+    /// a replacement window of another width is another window.
+    struct PreResetMark: Equatable {
+        let resetsAt: Int
+        let windowSeconds: Int
+
+        var stored: String { "\(resetsAt)|\(windowSeconds)" }
+
+        init(resetsAt: Date, windowSeconds: Int?) {
+            self.resetsAt = Int(resetsAt.timeIntervalSince1970)
+            self.windowSeconds = windowSeconds ?? NotificationEngine.fallbackWindowLength
+        }
+
+        init?(stored: String?) {
+            let parts = (stored ?? "").split(separator: "|")
+            guard parts.count == 2, let reset = Int(parts[0]), let width = Int(parts[1])
+            else { return nil }
+            resetsAt = reset
+            windowSeconds = width
+        }
+
+        func covers(_ other: PreResetMark) -> Bool {
+            windowSeconds == other.windowSeconds
+                && abs(resetsAt - other.resetsAt) <= Int(QuotaSnapshot.resetJitterTolerance)
+        }
+    }
 
     /// The first poll after a switch sends nothing, also when the account arrived at is already
     /// blocked, nearly spent or past a weekly step. This records what that poll shows as already
@@ -153,43 +198,79 @@ public actor NotificationEngine {
     ///
     /// Skipping `evaluateCycle` alone would not do: the block and the weekly steps are compared
     /// against what was announced, so an unannounced one would be sent on the next poll.
+    ///
+    /// Everything is written in one transaction together with the end of the "baseline owed"
+    /// mark. When that write fails nothing here changes, the mark stays, and the next
+    /// evaluation tries again, silently.
     public func establishBaseline(signal: NotificationSignal) async {
         let tool = signal.tool
         // The observation memory a poll always advances: the window key, the reset, the width.
         _ = await signalCandidates(signal)
-        await setEpisodeKey(tool, signal.blockEpisode?.key)
+
+        var settings: [(key: String, value: String?)] = []
+        let episode = signal.blockEpisode?.key
+        let episodeChanged = await storedEpisodeKey(tool) != episode
+        if episodeChanged {
+            settings.append((scoped(BlockEpisode.settingsKey(for: tool), tool), episode))
+        }
+        var nearlySpent: [(key: String, value: String?)] = []
         for limit in [signal.longLimit, signal.weekly].compactMap({ $0 })
         where limit.tier >= .nearlySpent {
-            await setNearlySpentValue(tool, limit.limit, limit.nearlySpentStoredValue)
+            let value: String? = limit.nearlySpentStoredValue
+            guard await storedNearlySpentValue(tool, limit.limit) != value else { continue }
+            nearlySpent.append((scoped(LongLimitAssessment.nearlySpentSettingsKey(
+                tool: tool, limit: limit.limit), tool), value))
         }
+        var ladder: [(key: String, value: String?)] = []
         if let weekly = signal.weekly, let step = WeeklyLadder.step(for: weekly) {
             let announced = WeeklyLadder.announcedStep(
                 storedValue: await storedLadderValue(tool, weekly.limit), for: weekly)?.depth ?? 0
             if step.depth > announced {
-                await setLadderValue(tool, weekly.limit,
-                                     WeeklyLadder.storedValue(for: weekly, step: step))
+                ladder.append((scoped(WeeklyLadder.settingsKey(tool: tool, limit: weekly.limit),
+                                      tool),
+                               WeeklyLadder.storedValue(for: weekly, step: step)))
             }
         }
         // "Your window resets soon" is level-driven as well: when it already holds on arrival it
         // counts as sent for this window, so the next unchanged poll does not send it. A window
         // that enters the condition later still gets its notice.
+        var preReset: PreResetMark?
         if let resetsAt = signal.resetsAt, wasInWarningThisWindow[tool] == true {
             let minsToReset = resetsAt.timeIntervalSince(signal.now) / 60
             if minsToReset > 0, minsToReset < Self.preResetWindowMin {
-                let ws = Self.windowStart(resetsAt: signal.resetsAt,
-                                          windowSeconds: signal.primaryWindowSeconds,
-                                          now: signal.now)
-                try? await store?.writeSetting(key: scoped(Self.preResetSeenKey(tool), tool),
-                                               value: String(ws))
-                preResetSeen[tool] = ws
+                let mark = PreResetMark(resetsAt: resetsAt,
+                                        windowSeconds: signal.primaryWindowSeconds)
+                preReset = mark
+                settings.append((scoped(Self.preResetSeenKey(tool), tool), mark.stored))
             }
         }
-        if let account = accounts[tool] {
-            try? await store?.clearBaselinePending(tool: tool, account: account)
+        settings += nearlySpent + ladder
+
+        if let store {
+            do {
+                try await store.commitBaseline(tool: tool, account: accounts[tool],
+                                               settings: settings)
+            } catch {
+                baselinePending[tool] = true
+                return
+            }
         }
+        if episodeChanged { blockEpisodeKeys[tool] = episode }
+        for entry in nearlySpent { nearlySpentValues[entry.key] = entry.value }
+        for entry in ladder { ladderValues[entry.key] = entry.value }
+        if let preReset { preResetSeen[tool] = .some(preReset) }
         baselinePending[tool] = false
         Logger.info("Notification baseline established for the account",
                     component: .notificationEngine, metadata: ["tool": tool.rawValue])
+    }
+
+    /// At launch: an account that arrived by a switch and whose baseline was never recorded
+    /// (the process ended in between) gets it now, from `signal`, built from its stored arrival
+    /// reading. A reading that comes later is then compared with what the arrival showed, so a
+    /// block that began after the arrival is still told. Does nothing when no baseline is owed.
+    public func recoverBaseline(signal: NotificationSignal) async {
+        guard await isBaselinePending(signal.tool) else { return }
+        await establishBaseline(signal: signal)
     }
 
     // MARK: Per-cycle arbitration (Baseline §16, UI Spec §4.2 / D-11 — STEP_28)
@@ -210,7 +291,9 @@ public actor NotificationEngine {
         // An account that arrived by a switch and has no baseline yet (the process ended between
         // the switch and its first evaluation) gets it from the first reading, and until then
         // nothing is sent: not from a restore, not from a local delta.
-        if let tool = signal?.tool ?? change?.tool, await isBaselinePending(tool) {
+        let cycleTool = signal?.tool ?? change?.tool
+        let startedUnder = cycleTool.flatMap { accountGeneration[$0] }
+        if let tool = cycleTool, await isBaselinePending(tool) {
             if let signal { await establishBaseline(signal: signal) }
             return
         }
@@ -237,6 +320,13 @@ public actor NotificationEngine {
         }) else { return }
         for (index, loser) in candidates.enumerated() where index != winnerIndex {
             logSuppressed(loser.tool, loser.eventType, reason: "arbitration")
+        }
+        await beforeDelivery?()
+        // Checked with no suspension before `fire` reads the account: a decision made for one
+        // account is never stored or shown as another's.
+        if let tool = cycleTool, accountGeneration[tool] != startedUnder {
+            logSuppressed(tool, candidates[winnerIndex].eventType, reason: "account_changed")
+            return
         }
         await fire(candidates[winnerIndex], now: now)
     }
@@ -773,7 +863,10 @@ public actor NotificationEngine {
         let minsToReset = resetsAt.timeIntervalSince(s.now) / 60
         guard minsToReset > 0, minsToReset < Self.preResetWindowMin,
               wasInWarningThisWindow[s.tool] == true else { return nil }
-        guard await preResetSeenWindow(s.tool) != windowStart else { return nil }
+        if let resetsAt = s.resetsAt, let seen = await preResetSeenMark(s.tool),
+           seen.covers(PreResetMark(resetsAt: resetsAt, windowSeconds: s.primaryWindowSeconds)) {
+            return nil
+        }
         guard await underCap(s.tool, .windowResetPre, windowStart,
                              max: Self.windowResetPreMaxPerWindow) else { return nil }
         return NotificationDecision(
@@ -796,13 +889,13 @@ public actor NotificationEngine {
             resetsAt: resetsAt, primaryWindowSeconds: s.primaryWindowSeconds)
     }
 
-    /// The window start an arrival baseline marked as already past its pre-reset notice.
-    private func preResetSeenWindow(_ tool: Tool) async -> Int? {
+    /// The window an arrival baseline marked as already past its pre-reset notice.
+    private func preResetSeenMark(_ tool: Tool) async -> PreResetMark? {
         if let known = preResetSeen[tool] { return known }
         let raw = (try? await store?.readSetting(key: scoped(Self.preResetSeenKey(tool), tool))) ?? nil
-        let value = raw.flatMap(Int.init)
-        preResetSeen[tool] = .some(value)
-        return value
+        let mark = PreResetMark(stored: raw)
+        preResetSeen[tool] = .some(mark)
+        return mark
     }
 
     // MARK: Window reset (Baseline §13.2)
@@ -833,7 +926,8 @@ public actor NotificationEngine {
                      component: .notificationEngine, metadata: ["tool": tool.rawValue])
         // D-128 (STEP_226): a delivered "at risk" or "quota exceeded" about the window that just
         // ended is no longer true; the presenter decides which notices that covers.
-        await presenter.windowDidReset(tool, account: reset.account)
+        await presenter.windowDidReset(tool, account: reset.account,
+                                       endedResetsAt: reset.endedResetsAt)
     }
 
     // MARK: User dismissal (re-arm eligibility)

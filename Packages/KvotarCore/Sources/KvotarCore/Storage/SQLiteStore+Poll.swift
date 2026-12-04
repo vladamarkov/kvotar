@@ -247,6 +247,22 @@ extension SQLiteStore {
     ) throws -> (snapshot: QuotaSnapshot, polledAt: Date)? {
         try withPool { pool in
             try pool.read { db in
+                // A database from before accounts were tracked has neither the owner column nor
+                // the remembered accounts. Every row there is the tool's one history, and its
+                // email and plan are the tool's. Only the command-line tool meets one: it reads
+                // without migrating.
+                let tracked = try Self.tracksAccounts(db)
+                let identity = tracked ? """
+                    CASE WHEN ps.account_key IS NULL THEN a.email ELSE k.email END AS email,
+                    CASE WHEN ps.account_key IS NULL THEN a.plan_type
+                         ELSE COALESCE(ps.plan_type, k.plan_type) END AS plan_type
+                    """ : "a.email AS email, a.plan_type AS plan_type"
+                let known = tracked ? """
+                    LEFT JOIN known_accounts k
+                        ON k.tool = ps.tool AND k.account_key = ps.account_key
+                    """ : ""
+                var arguments: StatementArguments = [tool.rawValue]
+                if tracked { arguments += [account?.rawValue] }
                 guard let row = try Row.fetchOne(db, sql: """
                     SELECT ps.polled_at, ps.primary_used_pct, ps.primary_resets_at,
                            ps.secondary_used_pct, ps.secondary_resets_at,
@@ -255,17 +271,14 @@ extension SQLiteStore {
                            ps.monthly_limit, ps.monthly_used, ps.monthly_remaining_pct,
                            ps.monthly_resets_at, ps.monthly_currency, ps.monthly_exponent,
                            ps.primary_window_seconds,
-                           CASE WHEN ps.account_key IS NULL THEN a.email ELSE k.email END AS email,
-                           CASE WHEN ps.account_key IS NULL THEN a.plan_type
-                                ELSE COALESCE(ps.plan_type, k.plan_type) END AS plan_type
+                           \(identity)
                     FROM poll_snapshots ps
                     LEFT JOIN accounts a ON a.tool = ps.tool
-                    LEFT JOIN known_accounts k
-                        ON k.tool = ps.tool AND k.account_key = ps.account_key
-                    WHERE ps.tool = ? AND ps.account_key IS ?
+                    \(known)
+                    WHERE ps.tool = ? \(tracked ? "AND ps.account_key IS ?" : "")
                     ORDER BY ps.polled_at DESC, ps.id DESC
                     LIMIT 1
-                    """, arguments: [tool.rawValue, account?.rawValue]) else { return nil }
+                    """, arguments: arguments) else { return nil }
                 // Monthly limit restores only when all four columns are present (they are written
                 // together or not at all); `source` is not persisted — nil by design (REV-38).
                 var monthlyLimit: MonthlyLimit?

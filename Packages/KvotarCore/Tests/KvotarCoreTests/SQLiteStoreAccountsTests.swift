@@ -357,7 +357,7 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         XCTAssertTrue(known.allSatisfy { $0.adoptedHistoryBefore == nil })
     }
 
-    // MARK: A write never replaces another account's row (approved point 7)
+    // MARK: A write never replaces another account's row
 
     private func seriesRows() async throws -> [(account: String?, used: Double)] {
         try await store.withPool { pool in
@@ -418,5 +418,50 @@ final class SQLiteStoreAccountsTests: XCTestCase {
             }
         }
         XCTAssertEqual(claude, [31])
+    }
+
+    // MARK: The window an estimate is made over is one account's
+
+    /// Two accounts with the same reset time. The newest series point, the window's rows and
+    /// the last active window are each account's own when an owner is given.
+    func testSeriesReadsForAnEstimateAreOneAccounts() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset = base.addingTimeInterval(3_600)
+        func reading(_ account: AccountKey, used: Double) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: used, primaryResetsAt: reset,
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: nil,
+                          secondaryResetsAt: nil, rateLimitReached: false, accountKey: account)
+        }
+        let a = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let b = AccountKey.identified(tool: .codex, userId: "user-synthetic-0002",
+                                      workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        try await store.writePoll(snapshot: reading(a, used: 10), now: base)
+        try await store.writePoll(snapshot: reading(a, used: 20), now: base.addingTimeInterval(60))
+        try await store.writePoll(snapshot: reading(b, used: 70), now: base.addingTimeInterval(120))
+
+        let latestA = try await store.latestQuotaSeriesPoint(tool: .codex, owner: .some(a))
+        XCTAssertEqual(latestA?.usedPct, 20)
+        let latestAny = try await store.latestQuotaSeriesPoint(tool: .codex)
+        XCTAssertEqual(latestAny?.usedPct, 70)
+
+        let windowA = try await store.quotaSeries(tool: .codex, resetsAtNear: reset,
+                                                  owner: .some(a))
+        XCTAssertEqual(windowA.map(\.usedPct), [10, 20])
+        let windowB = try await store.quotaSeries(tool: .codex, resetsAtNear: reset,
+                                                  owner: .some(b))
+        XCTAssertEqual(windowB.map(\.usedPct), [70])
+        let unowned = try await store.quotaSeries(tool: .codex, resetsAtNear: reset,
+                                                  owner: .some(nil))
+        XCTAssertTrue(unowned.isEmpty)
+
+        let after = reset.addingTimeInterval(600)
+        let lastA = try await store.lastActiveWindow(tool: .codex, now: after, owner: .some(a))
+        XCTAssertEqual(lastA?.end, reset)
+        let c = AccountKey.identified(tool: .codex, userId: "user-synthetic-0003",
+                                      workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let lastC = try await store.lastActiveWindow(tool: .codex, now: after, owner: .some(c))
+        XCTAssertNil(lastC, "an account with no readings has no last window")
     }
 }

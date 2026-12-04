@@ -10,6 +10,18 @@ import GRDB
 // WAL mode are set per-connection in SQLiteStore.init's config.prepareDatabase.
 extension SQLiteStore {
 
+    /// Tests only: writes a database whose schema stops at `migration`, as an earlier version
+    /// of the app left it. The command-line tool reads without migrating and can meet one.
+    static func createDatabaseForTesting(path: String, through migration: String,
+                                         seed: (Database) throws -> Void = { _ in }) throws {
+        let pool = try DatabasePool(path: path)
+        var migrator = DatabaseMigrator()
+        registerMigrations(&migrator)
+        try migrator.migrate(pool, upTo: migration)
+        try pool.write(seed)
+        try pool.close()
+    }
+
     static func registerMigrations(_ migrator: inout DatabaseMigrator) {
 
         migrator.registerMigration("v1") { db in

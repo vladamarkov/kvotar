@@ -155,6 +155,9 @@ public actor OffMachineEstimator {
 
     private let store: SQLiteStore?
     private var lastAttribution: [Tool: WindowAttribution] = [:]
+    /// The account each tool is on. Every series read below is of that account's own rows; for
+    /// a tool that names none it is the rows that name none.
+    private var accounts: [Tool: AccountKey] = [:]
     private var lastResetsAt: [Tool: Date] = [:]
     /// The reported width of the window `lastResetsAt` names. Kept because the walk needs a real
     /// window *start*, and nothing in `quota_series` can supply the width after a restart.
@@ -171,7 +174,8 @@ public actor OffMachineEstimator {
     /// Forgets the tool's window in memory. Called when the tool's account changes (decision
     /// record 0006): the last attribution and the window it described belong to the previous
     /// account.
-    public func reset(tool: Tool) {
+    public func reset(tool: Tool, account: AccountKey?) {
+        accounts[tool] = account
         lastAttribution[tool] = nil
         lastResetsAt[tool] = nil
         lastWindowSeconds[tool] = nil
@@ -230,7 +234,8 @@ public actor OffMachineEstimator {
             // Resolved from the series after a restart, which carries no width column — so the
             // width falls back to five hours here and only here (REV-60 §2, `lastActiveWindow`
             // makes the same trade for the same reason).
-            resetsAt = ((try? await store.latestQuotaSeriesPoint(tool: tool)) ?? nil)?.resetsAt
+            resetsAt = ((try? await store.latestQuotaSeriesPoint(
+                tool: tool, owner: .some(accounts[tool]))) ?? nil)?.resetsAt
             windowSeconds = nil
         }
         guard let resetsAt else { return lastAttribution[tool] }
@@ -254,7 +259,8 @@ public actor OffMachineEstimator {
     private func lastKnown(tool: Tool, now: Date) async -> WindowAttribution? {
         if let cached = lastAttribution[tool] { return cached }
         guard let store,
-              let latest = (try? await store.latestQuotaSeriesPoint(tool: tool)) ?? nil else {
+              let latest = (try? await store.latestQuotaSeriesPoint(
+                tool: tool, owner: .some(accounts[tool]))) ?? nil else {
             return nil
         }
         // No width in `quota_series` — five hours, as in `current` above.
@@ -286,7 +292,7 @@ public actor OffMachineEstimator {
         if let store {
             let rows = (try? await store.quotaSeries(
                 tool: tool, resetsAtNear: resetsAt,
-                tolerance: Self.resetJitterToleranceUnix)) ?? []
+                tolerance: Self.resetJitterToleranceUnix, owner: .some(accounts[tool]))) ?? []
             points = rows.map { SeriesSample(polledAt: $0.polledAt, usedPct: $0.usedPct,
                                              lastLocalActivityAt: $0.lastLocalActivityAt) }
             if let first = points.first {

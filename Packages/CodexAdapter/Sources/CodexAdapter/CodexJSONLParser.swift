@@ -49,20 +49,24 @@ struct CodexJSONLParser {
     func parseSessionMeta(_ data: Data)
         -> (originator: String, surfaceBucket: String, forkMarkerAt: Date?, account: AccountKey?)? {
         guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data),
-              raw.type == "session_meta",
-              let originator = raw.payload?.originator, !originator.isEmpty else { return nil }
-        let bucket = Self.surfaceBucket(originator: originator, source: raw.payload?.source,
-                                        threadSource: raw.payload?.threadSource,
-                                        agentNickname: raw.payload?.agentNickname,
-                                        parentThreadId: raw.payload?.parentThreadId)
+              raw.type == "session_meta" else { return nil }
+        // The owner is read on its own: a header whose surface cannot be told still says whose
+        // session it is.
+        var account: AccountKey?
+        if let user = AccountKey.usableId(raw.payload?.creatorUserId),
+           let workspace = AccountKey.usableId(raw.payload?.creatorAccountId) {
+            account = .identified(tool: .codex, userId: user, workspaceId: workspace)
+        }
+        let originator = raw.payload?.originator ?? ""
+        if originator.isEmpty && account == nil { return nil }
+        let bucket = originator.isEmpty ? Self.surfaceUnknown : Self.surfaceBucket(
+            originator: originator, source: raw.payload?.source,
+            threadSource: raw.payload?.threadSource,
+            agentNickname: raw.payload?.agentNickname,
+            parentThreadId: raw.payload?.parentThreadId)
         let hasForkMarker = raw.payload?.forkedFromId != nil || raw.payload?.parentThreadId != nil
         let forkMarkerAt = hasForkMarker
             ? raw.timestamp.flatMap(Self.parseISOTimestamp) : nil
-        var account: AccountKey?
-        if let user = raw.payload?.creatorUserId, !user.isEmpty,
-           let workspace = raw.payload?.creatorAccountId, !workspace.isEmpty {
-            account = .identified(tool: .codex, userId: user, workspaceId: workspace)
-        }
         return (originator, bucket, forkMarkerAt, account)
     }
 

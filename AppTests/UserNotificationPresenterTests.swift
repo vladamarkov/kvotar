@@ -536,4 +536,20 @@ final class UserNotificationPresenterTests: XCTestCase {
         XCTAssertFalse(UserNotificationPresenter.withdrawsAtReset(decision(.overQuota,
             episode: weeklyEpisode())))
     }
+
+    /// A reset handled late withdraws the notices of the window that ended and leaves one of
+    /// the next window alone, by the window each notice names.
+    func testOnlyNoticesOfTheEndedWindowAreWithdrawn() {
+        let ended = 1_800_000_000
+        XCTAssertTrue(UserNotificationPresenter.belongsToEndedWindow(
+            window: ended - 18_000, endedBefore: ended, deliveredBeforeNow: true))
+        XCTAssertFalse(UserNotificationPresenter.belongsToEndedWindow(
+            window: ended, endedBefore: ended, deliveredBeforeNow: true),
+            "a notice of the next window stays, though it was delivered before now")
+        // No window on the notice, or no ended window on the reset: the older rule.
+        XCTAssertTrue(UserNotificationPresenter.belongsToEndedWindow(
+            window: nil, endedBefore: ended, deliveredBeforeNow: true))
+        XCTAssertFalse(UserNotificationPresenter.belongsToEndedWindow(
+            window: ended, endedBefore: nil, deliveredBeforeNow: false))
+    }
 }

@@ -582,4 +582,37 @@ final class AttributionEngineTests: XCTestCase {
         XCTAssertNil(inMemory, "a write is liveness, not a token event")
         await engine.stop()
     }
+
+    /// A session of the live account that has written lines and no token count yet: there are
+    /// no rows to attribute, and the write still shows as local work. Another account's write
+    /// does not.
+    func testMatchedWriteWithNoTokenRowsIsLocalWork() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let codex = FakeLocalAdapter()
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                       codex: codex, bundle: try pricingBundle())
+        await engine.start()
+        let mine = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                         workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let theirs = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                           workspaceId: "00000000-0000-4000-8000-0000000000b2")
+        await engine.setLiveAccount(tool: .codex, account: mine)
+
+        codex.emitWrite(at: Date(), account: theirs)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        var signal = await engine.lastLocalSignalAt(for: .codex)
+        XCTAssertNil(signal, "another account's write is not this account's work")
+
+        let at = Date()
+        codex.emitWrite(at: at, account: mine)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            signal = await engine.lastLocalSignalAt(for: .codex)
+            if signal != nil { break }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        XCTAssertEqual(signal, at)
+        let attribution = await engine.attribution(for: .codex)
+        XCTAssertNil(attribution, "there is still nothing stored to attribute")
+    }
 }

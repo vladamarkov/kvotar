@@ -335,6 +335,14 @@ public actor AttributionEngine {
         )
     }
 
+    /// The newest sign of local work on `tool` seen since launch: a token event or a file write,
+    /// of the live account's own sessions where the tool names its account. Unlike
+    /// `attribution(for:)` it does not need any stored token rows, so a session that has
+    /// written lines and no token count yet still counts as active.
+    public func lastLocalSignalAt(for tool: Tool) -> Date? {
+        [lastEventAt[tool], lastWriteAt[tool]].compactMap { $0 }.max()
+    }
+
     /// Most recent local JSONL event time for `tool` — the §15.1 default-tab middle tie-break
     /// input. `nil` when no local activity has been observed this run.
     public func lastActivityAt(for tool: Tool) -> Date? {

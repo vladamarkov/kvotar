@@ -125,7 +125,7 @@ final class SQLiteStoreTests: XCTestCase {
                 let version = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
                 XCTAssertEqual(version, "26",
-                               "v25 model limit series applied (STEP_209)")
+                               "the migration lineage reaches the account boundary")
                 // v2 additive forensic columns on poll_health_events (§9.5 — R31-4).
                 let cols = try db.columns(in: "poll_health_events").map(\.name)
                 for col in ["response_headers_json", "response_body", "category",

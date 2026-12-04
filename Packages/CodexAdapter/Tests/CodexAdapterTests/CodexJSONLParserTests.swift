@@ -655,11 +655,29 @@ final class CodexJSONLParserTests: XCTestCase {
     /// The session's tag gives the same key the account adapter gives a reading of that login
     /// and workspace.
     func testSessionMetaTagBecomesKey() throws {
-        let meta = #"{"type":"session_meta","payload":{"originator":"codex_cli_rs","creator_user_id":"user-synthetic-0001","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}}"#
-        let resolved = try XCTUnwrap(parser.parseSessionMeta(Data(meta.utf8)))
+        let file = try jsonlData("codex_local_tagged")
+        let header = Data(file[file.startIndex..<(try XCTUnwrap(file.firstIndex(of: 0x0A)))])
+        let resolved = try XCTUnwrap(parser.parseSessionMeta(header))
+        XCTAssertEqual(resolved.surfaceBucket, "CLI")
         XCTAssertEqual(resolved.account, SyntheticAccount.personalKey)
         XCTAssertFalse(try XCTUnwrap(resolved.account).rawValue.contains("user-synthetic"),
                        "the key is a digest, never a raw id")
+    }
+
+    /// A header whose surface cannot be told still says whose session it is, and an id that is
+    /// only white space or a line break is no id, by the same rule the account adapter uses.
+    func testOwnerIsReadWithoutAnOriginatorAndBlankIdsAreNoOwner() throws {
+        let ownerOnly = #"{"type":"session_meta","payload":{"creator_user_id":"user-synthetic-0001","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}}"#
+        let resolved = try XCTUnwrap(parser.parseSessionMeta(Data(ownerOnly.utf8)))
+        XCTAssertEqual(resolved.account, SyntheticAccount.personalKey)
+        XCTAssertEqual(resolved.surfaceBucket, CodexJSONLParser.surfaceUnknown)
+
+        for blank in [" ", "\\n", "\\t \\n"] {
+            let meta = #"{"type":"session_meta","payload":{"originator":"codex_cli_rs","creator_user_id":""# + blank + #"","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}}"#
+            let parsed = try XCTUnwrap(parser.parseSessionMeta(Data(meta.utf8)), meta)
+            XCTAssertNil(parsed.account, meta)
+        }
+        XCTAssertNil(parser.parseSessionMeta(Data(#"{"type":"session_meta","payload":{}}"#.utf8)))
     }
 
     /// No tag, half a tag or a tag of the wrong shape: the file has no owner, and nothing else

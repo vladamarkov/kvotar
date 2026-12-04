@@ -185,7 +185,7 @@ public actor CodexLocalAdapter: LocalAdapter {
             data,
             sessionId: Self.sessionId(forFilePath: path),
             surfaceBucket: resolved?.surfaceBucket ?? CodexJSONLParser.surfaceUnknown,
-            originator: resolved?.originator,
+            originator: Self.known(resolved?.originator),
             sessionModel: metadata?.model,
             carriedModel: fileTurnContextModel[path],
             carriedCumulativeTotal: backfillCumulativeTotal[path],
@@ -206,6 +206,13 @@ public actor CodexLocalAdapter: LocalAdapter {
         // is read again now that a complete line has arrived, so the session is not left
         // without its surface and its owner for good.
         if fileOriginators[path] == nil { captureOriginator(path) }
+        // Bytes that begin with a session header come from the start of the file: a new file,
+        // or one that was cut back and written again, which may now be another account's
+        // session under the same path. The header in hand replaces whatever was remembered.
+        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }),
+           let header = parser.parseSessionMeta(first) {
+            fileOriginators[path] = header
+        }
         let resolved = fileOriginators[path]
         if !pendingWriteOwners.contains(where: { $0 == resolved?.account }) {
             pendingWriteOwners.append(resolved?.account)
@@ -217,7 +224,7 @@ public actor CodexLocalAdapter: LocalAdapter {
             data,
             sessionId: sessionId,
             surfaceBucket: resolved?.surfaceBucket ?? CodexJSONLParser.surfaceUnknown,
-            originator: resolved?.originator,
+            originator: Self.known(resolved?.originator),
             sessionModel: metadata?.model,
             carriedModel: fileTurnContextModel[path],
             carriedCumulativeTotal: fileCumulativeTotal[path],
@@ -255,6 +262,13 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// resolved origination. A malformed/missing first line leaves the file uncached — later events
     /// from it fall back to the `Unknown` bucket rather than being dropped. Invoked once per file via
     /// the watcher's `onNewFile` hook.
+    /// A header that named an owner and no originator is kept with an empty one; an event's
+    /// originator is then unknown, as before.
+    private static func known(_ originator: String?) -> String? {
+        guard let originator, !originator.isEmpty else { return nil }
+        return originator
+    }
+
     private func captureOriginator(_ path: String) {
         guard fileOriginators[path] == nil else { return }
         guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path),

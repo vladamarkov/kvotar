@@ -170,7 +170,7 @@ final class SQLiteStorePollHealthTests: XCTestCase {
                 let version = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
                 XCTAssertEqual(version, "26",
-                               "migration lineage reaches the model limit series")
+                               "the migration lineage reaches the account boundary")
             }
         }
     }

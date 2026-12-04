@@ -150,10 +150,10 @@ public actor CodexAccountAdapter: AccountAdapter {
             currentHealth = .healthy
             logPoll("RPC", snapshot)
             return snapshot
-        case .useWeb(let reason):
+        case .useWeb(let reason, let childAnswered):
             Logger.info("Codex RPC unavailable — falling through to wham/usage",
                         component: .codexAccountAdapter, metadata: ["error": reason])
-            return try await fetchViaWham()
+            return try await fetchViaWham(childAnsweredWithoutOwner: childAnswered)
         }
     }
 
@@ -164,7 +164,8 @@ public actor CodexAccountAdapter: AccountAdapter {
         case accepted(CodexAccountRead, CodexRateLimits, AccountKey)
         /// The child did not answer, or its replies do not say whose they are. The web path reads
         /// the sign-in file itself and its reply names its own owner.
-        case useWeb(reason: String)
+        /// `childAnswered`: the child replied and named no owner, as opposed to not replying.
+        case useWeb(reason: String, childAnswered: Bool = false)
     }
 
     /// The two app-server calls, with the restart rules around them.
@@ -251,7 +252,8 @@ public actor CodexAccountAdapter: AccountAdapter {
                     }
                     // Missing ids are not a conflict and not a reason to restart (the workspace
                     // field is experimental upstream).
-                    return .useWeb(reason: "app-server replies carry no owner")
+                    return .useWeb(reason: "app-server replies carry no owner",
+                                   childAnswered: true)
                 }
                 mismatchPolls = 0
                 return .accepted(account, rateLimits, AccountKey.identified(
@@ -280,9 +282,11 @@ public actor CodexAccountAdapter: AccountAdapter {
         }
     }
 
-    private static func nonBlank(_ value: String?) -> String? {
-        guard let value, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        return value
+    private static func nonBlank(_ value: String?) -> String? { AccountKey.usableId(value) }
+
+    private static func isAdvertisedWait(_ error: Error) -> Bool {
+        if case AccountAdapterError.rateLimited = error { return true }
+        return false
     }
 
     private static func rethrowIfCancelled(_ error: Error) throws {
@@ -318,7 +322,11 @@ public actor CodexAccountAdapter: AccountAdapter {
         wasUnanchored = false
     }
 
-    private func fetchViaWham() async throws -> QuotaSnapshot {
+    /// `childAnsweredWithoutOwner`: the web call is here only to prove an owner the working
+    /// child did not name. Its failure then means the owner is not established. It does not
+    /// mean the user is signed out, which a working child contradicts. A wait the endpoint
+    /// asks for is still passed on as it is.
+    private func fetchViaWham(childAnsweredWithoutOwner: Bool = false) async throws -> QuotaSnapshot {
         let file = auth.signInFile()
         do {
             let result = try await wham.fetchUsage()
@@ -337,10 +345,15 @@ public actor CodexAccountAdapter: AccountAdapter {
             try Self.rethrowIfCancelled(error)
             // A failure that belongs to the previous sign-in says nothing about the current one:
             // it must not mark the account signed out or set its health.
-            let failure: Error = auth.signInFile().fingerprint == file.fingerprint
+            var failure: Error = auth.signInFile().fingerprint == file.fingerprint
                 ? error
                 : AccountAdapterError.ownerNotEstablished(
                     "the web call failed while the sign-in file changed")
+            if childAnsweredWithoutOwner, !Self.isAdvertisedWait(failure),
+               (failure as? AccountAdapterError)?.isOwnerNotEstablished != true {
+                failure = AccountAdapterError.ownerNotEstablished(
+                    "the child named no owner and the web call did not prove one")
+            }
             if let adapterError = failure as? AccountAdapterError {
                 currentHealth = Self.health(for: adapterError)
             } else {

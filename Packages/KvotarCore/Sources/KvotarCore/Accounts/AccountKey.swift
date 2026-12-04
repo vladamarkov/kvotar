@@ -29,6 +29,15 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
 
     public var isUnidentified: Bool { self == .unidentified }
 
+    /// An id as it may be used in a key: nil when it is missing or holds nothing but white
+    /// space or line breaks. One rule for every place that reads an id, so a reading and a
+    /// session of the same login and workspace always get the same key.
+    public static func usableId(_ value: String?) -> String? {
+        guard let value,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
+    }
+
     /// A `settings` key that holds one account's state: the plain key with the account key as a
     /// suffix, and the plain key itself for a tool that names no account.
     public static func settingsKey(_ base: String, account: AccountKey?) -> String {

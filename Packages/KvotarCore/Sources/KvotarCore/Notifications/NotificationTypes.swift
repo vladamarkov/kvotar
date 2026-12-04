@@ -232,12 +232,14 @@ public protocol NotificationPresenter: Sendable {
     /// The tool's primary window just reset (D-128 — STEP_226). The presenter withdraws the
     /// delivered notices about the window that ended. Must never throw or block the engine.
     /// `account` is the account whose window reset; only its notices are withdrawn.
-    func windowDidReset(_ tool: Tool, account: AccountKey?) async
+    /// `endedResetsAt` is the reset time of the window that ended: only notices of that window
+    /// or an earlier one go. Nil means every notice delivered before now.
+    func windowDidReset(_ tool: Tool, account: AccountKey?, endedResetsAt: Date?) async
 }
 
 public extension NotificationPresenter {
     /// Default: nothing delivered to withdraw (test doubles, headless presenters).
-    func windowDidReset(_ tool: Tool, account: AccountKey?) async {}
+    func windowDidReset(_ tool: Tool, account: AccountKey?, endedResetsAt: Date?) async {}
 }
 
 /// Per-poll input to `NotificationEngine.handlePoll` — everything Path 2 (signal/re-arm) needs

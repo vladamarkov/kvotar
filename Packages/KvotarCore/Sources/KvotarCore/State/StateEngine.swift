@@ -387,7 +387,7 @@ public actor StateEngine {
                                      newResetsAt: nil, utilizationPct: utilAtCrossing)
         }
         windowResetContinuation.yield(
-            WindowReset(tool: tool, account: inputs.snapshot?.accountKey))
+            WindowReset(tool: tool, account: inputs.snapshot?.accountKey, endedResetsAt: old))
         Logger.debug("Window reset detected", component: .stateEngine,
                      metadata: ["tool": tool.rawValue])
         // new = the payload's anchor only when it actually advanced — on a pure expiry fire a
@@ -640,9 +640,14 @@ public actor StateEngine {
 public struct WindowReset: Sendable, Equatable {
     public let tool: Tool
     public let account: AccountKey?
+    /// The reset time of the window that ended. A reset can be handled a moment after a notice
+    /// of the next window was delivered; this says which window's notices are over. Nil when
+    /// the sender does not know, and then every notice delivered before the handling counts.
+    public let endedResetsAt: Date?
 
-    public init(tool: Tool, account: AccountKey? = nil) {
+    public init(tool: Tool, account: AccountKey? = nil, endedResetsAt: Date? = nil) {
         self.tool = tool
         self.account = account
+        self.endedResetsAt = endedResetsAt
     }
 }

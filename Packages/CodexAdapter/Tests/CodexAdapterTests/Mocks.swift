@@ -351,6 +351,9 @@ final class ScriptedCodexRPC: CodexRPCPolling, @unchecked Sendable {
             return (polls, next)
         }
         await duringPoll?(number)
+        // As the real child does: a poll whose task was cancelled ends in cancellation, not in
+        // a reply.
+        try Task.checkCancellation()
         return try reply.get()
     }
 }

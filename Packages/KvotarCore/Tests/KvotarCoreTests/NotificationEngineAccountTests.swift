@@ -9,9 +9,11 @@ private final class AccountPresenter: NotificationPresenter, @unchecked Sendable
         lock.withLock { _decisions.append(decision) }
     }
     private var _resets: [AccountKey?] = []
-    func windowDidReset(_ tool: Tool, account: AccountKey?) async {
-        lock.withLock { _resets.append(account) }
+    private var _ended: [Date?] = []
+    func windowDidReset(_ tool: Tool, account: AccountKey?, endedResetsAt: Date?) async {
+        lock.withLock { _resets.append(account); _ended.append(endedResetsAt) }
     }
+    var endedWindows: [Date?] { lock.withLock { _ended } }
     var resets: [AccountKey?] { lock.withLock { _resets } }
     var requestIDs: [String] { lock.withLock { _decisions.map(\.stableRequestID) } }
     var kinds: [NotificationEventType] { lock.withLock { _decisions.map(\.eventType) } }
@@ -304,11 +306,12 @@ final class NotificationEngineAccountTests: XCTestCase {
         XCTAssertEqual(presenter.kinds, [.overQuota])
     }
 
-    private func nearReset(minutes: Double, now: Date) -> NotificationSignal {
+    private func nearReset(minutes: Double, now: Date, wobble: TimeInterval = 0,
+                           width: Int = 18_000) -> NotificationSignal {
         NotificationSignal(
             tool: .codex, state: .atRisk, utilizationPct: 90, runwayMinutes: nil,
-            resetsAt: base.addingTimeInterval(minutes * 60), primaryWindowSeconds: 18_000,
-            now: now)
+            resetsAt: base.addingTimeInterval(minutes * 60 + wobble),
+            primaryWindowSeconds: width, now: now)
     }
 
     /// Arriving on an account that is in a warning state minutes before its reset: the
@@ -329,7 +332,9 @@ final class NotificationEngineAccountTests: XCTestCase {
         let (engine, presenter) = makeEngine(store)
         await engine.resetAccount(tool: .codex, account: accountB)
         await engine.establishBaseline(signal: nearReset(minutes: 12, now: base))
-        await engine.evaluateCycle(change: nil, signal: nearReset(minutes: 12, now: later),
+        // The provider reports the same reset a second off: it is the same window.
+        await engine.evaluateCycle(change: nil,
+                                   signal: nearReset(minutes: 12, now: later, wobble: 1),
                                    now: later)
         XCTAssertEqual(presenter.kinds, [])
 
@@ -417,7 +422,9 @@ final class NotificationEngineAccountTests: XCTestCase {
 
         var iterator = state.windowResets.makeAsyncIterator()
         let reset = await iterator.next()
-        XCTAssertEqual(reset, WindowReset(tool: .codex, account: accountB))
+        XCTAssertEqual(reset, WindowReset(tool: .codex, account: accountB,
+                                          endedResetsAt: base.addingTimeInterval(1800)),
+                       "the reset names its account and the window that ended")
         let resetRows = try await rows(store, """
             SELECT COUNT(*) FROM discontinuity_events
             WHERE event_type = 'window_reset' AND account_key = '\(accountB.rawValue)'
@@ -484,5 +491,178 @@ final class NotificationEngineAccountTests: XCTestCase {
         await engine.evaluateCycle(change: blockChange, signal: blocked,
                                    now: base.addingTimeInterval(180))
         XCTAssertEqual(presenter.kinds, [.overQuota, .overQuota], "A is still capped")
+    }
+
+    // MARK: Second review: recovery, failed writes, a late reset, a suspended cycle
+
+    /// B arrives at 40%, the switch is on disk, and the process ends before the baseline. At
+    /// launch the baseline is taken from the stored arrival reading. A block the first poll
+    /// then finds began after the arrival, and is told.
+    func testRecoveredBaselineComesFromTheArrivalReadingSoALaterBlockIsTold() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writePoll(snapshot: reading(accountA, used: 10), now: base)
+        try await store.writePoll(snapshot: reading(accountB, used: 40),
+                                  now: base.addingTimeInterval(60))
+
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountB)
+        // Launch: the stored arrival reading, at 40% and not blocked.
+        await engine.recoverBaseline(signal: signal(state: .healthy, util: 40))
+        let pending = try await store.isBaselinePending(tool: .codex, account: accountB)
+        XCTAssertFalse(pending)
+        XCTAssertEqual(presenter.kinds, [])
+
+        let episode = BlockEpisode(tool: .codex, limit: .primary, limitResetsAt: resetsAt)
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: signal(state: .overQuota, util: 100, episode: episode),
+            now: base.addingTimeInterval(180))
+        XCTAssertEqual(presenter.kinds, [.overQuota])
+
+        // With no baseline owed, recovery does nothing: an ordinary launch is not silenced.
+        let (ordinary, ordinaryPresenter) = makeEngine(store)
+        await ordinary.resetAccount(tool: .codex, account: accountA)
+        await ordinary.recoverBaseline(signal: signal(state: .overQuota, util: 100,
+                                                      episode: episode))
+        await ordinary.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: signal(state: .overQuota, util: 100, episode: episode),
+            now: base.addingTimeInterval(240))
+        XCTAssertEqual(ordinaryPresenter.kinds, [.overQuota])
+    }
+
+    /// The baseline's values and the end of its mark are one write. When it fails, nothing is
+    /// recorded, the mark stays, and the account stays silent until a later write succeeds.
+    func testFailedBaselineWriteKeepsTheMarkAndTheSilence() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writePoll(snapshot: reading(accountA, used: 10), now: base)
+        try await store.writePoll(snapshot: reading(accountB, used: 100, blocked: true),
+                                  now: base.addingTimeInterval(60))
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_settings BEFORE INSERT ON settings
+                    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END
+                    """)
+            }
+        }
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountB)
+        let episode = BlockEpisode(tool: .codex, limit: .secondary,
+                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
+        let blocked = signal(state: .overQuota, util: 100, episode: episode)
+        let blockChange = change(to: .overQuota, util: 100, episode: episode)
+
+        await engine.establishBaseline(signal: blocked)
+        var pending = try await store.isBaselinePending(tool: .codex, account: accountB)
+        XCTAssertTrue(pending, "the mark is not cleared when the values were not written")
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(120))
+        XCTAssertEqual(presenter.kinds, [], "still silent, and still owed")
+
+        // A relaunch in that state is silent too.
+        let (relaunched, relaunchedPresenter) = makeEngine(store)
+        await relaunched.resetAccount(tool: .codex, account: accountB)
+        await relaunched.evaluateCycle(change: blockChange, signal: nil,
+                                       now: base.addingTimeInterval(150))
+        XCTAssertEqual(relaunchedPresenter.kinds, [])
+
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TRIGGER fail_settings") }
+        }
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(180))
+        await engine.evaluateCycle(change: blockChange, signal: blocked,
+                                   now: base.addingTimeInterval(240))
+        pending = try await store.isBaselinePending(tool: .codex, account: accountB)
+        XCTAssertFalse(pending)
+        XCTAssertEqual(presenter.kinds, [])
+    }
+
+    /// A mark that cannot be read counts as owed: nothing is sent, and it is asked again.
+    func testUnreadableMarkKeepsTheCycleSilent() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writePoll(snapshot: reading(accountA, used: 10), now: base)
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountA)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE known_accounts RENAME TO known_accounts_away")
+            }
+        }
+        let episode = BlockEpisode(tool: .codex, limit: .primary, limitResetsAt: resetsAt)
+        let blockChange = change(to: .overQuota, from: .healthy, util: 100, episode: episode)
+        await engine.evaluateCycle(change: blockChange, signal: nil, now: base)
+        XCTAssertEqual(presenter.kinds, [])
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE known_accounts_away RENAME TO known_accounts")
+            }
+        }
+        // Readable again, and nothing was owed: the block is told.
+        await engine.evaluateCycle(change: blockChange,
+                                   signal: signal(state: .overQuota, util: 100, episode: episode),
+                                   now: base.addingTimeInterval(60))
+        XCTAssertEqual(presenter.kinds, [.overQuota])
+    }
+
+    /// A window of another width is another window, even near the same reset: the arrival's
+    /// mark does not cover it.
+    func testPreResetMarkDoesNotCoverAWindowOfAnotherWidth() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writeSetting(key: NotificationGroup.windowReset.settingsKey, value: "true")
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountB)
+        await engine.establishBaseline(signal: nearReset(minutes: 12, now: base))
+
+        let later = base.addingTimeInterval(120)
+        await engine.evaluateCycle(
+            change: nil, signal: nearReset(minutes: 12, now: later, width: 604_800), now: later)
+        await engine.evaluateCycle(
+            change: nil,
+            signal: nearReset(minutes: 12, now: later.addingTimeInterval(60), width: 604_800),
+            now: later.addingTimeInterval(60))
+        XCTAssertEqual(presenter.kinds, [.windowResetPre])
+    }
+
+    /// The reset tells the presenter which window ended, so a reset handled late leaves a
+    /// notice of the next window alone.
+    func testResetNamesTheWindowThatEnded() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountA)
+        let ended = base.addingTimeInterval(1_800)
+        await engine.handleWindowReset(
+            WindowReset(tool: .codex, account: accountA, endedResetsAt: ended))
+        XCTAssertEqual(presenter.endedWindows, [ended])
+    }
+
+    /// A cycle that chose a notice for A and was suspended while the tool went to B sends
+    /// nothing: no banner, and no row under either account.
+    func testCycleSuspendedAcrossASwitchSendsNothing() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountA)
+        let accountB = self.accountB
+        await engine.setBeforeDeliveryForTesting { [engine] in
+            await engine.resetAccount(tool: .codex, account: accountB)
+        }
+        let episode = BlockEpisode(tool: .codex, limit: .primary, limitResetsAt: resetsAt)
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: signal(state: .overQuota, util: 100, episode: episode), now: base)
+
+        XCTAssertEqual(presenter.kinds, [])
+        let written = try await rows(store, "SELECT COUNT(*) FROM notification_events")
+        XCTAssertEqual(written, 0)
+
+        // Without a switch in between, the same cycle does send.
+        await engine.setBeforeDeliveryForTesting(nil)
+        await engine.resetAccount(tool: .codex, account: accountA)
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: signal(state: .overQuota, util: 100, episode: episode), now: base)
+        XCTAssertEqual(presenter.kinds, [.overQuota])
     }
 }
