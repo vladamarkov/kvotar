@@ -7,24 +7,8 @@ read_when: Changing HistoryWindowController, HistoryViewModel, HistoryDestinatio
 
 ## Questions for owner
 
-1. **What should count as a recorded block?** Today *Hard blocks* records **only Over quota**:
-   it reads the `over_quota` rows of `notification_events`, and a row exists only while the
-   **Over quota** notification group is on (see *Hard blocks depend on the Over quota
-   notifications*). The same rows feed the mode's rows, consequence card, hour chart and pattern
-   note, the day strip's block dot, the block rows in an Explore usage day, Explore quota's
-   `Recorded block` link, the recap's block lead and its *Next week* action, and the "is this
-   tool blank" test. Two things are open:
-   - **Spend control.** On [state](state.md#the-states) a Hard block is Over quota **or** Spend
-     control; a Spend control entry shows in History only as a critical observation in an
-     Explore usage day, labelled with the state name `Spend control` (which meets the open term
-     difference over Spend control as a condition versus a state,
-     [credits and monthly limits](credits-and-monthly-limits.md#spend-control-as-a-condition)).
-     List spend-control blocks too, or rename the mode?
-   - **An independent record.** Keep reading notification rows (no work; the page states the
-     dependency), or read blocks from a record the switch does not touch, such as
-     `state_transitions` entries into Over quota (kept 90 days) or readings at 100 % in
-     `quota_series` (permanent)? Either new source changes what counts as one block and needs
-     its own fixtures.
+1. **What should count as a recorded block?** Ruled on 2026-12-04; see *Decided*, item 2. The
+   item keeps its number because other pages point at it.
 2. **Whole dollars in the recap and in the work-per-1% row.** The recap rounds an Est. token
    value of $10 or more to whole dollars (`$40`, `Together about $40`), and the allowance panel's
    figure row reads `$<low> – $<high> of work per 1%` in whole dollars. Neither form is on
@@ -44,6 +28,17 @@ redesign (#25).
    clause is gone and the `ToolReport.limitBlocks` doc no longer says such a block "cannot" be
    recorded. (Whether a weekly block shows the right reset is a separate, unverified gap; see
    *Known gaps*.)
+
+The maintainer ruled on this on 2026-12-04. The code does not follow it yet; its rows in *Known
+gaps* below name the change.
+
+2. **Kvotar keeps its own record of stops, and a plan check is in scope.** A block is recorded
+   whenever a tool enters Over quota **or** Spend control, in a record no notification switch
+   touches; *Hard blocks* will read it, and the developer can say what happened next. A fifth
+   mode, *Plan check*, sets the recorded run-outs and usage credits against the provider's other
+   plans; it reopens the plan-right-sizing entry under *Rejected alternatives*. The rules are on
+   [stops, past readings and the plan check](stops-and-plan-check.md). Until that work lands,
+   everything below describes today's behavior.
 
 ## About this page
 
@@ -746,7 +741,7 @@ switch does. How many rows a block writes (one per window, one per block episode
 [notifications](notifications.md)'s rule. Explore quota is unaffected: its `hit the limit` comes from the
 provider's readings. (`SQLiteStore+History.swift`: `limitHits`; `NotificationEngine.evaluateCycle`,
 `fire`; `NotificationGroup`; test `NotificationGroupTests.testOverQuotaDisabledDropsOverQuota`.
-Whether History should keep its own record: Questions for owner, item 1.)
+Whether History should keep its own record: it will, Decided 2.)
 
 ### A block is a window, a clock and a lockout
 
@@ -891,7 +886,9 @@ recorded account changes. It is context near an event, never a claimed cause.
 - **A Summary dashboard as the default mode.** Its best conclusions sat below raw rows; the
   recap answers one question instead.
 - **Current-week content, recap notifications, plan-right-sizing or provider-shrink claims** from
-  utilization outcomes.
+  utilization outcomes. (Plan-right-sizing was reopened on 2026-12-04 for the *Plan check* mode
+  only, inside the limits on [stops, past readings and the plan check](stops-and-plan-check.md#the-plan-check);
+  the recap and the other modes still make no such claim.)
 - **Quota outcomes as a grain of Explore usage**, a row ledger as the main quota view, side-by-side
   provider charts, hover-only evidence, a line through missing history or across a width change,
   invented idle windows, or the current window in completed statistics.
@@ -918,7 +915,8 @@ recorded account changes. It is context near an event, never a claimed cause.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| Hard blocks depend on a notification switch | With Over quota notifications off, no block is recorded and History says there were none; the coverage note says so, but nothing records the blocks | Owner's choice (Questions for owner, item 1) |
+| Hard blocks depend on a notification switch | With Over quota notifications off, no block is recorded and History says there were none; the coverage note says so, but nothing records the blocks | Read the stop record instead (Decided 2; [stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)) |
+| No Plan check mode | History has four modes and makes no claim about plans | Add the fifth mode (Decided 2; [the plan check](stops-and-plan-check.md#the-plan-check)) |
 | A weekly block may show the wrong reset (until verified) | `limitBlock` reads `primaryResetsAtLast` only, and the row's window key is built from the primary window, so a block driven by a spent weekly probably shows the five-hour reset as its lockout end. Unverified | Build a fixture of a block driven by a spent weekly; if confirmed, take the reset of the limit that caused the block |
 | Stale "Summary · All" comments | `HistoryWindowController.show`, the History block in `AppDelegate`, `AppViewModel.onOpenHistory` and the `HistoryViewModelSelectionTests` header still say an ordinary open lands on Summary · All; it lands on Weekly recap. `HistoryExperience.AllowancePanel` still names a Summary title | Fix with the next change to each file |
 | Dead `HistoryDisplay` helpers | `footer` (the old `evidence from <date>` footer), `changeFootnote` with `providerCutSentence`, `projectRows` and the private `work` have no caller; `ToolReport.evidenceFrom` is read only by the dead `footer`, tests and previews | Delete the helpers; then keep or drop `evidenceFrom` |
