@@ -298,26 +298,40 @@ public struct HistoryReportReader: Sendable {
                      owner: SQLiteStore.HistoryOwner) async -> [HistoryReport.LimitBlock] {
         guard let first = hits.first, let last = hits.last else { return [] }
         // One range read covering every block's hour and the hour before it. The hour of the
-        // first verified poll can hold two rows; they are folded into one, never one replacing
-        // the other.
+        // first verified poll can hold two rows, the old one and the account's. The rollover
+        // check reads them folded into one; every row's reset stays a candidate, so the earlier
+        // row's reset is not lost to the later one.
         let rollups = (try? await store.historyRollups(
             tool: tool,
             since: first.firedAt.addingTimeInterval(-2 * Self.hour),
             until: last.firedAt.addingTimeInterval(Self.hour), history: owner)) ?? []
         var byHour: [Int: HistoryRollup] = [:]
         for rollup in HistoryRollup.oneRowPerHour(rollups) { byHour[rollup.hourStart] = rollup }
-        return hits.map { Self.limitBlock(hit: $0, rollupsByHour: byHour) }
+        var resetsByHour: [Int: [Int]] = [:]
+        for rollup in rollups {
+            if let reset = rollup.primaryResetsAtLast {
+                resetsByHour[rollup.hourStart, default: []].append(reset)
+            }
+        }
+        return hits.map {
+            Self.limitBlock(hit: $0, rollupsByHour: byHour, resetsByHour: resetsByHour)
+        }
     }
 
     static let hour: TimeInterval = 3600
 
+    /// `resetsByHour` holds every stored row's last reset per hour, where an hour has more than
+    /// one row; left out, each hour's one row gives its own.
     static func limitBlock(hit: SQLiteStore.LimitHit,
-                           rollupsByHour: [Int: HistoryRollup]) -> HistoryReport.LimitBlock {
+                           rollupsByHour: [Int: HistoryRollup],
+                           resetsByHour: [Int: [Int]]? = nil) -> HistoryReport.LimitBlock {
         let fired = Int(hit.firedAt.timeIntervalSince1970)
         let firedHour = fired - fired % 3600
         let hourRollup = rollupsByHour[firedHour]
-        let candidates = [rollupsByHour[firedHour - 3600], hourRollup]
-            .compactMap { $0?.primaryResetsAtLast }
+        let resets: (Int) -> [Int] = { hour in
+            resetsByHour?[hour] ?? [rollupsByHour[hour]?.primaryResetsAtLast].compactMap { $0 }
+        }
+        let candidates = (resets(firedHour - 3600) + resets(firedHour))
             .filter { $0 >= fired }
         guard let reset = candidates.min() else { return .init(firedAt: hit.firedAt, resetAt: nil,
                                                                windowSeconds: nil) }

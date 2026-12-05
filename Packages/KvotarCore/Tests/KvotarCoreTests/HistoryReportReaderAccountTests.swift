@@ -210,9 +210,9 @@ final class HistoryReportReaderAccountTests: XCTestCase {
 
     /// The hour of the first verified poll holds two hourly summaries, the old one and the
     /// account's. Neither may silently replace the other. Here the window that blocked ended
-    /// inside the hour: the old row saw it at 100 %, the account's newer row already sees the
-    /// next window. Folded, the hour shows the rollover and the reset is unknown; the newer row
-    /// alone would claim the block lasted until the next window's reset.
+    /// inside the hour: the old row saw it at 100 % with its reset, the account's newer row
+    /// already sees the next window. The block keeps the old row's reset; the newer row alone
+    /// would claim the block lasted until the next window's reset.
     func testBoundaryHourWithTwoRollupsKeepsBoth() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
@@ -240,8 +240,10 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             windowStart: Date(timeIntervalSince1970: TimeInterval(blockingReset - 18_000)))
         let blocks = await reader.limitBlocks(tool: .codex, hits: [hit], owner: owner)
         XCTAssertEqual(blocks.count, 1)
-        XCTAssertNil(blocks.first?.resetAt,
-                     "the next window's reset must not be read as the block's")
+        XCTAssertEqual(blocks.first?.resetAt,
+                       Date(timeIntervalSince1970: TimeInterval(blockingReset)),
+                       "the old row's reset is the block's, not the next window's")
+        XCTAssertEqual(blocks.first?.windowSeconds, 18_000)
 
         let rows = try await store.historyRollups(
             tool: .codex, since: base.addingTimeInterval(-3_600),
