@@ -53,6 +53,50 @@ final class StarterQueriesAccountTests: XCTestCase {
         try store.importBundle(try reader.read(path: source.path), tester: "alice")
     }
 
+    /// A bundle from before accounts were tracked: no `account_key` column anywhere.
+    private func importOldBundle() throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let t0 = now - 7_200
+        let source = try BundleFixture.make(in: work, named: "alice-old-bundle", sql: [
+            "CREATE TABLE accounts (tool TEXT, email TEXT, plan_type TEXT, updated_at INTEGER)",
+            "INSERT INTO accounts VALUES ('codex', NULL, 'plus', \(t0))",
+            """
+            CREATE TABLE quota_series (tool TEXT, polled_at INTEGER, primary_used_pct REAL,
+                                       primary_resets_at INTEGER)
+            """,
+            "INSERT INTO quota_series VALUES ('codex', \(t0), 55, \(t0 + 18_000))",
+            "INSERT INTO quota_series VALUES ('codex', \(t0 + 60), 100, \(t0 + 18_000))",
+            """
+            CREATE TABLE forecast_log (tool TEXT, computed_at INTEGER, forecast_tier TEXT,
+                                       eta_to_100 INTEGER, primary_resets_at INTEGER)
+            """,
+            "INSERT INTO forecast_log VALUES ('codex', \(t0), 'full', \(t0 + 600), \(t0 + 18_000))",
+        ])
+        var reader = BundleReader()
+        let store = try AnalysisStore(path: corpusPath)
+        try store.importBundle(try reader.read(path: source.path), tester: "alice")
+    }
+
+    func testStarterQueriesRunOnAnOldCorpusAndAMixedOne() throws {
+        try importOldBundle()
+        XCTAssertFalse(try BundleFixture.columns(corpusPath, table: "quota_series")
+            .contains("account_key"))
+        var series = try BundleFixture.rows(corpusPath, sql: try query("Utilization series"))
+        XCTAssertEqual(series.map { $0["primary_used_pct"] as Double? }, [55, 100],
+                       "before accounts were tracked, every reading counts")
+        var verdict = try BundleFixture.rows(corpusPath, sql: try query("Verdict correctness"))
+        XCTAssertEqual(verdict.first?["predictions"] as Int?, 1)
+        XCTAssertEqual(verdict.first?["reached_100_by_eta"] as Int?, 1)
+
+        try importBundle()
+        series = try BundleFixture.rows(corpusPath, sql: try query("Utilization series"))
+        XCTAssertEqual(series.filter { ($0["tool"] as String?) == "codex" }
+            .map { $0["primary_used_pct"] as Double? }, [20], "the newest bundle's live account")
+        verdict = try BundleFixture.rows(corpusPath, sql: try query("Verdict correctness"))
+        XCTAssertEqual(verdict.first?["predictions"] as Int?, 1)
+        XCTAssertEqual(verdict.first?["reached_100_by_eta"] as Int?, 0)
+    }
+
     func testUtilizationSeriesReadsTheLiveAccount() throws {
         try importBundle()
         let rows = try BundleFixture.rows(corpusPath, sql: try query("Utilization series"))
