@@ -112,12 +112,15 @@ which exist only from the day Kvotar started watching.
   freed window. Polling is unaffected.
 - **An account change empties it.** When a tool's live account changes, or is first proven, what
   is shown was read for the previous account, so it goes at once (`HistoryViewModel.accountChanged`)
-  instead of staying up while the next load runs, and nothing of it comes back if that load returns
-  nothing. Mode, provider and selections are the reader's place and stay. An open window loads
-  again; a closed one loads at its next open. It also loads again when the one-time session-owner
+  instead of staying up while the next load runs, and nothing of it comes back: a load that began
+  before the change is dropped when it ends, and the load after the change runs. If that load
+  returns nothing, the window stays empty until a later load returns a report. Mode, provider and
+  selections are the reader's place and stay. An open window loads again; a closed one loads at
+  its next open. It also loads again when the one-time session-owner
   pass finishes ([local usage](local-usage.md#sessions-by-account)). (`HistoryWindowController.accountChanged`;
   tests `HistoryViewModelReloadAfterChangeTests.testAccountChangeClearsTheExperienceAndANilLoadKeepsNothing`,
   `testAccountChangeWhileClosedClearsWithoutLoading`, `testSameAccountRefreshNeverBlanks`,
+  `testAsResultReadyAsBClearsNeverReappears`,
   `PollCoordinatorAccountSwitchTests.testOpenHistoryRefreshesAtFirstProofAndSwitch`)
 - **Every open reloads, and so does every focus.** `show` resets the view (`prepareForOpen`), then
   reloads. `windowDidBecomeKey` only reloads. Reason: a first-launch window fills in as the launch

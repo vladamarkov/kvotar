@@ -105,5 +105,41 @@ final class HistoryViewModelReloadAfterChangeTests: XCTestCase {
         await waitUntil { !model.isLoading }
         XCTAssertNotNil(model.experience)
     }
-}
 
+    /// A's load is ready just as B's change clears the window, and B's read is held: A's result
+    /// is dropped and never reappears; the follow-up load still runs and shows B.
+    func testAsResultReadyAsBClearsNeverReappears() async {
+        actor Gate {
+            private(set) var started = 0
+            private var waiting: [CheckedContinuation<Void, Never>] = []
+            func enter() async -> Int {
+                started += 1
+                let n = started
+                await withCheckedContinuation { waiting.append($0) }
+                return n
+            }
+            func releaseOne() { if !waiting.isEmpty { waiting.removeFirst().resume() } }
+        }
+        let gate = Gate()
+        let aReport = HXFix.report([HXFix.tool(.codex)])
+        let bReport = HXFix.report([HXFix.tool(.codex), HXFix.tool(.claude)])
+        let model = HistoryViewModel(load: {
+            await gate.enter() == 1 ? aReport : bReport
+        })
+        model.reload()
+        await waitUntil { await gate.started == 1 }
+        model.accountChanged()
+        await gate.releaseOne()
+        await waitUntil { await gate.started == 2 }
+        let started = await gate.started
+        XCTAssertEqual(started, 2, "the follow-up load runs")
+        XCTAssertNil(model.experience, "A never reappears while B's read is held")
+        let aPages = HistoryDisplay.experience(aReport, now: Date()).pages.count
+        let bPages = HistoryDisplay.experience(bReport, now: Date()).pages.count
+        XCTAssertNotEqual(aPages, bPages, "the two results can be told apart")
+
+        await gate.releaseOne()
+        await waitUntil { !model.isLoading }
+        XCTAssertEqual(model.experience?.pages.count, bPages, "B's own result is shown")
+    }
+}
