@@ -130,23 +130,30 @@ extension SQLiteStore {
     /// adjacent periods partition the series without double-counting a poll.
     public func quotaSeriesRange(tool: Tool, since: Date, until: Date,
                                  owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
-        var filter = ""
-        var arguments: StatementArguments = [
+        try quotaSeriesRange(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func quotaSeriesRange(tool: Tool, since: Date, until: Date,
+                                 history: HistoryOwner) throws -> [QuotaSeriesPoint] {
+        try quotaSeriesRange(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func quotaSeriesRange(tool: Tool, since: Date, until: Date,
+                                  filter: OwnerFilter) throws -> [QuotaSeriesPoint] {
+        let arguments: [DatabaseValueConvertible?] = [
             tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-        ]
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments += [owner?.rawValue]
-        }
+        ] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter)
+                    WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter.sql)
                     ORDER BY polled_at ASC
-                    """, arguments: arguments)
+                    """, arguments: StatementArguments(arguments))
                 .map(Self.seriesPoint(from:))
             }
         }
@@ -252,14 +259,23 @@ extension SQLiteStore {
     /// `owner` given: only rows of exactly that account (nil = rows that name none).
     public func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
                                           owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
-        var filter = ""
-        var arguments: StatementArguments = [
+        try quotaSeriesSecondaryRange(tool: tool, since: since, until: until,
+                                      filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
+                                          history: HistoryOwner) throws -> [QuotaSeriesPoint] {
+        try quotaSeriesSecondaryRange(tool: tool, since: since, until: until,
+                                      filter: history.filter)
+    }
+
+    private func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
+                                           filter: OwnerFilter) throws -> [QuotaSeriesPoint] {
+        let arguments: [DatabaseValueConvertible?] = [
             tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-        ]
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments += [owner?.rawValue]
-        }
+        ] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
@@ -268,9 +284,9 @@ extension SQLiteStore {
                       FROM quota_series
                     WHERE tool = ? AND polled_at >= ? AND polled_at < ?
                       AND secondary_used_pct IS NOT NULL AND secondary_resets_at IS NOT NULL
-                      \(filter)
+                      \(filter.sql)
                     ORDER BY polled_at ASC
-                    """, arguments: arguments)
+                    """, arguments: StatementArguments(arguments))
                 .map { row in
                     QuotaSeriesPoint(
                         polledAt: Date(timeIntervalSince1970:

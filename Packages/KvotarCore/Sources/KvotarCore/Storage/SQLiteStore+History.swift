@@ -238,22 +238,29 @@ extension SQLiteStore {
     /// `owner` given: only rows of exactly that account (nil = rows that name none).
     public func limitHits(tool: Tool, since: Date, until: Date,
                           owner: AccountKey?? = nil) throws -> [LimitHit] {
+        try limitHits(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func limitHits(tool: Tool, since: Date, until: Date,
+                          history: HistoryOwner) throws -> [LimitHit] {
+        try limitHits(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func limitHits(tool: Tool, since: Date, until: Date,
+                           filter: OwnerFilter) throws -> [LimitHit] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
-        var filter = ""
-        var arguments: StatementArguments = [tool.rawValue, start, end]
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments += [owner?.rawValue]
-        }
+        let arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT fired_at, window_start FROM notification_events
                     WHERE tool = ? AND event_type = 'over_quota'
-                      AND fired_at >= ? AND fired_at < ? \(filter)
+                      AND fired_at >= ? AND fired_at < ? \(filter.sql)
                     ORDER BY fired_at ASC
-                    """, arguments: arguments)
+                    """, arguments: StatementArguments(arguments))
                     .map { row in
                         let firedAt: Int = row["fired_at"]
                         let windowStart: Int = row["window_start"]
@@ -383,17 +390,22 @@ extension SQLiteStore {
     ///
     /// `owner` given: only rows of exactly that account (nil = rows that name none).
     public func watchingSince(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
-        var filter = ""
-        var arguments: StatementArguments = [tool.rawValue]
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments += [owner?.rawValue]
-        }
+        try watchingSince(tool: tool, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func watchingSince(tool: Tool, history: HistoryOwner) throws -> Date? {
+        try watchingSince(tool: tool, filter: history.filter)
+    }
+
+    private func watchingSince(tool: Tool, filter: OwnerFilter) throws -> Date? {
+        let arguments: [DatabaseValueConvertible?] = [tool.rawValue] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
-                    SELECT MIN(hour_start) FROM history_rollups WHERE tool = ? \(filter)
-                    """, arguments: arguments)
+                    SELECT MIN(hour_start) FROM history_rollups WHERE tool = ? \(filter.sql)
+                    """, arguments: StatementArguments(arguments))
                     .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }
         }

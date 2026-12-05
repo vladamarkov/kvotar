@@ -210,9 +210,11 @@ final class LiveDiagnostics: XCTestCase {
 
         print("\n──────── Work per 1 % of window — A1 (\(path)) ────────")
         for tool in Tool.allCases {
-            let since = (try? await store.watchingSince(tool: tool)) ?? nil
+            guard let owner = try? await store.historyOwner(tool: tool) else { continue }
+            let since = (try? await store.watchingSince(tool: tool, history: owner)) ?? nil
             guard let since else { print("\(tool.rawValue): no rollups"); continue }
-            let series = await reader.workPerPercentSeries(tool: tool, from: since, until: now)
+            let series = await reader.workPerPercentSeries(tool: tool, from: since, until: now,
+                                                           owner: owner)
             print("\n\(tool.rawValue) — since \(iso.string(from: since))")
             for slot in series.slots {
                 print("  slot \(slot.isPrimary ? "primary" : "secondary") width=\(slot.windowSeconds.map(String.init) ?? "?") byDay=\(slot.byDay) points=\(slot.points.count)")

@@ -37,14 +37,21 @@ extension SQLiteStore {
     /// `owner` given: only rows of exactly that account (nil = rows that name none).
     public func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
                                       owner: AccountKey?? = nil) throws -> [ModelLimitSeriesRow] {
-        var filter = ""
-        var arguments: StatementArguments = [
+        try modelLimitSeriesRange(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
+                                      history: HistoryOwner) throws -> [ModelLimitSeriesRow] {
+        try modelLimitSeriesRange(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
+                                       filter: OwnerFilter) throws -> [ModelLimitSeriesRow] {
+        let arguments: [DatabaseValueConvertible?] = [
             tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-        ]
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments += [owner?.rawValue]
-        }
+        ] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
@@ -52,9 +59,9 @@ extension SQLiteStore {
                            window_seconds
                       FROM model_limit_series
                     WHERE tool = ? AND polled_at >= ? AND polled_at < ?
-                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL \(filter)
+                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL \(filter.sql)
                     ORDER BY polled_at ASC
-                    """, arguments: arguments)
+                    """, arguments: StatementArguments(arguments))
                 .map { row in
                     ModelLimitSeriesRow(
                         polledAt: Date(timeIntervalSince1970:

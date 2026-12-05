@@ -73,21 +73,33 @@ extension SQLiteStore {
     }
 
     /// Rows for `tool` of any of `types` observed in `[since, until)`, oldest first. Read-only.
+    ///
+    /// `owner` given: that account's rows and nothing else (nil inside = rows with no account).
+    /// Left out: every row of the tool.
     public func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
                                     owner: AccountKey?? = nil) throws -> [DiscontinuityRow] {
+        try discontinuityEvents(tool: tool, since: since, until: until, types: types,
+                                filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
+                                    history: HistoryOwner) throws -> [DiscontinuityRow] {
+        try discontinuityEvents(tool: tool, since: since, until: until, types: types,
+                                filter: history.filter)
+    }
+
+    private func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
+                                     filter: OwnerFilter) throws -> [DiscontinuityRow] {
         guard !types.isEmpty else { return [] }
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
         let placeholders = types.map { _ in "?" }.joined(separator: ", ")
         var arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end]
         arguments.append(contentsOf: types)
-        // `owner` given: that account's rows and nothing else (nil inside = rows with no account).
-        // Left out: every row of the tool, which only History's own reader may ask for.
-        var ownerClause = ""
-        if let owner {
-            ownerClause = "AND account_key IS ?"
-            arguments.append(owner?.rawValue)
-        }
+        arguments.append(contentsOf: filter.arguments)
+        let ownerClause = filter.sql
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """

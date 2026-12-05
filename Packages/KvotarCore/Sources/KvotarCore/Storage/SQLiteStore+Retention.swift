@@ -81,6 +81,24 @@ struct HistoryRollup {
         return result
     }
 
+    /// One row per hour, for readers that key by hour. The History window's legacy read returns
+    /// two rows for the hour of the first verified poll (the one with no account and the
+    /// account's). Neither may silently replace the other: they are folded with the merge rules
+    /// above, in `last_polled_at` order, so the hour's `_last` values are its newest poll's and
+    /// its minimum, maximum and count cover both. `rows` must be ordered by hour, then
+    /// `last_polled_at`, as `historyRollups` returns them.
+    static func oneRowPerHour(_ rows: [HistoryRollup]) -> [HistoryRollup] {
+        var result: [HistoryRollup] = []
+        for row in rows {
+            if let last = result.last, last.tool == row.tool, last.hourStart == row.hourStart {
+                result[result.count - 1] = merged(stored: last, incoming: row, lastWinsOnTie: true)
+            } else {
+                result.append(row)
+            }
+        }
+        return result
+    }
+
     private static func minIgnoringNil<T: Comparable>(_ a: T?, _ b: T?) -> T? {
         switch (a, b) {
         case let (a?, b?): return min(a, b)
@@ -295,21 +313,28 @@ extension SQLiteStore {
     /// hour, rows come in `last_polled_at` order.
     func historyRollups(tool: Tool, since: Date, until: Date,
                         owner: AccountKey?? = nil) throws -> [HistoryRollup] {
+        try historyRollups(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says. The hour of the
+    /// first verified poll can return two rows, the one with no account and the account's.
+    func historyRollups(tool: Tool, since: Date, until: Date,
+                        history: HistoryOwner) throws -> [HistoryRollup] {
+        try historyRollups(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func historyRollups(tool: Tool, since: Date, until: Date,
+                                filter: OwnerFilter) throws -> [HistoryRollup] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
-        var filter = ""
-        var arguments: StatementArguments = [tool.rawValue, start, end]
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments += [owner?.rawValue]
-        }
+        let arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT * FROM history_rollups
-                    WHERE tool = ? AND hour_start >= ? AND hour_start < ? \(filter)
+                    WHERE tool = ? AND hour_start >= ? AND hour_start < ? \(filter.sql)
                     ORDER BY hour_start ASC, last_polled_at ASC
-                    """, arguments: arguments)
+                    """, arguments: StatementArguments(arguments))
                 .map(HistoryRollup.init(row:))
             }
         }

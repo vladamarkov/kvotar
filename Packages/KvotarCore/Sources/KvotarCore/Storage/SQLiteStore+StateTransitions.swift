@@ -69,22 +69,30 @@ extension SQLiteStore {
     /// `owner` given: only rows of exactly that account (nil = rows that name none).
     public func criticalStateEntries(tool: Tool, since: Date, until: Date,
                                      owner: AccountKey?? = nil) throws -> [CriticalStateEntry] {
+        try criticalStateEntries(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func criticalStateEntries(tool: Tool, since: Date, until: Date,
+                                     history: HistoryOwner) throws -> [CriticalStateEntry] {
+        try criticalStateEntries(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func criticalStateEntries(tool: Tool, since: Date, until: Date,
+                                      filter: OwnerFilter) throws -> [CriticalStateEntry] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
         let placeholders = Self.criticalToStates.map { _ in "?" }.joined(separator: ", ")
         var arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end]
         arguments.append(contentsOf: Self.criticalToStates)
-        var filter = ""
-        if let owner {
-            filter = "AND account_key IS ?"
-            arguments.append(owner?.rawValue)
-        }
+        arguments.append(contentsOf: filter.arguments)
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT timestamp, to_state, utilization_pct FROM state_transitions
                     WHERE tool = ? AND timestamp >= ? AND timestamp < ?
-                      AND to_state IN (\(placeholders)) \(filter)
+                      AND to_state IN (\(placeholders)) \(filter.sql)
                     ORDER BY timestamp ASC, id ASC
                     """, arguments: StatementArguments(arguments))
                 .map { row in
