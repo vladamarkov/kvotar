@@ -485,6 +485,7 @@ rows do not return (Decided 1). `offMachine` and `unattributed` are internal nam
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| No credits or monthly limit for a Codex Business account | A Business workspace reports plan `team`, which falls under "other plans": no credits section, and no observed monthly limit to show ([decision 0006](../decisions/0006-accounts.md)) | Proposal: decide credits and the monthly limit for a Business account once one has real usage to read |
 | Orphan split cards | `ExplanationElement.thisMachine` and `.unattributed` have cards but no row uses them, and the `.monthlyOffMachine` registry body never renders (the `Not seen locally` fact passes its own body). `MonthlyAttribution`'s doc still describes rows on a Monthly card | (Decided 1) Delete the `This machine` and `Unattributed` cards and the unused `Elsewhere` text, keeping the element id; fix the doc |
 | An internal name as user copy | The `.unattributed` card text opens `**Unattributed.**` (`ExplanationRegistry`), the internal name the maintainer ruled out of copy | (Decided 1) Deleted with the card |
 | Codex credits balance | `"0"` decodes as missing and reads `unavailable`; a number prints with `Fmt.dollarValue` (the estimated-value formatter) as dollars; `hasCredits` and `unlimited` are not decoded | Decide nothing until a capture with a non-zero balance exists (ruled 2026-10-04); then pick the unit and wording. The decoding fix is [Codex account](codex-account.md#known-gaps)'s |
