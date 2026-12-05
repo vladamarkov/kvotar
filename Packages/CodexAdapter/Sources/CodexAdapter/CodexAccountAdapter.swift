@@ -176,7 +176,8 @@ public actor CodexAccountAdapter: AccountAdapter {
     ///    ask once more; the overall poll deadline bounds the second attempt.
     /// 3. The two calls name different workspaces: the same as 2.
     /// 4. The file changed while the calls ran: the result is dropped and the poll fails. The next
-    ///    poll starts with rule 1.
+    ///    poll starts with rule 1. The same when a call failed and the file changed meanwhile:
+    ///    the web path is not taken.
     ///
     /// A conflict (2, 3 after the retry, or 4) throws `ownerNotEstablished` and does not use the
     /// web path; neither does a cancelled poll. Only a child that did not answer, or whose replies
@@ -208,6 +209,12 @@ public actor CodexAccountAdapter: AccountAdapter {
                 if retried {
                     throw AccountAdapterError.ownerNotEstablished(
                         "app-server child failed after a conflict")
+                }
+                // The web path would start from a sign-in that is not the one this poll began
+                // with: the poll fails, and the next one starts with rule 1.
+                guard auth.signInFile().fingerprint == file.fingerprint else {
+                    throw AccountAdapterError.ownerNotEstablished(
+                        "sign-in file changed while the app-server call failed")
                 }
                 return .useWeb(reason: "\(error)")
             }

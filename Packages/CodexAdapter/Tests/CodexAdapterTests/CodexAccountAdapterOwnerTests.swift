@@ -162,6 +162,21 @@ final class CodexAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(snap.accountKey, SyntheticAccount.businessKey)
     }
 
+    /// Rule 4 when the child's call fails: the file changed meanwhile, so the web path, which
+    /// would start from the new sign-in, is not taken in this poll.
+    func testFileChangedWhileTheCallFailsMakesNoWebCall() async throws {
+        let rpc = ScriptedCodexRPC([.failure(CodexRPCClient.ClientError.unavailable)])
+        let auth = ScriptedCodexAuth(ScriptedCodexAuth.present(workspace: SyntheticAccount.personal))
+        rpc.duringPoll = { _ in
+            auth.set(ScriptedCodexAuth.present(workspace: SyntheticAccount.business))
+        }
+        let wham = ScriptedWham([.success(try whamReply("wham_business"))])
+        let adapter = adapter(rpc, wham, auth)
+
+        await assertOwnerNotEstablished(adapter)
+        XCTAssertEqual(wham.fetchCount, 0, "no web call in the poll the file changed under")
+    }
+
     // MARK: No file, a bad file, missing ids
 
     func testNoSignInFileWithWorkingChildIsUnidentified() async throws {

@@ -255,7 +255,8 @@ owner. No restart. (Tests `testMissingIdsAreNotAccepted`, `testMissingWorkspaceR
    restarted and asked once more, inside the poll's 18 s budget. A conflict that persists, or a
    restart that fails, fails the poll.
 3. **The file changed while the calls ran**: the result is dropped and the poll fails; the next
-   poll starts with rule 1.
+   poll starts with rule 1. The same when a call failed and the file changed meanwhile: the web
+   path, which would start from the new sign-in, is not taken in that poll.
 4. As before: a child that exited or a start that failed.
 
 A conflict or a dropped result never falls through to the web path; neither does a cancelled poll.
@@ -264,6 +265,7 @@ and the poll fails until the file changes (`maxMismatchPolls`). The three-start 
 stays. Each restart is logged without ids. (Tests `testFileChangeRestartsChildOnce`,
 `testTokenRotationOnSameAccountKeepsKey`, `testChildWorkspaceDifferentFromFileRestartsAndStoresNothing`,
 `testStaleFileForOneAccountWhileAnotherIsActive`, `testFileChangedDuringPollDropsTheResult`,
+`testFileChangedWhileTheCallFailsMakesNoWebCall`,
 `testRetryRunsOnlyInsideTheSharedDeadline`, `testPersistentMismatchStopsRestarting`,
 `testOwnerConflictAndCancelledPollDoNotUseWebPath`, `testFailedRestartAfterConflictDoesNotUseWebPath`,
 `CodexRPCClientTests.testRestartReplacesChildAndFailsNoNewCall`) Reasons: a fresh child followed
