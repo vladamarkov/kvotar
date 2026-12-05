@@ -1,6 +1,6 @@
 ---
-summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are, the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, the Elsewhere estimate and the data behind today's local report.
-read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill and one-time repairs in PollCoordinator, or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
+summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are, the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, which account a session belongs to and the one-time pass that gives past sessions their account, the Elsewhere estimate and the data behind today's local report.
+read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
 ---
 
 # Local usage
@@ -51,7 +51,8 @@ What this page does **not** own:
 | **Bucket** | The label stored with each request: a surface name, or `Subagent · <name>` for a helper thread |
 | **Helper** | A subagent thread. It runs inside a surface and is never a surface itself |
 | **Local write** | Any completed line appended to a watched log, with or without tokens |
-| **Liveness timestamp** | The newest of: the newest request seen since launch, the newest stored request, the last local write (`LocalAttribution.lastActivityAt`) |
+| **Liveness timestamp** | The newest of: the newest request seen since launch, the newest stored request, the last local write (`LocalAttribution.lastActivityAt`), each of the live account's own sessions where the tool names its account |
+| **Session owner** | The account that started a Codex session, from its file's tag (`creator_user_id`, `creator_account_id` in `session_meta`), stored on `local_sessions.account_key`. A session whose file has no tag has none and is *unassigned* |
 
 ## Where the session logs are
 
@@ -188,7 +189,16 @@ Each file is one thread. Its session id is the file name without `.jsonl`.
 (`CodexLocalAdapter.sessionId`)
 
 - **Line 1, `session_meta`,** gives the originator, `source`, `thread_source`, the helper's
-  nickname, `parent_thread_id` and `forked_from_id`. It is read once per file, up to the first
+  nickname, `parent_thread_id`, `forked_from_id`, and the session's owner: `creator_user_id` and
+  `creator_account_id` become an `AccountKey` at once, the same key the account adapter gives a
+  reading of that login and workspace, and the raw ids go no further. The owner is read
+  independently of the originator; a missing or blank id gives no owner. A header first seen
+  incomplete is read again once its line is complete, and bytes that start with a session header
+  (a new file, or one cut back and written again under the same path) replace what was
+  remembered for that file. (tests `CodexJSONLParserTests.testSessionMetaTagBecomesKey`,
+  `testOwnerIsReadWithoutAnOriginatorAndBlankIdsAreNoOwner`, `testUntaggedFileHasNoKey`,
+  `CodexLocalAdapterWatcherTests.testHeaderArrivingAfterDiscoveryStillTagsTheSession`,
+  `testFileRewrittenUnderTheSamePathTakesItsNewOwner`) It is read once per file, up to the first
   newline, in 64 KiB steps up to 1 MiB, because it embeds the session's configuration and is often
   larger than one small read. A file whose first line is missing or malformed still counts; its
   requests go to the `Unknown` bucket. The optional session fields (`source`,
@@ -375,7 +385,7 @@ Two files Codex maintains in `~/.codex` are read, never written.
 | File | Query | Used for |
 |---|---|---|
 | `state_5.sqlite` | `model`, `cwd`, `source`, `git_branch` from `threads` where `rollout_path` is the log file's full path | `cwd` as the project; `model` as the fallback model. `source` and `git_branch` are read and unused |
-| `goals_1.sqlite` | Whether any `thread_goals` row has `status = 'usage_limited'` | The over-quota signal on [Codex account](codex-account.md#from-payload-to-reading) |
+| `goals_1.sqlite` | Whether any `thread_goals` row has `status = 'usage_limited'`; for an identified account, the `rollout_path` of every such row's thread (`thread_goals.thread_id` → `threads.id` in `state_5.sqlite`) | The over-quota signal on [Codex account](codex-account.md#from-payload-to-reading); each path's own tag decides whose limit it was |
 
 How they are opened:
 
@@ -400,7 +410,11 @@ One flush, one transaction (`SQLiteStore.writeTokenEvents`):
 
 - **`local_sessions`, upserted per request:** earliest start time kept, last-seen time advanced,
   `project` is the folder of the earliest request, each other metadata column takes the newest
-  non-null value. (test `testSessionProjectIsTheFolderOfItsEarliestRequest`)
+  non-null value. (test `testSessionProjectIsTheFolderOfItsEarliestRequest`) The session's owner
+  is written when the row is first stored and fills a NULL later; **a stored owner is never
+  replaced**. A file rewritten under the same path by another account keeps the first owner in
+  storage, and the case is logged (see Known gaps). (`SQLiteStore.upsertSession`; tests
+  `testTokensCountUnderTheSessionsAccount`, `testStoredOwnerIsNeverReplaced`)
 - **`local_usage_events`, one row per request,** with its own model and bucket. Readers use the
   request's values and fall back to the session's where a row has none (older rows).
 - **A request with no tokens at all asserts no model.** Claude Code writes a zero-token placeholder
@@ -410,6 +424,73 @@ One flush, one transaction (`SQLiteStore.writeTokenEvents`):
   one-time repairs below changed them.
 - `session_summaries` rows are written by the retention job for sessions idle over 24 hours
   ([storage](storage.md#the-retention-job)). Nothing in the app reads them.
+
+## Sessions by account
+
+Codex local activity is kept per account ([decision 0006](../decisions/0006-accounts.md)): tokens,
+projects and estimated value count under the account in each session's tag, also when that is not
+the live account. Reason: after a switch in the Codex desktop app, terminal sessions kept running on
+the previous account (they go through a shared Codex background process that keeps its sign-in),
+and an open session stays on the account that started it; the tag and the plan in the session's
+own replies agreed in every case, so the tag records the account that did the work.
+
+**One rule decides whose sessions a local read takes** (`AccountKey.localOwner`): an identified
+live Codex account reads its own sessions only. Claude, the "account not identified" mode and a
+Codex with no account proven yet read every session of the tool, as before accounts were tracked.
+Every local reader takes the same `owner:` parameter (left out = every session of the tool),
+applied through the session row (`LocalOwnerFilter`): the token totals by model and by surface,
+session counts, the current session, the newest and oldest request, request times, the daily
+read, project and session totals, activity hours, and the estimated value. The callers that pass
+it: `AttributionEngine`, `DailyLocalReportReader`, `HistoryReportReader`, `OffMachineEstimator`
+and `PollCoordinator` (the day grain's session counts, the monthly attribution's local value).
+There is no legacy read on the local side: a past session has its real owner or none.
+(tests `HistoryReportReaderAccountTests.testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`,
+`testUnidentifiedModeAndClaudeReadEverySession`,
+`AttributionEngineTests.testOtherAccountsSessionAddsNothingToPopoverOrDailyReport`)
+
+**An unassigned session is returned to no identified account.** A file that carries no tag, or
+one gone from disk before the pass below, leaves its session unassigned: kept, shown under no
+account, never given to the first account and never to the "account not identified" history. So
+an account's totals can be lower than the whole-Mac totals shown before. (test
+`SQLiteStoreTokenEventsTests.testUntaggedSessionIsShownUnderNoAccount`)
+
+**Activity signals carry their session's owner.** A request, a local write and a quota-limit line
+count as the live account's activity (liveness, recent rate, helper count, active surfaces) only
+when their session is tagged with that account; a signal from another account's session, or from
+a file with no tag, is stored and counts for nothing live. The in-memory signals are dropped at a
+switch and the stored newest-event time is read for the live account, so liveness survives a
+relaunch. A quota-limit line is written to `quota_limit_events` only when its session gives the
+live account (`PollCoordinator.limitEvents`). (`AttributionEngine.setLiveAccount`; tests
+`AttributionEngineTests.testOtherAccountsSessionDoesNotKeepLiveAccountActive`,
+`testLivenessOfLiveAccountSurvivesRelaunch`, `testMatchedWriteWithNoTokenRowsIsLocalWork`,
+`PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`)
+
+**The one-time pass over past sessions** (`PollCoordinator.runCodexSessionOwnerPass`,
+`CodexLocalAdapter.sessionOwners`, `SQLiteStore.setSessionOwners`). Sessions stored before owners
+were recorded have none, and a session whose requests are all stored never passes through the
+token write again (its duplicates are skipped before the session row is touched). So at launch,
+before the backfill, one pass walks every Codex session file under the roots, whatever its
+modification time and the backfill watermark, reads only its first line, and sets
+`account_key` by session id where it is NULL. It touches no token count, needs no live account and
+no poll, and can be interrupted and run again. A file that cannot be opened is looked for again
+under both roots (a rollout archived meanwhile). The setting `jsonl_account_tag_done_codex` is
+written only when every file was read or is gone, every root was listed and every owner stored;
+otherwise the pass runs again at the next launch. When it finishes, the day's report is read
+again, the popover's local figures are recomputed from the reading on screen, and an open History
+window loads again. Session ids follow the file name (`sessionId(forFilePath:)`); a row stored
+under another session-id convention does not match and stays unassigned. (tests
+`CodexLocalAdapterBackfillTests.testPassReadsEveryFileAndSkipsUntaggedOnes`,
+`testFullyStoredSessionGetsOwnerFromMetadataPass`, `testPassStampsOnlyAfterAllReadableFiles`,
+`testFileArchivedMidPassIsReadWhereItNowIs`, `testFileGoneFromBothRootsLetsThePassFinish`,
+`testFileThatCannotBeOpenedKeepsThePassOpen`, `testMissingRootIsFineUnlistableRootIsNot`,
+`SQLiteStoreTokenEventsTests.testSweepIsRestartableAndCountsOnce`,
+`PollCoordinatorAccountSwitchTests.testPassRunsWithNoLiveAccount`,
+`testPassWithAFailedWriteRunsAgain`, `testPassWithAnUnreadableFileRunsAgain`,
+`testPassRecomputesTheLocalFiguresFromTheReadingOnScreen`)
+
+**Known and accepted:** after a switch in the desktop app, terminal sessions can keep spending
+the previous account, so the live account's local section can be empty while the user is working.
+Nothing on screen says so (Known gaps).
 
 ## From requests to figures
 
@@ -446,9 +527,16 @@ gaps). How each figure is laid out: [popover](popover.md).
 *Elsewhere* is defined on [product scope](product-scope.md#terms-a-newcomer-needs). This is how the
 window's share is computed. (`OffMachineEstimator`, `WindowAttribution`)
 
-**Inputs.** The current quota window's rows in `quota_series` (one per successful poll, picked by
-reset time within 60 seconds), each with its used percent and the liveness timestamp at that poll;
-and the times of all stored requests from the window start to now plus the guard. The window start
+**Inputs.** The current quota window's rows in `quota_series` of the live account (one per
+successful poll, picked by reset time within 60 seconds), each with its used percent and the
+liveness timestamp at that poll; and the times of the stored requests of that account's own
+sessions ([Sessions by account](#sessions-by-account)) from the window start to now plus the guard.
+Two accounts can share a reset time, and another account's session spends that account, not this
+one. At a switch the estimator forgets the window it held, and a computation that a switch
+overtook keeps nothing. The poll that arrives at an account writes its row with no liveness
+timestamp: the only local activity held in memory then is the previous account's. (tests
+`OffMachineEstimatorTests.testElsewhereEstimateIgnoresOtherAccountsLocalWork`,
+`testComputationOvertakenBySwitchKeepsNothing`, `testComputationOvertakenByABAKeepsNothing`) The window start
 is the reset time minus the reported width.
 
 **The walk.** Recomputed over the whole window on every successful poll (after the poll's row is
@@ -516,7 +604,13 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   23-hour and 25-hour days and a time-zone change are right; a request dated in the future is left
   out. (`LocalDayPolicy`; tests `LocalDayPolicyTests`)
 - **One read** gives project × model cells, bucket × originator cells and the session count, so
-  they describe the same moment and always reconcile.
+  they describe the same moment and always reconcile. It reads the live account's sessions
+  ([Sessions by account](#sessions-by-account)). A read that began while another account was live
+  is dropped and read again; at a switch the previous account's report is never shown, nor kept
+  to stand in for a failed first read. (tests
+  `PollCoordinatorAccountSwitchTests.testLateDailyReportForPreviousAccountDropped`,
+  `testDayReportOfPopulatedAIsNotShownUnderEmptyB`, `testFailedFirstReadUnderBRetainsNothingOfA`,
+  `testDayReportFollowsABA`)
 - **Tokens** follow the displayed-count rule; a cell with none is dropped. The total is the sum of
   the project rows; each project is the sum of its model rows.
 - **Sessions** (Claude) or **threads** (Codex): distinct sessions with at least one request that
@@ -541,6 +635,7 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   `testReportStateExposesRetainedReportOnFailure`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
+  after the session-owner pass; at an account switch;
   2 seconds after local midnight; on wake; when the time zone or clock changes. One read per tool
   at a time; a request during a read runs once after it. A read is local only and never causes a
   poll. (`PollCoordinator.refreshDailyReports`, `pollOnce`)
@@ -551,6 +646,8 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 - The summary names the collector (`Claude Code` or `Codex`), not "all local apps", and gives the
   day's tokens and sessions or threads. On a day with nothing it says so instead of printing zeros.
 - Codex lists the day's apps only when there are two or more; Claude never does.
+- For an identified Codex account the section's hover card ends with `Activity is grouped by the
+  account that started each session.` ([explanations](explanations.md)).
 - The recent rate shows only while the figures it came from are under 2 minutes old; otherwise `—`.
 - The source tag dates the newest request today: how fresh the evidence is, not whether the read
   worked.
@@ -558,7 +655,8 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 
 ## The one-time repairs
 
-Each runs once, after the backfill, on the same background task, behind a `settings` key written
+The session-owner pass ([Sessions by account](#sessions-by-account)) runs first, before the
+backfill. The four repairs below each run once, after the backfill, on the same background task, behind a `settings` key written
 when it finishes. Each re-parses the logs with today's parser and changes only rows a clean parse
 disagrees with. Why these are allowed to change permanent rows:
 [storage](storage.md#permanent-means-permanent). (`PollCoordinator`)
@@ -632,7 +730,10 @@ From the private records; reopening any needs the maintainer's approval.
 | Yesterday's midnight is computed as midnight − 86,400 s | `PollCoordinator.localDayGrain`, on the monthly layout; wrong by an hour on the day after a 23- or 25-hour day | Use `Calendar` arithmetic, as `LocalDayPolicy` does |
 | Two render paths skip the day anchor and the recap | The launch restore and the stale render (`PollCoordinator`, the restore loop and `evaluateStaleness`) pass only the window start, so on a monthly layout or an empty window their local figures can cover a different span from the next poll's | Use `localDayGrain` and the recap on both paths, as the poll and between-poll paths do |
 | The last-resort span can be days long | With no window, no day anchor and no recap, the span starts at the most recently seen session's start | Bound it (for example to local midnight), with evidence first |
-| An incomplete first Codex line is not retried (unverified by a test) | `captureOriginator` runs once per new file, from the watcher's discovery hook; if `session_meta` has no newline yet, nothing is cached and `parseEvents` never retries, so that thread's live requests stay `Unknown` until the next launch's backfill | Retry `captureOriginator` in `parseEvents` while the file is uncached; a test |
+| A session keeps its first stored owner | A session already stored under one account keeps it even if a later event of the same session file is tagged with another; in memory that event counts for the account in its own tag. Left on purpose: a session file is not known to change its creator | Revisit only on evidence that a file changes its creator |
+| Unassigned sessions are shown nowhere | Sessions with no tag, or whose file was gone before the one-time pass, are kept and shown under no account | Proposal: a line or view for local activity that has no account |
+| Activity on another account goes unsaid | Work under an account other than the live one (terminal sessions after a switch in the desktop app) counts under that account and nothing on screen mentions it | Proposal, with the account picker and "last seen": a line when recent activity belongs to an account other than the one shown |
+| Claude's sessions name no account | Claude reads every session; Claude's logs were not checked for an account tag | Proposal: the same boundary for Claude, with Claude's own identity |
 | A new Codex field is dropped unseen | `cache_write_input_tokens` appears on some lines (zero so far) and is not decoded; nothing would notice if it became non-zero | Record a parse anomaly when it is non-zero |
 | No app-level test for the watermark and repair order | `runBackfill`, the repair order and their keys in `PollCoordinator` are untested; the parts below them are tested | A test with an injected store and adapters |
 | `session_summaries` has no reader | Written by the retention job, read nowhere in the app | Keep (permanent, small); give it a reader or retire the writer in an agreed issue |
@@ -644,7 +745,7 @@ Code:
 
 - Watching and backfill: `Packages/KvotarCore/Sources/KvotarCore/Adapters/` (`LocalAdapter.swift`,
   `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`); `App/PollCoordinator.swift`
-  (`startJSONLBackfill`, `runBackfill`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
+  (`startJSONLBackfill`, `runBackfill`, `runCodexSessionOwnerPass`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
   `localDayGrain`, the daily report refresh).
 - Parsing: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/` (`ClaudeJSONLParser.swift`,
   `ClaudeLocalAdapter.swift`); `Packages/CodexAdapter/Sources/CodexAdapter/`
@@ -653,7 +754,9 @@ Code:
   `Packages/KvotarCore/Sources/KvotarCore/History/ProjectGrouping.swift`,
   `Packages/KvotarCore/Sources/KvotarCore/Forecast/OffMachineEstimator.swift`.
 - Storage: `Packages/KvotarCore/Sources/KvotarCore/Storage/` (`SQLiteStore+TokenEvents.swift`,
-  `+Attribution.swift`, `+DailyLocal.swift`; `processRunningSince` in `+DiagnosticsCapture.swift`).
+  `+Attribution.swift`, `+DailyLocal.swift`, `+LocalOwner.swift`; `processRunningSince` in
+  `+DiagnosticsCapture.swift`); `Packages/KvotarCore/Sources/KvotarCore/Accounts/AccountKey.swift`
+  (`localOwner`).
 - Display: `Packages/KvotarUI/Sources/KvotarUI/Model/DisplayFormatter+LocalActivity.swift`,
   `LocalActivitySection.swift`.
 
@@ -662,7 +765,10 @@ Tests:
 - `Packages/KvotarCore/Tests/KvotarCoreTests/`: `JSONLDirectoryWatcherTests`,
   `JSONLBackfillReaderTests`, `BurnTierTrackerTests`, `AttributionEngineTests`,
   `SurfaceWorkSplitTests`, `OffMachineEstimatorTests`, `DailyLocalReportReaderTests`,
-  `LocalDayPolicyTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping).
+  `LocalDayPolicyTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
+  `HistoryReportReaderAccountTests`.
+- `AppTests/PollCoordinatorAccountSwitchTests.swift`: the pass, late daily reports, local signals
+  across a switch.
 - `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/`: `ClaudeJSONLParserTests`,
   `ClaudeLocalAdapterWatcherTests`, `ClaudeLocalAdapterBackfillTests`, `ClaudeParseAnomalyTests`,
   `NoContentStoredTests`.
