@@ -824,7 +824,8 @@ public final class AppViewModel: ObservableObject {
     /// catch-up.
     private func syncReminderEpisodes() {
         for tool in Tool.allCases {
-            guard case let .live(statuses) = menuDisplay(tool)?.longLimits ?? .unknown else {
+            guard renderIsCurrentAccount(tool),
+                  case let .live(statuses) = menuDisplay(tool)?.longLimits ?? .unknown else {
                 continue
             }
             let now = clock()
@@ -893,7 +894,10 @@ public final class AppViewModel: ObservableObject {
             persistEpisode(tool: tool, limit: limit, value: nil)
             return
         }
-        let reading = menuDisplay(tool)?.longLimits ?? .unknown
+        // Mid-switch the bar still shows the previous account's reading: it says nothing about
+        // this account's episode, so it is held like any reading the app could not take.
+        let reading = renderIsCurrentAccount(tool) ? (menuDisplay(tool)?.longLimits ?? .unknown)
+                                                   : .unknown
         if case let .live(statuses) = reading {
             guard let status = statuses.first(where: { $0.limit == limit }),
                   restored.matches(resetsAt: status.resetsAt) else {
@@ -1027,6 +1031,20 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// The slot the status item renders for `tool` — the live one, or the forced fixture.
+    /// Whether the retained render is a reading of the account the tool is on now (decision
+    /// record 0006). Between a switch and the new account's first reading the bar still draws
+    /// the previous account's; no episode of the new account is judged against it.
+    private func renderIsCurrentAccount(_ tool: Tool) -> Bool {
+        switch lastRender[tool] {
+        case .live(let snapshot, _, _, _, _, _, _, _, _, _):
+            return snapshot.accountKey == accountKeys[tool]
+        case .cached(let snapshot, _, _, _, _):
+            return snapshot.accountKey == accountKeys[tool]
+        case nil:
+            return true
+        }
+    }
+
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
         if let fixture = Self.menuBarFixture, fixture.tool == tool { return fixture.menuBar }
         return tool == .claude ? claudeMenu : codexMenu
