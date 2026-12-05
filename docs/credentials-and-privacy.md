@@ -51,6 +51,10 @@ an identity-free history marker. An expired CLI token never starts an app connec
 - **Where:** `~/.codex/auth.json`, written by Codex.
 - **How:** on the web fallback leg, a plain file read of the access token and account id. Never written.
   (`CodexAdapter/CodexTokenProvider.swift`)
+- **Around every poll,** the same passive read tells Kvotar whose sign-in the file holds: whether it
+  is there, the account id, and a hash of its bytes, so a sign-in change is noticed. These stay in
+  memory; the token is sent only on the web leg. See
+  [decision 0006](decisions/0006-accounts.md).
 
 ### Never a refresh
 
@@ -70,7 +74,7 @@ that. See [decision 0001](decisions/0001-never-refresh-a-token.md).
 | Source | What is taken from it |
 |---|---|
 | `~/.claude/projects/` (Claude Code session logs) | Token counts, model, timestamps, session id, the project folder |
-| `~/.codex/sessions/` and `~/.codex/archived_sessions/` (Codex session logs) | The same |
+| `~/.codex/sessions/` and `~/.codex/archived_sessions/` (Codex session logs) | The same, plus the account that started each session (its user and workspace ids, turned into a digest at once) |
 | `~/.codex/state_5.sqlite`, `~/.codex/goals_1.sqlite` | Thread metadata (model, file location) and an over-quota flag; opened read-only |
 | `/Applications/Claude.app`, Claude app support folder | App metadata, bounded cache-marker presence and capped session-folder counts; an explicitly connected source decrypts only its OAuth cache in memory |
 | `~/.claude.json` | The account email, only if the provider's profile call fails or returns no email |
@@ -113,11 +117,15 @@ the program by its app bundle id, then a list of known install paths, then `whic
 What `codex` does when it starts (its own network calls, its own handling of its sign-in) is Codex's
 behavior, not Kvotar's. Kvotar never asks it to run a command or touch a file.
 
+Kvotar stops and starts this process again once when `~/.codex/auth.json` changes, because a running
+process can keep answering for the account it started with. It sends the new process nothing more
+than the first: `initialize` and the two account questions.
+
 ## What Kvotar keeps
 
 | Where | What |
 |---|---|
-| `~/Library/Application Support/Kvotar/kvotar.db` | Quota readings, local token counts per session, project folders, model names, account email and plan, state and notification history, settings |
+| `~/Library/Application Support/Kvotar/kvotar.db` | Quota readings, local token counts per session, project folders, model names, account email and plan, state and notification history, settings. For Codex, every account it has seen: a digest (SHA-256) of the user and workspace ids beside the plain email and plan, never the ids themselves. The digest is the same in every export, so it does not hide who the account is |
 | `~/Library/Logs/Kvotar/` | The app's own logs (and the CLI's, in a separate file): about 5 MB per file, the active file plus up to ten older ones each. They contain your home folder path; emails are written as `<redacted>` |
 | `~/Library/Application Support/Kvotar/kvotar.pid` | A lock so only one copy polls at a time |
 
@@ -154,6 +162,9 @@ unknown endpoints. It is not anonymization: plain `name` fields and Codex's `use
 `account_id` are kept. Capture ends when you turn it off or after 24 hours at most; the stored
 replies are deleted then if Kvotar is running, or at its next launch if it is not. Zips you already
 saved are yours and are not touched.
+
+A notification Kvotar posts for Codex carries the account's digest (never an id or email) in its
+data, which macOS keeps with the notice in Notification Center.
 
 Even an ordinary bundle describes how you work. **Never attach one to a public issue**; send it to
 `hello@kvotar.com`. See [decision 0004](decisions/0004-diagnostics-consent-and-redaction.md).

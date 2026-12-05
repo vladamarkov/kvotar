@@ -1,6 +1,6 @@
 ---
-summary: The current rules for finding and reading the Claude and Codex credentials — where each token lives, how background reads stay silent and explicit Claude app consent works, the outcomes of a read, the Claude expiry gate, a rejected token, and what Kvotar never does with a credential.
-read_when: Changing KeychainTokenProvider, CodexTokenProvider or CodexAuthFileReader, ClaudeTokenProvider or ClaudeCredential, the credential read or the expiry gate in ClaudeAccountAdapter, the 401/403 re-read, credentialChanged, the setupRequired / credentialUnreadable / reauthRequired / credentialExpired errors, DetectionStatus.classify, or anything that could read, write or prompt for a credential.
+summary: The current rules for finding and reading the Claude and Codex credentials — where each token lives, the Codex sign-in file's state read on every poll, how background reads stay silent and explicit Claude app consent works, the outcomes of a read, the Claude expiry gate, a rejected token, and what Kvotar never does with a credential.
+read_when: Changing KeychainTokenProvider, CodexTokenProvider, CodexAuthFileReader or CodexSignInFile, ClaudeTokenProvider or ClaudeCredential, the credential read or the expiry gate in ClaudeAccountAdapter, the 401/403 re-read, credentialChanged, the setupRequired / credentialUnreadable / reauthRequired / credentialExpired errors, DetectionStatus.classify, or anything that could read, write or prompt for a credential.
 ---
 
 # Credentials
@@ -24,7 +24,10 @@ has a row in *Known gaps* below, which a later agreed issue closes.
    an inference about Codex ([credentials and privacy](../credentials-and-privacy.md#launching-codex)
    calls it Codex's behaviour). Restarting the child per poll is not a fix: each start is another
    chance for Codex to renew. The ruling changes no safety rule; Kvotar still never refreshes and
-   never asks anything to. Today no such observation exists.
+   never asks anything to. Today no such observation exists. Since
+   [decision 0006](../decisions/0006-accounts.md) the child is restarted once each time the sign-in
+   file changes (a new file is Codex's own write, a sign-in or a token rotation), never per poll
+   ([Codex account](codex-account.md#whose-reading-it-is)).
 2. **A rejected token (401 or 403) gets its own sign-in line, for Claude and Codex,** like the
    expired one. [Decision 0001](../decisions/0001-never-refresh-a-token.md) stays as written.
    Reason: waiting will not fix a rejected token, and the line names the one action that helps.
@@ -32,7 +35,7 @@ has a row in *Known gaps* below, which a later agreed issue closes.
 3. **A present but undecodable credential takes the "could not look" (idle) path, for both tools,
    never "not set up".** This covers a corrupt `auth.json` and Keychain output that does not
    decode. Reason: the credential is there, so first-run would tell a signed-in user to set up a
-   tool they already use. Today both read as absent.
+   tool they already use. Codex follows it since decision 0006; Claude still reads as absent.
 
 ## About this page
 
@@ -88,11 +91,20 @@ what the user sees is [display semantics](display-semantics.md).
 - **How:** a plain file read. Decoded: `tokens.access_token` and `tokens.account_id`; the refresh
   token is not in the decoded shape. The file is never written.
   (`CodexAuthFileReader.credential`; `NoRefreshNetworkSeamTests.testReadingAuthJSONLeavesItByteIdentical`)
-- **Only on the web leg.** The normal path is the local `codex app-server`, which uses Codex's own
-  sign-in; Kvotar sends it no token. Kvotar reads `auth.json` only when it calls `wham/usage`: when
-  the app-server path fails, or to fill in a missing monthly limit.
+- **The token only on the web leg.** The normal path is the local `codex app-server`, which uses
+  Codex's own sign-in; Kvotar sends it no token. Kvotar sends the token only when it calls
+  `wham/usage`: when the app-server path fails, or to fill in a missing monthly limit.
   (`CodexWhamHTTPClient.fetchUsage`; `CodexAccountAdapter.fetchViaWham`,
   `supplementMonthlyLimitIfNeeded`) When each leg runs is for the codex-account page.
+- **The file's state on every poll.** Around every poll, app-server polls included, the adapter
+  reads `auth.json` passively to learn whose sign-in it holds ([decision 0006](../decisions/0006-accounts.md)):
+  its state (`CodexSignInFile`: absent, unreadable, malformed, or present with `tokens.account_id`
+  as the workspace) and a SHA-256 fingerprint of its bytes, so a replacement of the same size and
+  time is still seen. Only the state, the workspace id and the fingerprint leave the read; they
+  are held in memory and never stored or logged. The fingerprint is not the account key.
+  (`CodexAuthFileReader.signInFile`; tests
+  `CodexAuthFileReaderTests.testStateTellsAbsentUnreadableMalformedAndPresentApart`,
+  `testSameSizeSameTimeFileReplacementIsDetected`)
 
 ## The Claude app connection
 
@@ -147,11 +159,13 @@ Every read ends in one of three outcomes, kept apart on purpose:
 | Outcome | Claude | Codex | Error and health |
 |---|---|---|---|
 | Present | `security` exits 0 and the output decodes | the file opens and decodes | a credential |
-| Absent | `security` exits 44 (item not found) | the file does not exist | `setupRequired` |
-| Could not look | `security` will not start, or exits with any other code | the file exists but will not open (permissions, no free file handles, I/O) | `credentialUnreadable`; health `unknown` |
+| Absent | `security` exits 44 (item not found) | the file does not exist, or it is valid and has no `tokens` object (no ChatGPT sign-in in it) | `setupRequired` |
+| Could not look | `security` will not start, or exits with any other code | the file exists but will not open (permissions, no free file handles, I/O), or it was read and is malformed: not a JSON object, or a `tokens` object with no access token | `credentialUnreadable`; health `unknown` |
 
-A fourth case, **present but undecodable** (either tool), is filed as absent today; it should be
-"could not look" (Decided 3). (`KeychainTokenProvider.credential`; `CodexAuthFileReader.credential`;
+A fourth case, **present but undecodable**, is filed as absent today for Claude; it should be
+"could not look" (Decided 3). Codex already files it so (tests
+`CodexAuthFileReaderTests.testMalformedFileThrowsInsteadOfReadingAsAbsent`,
+`testFileWithoutTokensHasNoCredential`). (`KeychainTokenProvider.credential`; `CodexAuthFileReader.credential`;
 `ClaudeAccountAdapter.fetchQuotaSnapshot`; `CodexAccountAdapter.health(for:)`;
 `KeychainTokenProviderTests`, `CodexAuthFileReaderTests`)
 
@@ -177,7 +191,8 @@ A fourth case, **present but undecodable** (either tool), is filed as absent tod
   [hold](polling.md#the-hold), to notice a new token (`ClaudeAccountAdapter.credentialChanged`,
   called from `PollCoordinator.sleepRespectingHold`). A read that fails or finds nothing is "no
   change". (`testCredentialChangedIsFalseWhenTheReadFails`)
-- **Codex: a fresh read on every `wham/usage` call.** No cache.
+- **Codex: a fresh read on every `wham/usage` call, and of the file's state around every poll.**
+  No cache of the token. The last fingerprint the child was started under is kept in memory only.
 - **In memory only.** The token (for Claude, also the last one sent, to notice a rotation) is
   never written to the database, a setting, a log or a diagnostics bundle. A response body kept
   for diagnostics has it replaced by `<redacted>` first. (`ClaudeAccountAdapter.redactedBody`, `CodexWhamHTTPClient.redactedBody`;
@@ -265,22 +280,22 @@ The rules are in [AGENTS.md](../../AGENTS.md#the-four-safety-rules). In this cod
 | Gap | Today | Proposed |
 |---|---|---|
 | Re-auth required has no wording | A 401/403 sets `reauthRequired`; `DisplayFormatter` forks only on `rateLimited` and `credentialExpired`. The user sees the idle card before a first success; after one, the last reading frozen, then, once stale, "No fresh reading — showing last known". Decision 0001 says the account is shown as needing sign-in | Decided 2: add a sign-in line for Claude and Codex, like the expired one, with tests; decision 0001 stays as written |
-| A present but undecodable credential reads as "not set up" | Both providers return `nil` on a decode failure (a corrupt `auth.json`, or Keychain output that does not decode), which becomes `setupRequired` and can show the first-run welcome. This includes a Claude item whose `expiresAt` is present with the wrong type: comments say an "unparseable" expiry decodes to nil and skips the gate, but a wrong-typed value fails the whole decode | Decided 3: throw `credentialUnreadable` on a decode failure in both providers; decode `expiresAt` on its own so a bad value only skips the gate; tests for each |
+| A present but undecodable credential reads as "not set up" | The Claude provider returns `nil` on a decode failure (Keychain output that does not decode), which becomes `setupRequired` and can show the first-run welcome; Codex's malformed `auth.json` now throws `credentialUnreadable`. This includes a Claude item whose `expiresAt` is present with the wrong type: comments say an "unparseable" expiry decodes to nil and skips the gate, but a wrong-typed value fails the whole decode | Decided 3: throw `credentialUnreadable` on a decode failure in the Claude provider; decode `expiresAt` on its own so a bad value only skips the gate; tests for each |
 | Codex's own sign-in inside the child is unobserved | Kvotar never asks the `codex app-server` child to refresh, but whether Codex renews its token inside the long-running child is not known | The observe-only spike (Decided 1): record only whether `auth.json` changed, never its contents or a token, and never provoke a refresh |
 | The rotated token after a 401/403 is not expiry-checked | The one retry sends the re-read token without the gate. It sends a request; it never refreshes. Already stated in decision 0001 and the privacy doc | Run the gate on the re-read credential before the retry, with a test |
 | The `security` call has no time limit | `waitUntilExit` blocks the Claude adapter until the tool exits; behaviour on a locked login keychain is not recorded | Treat a timeout as "could not look", with a test; check the locked case on a test account. Never add a path that can show a dialog |
 | Direct Keychain reads now checked | `make check` restricts `SecItemCopyMatching` and interaction-control calls to `ClaudeAppSafeStorage`; writes remain banned | Covered by issue #26 |
 | Expired at launch with nothing restored shows the idle card | Before the first success, with no restored reading, `PollCoordinator` calls `applyUnavailable`, which carries no reason, so the sign-in-expired line does not appear, although decision 0001 says the app shows that the sign-in expired. Read in the code, not checked in the running app | The display-semantics owner decides; likely pass the reason to the idle card, with a test |
-| Provider tests miss two paths | No decode-failure test in either provider; the Claude provider test does not assert `expiresAt` | Add with the decode fix above |
+| Provider tests miss two paths | No decode-failure test in the Claude provider, and its test does not assert `expiresAt` | Add with the decode fix above |
 | Fixed Codex path | `auth.json` is always read from `~/.codex/`. Codex lets a user move its home folder (`CODEX_HOME`); Kvotar does not follow it. Not checked against a real install | Decide whether to support it; if so, read the variable the way Codex does, with a test |
-| The privacy doc reads as if `auth.json` is read on every Codex poll | It is read only on the `wham/usage` leg | One sentence in `docs/credentials-and-privacy.md` with its next edit |
 | Stale code comments | Inaccessible Keychain read as absent: `ClaudeTokenProvider.credential`, `AdapterHealth.setupRequired`. A re-auth ask that does not exist: `AdapterHealth.reauthRequired`, `headerVerdict`. Sign-in-expired copy described wrongly: `AdapterHealth.credentialExpired`, the `credentialExpired` catch in `PollCoordinator`. "Unparseable" expiry decodes to nil: `KeychainTokenProvider`, `ClaudeCredential.expiresAt`. A fast clock never blocks: `ClaudeAccountAdapter.credentialSkewTolerance`. | Fix with the next change to each file |
 
 ## Code and tests
 
 - Claude read: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/KeychainTokenProvider.swift`;
   `ClaudeTokenProvider` and `ClaudeCredential` in `Packages/ClaudeAdapter/Sources/ClaudeAdapter/Seams.swift`.
-- Codex read: `Packages/CodexAdapter/Sources/CodexAdapter/CodexTokenProvider.swift`; its use in
+- Codex read: `Packages/CodexAdapter/Sources/CodexAdapter/CodexTokenProvider.swift` (`CodexAuthFileReader`,
+  `CodexSignInFile`); its use in
   `Packages/CodexAdapter/Sources/CodexAdapter/CodexWhamHTTPClient.swift`; the legs and error
   mapping (`fetchViaWham`, `supplementMonthlyLimitIfNeeded`, `health(for:)`) in
   `Packages/CodexAdapter/Sources/CodexAdapter/CodexAccountAdapter.swift`.
