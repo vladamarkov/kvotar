@@ -331,7 +331,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(relaunchedModel.accountKeys[.codex], business)
         XCTAssertEqual(relaunchedModel.codexState.header?.email, "work@example.com",
                        "the restored reading is the live account's own")
-        XCTAssertEqual(relaunchedModel.codexState.header?.planBadge, "Team")
+        XCTAssertEqual(relaunchedModel.codexState.header?.planBadge, "Business")
         let rows = try await events()
         XCTAssertEqual(rows.map(\.eventType), ["account_switched"], "one event, not a second")
         owed = try await store.isBaselinePending(tool: .codex, account: business)
@@ -533,7 +533,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         viewModel.selectTab(.codex)
         XCTAssertEqual(saved.count, 1)
         XCTAssertEqual(viewModel.deltaLines[.codex],
-                       "Codex account changed · work@example.com · Team")
+                       "Codex account changed · work@example.com · Business")
     }
 
     // MARK: Before any account is proven
