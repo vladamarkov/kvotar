@@ -39,16 +39,21 @@ enum StarterQueries {
         Query(
             title: "Utilization series per tester per tool",
             purpose: "The raw shape of what each machine saw. Run it when a tester says a number "
-                   + "looked wrong and you want the hours around it.",
+                   + "looked wrong and you want the hours around it. Only the account each "
+                   + "tester's newest bundle shows as live: another account's readings are not "
+                   + "the numbers that tester was looking at.",
             sql: """
-                SELECT tester_id,
-                       tool,
-                       datetime(polled_at, 'unixepoch') AS polled_utc,
-                       primary_used_pct,
-                       datetime(primary_resets_at, 'unixepoch') AS resets_utc
-                FROM quota_series
-                WHERE polled_at > strftime('%s', 'now', '-2 days')
-                ORDER BY tester_id, tool, polled_at;
+                SELECT q.tester_id,
+                       q.tool,
+                       datetime(q.polled_at, 'unixepoch') AS polled_utc,
+                       q.primary_used_pct,
+                       datetime(q.primary_resets_at, 'unixepoch') AS resets_utc
+                FROM quota_series q
+                WHERE q.polled_at > strftime('%s', 'now', '-2 days')
+                  AND q.account_key IS (SELECT a.account_key FROM accounts a
+                                        WHERE a.tester_id = q.tester_id AND a.tool = q.tool
+                                        ORDER BY a.updated_at DESC LIMIT 1)
+                ORDER BY q.tester_id, q.tool, q.polled_at;
                 """),
 
         Query(
@@ -91,7 +96,9 @@ enum StarterQueries {
             purpose: "For every forecast that named a time it expected to hit 100%, did that "
                    + "machine's own series actually get there by then? A low rate is not "
                    + "automatically a bug: a window reset before the ETA is the ordinary reason a "
-                   + "prediction does not land, so read it beside the reset column.",
+                   + "prediction does not land, so read it beside the reset column. Forecasts "
+                   + "and readings of the live account only, so one account's 100% never grades "
+                   + "another's prediction.",
             sql: """
                 SELECT f.tester_id,
                        f.tool,
@@ -101,6 +108,7 @@ enum StarterQueries {
                                       FROM quota_series q
                                       WHERE q.tester_id = f.tester_id
                                         AND q.tool = f.tool
+                                        AND q.account_key IS f.account_key
                                         AND q.polled_at BETWEEN f.computed_at AND f.eta_to_100
                                      ) >= 100
                                 THEN 1 ELSE 0 END) AS reached_100_by_eta,
@@ -108,6 +116,9 @@ enum StarterQueries {
                                 THEN 1 ELSE 0 END) AS window_reset_first
                 FROM forecast_log f
                 WHERE f.eta_to_100 IS NOT NULL
+                  AND f.account_key IS (SELECT a.account_key FROM accounts a
+                                        WHERE a.tester_id = f.tester_id AND a.tool = f.tool
+                                        ORDER BY a.updated_at DESC LIMIT 1)
                 GROUP BY f.tester_id, f.tool, f.forecast_tier
                 ORDER BY predictions DESC;
                 """),
