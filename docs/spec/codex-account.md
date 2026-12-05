@@ -1,6 +1,6 @@
 ---
-summary: How Kvotar reads Codex quota — finding and starting the local `codex app-server`, the `wham/usage` web fallback, what is sent with the token, which payload fields become a reading, the placeholder-reset rule and exactly when its drift clause applies, model allowances, and how plan_type strings (Free, Go, Plus, Pro, Enterprise, Business) are read.
-read_when: Changing CodexAccountAdapter (normalize, isUnanchoredWindow, isUnanchoredCandidate, recordRawAnchor, anchorDriftTolerance, additionalLimits, the monthly supplement, applyUsageLimitedSignal), CodexRPCClient or CodexProcessTransportLive (launch arguments, initialize, restarts, timeouts), CodexWhamHTTPClient or CodexURLSessionFetcher (headers, status mapping), CodexRPCResponses or CodexWhamResponses (decoding), CodexBinaryCandidates or DefaultCodexBinaryLocator, or any code that reads a Codex plan_type.
+summary: How Kvotar reads Codex quota — finding and starting the local `codex app-server`, the `wham/usage` web fallback, what is sent with the token, which payload fields become a reading, the placeholder-reset rule and exactly when its drift clause applies, model allowances, how plan_type strings (Free, Go, Plus, Pro, Enterprise, Business) are read, and whose account a reading belongs to: the identity fields, the proof rule and the restarts of the app-server child.
+read_when: Changing CodexAccountAdapter (normalize, isUnanchoredWindow, isUnanchoredCandidate, recordRawAnchor, anchorDriftTolerance, additionalLimits, the monthly supplement, applyUsageLimitedSignal), CodexRPCClient or CodexProcessTransportLive (launch arguments, initialize, restarts, timeouts), CodexWhamHTTPClient or CodexURLSessionFetcher (headers, status mapping), CodexRPCResponses or CodexWhamResponses (decoding), the owner of a reading (readChild, webOwner, noteOwner, CodexSignInFile, the child's restart rules), CodexBinaryCandidates or DefaultCodexBinaryLocator, or any code that reads a Codex plan_type.
 ---
 
 # Codex account
@@ -11,8 +11,10 @@ None.
 
 ## Decided
 
-The maintainer ruled on these on 2026-10-04 (STEP_252). The code does not follow them yet; each
-has a row in *Known gaps* below, which a later agreed issue closes.
+The maintainer ruled on these on 2026-10-04 (STEP_252). The code does not follow them yet, except
+Decided 1's sentence on clearing the cached identity, which the account boundary does
+([decision 0006](../decisions/0006-accounts.md)); each open part has a row in *Known gaps* below,
+which a later agreed issue closes.
 
 1. **The plan follows `account/read`.** Once `account/read` names a plan, the app-server's
    `rateLimits.planType` and the web `plan_type` only fill an empty one. The cached identity (plan
@@ -20,8 +22,10 @@ has a row in *Known gaps* below, which a later agreed issue closes.
    hides credits that the data says exist. Reason: the earlier record already chose `account/read`
    as the plan shown; a source disagreement must not flip the badge, write `plan_changed` rows or
    hide data. Caveat: a long-running app-server can itself report an old plan until it restarts
-   (see Rejected alternatives). Today the last source to answer wins, identity is never cleared,
-   and the Codex credits section appears only for the exact plan `enterprise`.
+   (see Rejected alternatives). Today the last source to answer wins within one account (identity is
+   cleared when a reading belongs to another account, see [Whose reading it
+   is](#whose-reading-it-is)), and the Codex credits section appears only for the exact plan
+   `enterprise`.
 2. **The monthly supplement also accepts `enterprise_cbp_usage_based` and
    `self_serve_business_usage_based`,** and a refusal of the supplement call is reported to polling
    (or the call is skipped while a hold is pending) before or in the same pull request. Reason: the
@@ -49,7 +53,9 @@ What this page does **not** own:
 | Finding and reading `~/.codex/auth.json` (passive read, never written, never refreshed) | [credentials](credentials.md); [credentials and privacy](../credentials-and-privacy.md) and [decision 0001](../decisions/0001-never-refresh-a-token.md) |
 | Credits and the monthly limit as a product | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | Codex session logs and its local databases as a source | [Local usage](local-usage.md) |
-| How readings, plan changes and the email are stored | [storage](storage.md) |
+| How readings, plan changes and the email are stored; the account tables | [storage](storage.md) |
+| What an account is, why a digest, the old rows | [decision 0006](../decisions/0006-accounts.md) |
+| What a switch does to the forecast, notifications, History and local activity | [forecast](forecast.md), [notifications](notifications.md), [History](history.md), [local usage](local-usage.md) |
 
 ## Terms used here
 
@@ -62,10 +68,12 @@ What this page does **not** own:
 | **Placeholder-shaped** | A window at 0 % used, with a known width, whose reset sits within 60 s of exactly one width from the time Kvotar asked (`isUnanchoredCandidate`) |
 | **Raw anchor pair** | The previous poll's (time asked, reset reported) pair, kept by the adapter before it drops a placeholder reset (`lastRawAnchor`) |
 | **Drift** | How much `reset − time asked` changed between the raw anchor pair and this poll |
+| **Owner** | The account a reading belongs to: an `AccountKey`, the digest of a user id and a workspace id ([decision 0006](../decisions/0006-accounts.md)) |
+| **Sign-in file state** | What `~/.codex/auth.json` looks like right now: absent, unreadable, malformed, or present with its workspace id (`tokens.account_id`), plus a SHA-256 fingerprint of its bytes held in memory only (`CodexSignInFile`) |
 
 ## Two transports, one reading
 
-**Each poll asks the app-server first and uses the web endpoint only if that fails.** Any app-server failure (missing binary, failed start, timeout, crash, RPC error, decode failure) falls through in the same poll. A poll takes its windows from one transport. (`CodexAccountAdapter.fetchQuotaSnapshotInner`; test
+**Each poll asks the app-server first and uses the web endpoint only if that fails.** Any app-server failure (missing binary, failed start, timeout, crash, RPC error, decode failure), and replies that name no owner, fall through in the same poll. A conflict about the owner and a cancelled poll do not ([Whose reading it is](#whose-reading-it-is)). A poll takes its windows from one transport. (`CodexAccountAdapter.fetchQuotaSnapshotInner`; test
 `CodexAccountAdapterTests.testRPCFailureFallsThroughToWham`) Reason: the app-server is local and needs no token from Kvotar; the web endpoint keeps numbers flowing when it breaks. Refusals are [polling.md](polling.md)'s.
 
 **One exception: the monthly supplement.** If the app-server answers with both windows null, no
@@ -74,18 +82,25 @@ calls the web endpoint and takes its monthly limit, spend-control flag, banked r
 balance, rate-limit headers and (if the app-server had none) model allowances. Windows and plan
 stay the app-server's; the reading's source becomes `.wham`. If the web call fails for any reason,
 a 429 included, or carries no monthly limit, the app-server reading stands and the failure is only
-logged. (`supplementMonthlyLimitIfNeeded`, `isPeriodQuotaPlan`, `mergeWhamSupplement`; test
+logged. The supplement is a second request, so it is merged only when its reply's own ids give the
+reading's owner; otherwise it is discarded and the app-server reading stands. If the sign-in file
+changed while it ran, or the poll was cancelled, the whole poll fails: the reading may be of an
+account no longer signed in. (Tests `CodexAccountAdapterOwnerTests.testSupplementFromAnotherAccountIsDiscarded`,
+`testSignInChangeDuringSupplementFailsThePoll`, `testUnavailableSupplementUnderUnchangedSignInKeepsReading`) (`supplementMonthlyLimitIfNeeded`, `isPeriodQuotaPlan`, `mergeWhamSupplement`; test
 `testRPCNullWindowSupplementsMonthlyLimitFromWham`) Reason: such accounts got window-less app-server replies without the monthly limit the web endpoint carried, which erased the monthly layout. See Decided 2.
 
-**One poll has an 18 s budget** across both legs. Past it both legs are cancelled and the poll fails as an ordinary failure (health unknown). Inside it: app-server
+**One poll has an 18 s budget** across both legs, a restart of the child and its one retry included. Past it both legs are cancelled and the poll fails as an ordinary failure (health unknown). Inside it: app-server
 start plus `initialize` 8 s, each app-server call 2 s, and the web request's 10 s idle timeout.
 (`overallBudget`, `CodexRPCClient.init` defaults, `CodexURLSessionFetcher.init`; test
 `testOverallBudgetBoundsSlowRPCPlusWham`)
 
 **Health:** healthy after any success; a web failure maps to: 401 or 403 → re-auth
-required; `auth.json` missing, or unusable ([credentials](credentials.md)) → setup required;
-`auth.json` unreadable → unknown; 429 → rate-limited with the wait; anything else → unknown.
-App-server failures never set health on their own. Codex has no credential-expiry gate and no
+required; `auth.json` missing, or a valid file with no `tokens` object ([credentials](credentials.md)) → setup required;
+`auth.json` unreadable or malformed → unknown; 429 → rate-limited with the wait; anything else → unknown.
+A reading whose owner is not established (`AccountAdapterError.ownerNotEstablished`) → unknown,
+an ordinary failed poll. A web failure that came while the sign-in file changed, or one that
+only had to prove an owner a working child did not name, is "owner not established", never
+re-auth or setup required: it says nothing about the current sign-in. App-server failures never set health on their own. Codex has no credential-expiry gate and no
 retry after a 401 or 403. (`CodexAccountAdapter.health(for:)`, `CodexWhamHTTPClient.checkStatus`)
 
 ## Finding and starting the app-server
@@ -123,7 +138,7 @@ sends `initialize` with `clientInfo` `{"name": "Kvotar", "version": …}`. Each 
 **Persistent process.** The child stays up between polls. A line with an integer `id` resolves the
 waiting call (an unknown id is dropped); a line with a `method` and no integer `id` is a
 notification, logged at DEBUG and dropped; anything else is dropped. A child that exits fails every
-call waiting on it; the exit of a child that has already been replaced fails nothing. The next poll restarts the child and sends `initialize` again. After three start
+call waiting on it; the exit of a child that has already been replaced fails nothing, and its exit or late output never reaches the new child's pipes or buffer (`CodexProcessTransportLive`; tests `CodexProcessTransportLiveTests`). The child is also restarted on purpose by the rules in [Whose reading it is](#whose-reading-it-is) (`CodexRPCClient.restart`). The next poll restarts the child and sends `initialize` again. After three start
 failures in a row the client reports unavailable (so the poll goes to the web endpoint) until 300 s
 after the last failure; then the count starts again, allowing up to three more tries. The child is
 terminated when the app quits. A start failure logs one line of the child's stderr (the first non-empty line of its last 2 KB, at most 300 characters). (`handleLine`, `handleTransportClosed`, `restartCooldown`, `PollCoordinator.stop`; tests `CodexRPCClientTests`) Reason: one long-lived child is cheaper than a start per poll; correctness rests on the two reads, never on notifications.
@@ -135,7 +150,8 @@ terminated when the app quits. A start failure logs one line of the child's stde
 **The request:** `GET https://chatgpt.com/backend-api/wham/usage` with
 `Authorization: Bearer <access token>`, `ChatGPT-Account-Id: <account id>` when `auth.json` has
 one, and `User-Agent: Kvotar/<version>`. No body and no other header set by Kvotar; an ephemeral
-session, so nothing is kept on disk. The token is read fresh from `auth.json` on every call. (`CodexWhamHTTPClient.fetchUsage`,
+session with no response cache and no cookies, so nothing is kept on disk and nothing of one
+account reaches the next (test `CodexWhamHTTPClientTests.testOneURLSessionAcrossSwitchReturnsNoCachedReply`). The token is read fresh from `auth.json` on every call. (`CodexWhamHTTPClient.fetchUsage`,
 `CodexURLSessionFetcher`; tests `NoRefreshNetworkSeamTests`,
 `CodexWhamHTTPClientTests.testMissingCredentialIsSetupRequired`)
 
@@ -164,6 +180,8 @@ carried on the reading and stored with the poll. Absent headers are fine. (`pars
 | Banked resets | not mapped (`nil`) | `rate_limit_reset_credits.available_count` |
 | Model allowances | `rateLimitsByLimitId`, minus the main limit | `additional_rate_limits[]` |
 | Email, plan | `account/read` `account.email`, `account.planType` (else `rateLimits.planType`) | `email`, `plan_type` |
+| Owner: user id | `account/read` `userId` | `user_id` |
+| Owner: workspace id | `account/read` `workspaceRouting.chatgptAccountId`, and `account/rateLimits/read` `accountId` | `account_id` |
 | Extra usage | always `.disabled` | always `.disabled` |
 
 (`CodexAccountAdapter.normalize(account:rateLimits:now:)`, `normalize(wham:headers:now:)`)
@@ -173,7 +191,8 @@ carried on the reading and stored with the poll. Absent headers are fine. (`pars
 - **A null window stays null.** Both windows null, or `rate_limit: null`, is the healthy idle shape seen on Enterprise; not an error, not over quota
   ([quota readings](quota-readings.md#null-not-started-and-expired-windows)). (Tests
   `testHealthyNullWindowViaRPC`, `testHealthyNullWindowViaWham`)
-- **Email and plan are cached** in the adapter and kept when a later poll omits them. A value from any source overwrites it (ruled otherwise: Decided 1). Logs write
+- **Email and plan are cached** in the adapter and kept when a later poll omits them. A value from any source overwrites it (ruled otherwise: Decided 1). Both are cleared, with the raw anchor pair, when a reading belongs to another owner than the last accepted one, before it is normalized (`noteOwner`; test `testIdentityAndRawAnchorClearedAtSwitch`).
+- **The identity fields decode leniently** and are never stored, logged or passed on: the adapter turns them into an owner at once. Logs write
   the email as `<redacted>`. (`mergeIdentity`, `logPoll`)
 - **The monthly limit** keeps the provider's string amounts and remaining percent; an unparseable
   amount yields no monthly limit at all. (`monthlyLimit(from:)`; test `testMonthlyLimitUnparseableNumericsNormalizeToNil`)
@@ -184,14 +203,100 @@ object, and `account/read`'s `account` object with its `type`, `email` and `plan
 `rate_limit_reached_type` / `rateLimitReachedType` is read as a string or as an object (its `type`)
 on both transports. (tests `testUnexpectedShapesDegradeTheFieldNotThePoll`, `testWindowNumbersRemainStrict`, `testReachedTypeAcceptsStringObjectAndNull`) Reason: twice a secondary field changed shape and discarded every poll, once at the minute the user ran out. A wrong number is worse than none, so the numbers stay strict.
 
-**A third over-quota signal: Codex's own goal database.** If `~/.codex/goals_1.sqlite` has any
+**A third over-quota signal: Codex's own goal database.** If `~/.codex/goals_1.sqlite` has a
 `thread_goals` row with status `usage_limited`, the over-quota flag is set to true on either
-transport, even on a null-window reading. It only ever turns the flag on; a missing file or table
+transport, even on a null-window reading. The database is shared by every account that used this
+Codex home, so for an identified account a row counts only when its thread
+(`threads.id` → `rollout_path`) points to a session file tagged with that account; every row is
+resolved, and a missing, untagged or unreadable file is skipped. A reading of the "account not
+identified" mode keeps the plain "any row" rule. It only ever turns the flag on; a missing file or table
 reads as no signal. How the file is opened is [local usage](local-usage.md)'s.
-(`applyUsageLimitedSignal`, `CodexSQLiteMetadataReader.hasUsageLimitedGoal`; test
-`testUsageLimitedGoalOverridesRateLimitReached`)
+(`applyUsageLimitedSignal`, `CodexSQLiteMetadataReader.hasUsageLimitedGoal`,
+`usageLimitedRolloutPaths`; tests `testUsageLimitedGoalOverridesRateLimitReached`,
+`CodexAccountAdapterOwnerTests.testGoalSignalFromAnotherAccountIgnored`,
+`testSecondGoalRowOfLiveAccountIsFoundAfterAnotherAccounts`)
 
 **The app-server's blocked shape has never been captured.** Reading a non-null `rateLimitReachedType` as over quota is a working assumption; the web blocked shape was captured and matches.
+
+## Whose reading it is
+
+**A reading is returned only with a proven owner** ([decision 0006](../decisions/0006-accounts.md)).
+Every Codex snapshot carries `accountKey`; a reading whose owner cannot be established is never
+returned, the poll fails with `ownerNotEstablished` instead, and nothing of it is stored or
+compared ([quota readings](quota-readings.md#a-reading-has-an-owner)). Reason: a switch in the
+Codex desktop app left Kvotar reading the old account, and both accounts' readings in one history.
+
+**The app-server reading is accepted under the ids the child itself reports** when all of these
+hold (`CodexAccountAdapter.readChild`):
+
+1. `account/read` names a user id and a workspace id, and `account/rateLimits/read` names a
+   workspace id (blank counts as missing);
+2. the workspace ids present in the two replies and in the sign-in file are all the same.
+
+The owner is then `AccountKey.identified(tool: .codex, userId:, workspaceId:)`. Reason: in the live
+checks a child that started before a switch answered for its old account 30 times out of 30, and
+the workspace id was the same in both calls of every reading. This rests on behaviour seen in
+Codex 0.173.0 and 0.174.0, not on a promise. (Tests `testChildReadingAcceptedWhenBothCallsAgree`,
+`testCallsNamingTwoWorkspacesAreNotAccepted`, `testConflictWithAMissingIdIsStillAConflict`,
+`testBlankIdsAreNotAnOwner`)
+
+**Missing ids are not a conflict.** Replies that name no owner (for example without
+`workspaceRouting`, which is experimental upstream) take the web path, whose reply names its own
+owner. No restart. (Tests `testMissingIdsAreNotAccepted`, `testMissingWorkspaceRoutingIsNotAConflict`)
+
+**The restart rules**, checked around every poll against the sign-in file read at its start:
+
+1. **The file changed** since the child started (its fingerprint differs): restart the child
+   before the calls, once per fingerprint. This covers a switch, a sign-out and sign-in, and token
+   rotation. A hash of the bytes, because a replacement can keep the size and the modification
+   time.
+2. **The child's workspace differs from the file's**, or **the two calls name different
+   workspaces**: the child is out of date. Nothing from the reading is kept; the child is
+   restarted and asked once more, inside the poll's 18 s budget. A conflict that persists, or a
+   restart that fails, fails the poll.
+3. **The file changed while the calls ran**: the result is dropped and the poll fails; the next
+   poll starts with rule 1.
+4. As before: a child that exited or a start that failed.
+
+A conflict or a dropped result never falls through to the web path; neither does a cancelled poll.
+After three polls in a row with a persisting conflict the child is no longer restarted for it,
+and the poll fails until the file changes (`maxMismatchPolls`). The three-start lockout of 300 s
+stays. Each restart is logged without ids. (Tests `testFileChangeRestartsChildOnce`,
+`testTokenRotationOnSameAccountKeepsKey`, `testChildWorkspaceDifferentFromFileRestartsAndStoresNothing`,
+`testStaleFileForOneAccountWhileAnotherIsActive`, `testFileChangedDuringPollDropsTheResult`,
+`testRetryRunsOnlyInsideTheSharedDeadline`, `testPersistentMismatchStopsRestarting`,
+`testOwnerConflictAndCancelledPollDoNotUseWebPath`, `testFailedRestartAfterConflictDoesNotUseWebPath`,
+`CodexRPCClientTests.testRestartReplacesChildAndFailsNoNewCall`) Reasons: a fresh child followed
+every switch, the first one second after the file changed, so restarting only the child is enough.
+Restarting on every file change does not depend on how Codex rewrites the file when one login
+replaces another, which is untested; rotation costs one restart of about a second. It also ends
+the old behaviour where, after a sign-out and sign-in, Kvotar stayed on the web fallback until it
+was relaunched, because the old child never recovers its sign-in (test
+`testSignOutThenSignInReturnsToTheChild`).
+
+**The web reply names its own owner.** It must carry `user_id` and `account_id`, and `account_id`
+must equal the workspace id the request was sent with; otherwise the owner is not established. The
+sign-in file is read again when the call ends, also when it fails: a reply or a failure from a
+request sent under the previous sign-in never reaches the current account, never marks it signed
+out and never sets its health. (`webOwner`, `fetchViaWham`; tests
+`testWebReplyGivesKeyAndMustMatchSentWorkspace`, `testLateFailureFromPreviousSignInDoesNotTouchLiveAccount`,
+`testWebFailureAfterAnOwnerlessChildIsAnUnprovenPoll`)
+
+**The "account not identified" mode.** No sign-in file at all (Codex keeps its sign-in somewhere
+Kvotar does not read) and a child that answers: the reading is accepted under the fixed key
+`AccountKey.unidentified`. Codex then works as one history, with no switch detection, kept apart
+from every named account and never merged into one. History captions it `Account not identified`
+([History](history.md)). An unreadable or malformed file never selects this mode: the poll fails,
+because without the file the child's workspace cannot be checked. A sign-out is not mistaken for
+it either: during the gap the child does not answer. (Tests
+`testNoSignInFileWithWorkingChildIsUnidentified`, `testMalformedOrUnreadableFileIsNotUnidentified`)
+
+**The app-server's `account/updated` message is not a switch signal.** A child does not see a
+switch it started before, so it cannot report one. The message stays ignored, logged at DEBUG.
+
+What a switch then does is the coordinator's: [storage](storage.md#accounts), and the pages that
+keep per-account state. The identity fields and the fingerprint never leave the adapter; the owner
+key is the only thing passed on.
 
 ## Model allowances
 
@@ -275,7 +380,8 @@ Code that reads the plan:
 |---|---|---|
 | Monthly supplement gate (`enterprise`, `business`, case-insensitive) | Whether a window-less app-server reply also asks the web endpoint | This page (Decided 2) |
 | `QuotaSnapshot.isLowAllowanceShape` | Rate-derived states off | [state.md](state.md) |
-| `DisplayFormatter.planDisplayName` | The plan badge | [account summary](account-summary.md#plan-badge-and-email) |
+| `DisplayFormatter.planDisplayName` | The plan badge; Codex `team` reads `Business` (Claude's `team` stays `Team`); the stored value stays `team` | [account summary](account-summary.md#plan-badge-and-email) |
+| `DisplayFormatter.planChangeName` | History's "Plan changed" row: the raw value, except Codex `team`, which reads `Business` | [History](history.md) |
 | `DisplayFormatter.codexCreditsSpend` | The Codex credits and spend section (Enterprise only) | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | `DisplayFormatter.isOrganizationPlan` | "Organization pays" wording on the value note | [Estimated value](estimated-value.md) |
 | `DiscontinuityDetector` (`plan_changed`, damped by `PlanChangeStability`) | Records a plan change; suppresses `early_reset` in that comparison | [quota-readings.md](quota-readings.md#resets), [storage](storage.md) |
@@ -284,12 +390,18 @@ Code that reads the plan:
 
 ## Rejected alternatives
 
-- **Restarting the app-server when the plan changes.** A long-running child once kept the old plan until it restarted; a relaunch heals it, and restarts would add routine churn.
+- **Restarting the app-server when the plan changes.** Replaced by the restart when the sign-in
+  file changes ([decision 0006](../decisions/0006-accounts.md)): a plan change inside one account
+  needs no restart, and a switch is seen in the file, not in the plan.
+- **Proving every reading's owner with a web call, or taking the numbers from the web reply on
+  every poll.** The child's own ids, checked against the sign-in file, settle the owner with no
+  extra request.
 - **Persisting the raw anchor pair across relaunches** to close the first-poll gap. The cost it
   removes is one poll.
 - **A threshold on the reset's value.** Every such guard ended up comparing against the poll cadence; replaced by the drift test.
 
-- **Reacting to app-server notifications.** None useful was ever seen.
+- **Reacting to app-server notifications.** None useful was ever seen; `account/updated` was checked
+  in the live checks and a child that predates a switch never reports it.
 - **The undocumented `account/usage/read` method.** Not called; per the record its token totals differ from Kvotar's.
 
 ## Known gaps
@@ -299,7 +411,6 @@ Code that reads the plan:
 | `initialize` sends a fixed version | `CodexRPCClient` defaults `appVersion` to `pre-alpha`; `App/AppDelegate.swift` never passes the real one | Pass the bundle's short version, with a test on the sent line |
 | A refused supplement call is invisible to polling | `supplementMonthlyLimitIfNeeded` swallows every error, a 429 included: no ladder rung, no hold, no refusal record, so a qualifying idle account keeps calling while refused | Decided 2: pass a supplement 429 to the coordinator as a refusal, or skip the supplement while a hold is pending; with a test. Lands before or with the gate change |
 | Plan can flip between sources | `mergeIdentity` lets any source overwrite the cached plan | Decided 1: keep `account/read`'s plan once seen; other sources only fill an empty one; with a test |
-| Cached identity is never cleared | `mergeIdentity` only ever sets `cachedEmail` and `cachedPlanType`; nothing in the adapter notices an account change | Decided 1: clear plan and email when the account changes, with a test |
 | A plan label can hide credits | `DisplayFormatter.codexCreditsSpend` returns nothing unless the plan is exactly `enterprise`, so a `business` (or variant) account with credits data shows no credits section | Decided 1: decide the section from the data, not the plan string; with a test |
 | Monthly supplement is gated on two plan strings | `isPeriodQuotaPlan` misses `enterprise_cbp_usage_based` and `self_serve_business_usage_based` | Decided 2: add both strings, with a test; after or with the refusal fix |
 | Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` | Accept a numeric string too, with a fixture; settle its meaning on the credits page |
@@ -308,16 +419,22 @@ Code that reads the plan:
 | App-server path never carries banked resets | `rateLimitResetCredits` is in the app-server body but not decoded | Decode it, with the existing fixture |
 | `account/read` decodes strictly | A wrong type in `account.email`, `planType` or `type` fails the app-server poll | Decode those fields leniently, like the rest |
 | The supplemented reading is tagged `.wham` | Windows came from the app-server | Moot once display-semantics Decided 2 lands; otherwise tag by the windows' source |
+| Two different emails never seen live | The owner rules were exercised live with one login in two workspaces and a sign-out and sign-in; two logins only in synthetic tests | Proposal: a live check by a tester with two logins |
+| How often the child restarts is unknown | Every change of the sign-in file restarts the child, token rotation included; each restart is logged | Look at the logged rate after a few days of use |
+| One email in two workspaces on the same plan reads alike | The switch line and History name an account by email and plan only | Proposal: add the workspace name, which `account/read` already returns (`account.workspaceName`), to the account name |
+| Only the signed-in workspace is read | One login's other workspace is read only after a switch in Codex | Proposal, its own decision: read the other workspace live under the same login (`ChatGPT-Account-Id`), with a shared request budget, and a refusal there never marking the live login signed out |
 | Stale code comments | `CodexRPCClient.ClientError.unavailable` promises a "Codex Desktop not installed" UI (withdrawn, never built). `CodexRPCClient.init` says one fresh restart attempt after the cooldown (the count resets). `CodexWhamSeams` says the headers serve "proactive slowdown" (deleted). `normalize(account:rateLimits:)` calls Enterprise the only validated plan | Fix with the next change to each file |
 
 ## Code and tests
 
 | What | Where |
 |---|---|
-| Transport order, normalization, placeholder rule, monthly supplement, model allowances | `Packages/CodexAdapter/Sources/CodexAdapter/CodexAccountAdapter.swift` |
+| Transport order, normalization, placeholder rule, monthly supplement, model allowances, the owner of a reading and the restart rules | `Packages/CodexAdapter/Sources/CodexAdapter/CodexAccountAdapter.swift` |
+| The sign-in file's state and fingerprint | `CodexSignInFile`, `CodexAuthFileReader` in `Packages/CodexAdapter/Sources/CodexAdapter/CodexTokenProvider.swift` |
+| The account key | `Packages/KvotarCore/Sources/KvotarCore/Accounts/AccountKey.swift` |
 | App-server client, handshake, restarts, timeouts | `Packages/CodexAdapter/Sources/CodexAdapter/CodexRPCClient.swift`, `CodexRPCSeams.swift` (locator), `CodexProcessTransportLive.swift` (launch arguments) |
 | Payload shapes and the decoding rule | `Packages/CodexAdapter/Sources/CodexAdapter/CodexRPCResponses.swift`, `CodexWhamResponses.swift` |
 | Web request and status mapping | `Packages/CodexAdapter/Sources/CodexAdapter/CodexWhamHTTPClient.swift`, `CodexHTTPFetcher.swift` |
 | Binary candidates | `Packages/KvotarCore/Sources/KvotarCore/Adapters/CodexBinaryCandidates.swift` |
 | Wiring (bundle lookup, capture, adapter) | `App/AppDelegate.swift` |
-| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexRPCClientTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`; fixtures in `TestFixtures/` |
+| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`; fixtures in `TestFixtures/` |
