@@ -109,11 +109,20 @@ extension HistoryDisplay {
             span: span,
             isLatest: isLatest,
             coverageNote: lead.kind == .partialWeek ? nil : recapCoverage(evidence),
+            assumedNote: recapAssumedNote(week, report: report),
             lead: lead,
             table: recapTable(evidence),
             weeklyLimits: recapWeeklyLimits(evidence, lines: limits),
             observations: [unled].compactMap { $0 } + recapObservations(evidence, limits: limits),
             action: recapAction(evidence))
+    }
+
+    /// The heading for history recorded before Kvotar tracked accounts, when some of the week's
+    /// quota history was (decision record 0006): the week starts before the moment a tool's
+    /// shown account adopted the older rows.
+    static func recapAssumedNote(_ week: HistoryWeeks.Week, report: HistoryReport) -> String? {
+        report.tools.contains { $0.assumedBefore.map { week.start < $0 } ?? false }
+            ? assumedHistoryHeading : nil
     }
 
     /// Which rungs may take the lead, strongest first (§6.2 *Lead priority*).

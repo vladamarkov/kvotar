@@ -314,6 +314,9 @@ public struct HistoryExperience: Sendable {
         /// when Kvotar was not watching for all of it. Every conclusion that needs whole-week
         /// totals is suppressed while this is set.
         public let coverageNote: String?
+        /// `Recorded before Kvotar tracked accounts` when part of the week's quota history was
+        /// recorded before then and is shown under the account that adopted it.
+        public let assumedNote: String?
         public let lead: RecapLead
         /// `This week` — nil on a clipped week and on a week with no local activity.
         public let table: RecapTable?
@@ -324,7 +327,7 @@ public struct HistoryExperience: Sendable {
         public let action: RecapAction?
 
         public init(id: Date, end: Date, title: String, span: String, isLatest: Bool,
-                    coverageNote: String? = nil, lead: RecapLead,
+                    coverageNote: String? = nil, assumedNote: String? = nil, lead: RecapLead,
                     table: RecapTable? = nil, weeklyLimits: RecapWeeklyLimits? = nil,
                     observations: [RecapInsight] = [], action: RecapAction? = nil) {
             self.id = id
@@ -333,6 +336,7 @@ public struct HistoryExperience: Sendable {
             self.span = span
             self.isLatest = isLatest
             self.coverageNote = coverageNote
+            self.assumedNote = assumedNote
             self.lead = lead
             self.table = table
             self.weeklyLimits = weeklyLimits
@@ -574,9 +578,15 @@ public struct HistoryExperience: Sendable {
         /// later than the last reading the curve ends at. Nil for a week that reached its reset.
         public let boundaryX: Double?
         public let markIndex: Int
+        /// The first sample recorded after the moment Kvotar began tracking accounts, where the
+        /// week's readings straddle it: the line and the area stop before this sample and start
+        /// again at it, so no line joins the assumed readings to the account's own. Nil when the
+        /// curve does not straddle that moment.
+        public let breakIndex: Int?
 
         public init(id: String, pointID: String, samples: [QuotaSample], faded: Bool,
-                    endLabel: String?, boundaryX: Double?, markIndex: Int) {
+                    endLabel: String?, boundaryX: Double?, markIndex: Int,
+                    breakIndex: Int? = nil) {
             self.id = id
             self.pointID = pointID
             self.samples = samples
@@ -584,6 +594,14 @@ public struct HistoryExperience: Sendable {
             self.endLabel = endLabel
             self.boundaryX = boundaryX.map { min(max($0, 0), 1) }
             self.markIndex = min(max(markIndex, 0), max(samples.count - 1, 0))
+            self.breakIndex = breakIndex.flatMap { $0 > 0 && $0 < samples.count ? $0 : nil }
+        }
+
+        /// The runs of samples the line is drawn through: the whole curve, or the two sides of
+        /// `breakIndex`.
+        public var runs: [ArraySlice<QuotaSample>] {
+            guard let breakIndex else { return [samples[...]] }
+            return [samples[..<breakIndex], samples[breakIndex...]]
         }
 
         /// The sample the window's mark sits on.
@@ -705,6 +723,19 @@ public struct HistoryExperience: Sendable {
         }
     }
 
+    /// The moment Kvotar began tracking accounts, placed on a section's date axis.
+    public struct QuotaBoundary: Sendable, Equatable {
+        /// Where the moment sits across the report period, clamped 0…1.
+        public let x: Double
+        /// `Recorded before Kvotar tracked accounts` — the heading over the part before `x`.
+        public let heading: String
+
+        public init(x: Double, heading: String) {
+            self.x = min(max(x, 0), 1)
+            self.heading = heading
+        }
+    }
+
     /// One provider's quota charts, full width: the weekly window's burn-up first where the
     /// provider has one, then the short-window strip, sharing one date axis and one hover
     /// cursor. On `All` the sections stack, Claude then Codex; they never sit side by side and
@@ -745,6 +776,12 @@ public struct HistoryExperience: Sendable {
         /// What VoiceOver calls each plot: `Claude weekly chart`, `Claude window chart`.
         public let weeklyChartLabel: String
         public let stripChartLabel: String
+        /// `Account not identified` under the title in that mode; nil otherwise.
+        public let caption: String?
+        /// Where the history recorded before Kvotar tracked accounts ends, when this section
+        /// shows it under the account that adopted it: a hairline through both charts at that
+        /// moment, with the heading over the part before it. Nil when nothing shown is assumed.
+        public let assumedBoundary: QuotaBoundary?
 
         public var id: Tool { provider }
 
@@ -844,8 +881,11 @@ public struct HistoryExperience: Sendable {
                     weeklyPoints: [QuotaPoint] = [], curves: [QuotaCurve] = [],
                     ticks: [QuotaAxisTick] = [], valueLabels: [QuotaValueLabel] = [],
                     dayLenses: [QuotaDayLens] = [],
-                    weeklyChartLabel: String? = nil, stripChartLabel: String? = nil) {
+                    weeklyChartLabel: String? = nil, stripChartLabel: String? = nil,
+                    caption: String? = nil, assumedBoundary: QuotaBoundary? = nil) {
             self.provider = provider
+            self.caption = caption
+            self.assumedBoundary = assumedBoundary
             self.title = title
             self.weeklyChartLabel = weeklyChartLabel ?? "\(title) weekly chart"
             self.stripChartLabel = stripChartLabel ?? "\(title) window chart"

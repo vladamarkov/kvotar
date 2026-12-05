@@ -257,6 +257,10 @@ struct WeeklyRecapModeView: View {
                 HistoryNote(text: coverage)
                     .padding(.top, 8)
             }
+            if let assumed = week.assumedNote {
+                HistoryNote(text: assumed)
+                    .padding(.top, 8)
+            }
         }
         .padding(.bottom, 30)
         .overlay(alignment: .bottom) {
@@ -484,6 +488,7 @@ struct ExploreQuotaModeView: View {
                                 .foregroundStyle(HistoryTheme.text)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if let caption = section.caption { HistoryNote(text: caption) }
                             if let note = section.sparseNote { HistoryNote(text: note) }
                             QuotaChartView(section: section,
                                            selectedID: selected?.id,

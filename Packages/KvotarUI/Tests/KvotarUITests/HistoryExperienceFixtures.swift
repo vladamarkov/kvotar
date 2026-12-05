@@ -158,7 +158,8 @@ enum HXFix {
                      workByHour: [Int] = [],
                      criticalObservations: [HistoryReport.CriticalObservation] = [],
                      quotaWindows: [QuotaWindowOutcome] = [],
-                     weeklyLimits: [WeeklyLimitOutcome] = [])
+                     weeklyLimits: [WeeklyLimitOutcome] = [],
+                     assumedBefore: Date? = nil, accountIdentified: Bool = true)
         -> HistoryReport.ToolReport {
         let defaultModel = tool == .codex ? nil : "claude-sonnet-4-6"
         return HistoryReport.ToolReport(
@@ -170,7 +171,8 @@ enum HXFix {
             watchingSince: watchingSince, workPerPercent: workPerPercent, days: days,
             workByHour: workByHour, criticalObservations: criticalObservations,
             modelValues: modelValues ?? [mv(defaultModel, value)],
-            quotaWindows: quotaWindows, weeklyLimits: weeklyLimits)
+            quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
+            assumedBefore: assumedBefore, accountIdentified: accountIdentified)
     }
 
     /// One weekly limit instance (STEP_227/228). `endedAt` is when it ended — its scheduled reset
