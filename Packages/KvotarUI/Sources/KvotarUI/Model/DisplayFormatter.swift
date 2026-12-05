@@ -1749,6 +1749,13 @@ public enum DisplayFormatter {
         }
     }
 
+    /// A plan as History's "Plan changed" row writes it: the provider's own value, unless the
+    /// badge's rule renames it for Codex (Codex `team` is `Business`), then that name.
+    static func planChangeName(_ raw: String, tool: Tool) -> String {
+        let named = planDisplayName(raw, tool: tool)
+        return named == planDisplayName(raw, tool: .claude) ? raw : named
+    }
+
     /// The account-quota rows (used % + reset for each window the provider sent). Threshold dots:
     /// green < 60, amber 60–85, red > 85 (UI Spec §2.3).
     ///

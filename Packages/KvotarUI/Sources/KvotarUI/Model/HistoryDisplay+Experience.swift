@@ -191,7 +191,7 @@ extension HistoryDisplay {
         // Newest-first order is preserved: a group sits where its newest occurrence sat.
         var groups: [RepeatedChange] = []
         for item in entries {
-            let parts = changeParts(item.entry)
+            let parts = changeParts(item.entry, tool: item.tool)
             let key = "\(item.tool.tabLabel)|\(parts.lead)|\(parts.value)"
             if let index = groups.firstIndex(where: { $0.key == key }) {
                 groups[index].dates.append(item.entry.at)
@@ -354,7 +354,7 @@ extension HistoryDisplay {
                                                        at: $0.at)) }
             changes += changeEntries(t.accountChanges)
                 .filter { $0.at >= dayStart && $0.at < dayEnd }
-                .map { ($0.at, HistoryScreen.RankedRow(row: accountChangeRow($0), tag: tag,
+                .map { ($0.at, HistoryScreen.RankedRow(row: accountChangeRow($0, tool: t.tool), tag: tag,
                                                        at: $0.at)) }
         }
 

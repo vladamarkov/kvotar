@@ -588,15 +588,18 @@ public enum HistoryDisplay {
     /// weekly`; `Window added · Aug 25` → `weekly window`. One grammar: the lead says what kind of
     /// thing changed, the date sits beside it, and the value is the before-and-after where there
     /// is one and the window's name where there is not.
-    static func accountChangeRow(_ entry: ChangeEntry) -> LabeledRow {
-        let (lead, value) = changeParts(entry)
+    static func accountChangeRow(_ entry: ChangeEntry, tool: Tool) -> LabeledRow {
+        let (lead, value) = changeParts(entry, tool: tool)
         return LabeledRow(label: "\(lead) · \(Fmt.monthDay(entry.at))", value: value)
     }
 
     /// The lead and the value of a row, shared with the hover line. The §2.8 fact grammar holds,
     /// unchanged from the receipt STEP_119 removed: **never a size, never an accusation** — the
     /// wire does not carry how big an allowance is, so no copy here states one. Widths only.
-    static func changeParts(_ entry: ChangeEntry) -> (lead: String, value: String) {
+    ///
+    /// Plan names stay as the provider wrote them (`go → plus`), except where the badge's own
+    /// tool-aware rule names a plan differently for this tool: Codex `team` reads `Business`.
+    static func changeParts(_ entry: ChangeEntry, tool: Tool) -> (lead: String, value: String) {
         switch entry {
         case .restructured(_, let before, let after):
             return (windowsChangedLabel, "\(widthList(before)) → \(widthList(after))")
@@ -611,7 +614,10 @@ public enum HistoryDisplay {
                 return (DeltaLine.codexAccountChanged,
                         name.isEmpty ? "—" : name.joined(separator: " · "))
             case .planChanged:
-                return (planChangedLabel, "\(change.oldValue ?? "—") → \(change.newValue ?? "—")")
+                let name = { (raw: String?) in
+                    raw.map { DisplayFormatter.planChangeName($0, tool: tool) } ?? "—"
+                }
+                return (planChangedLabel, "\(name(change.oldValue)) → \(name(change.newValue))")
             case .windowWidthChanged:
                 let old = widthName(change.oldValue) ?? "—"
                 let new = widthName(change.newValue) ?? grain ?? "a new length"
@@ -674,7 +680,7 @@ public enum HistoryDisplay {
     /// + weekly`, `Weekly window added`. The before-and-after rows keep their lead; the named-window
     /// rows read as a sentence, because `Window added weekly window` is not one.
     static func changeHoverLine(_ entry: ChangeEntry, tool: Tool, named: Bool) -> String {
-        let (lead, value) = changeParts(entry)
+        let (lead, value) = changeParts(entry, tool: tool)
         var text: String
         switch entry {
         case .restructured:

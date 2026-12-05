@@ -147,6 +147,38 @@ final class HistoryExperienceAccountTests: XCTestCase {
                        480 - HistoryExperience.QuotaBoundary.headingGap)
     }
 
+    /// History's "Plan changed" row keeps the provider's plan names, except that a Codex
+    /// `team` reads `Business`, in the row, the day hover and the recap. Claude `team` stays.
+    func testCodexTeamReadsBusinessInPlanChangedRows() throws {
+        // Aug 5, inside the last completed week, so the recap tells it.
+        let at = HXFix.utcMidnight.addingTimeInterval(-11 * 86_400 + 3_600)
+        let codexChange = HXFix.change(at: at, old: "plus", new: "team")
+        let claudeChange = HXFix.change(at: at, old: "pro", new: "team")
+        let goPlus = HXFix.change(at: at, old: "go", new: "plus")
+
+        XCTAssertEqual(HistoryDisplay.changeParts(.single(codexChange), tool: .codex).value,
+                       "plus → Business")
+        XCTAssertEqual(HistoryDisplay.changeParts(.single(claudeChange), tool: .claude).value,
+                       "pro → team")
+        XCTAssertEqual(HistoryDisplay.changeParts(.single(goPlus), tool: .codex).value,
+                       "go → plus", "raw names stay as they are")
+        XCTAssertEqual(HistoryDisplay.accountChangeRow(.single(codexChange), tool: .codex).value,
+                       "plus → Business")
+        XCTAssertEqual(HistoryDisplay.changeHoverLine(.single(codexChange), tool: .codex,
+                                                      named: false),
+                       "Plan changed plus → Business")
+        XCTAssertEqual(HistoryDisplay.changeHoverLine(.single(claudeChange), tool: .claude,
+                                                      named: false),
+                       "Plan changed pro → team")
+
+        let codex = HXFix.experience([HXFix.tool(.codex, accountChanges: [codexChange])])
+        let recap = HXFix.allStrings(of: codex.recap)
+        XCTAssertTrue(recap.contains { $0.contains("plus → Business") }, "\(recap)")
+        XCTAssertFalse(recap.contains { $0.contains("plus → team") })
+        let claude = HXFix.experience([HXFix.tool(.claude, accountChanges: [claudeChange])])
+        XCTAssertTrue(HXFix.allStrings(of: claude.recap).contains { $0.contains("pro → team") })
+    }
+
     func testUnidentifiedModeIsCaptioned() throws {
         let section = try XCTUnwrap(quota([HXFix.tool(.codex, quotaWindows: contiguous,
                                                       accountIdentified: false)]).sections.first)

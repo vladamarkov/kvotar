@@ -27,18 +27,18 @@ final class CodexAccountChangedCopyTests: XCTestCase {
 
     func testHistoryRowNamesTheAccountArrivedAt() {
         let named = HistoryDisplay.changeParts(.single(switched(email: "name@example.com",
-                                                               plan: "prolite")))
+                                                               plan: "prolite")), tool: .codex)
         XCTAssertEqual(named.lead, "Codex account changed")
         XCTAssertEqual(named.value, "name@example.com · Pro")
 
-        let planOnly = HistoryDisplay.changeParts(.single(switched(email: nil, plan: "prolite")))
+        let planOnly = HistoryDisplay.changeParts(.single(switched(email: nil, plan: "prolite")), tool: .codex)
         XCTAssertEqual(planOnly.value, "Pro")
 
-        let bare = HistoryDisplay.changeParts(.single(switched(email: nil, plan: nil)))
+        let bare = HistoryDisplay.changeParts(.single(switched(email: nil, plan: nil)), tool: .codex)
         XCTAssertEqual(bare.value, "—")
 
         let row = HistoryDisplay.accountChangeRow(.single(switched(email: "name@example.com",
-                                                                   plan: "prolite")))
+                                                                   plan: "prolite")), tool: .codex)
         XCTAssertTrue(row.label.hasPrefix("Codex account changed · "), row.label)
         XCTAssertEqual(row.value, "name@example.com · Pro")
     }
@@ -56,7 +56,7 @@ final class CodexAccountChangedCopyTests: XCTestCase {
         let change = switched(email: "name@example.com", plan: "prolite")
         let entries = HistoryDisplay.changeEntries([change])
         XCTAssertEqual(entries, [.single(change)])
-        let parts = HistoryDisplay.changeParts(.single(change))
+        let parts = HistoryDisplay.changeParts(.single(change), tool: .codex)
         for text in [parts.lead, parts.value,
                      HistoryDisplay.changeHoverLine(.single(change), tool: .codex, named: true)] {
             XCTAssertFalse(text.contains("digest"), text)
@@ -70,7 +70,7 @@ final class CodexAccountChangedCopyTests: XCTestCase {
         ]
         for change in [switched(email: "name@example.com", plan: "team"),
                        switched(email: nil, plan: nil)] {
-            let parts = HistoryDisplay.changeParts(.single(change))
+            let parts = HistoryDisplay.changeParts(.single(change), tool: .codex)
             copy += [parts.lead, parts.value,
                      HistoryDisplay.changeHoverLine(.single(change), tool: .codex, named: false)]
         }
