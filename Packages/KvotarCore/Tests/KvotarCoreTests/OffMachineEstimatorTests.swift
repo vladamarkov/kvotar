@@ -109,14 +109,14 @@ final class OffMachineEstimatorTests: XCTestCase {
         }
         try await codexToken(accountB, at: base.addingTimeInterval(120))
         let e = OffMachineEstimator(store: store)
-        await e.reset(tool: .codex, account: accountA, adopted: false)
+        await e.reset(tool: .codex, account: accountA, firstAccount: false)
         var r = await e.current(for: .codex, now: base.addingTimeInterval(900))
         XCTAssertEqual(r?.offMachinePct ?? -1, 6, accuracy: 1e-9,
                        "another account's session is not this account's local work")
         XCTAssertEqual(r?.localPct ?? -1, 0, accuracy: 1e-9)
 
         try await codexToken(accountA, at: base.addingTimeInterval(130))
-        await e.reset(tool: .codex, account: accountA, adopted: false)
+        await e.reset(tool: .codex, account: accountA, firstAccount: false)
         r = await e.current(for: .codex, now: base.addingTimeInterval(900))
         XCTAssertEqual(r?.localPct ?? -1, 6, accuracy: 1e-9)
         XCTAssertEqual(r?.offMachinePct ?? -1, 0, accuracy: 1e-9)
@@ -150,10 +150,10 @@ final class OffMachineEstimatorTests: XCTestCase {
     func testComputationOvertakenBySwitchKeepsNothing() async throws {
         let (a, b) = try await twoAccountWindow()
         let e = OffMachineEstimator(store: store)
-        await e.reset(tool: .codex, account: a, adopted: false)
+        await e.reset(tool: .codex, account: a, firstAccount: false)
         await e.setAfterSeriesReadForTesting { [e] in
             await e.setAfterSeriesReadForTesting(nil)
-            await e.reset(tool: .codex, account: b, adopted: false)
+            await e.reset(tool: .codex, account: b, firstAccount: false)
         }
         let overtaken = await e.record(tool: .codex, resetsAt: resetsAt, windowSeconds: 18_000,
                                        currentUsedPct: 6, now: base.addingTimeInterval(900))
@@ -168,11 +168,11 @@ final class OffMachineEstimatorTests: XCTestCase {
     func testComputationOvertakenByABAKeepsNothing() async throws {
         let (a, b) = try await twoAccountWindow()
         let e = OffMachineEstimator(store: store)
-        await e.reset(tool: .codex, account: a, adopted: false)
+        await e.reset(tool: .codex, account: a, firstAccount: false)
         await e.setAfterSeriesReadForTesting { [e] in
             await e.setAfterSeriesReadForTesting(nil)
-            await e.reset(tool: .codex, account: b, adopted: false)
-            await e.reset(tool: .codex, account: a, adopted: false)
+            await e.reset(tool: .codex, account: b, firstAccount: false)
+            await e.reset(tool: .codex, account: a, firstAccount: false)
         }
         let overtaken = await e.current(for: .codex, now: base.addingTimeInterval(900))
         XCTAssertNil(overtaken)

@@ -57,19 +57,27 @@ extension SQLiteStore {
         }
     }
 
-    /// Whether `account` adopted the tool's rows from before accounts were tracked (its
-    /// `adopted_history_before` is set; at most one account per tool). Stored state that never
-    /// changes once set, so a caller reads it where it learns the live account, not per query.
-    public func adoptedHistory(tool: Tool, account: AccountKey) throws -> Bool {
+    /// Whether `account` is the tool's first identified account, the one whose local side also
+    /// reads the sessions that name no account (decision record 0006). Not the adoption mark:
+    /// it holds whether or not there were quota rows to adopt. The first account stays the
+    /// first, so a caller reads it where it learns the live account, not per query.
+    public func isFirstIdentifiedAccount(tool: Tool, account: AccountKey) throws -> Bool {
         try withPool { pool in
             try pool.read { db in
                 guard try Self.tracksAccounts(db) else { return false }
-                return try Bool.fetchOne(db, sql: """
-                    SELECT adopted_history_before IS NOT NULL FROM known_accounts
-                    WHERE tool = ? AND account_key = ?
-                    """, arguments: [tool.rawValue, account.rawValue]) ?? false
+                return try Self.firstIdentifiedAccount(db, tool: tool) == account
             }
         }
+    }
+
+    /// The tool's first identified account: the `known_accounts` row of kind `identified` with
+    /// the earliest `first_seen_at`, the smallest rowid among equals. Nil before one is proven.
+    static func firstIdentifiedAccount(_ db: Database, tool: Tool) throws -> AccountKey? {
+        try String.fetchOne(db, sql: """
+            SELECT account_key FROM known_accounts
+            WHERE tool = ? AND kind = 'identified'
+            ORDER BY first_seen_at ASC, rowid ASC LIMIT 1
+            """, arguments: [tool.rawValue]).map(AccountKey.init(rawValue:))
     }
 
     /// Whether this database has the account columns (migration `v26_account_boundary`).

@@ -33,20 +33,27 @@ extension SQLiteStore {
             return owner
         }()
 
-        public init(live: AccountKey?, includesRowsWithNoAccount: Bool) {
+        /// The live account is the tool's first identified account, so its local side also
+        /// reads the sessions that name no account. Local only: the quota rows read above
+        /// follow `includesRowsWithNoAccount`, the adoption mark, and nothing else.
+        public let liveIsFirstAccount: Bool
+
+        public init(live: AccountKey?, includesRowsWithNoAccount: Bool,
+                    liveIsFirstAccount: Bool = false) {
             self.live = live
             self.includesRowsWithNoAccount = includesRowsWithNoAccount
+            self.liveIsFirstAccount = liveIsFirstAccount
         }
 
         /// Whose sessions the History window's local side reads, as a local reader's `owner:`
         /// parameter. The live account's, through `AccountKey.localOwner`, with the sessions that
-        /// name no account when it adopted the older rows; when the owner could not be decided,
-        /// no session, as on the quota side: an owner no session carries, because a stored
-        /// `account_key` is never the empty string.
+        /// name no account when it is the first identified account; when the owner could not be
+        /// decided, no session, as on the quota side: an owner no session carries, because a
+        /// stored `account_key` is never the empty string.
         public func localOwner(tool: Tool) -> LocalOwner? {
             if readsNothing { return .only(AccountKey(rawValue: "")) }
             return AccountKey.localOwner(tool: tool, live: live,
-                                         adopted: live != nil && includesRowsWithNoAccount)
+                                         firstAccount: liveIsFirstAccount)
         }
 
         var filter: OwnerFilter {
@@ -73,8 +80,10 @@ extension SQLiteStore {
                     SELECT adopted_history_before FROM known_accounts
                     WHERE tool = ? AND account_key = ?
                     """, arguments: [tool.rawValue, live])
+                let first = try Self.firstIdentifiedAccount(db, tool: tool)
                 return HistoryOwner(live: AccountKey(rawValue: live),
-                                    includesRowsWithNoAccount: adopted != nil)
+                                    includesRowsWithNoAccount: adopted != nil,
+                                    liveIsFirstAccount: first?.rawValue == live)
             }
         }
     }

@@ -47,8 +47,10 @@ and that Codex session files are tagged with the account that started them.
   whole History window shows those older rows under it as its own, with no mark. They are never
   used for the forecast, notifications, the popover or the first comparison. A past local session
   with a tag goes to the account that started it, which can be a later account. A session with
-  no tag goes to the same first account: it reads them beside its own, whatever their date, and
-  no other identified account reads them. Their stored owner stays empty.
+  no tag goes to the first identified account of the tool (the earliest `known_accounts` row of
+  kind `identified`), whether or not it adopted any quota rows: it reads them beside its own,
+  whatever their date, and no other identified account reads them. Their stored owner stays
+  empty. The quota side's adoption is unchanged and separate.
 
 ## Non-goals
 
@@ -63,7 +65,8 @@ an account; Claude's own identity; credits for a Business plan.
 `testSwitchAccountAndFirstReadingWrittenTogether`, `testOnlyOneAdopterPerToolAndNeverUnidentified`),
 `SQLiteStoreRetentionTests.testTwoAccountsInOneHourGiveTwoRollups`,
 `HistoryReportReaderAccountTests.testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
-`testAdopterReadsItsOwnAndUnownedSessions`,
+`testFirstAccountReadsItsOwnAndUnownedSessions`,
+`testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows`,
 `NotificationEngineAccountTests.testArrivalBlockedStaysSilentAndNextUnchangedPollToo`,
 `PollCoordinatorAccountSwitchTests` (A→B→A for one user in two workspaces and for two users in
 one workspace, a failed switch write, a crash between the switch and its first reading),
@@ -75,9 +78,7 @@ one workspace, a failed switch write, a crash between the switch and its first r
 The app-server child restarts each time the sign-in file changes, token rotation included (about
 a second, nothing visible). Sessions with no tag count under the first account even when another
 account did the work: most stored Codex sessions on a real database had no tag, and hiding them
-cost a one-account user months of local history. When no account adopted older quota
-rows, as on an install that starts with this version, sessions with no tag are shown under no
-identified account. After a switch in the desktop app,
+cost a one-account user months of local history. After a switch in the desktop app,
 terminal sessions can keep spending the previous account, and their work shows under it. Two
 different emails were tested with synthetic data only. Rules 1–4 are untouched: the sign-in file is
 now also read again after a successful child poll, still a passive read with no write and no

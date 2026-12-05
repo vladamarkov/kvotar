@@ -291,39 +291,44 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     /// A session tagged with Business adds nothing to Personal's History, while Personal is
     /// live: tokens, sessions, projects, the top sessions, the weeks, the days and the value are
     /// the same as if Business had never worked on this Mac. A session with no tag counts under
-    /// neither: no account adopted older rows here.
+    /// Personal, the first identified account, and never under Business.
     func testOtherAccountsSessionAddsNothingToTokensProjectsOrValue() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
         try await write(store, personal, used: 30, day: 1)
         try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
         let alone = try codex(await reader.report(now: now))
 
         try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
-        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
         let beside = try codex(await reader.report(now: now))
         XCTAssertEqual(localTotals(beside), localTotals(alone))
-        XCTAssertEqual(beside.totalTokens, 1_000)
-        XCTAssertEqual(beside.projects.map(\.name), ["/work/p"])
+        XCTAssertEqual(beside.totalTokens, 8_000)
+        XCTAssertEqual(Set(beside.projects.map(\.name)), ["/work/p", "/work/u"])
         XCTAssertEqual(beside.evidenceFrom, base.addingTimeInterval(2 * 86_400 + 600))
 
-        // Business live: its own session only.
+        // Business live: its own session only, none with no tag.
         try await write(store, business, used: 40, day: 5)
         let underBusiness = try codex(await reader.report(now: now))
         XCTAssertEqual(underBusiness.totalTokens, 50_000)
         XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
     }
 
-    /// The adopter of the rows from before accounts were tracked reads every session with no
-    /// tag beside its own, whatever its date: tokens, sessions, projects, the top sessions, the
-    /// weeks, the days and the value. Business reads its own only, and Personal the same again
-    /// after A → B → A.
-    func testAdopterReadsItsOwnAndUnownedSessions() async throws {
+    /// The first identified account reads every session with no tag beside its own, whatever
+    /// its date: tokens, sessions, projects, the top sessions, the weeks, the days and the value.
+    /// Business reads its own only, and Personal the same again after A → B → A. Here the first
+    /// account also adopted old quota rows, the shape of a real update: one row is both.
+    func testFirstAccountReadsItsOwnAndUnownedSessions() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
         try await write(store, nil, used: 10, day: 0)
         try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
         try await write(store, personal, used: 30, day: 1)
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertEqual(known.filter { $0.adoptedHistoryBefore != nil }.map(\.key), [personal])
+        let personalIsFirst = try await store.isFirstIdentifiedAccount(tool: .codex,
+                                                                      account: personal)
+        XCTAssertTrue(personalIsFirst, "the adopter and the first account are one row")
         try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
         try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
         try await session(store, "rollout-u", nil, project: "/work/u2", tokens: 7_000, day: 4)
@@ -351,6 +356,39 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(localTotals(again), localTotals(underPersonal))
     }
 
+    /// A database with no quota rows from before accounts were tracked: nothing is adopted and
+    /// the quota side shows no old row, yet the first identified account still reads the
+    /// sessions with no tag. Business does not, and Personal does again after A → B → A.
+    func testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
+        try await write(store, personal, used: 30, day: 1)
+        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertTrue(known.allSatisfy { $0.adoptedHistoryBefore == nil }, "nothing adopted")
+        let owner = try await store.historyOwner(tool: .codex)
+        XCTAssertFalse(owner.includesRowsWithNoAccount, "the quota side is unchanged")
+        XCTAssertTrue(owner.liveIsFirstAccount)
+
+        let underPersonal = try codex(await reader.report(now: now))
+        XCTAssertEqual(underPersonal.totalTokens, 6_000)
+        XCTAssertEqual(underPersonal.sessions, 2)
+        XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
+                       ["rollout-p", "rollout-u-old"])
+        XCTAssertEqual(underPersonal.quotaWindows.map(\.highWaterPct), [30])
+
+        try await write(store, business, used: 40, day: 5)
+        let underBusiness = try codex(await reader.report(now: now))
+        XCTAssertEqual(underBusiness.totalTokens, 50_000)
+        XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+
+        try await write(store, personal, used: 35, day: 6)
+        let again = try codex(await reader.report(now: now))
+        XCTAssertEqual(localTotals(again), localTotals(underPersonal))
+    }
+
     /// The "account not identified" mode, a Codex with no account proven yet, and Claude read
     /// every session of the tool, tagged or not.
     func testUnidentifiedModeAndClaudeReadEverySession() async throws {
@@ -368,15 +406,15 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(unidentified.totalTokens, 58_000)
         XCTAssertEqual(unidentified.sessions, 3)
 
-        for adopted in [false, true] {
-            XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil, adopted: adopted))
-            XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil, adopted: adopted))
+        for first in [false, true] {
+            XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil, firstAccount: first))
+            XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil, firstAccount: first))
             XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified,
-                                               adopted: adopted))
+                                               firstAccount: first))
         }
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, adopted: false),
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: false),
                        .only(personal))
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, adopted: true),
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: true),
                        .withUnowned(personal))
     }
 }

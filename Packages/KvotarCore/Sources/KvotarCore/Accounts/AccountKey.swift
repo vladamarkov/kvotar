@@ -46,17 +46,19 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
 
     /// Whose local sessions a local read for `tool` takes, as a local reader's `owner:`
     /// parameter. The one place that decides it: an identified live Codex account reads its own
-    /// sessions, so a session started by another account adds nothing to it; the account that
-    /// adopted the quota history from before accounts were tracked (`adopted`) also reads every
-    /// session that names no account, whatever its date. Claude, the "account not identified"
-    /// mode and a Codex with no account proven yet read every session of the tool (nil), as
-    /// before accounts were tracked.
+    /// sessions, so a session started by another account adds nothing to it; the tool's first
+    /// identified account (`firstAccount`) also reads every session that names no account,
+    /// whatever its date. This is not the quota side's adoption mark: the first account reads
+    /// those sessions whether or not there were old quota rows to adopt. Claude, the "account
+    /// not identified" mode and a Codex with no account proven yet read every session of the
+    /// tool (nil), as before accounts were tracked.
     ///
-    /// `adopted` is stored state that never changes once set: the caller reads it where it
-    /// learns the live account, not per query.
-    public static func localOwner(tool: Tool, live: AccountKey?, adopted: Bool) -> LocalOwner? {
+    /// `firstAccount` is stored state that never changes (the first account stays the first):
+    /// the caller reads it where it learns the live account, not per query.
+    public static func localOwner(tool: Tool, live: AccountKey?,
+                                  firstAccount: Bool) -> LocalOwner? {
         guard tool == .codex, let live, !live.isUnidentified else { return nil }
-        return adopted ? .withUnowned(live) : .only(live)
+        return firstAccount ? .withUnowned(live) : .only(live)
     }
 }
 
@@ -66,7 +68,7 @@ public enum LocalOwner: Sendable, Hashable {
     /// Exactly these sessions: the account's own; nil inside = the sessions that name no account.
     case only(AccountKey?)
     /// The account's own sessions and every session that names no account: the read of the
-    /// account that adopted the history from before accounts were tracked.
+    /// tool's first identified account.
     case withUnowned(AccountKey)
 
     /// The account whose sessions are read; nil for the sessions that name no account.

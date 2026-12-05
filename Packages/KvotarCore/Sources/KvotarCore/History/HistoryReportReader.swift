@@ -41,7 +41,8 @@ public struct HistoryReportReader: Sendable {
         // another account's adopted history.
         let owner = (try? await store.historyOwner(tool: tool)) ?? .undecided
         // Whose sessions every local total reads, decided by the one helper: the live account's
-        // own, plus the sessions that name no account when it adopted the older rows. With no
+        // own, plus the sessions that name no account when it is the tool's first identified
+        // account (not the quota side's adoption mark). With no
         // account proven yet every session of the tool is read; when the owner could not be
         // read, none is.
         let local = owner.localOwner(tool: tool)

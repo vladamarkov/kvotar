@@ -128,8 +128,8 @@ public actor AttributionEngine {
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
     /// The account each tool is on (decision record 0006); absent for a tool that names none.
     private var liveAccounts: [Tool: AccountKey] = [:]
-    /// Whether the live account adopted the history from before accounts were tracked.
-    private var liveAdopted: [Tool: Bool] = [:]
+    /// Whether the live account is the tool's first identified account.
+    private var liveIsFirstAccount: [Tool: Bool] = [:]
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -191,11 +191,11 @@ public actor AttributionEngine {
 
     /// The tool is now on `account`. What was held in memory — recent tokens, subagents seen,
     /// the last event and the last write — described the previous account, so it is dropped;
-    /// the store keeps every row. The tool's adapter is told too. `adopted`: the account adopted
-    /// the history from before accounts were tracked, so the sessions that name no account are
-    /// its own too (stored state, read once by the caller).
-    public func setLiveAccount(tool: Tool, account: AccountKey?, adopted: Bool) async {
-        liveAdopted[tool] = account != nil && adopted
+    /// the store keeps every row. The tool's adapter is told too. `firstAccount`: the account is
+    /// the tool's first identified account, so the sessions that name no account are its own too
+    /// (stored state, read once by the caller).
+    public func setLiveAccount(tool: Tool, account: AccountKey?, firstAccount: Bool) async {
+        liveIsFirstAccount[tool] = account != nil && firstAccount
         guard liveAccounts[tool] != account else { return }
         liveAccounts[tool] = account
         recentTokens[tool] = nil
@@ -206,10 +206,10 @@ public actor AttributionEngine {
 
     /// Whose stored sessions the local reads of `tool` take (`AccountKey.localOwner`): an
     /// identified live account reads its own, and the sessions that name no account when it is
-    /// the adopter; everything else reads every session of the tool.
+    /// the tool's first identified account; everything else reads every session of the tool.
     private func localOwner(_ tool: Tool) -> LocalOwner? {
         AccountKey.localOwner(tool: tool, live: liveAccounts[tool],
-                              adopted: liveAdopted[tool] ?? false)
+                              firstAccount: liveIsFirstAccount[tool] ?? false)
     }
 
     /// Whether a signal owned by `owner` counts as activity of the tool's live account: the same

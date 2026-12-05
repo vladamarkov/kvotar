@@ -4,9 +4,9 @@ import GRDB
 // Whose local sessions a local reader reads (decision record 0006). A local session's account is
 // the one named in its session file's tag, stored on `local_sessions.account_key`; an event's
 // account is its session's. A past session has its real account, from the one-time pass, or none;
-// a session with none is read by the account that adopted the history from before accounts were
-// tracked, and by no other identified account. Nothing is rewritten: the column stays NULL.
-// An event whose session row is missing is read by no identified account, the adopter included:
+// a session with none is read by the tool's first identified account, and by no other identified
+// account. Nothing is rewritten: the column stays NULL.
+// An event whose session row is missing is read by no identified account, the first included:
 // the joined readers drop it for every owner, so the `EXISTS` form does the same.
 extension SQLiteStore {
 

@@ -158,9 +158,9 @@ public actor OffMachineEstimator {
     /// The account each tool is on. Every series read below is of that account's own rows; for
     /// a tool that names none it is the rows that name none.
     private var accounts: [Tool: AccountKey] = [:]
-    /// Whether that account adopted the history from before accounts were tracked: its local
-    /// work then includes the sessions that name no account.
-    private var adopted: [Tool: Bool] = [:]
+    /// Whether that account is the tool's first identified account: its local work then
+    /// includes the sessions that name no account.
+    private var firstAccount: [Tool: Bool] = [:]
     /// Raised by every `reset`. A computation notes it at its start and keeps nothing it
     /// computed when it has moved: the account key alone would match again after A → B → A.
     private var resets: [Tool: Int] = [:]
@@ -186,10 +186,11 @@ public actor OffMachineEstimator {
 
     /// Forgets the tool's window in memory. Called when the tool's account changes (decision
     /// record 0006): the last attribution and the window it described belong to the previous
-    /// account. `adopted` is the account's stored adoption mark, read once by the caller.
-    public func reset(tool: Tool, account: AccountKey?, adopted: Bool) {
+    /// account. `firstAccount`: the account is the tool's first identified account, read once
+    /// by the caller.
+    public func reset(tool: Tool, account: AccountKey?, firstAccount: Bool) {
         accounts[tool] = account
-        self.adopted[tool] = account != nil && adopted
+        self.firstAccount[tool] = account != nil && firstAccount
         resets[tool, default: 0] += 1
         lastAttribution[tool] = nil
         lastResetsAt[tool] = nil
@@ -340,7 +341,7 @@ public actor OffMachineEstimator {
                     tool: tool, since: windowStart,
                     until: now.addingTimeInterval(Self.inFlightGuard + 1),
                     owner: AccountKey.localOwner(tool: tool, live: account,
-                                                 adopted: adopted[tool] ?? false))
+                                                 firstAccount: firstAccount[tool] ?? false))
                 // App coverage over `[windowStart, t_first]`. The series row at `first.polledAt`
                 // is the liveness evidence `processRunningSince` requires — only a running
                 // process could have written it — so a launch at or before the window start

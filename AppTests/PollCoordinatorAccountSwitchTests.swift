@@ -1087,18 +1087,32 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertTrue(own, "the live account's own day is read")
     }
 
-    /// A reading stored before accounts were tracked makes the first proven account the
-    /// adopter: its day also holds the sessions that name no account, at first proof, after
-    /// A → B → A and after a relaunch. The other account's day never does.
-    func testAdopterDayHoldsSessionsWithNoAccount() async throws {
-        try await store.writePoll(snapshot: reading(nil, used: 5, plan: nil, email: nil),
-                                  now: Date().addingTimeInterval(-3600))
+    /// The first identified account's day also holds the sessions that name no account, at first
+    /// proof, after A → B → A and after a relaunch; the other account's day never does. With a
+    /// reading stored before accounts were tracked (the first account also adopts it) and on a
+    /// fresh database with none.
+    func testFirstAccountDayHoldsSessionsWithNoAccount() async throws {
+        try await walkFirstAccountDay(withOldReading: true)
+    }
+
+    func testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase() async throws {
+        try await walkFirstAccountDay(withOldReading: false)
+    }
+
+    private func walkFirstAccountDay(withOldReading: Bool) async throws {
+        if withOldReading {
+            try await store.writePoll(snapshot: reading(nil, used: 5, plan: nil, email: nil),
+                                      now: Date().addingTimeInterval(-3600))
+        }
         try await todaysSession("rollout-a", account: personal, tokens: 700)
         try await todaysSession("rollout-b", account: business, tokens: 40)
         try await todaysSession("rollout-u", account: nil, tokens: 7)
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let adopted = try await store.knownAccounts(tool: .codex)
+            .contains { $0.adoptedHistoryBefore != nil }
+        XCTAssertEqual(adopted, withOldReading)
         var shown = await until { self.shownTokens == 707 }
-        XCTAssertTrue(shown, "A, the adopter: its own and the unowned session")
+        XCTAssertTrue(shown, "A, the first account: its own and the unowned session")
         await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
         shown = await until { self.shownTokens == 40 }
         XCTAssertTrue(shown, "B: its own only")

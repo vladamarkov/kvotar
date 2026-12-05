@@ -1101,43 +1101,43 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         XCTAssertEqual(unowned.map(\.sessionId), ["rollout-u"])
     }
 
-    /// The adopter's owner reads its own sessions and every session with no tag, in every local
-    /// reader; another account's session stays out. A second account's owner is unchanged.
-    func testAdopterReadsItsOwnAndUnownedSessions() async throws {
+    /// The first account's owner reads its own sessions and every session with no tag, in every
+    /// local reader; another account's session stays out. A second account's owner is unchanged.
+    func testFirstAccountReadsItsOwnAndUnownedSessions() async throws {
         let store = try SQLiteStore(path: dbPath)
         let at = Date(timeIntervalSince1970: 1_800_000_000)
         try await seedThreeOwners(store, at: at)
         let since = at.addingTimeInterval(-3600)
         let until = at.addingTimeInterval(3600)
-        let adopter: LocalOwner? = .withUnowned(accountA)
+        let firstOwner: LocalOwner? = .withUnowned(accountA)
 
-        let models = try await store.tokenTotalsByModel(tool: .codex, since: since, owner: adopter)
+        let models = try await store.tokenTotalsByModel(tool: .codex, since: since, owner: firstOwner)
         XCTAssertEqual(models.reduce(0) { $0 + $1.inputTokens + $1.outputTokens }, 120)
-        let sessionCount = try await store.sessionCount(tool: .codex, since: since, owner: adopter)
+        let sessionCount = try await store.sessionCount(tool: .codex, since: since, owner: firstOwner)
         XCTAssertEqual(sessionCount, 2)
         let surfaces = try await store.tokenTotalsBySurface(tool: .codex, since: since,
-                                                            owner: adopter)
+                                                            owner: firstOwner)
         XCTAssertEqual(Set(surfaces.map(\.surfaceBucket)), ["CLI", "IDE extension"])
-        let latest = try await store.mostRecentEventAt(tool: .codex, owner: adopter)
+        let latest = try await store.mostRecentEventAt(tool: .codex, owner: firstOwner)
         XCTAssertEqual(latest, at.addingTimeInterval(120))
-        let oldest = try await store.oldestEventDate(tool: .codex, owner: adopter)
+        let oldest = try await store.oldestEventDate(tool: .codex, owner: firstOwner)
         XCTAssertEqual(oldest, at)
         let stamps = try await store.tokenEventTimestamps(tool: .codex, since: since,
-                                                          until: until, owner: adopter)
+                                                          until: until, owner: firstOwner)
         XCTAssertEqual(stamps, [at, at.addingTimeInterval(120)])
         let daily = try await store.dailyLocalRead(tool: .codex, since: since, until: until,
-                                                   owner: adopter)
+                                                   owner: firstOwner)
         XCTAssertEqual(Set(daily.rows.map(\.project)), ["/work/a", "/work/u"])
         XCTAssertEqual(daily.sessionCount, 2)
-        let projects = try await store.projectTotals(tool: .codex, since: since, owner: adopter)
+        let projects = try await store.projectTotals(tool: .codex, since: since, owner: firstOwner)
         XCTAssertEqual(Set(projects.map(\.project)), ["/work/a", "/work/u"])
-        let sessions = try await store.sessionTotals(tool: .codex, since: since, owner: adopter)
+        let sessions = try await store.sessionTotals(tool: .codex, since: since, owner: firstOwner)
         XCTAssertEqual(Set(sessions.map(\.sessionId)), ["rollout-a", "rollout-u"])
         let hours = try await store.sessionActivityHours(tool: .codex, since: since,
-                                                         until: until, owner: adopter)
+                                                         until: until, owner: firstOwner)
         XCTAssertEqual(Set(hours.map(\.sessionId)), ["rollout-a", "rollout-u"])
         let hourlyModels = try await store.hourlyTokenTotalsByModel(tool: .codex, since: since,
-                                                                    until: until, owner: adopter)
+                                                                    until: until, owner: firstOwner)
         XCTAssertEqual(hourlyModels.reduce(0) { $0 + $1.totals.inputTokens }, 107)
 
         let second = try await store.sessionTotals(tool: .codex, since: since,
@@ -1202,7 +1202,7 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
             XCTAssertEqual(newest, expectedNewest, "\(String(describing: owner))")
             XCTAssertEqual(oldest, expectedOldest, "\(String(describing: owner))")
         }
-        // The adopter's owner: its own sessions and those with no tag.
+        // The first account's owner: its own sessions and those with no tag.
         for owner in [accountA, accountB] {
             let newest = try await store.mostRecentEventAt(tool: .codex,
                                                            owner: .withUnowned(owner))
@@ -1228,7 +1228,7 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         XCTAssertEqual(oldestAll, at)
 
         // The plan: the owner's sessions through their index, each session's events through
-        // theirs; no pass over the tool's events. The same for the adopter's owner, whose
+        // theirs; no pass over the tool's events. The same for the first account's owner, whose
         // sessions include those with no tag.
         for (aggregate, owner) in [("MAX", LocalOwner.only(accountA)), ("MIN", .only(accountA)),
                                    ("MAX", .withUnowned(accountA)),
