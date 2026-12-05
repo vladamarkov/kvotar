@@ -183,8 +183,12 @@ extension SQLiteStore {
                         let stored = try Self.fetchRollup(
                             db, tool: incoming.tool, accountKey: incoming.accountKey,
                             hourStart: incoming.hourStart)
+                        // A row folded in this pass was written after every row folded into
+                        // the stored hour before it (a higher id), so on a tie of the same
+                        // second it is the hour's last poll.
                         try Self.upsertRollup(
-                            db, HistoryRollup.merged(stored: stored, incoming: incoming))
+                            db, HistoryRollup.merged(stored: stored, incoming: incoming,
+                                                     lastWinsOnTie: true))
                     }
 
                     // 2. poll_snapshots — 2-hour window; most recent row per tool exempt.

@@ -482,6 +482,33 @@ final class SQLiteStoreRetentionTests: XCTestCase {
         XCTAssertEqual(rows[0].count, 2)
     }
 
+    /// Two readings of one account in the same stored second, `plus` then `team`, with another
+    /// account polling before cleanup: the first pass rolls up `plus` and keeps the `team` row
+    /// as the account's newest. A later pass folds `team` in at the same second; it was
+    /// written after everything folded before it, so the hour ends with its plan and values.
+    func testSameSecondRowFoldedInALaterPassWins() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountB, plan: "team")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart,
+                                      primaryPct: 10, plan: "plus")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart,
+                                      primaryPct: 11, plan: "team")
+        try await insertCodexSnapshot(store, account: accountB, polledAt: now, primaryPct: 1,
+                                      plan: "team")
+        try await store.runRetentionCleanup()
+        var rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.plan), ["plus"])
+
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now + 1,
+                                      primaryPct: 12, plan: "team")
+        try await store.runRetentionCleanup()
+        rows = try await codexRollups(store)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].plan, "team")
+        XCTAssertEqual(rows[0].last, 11)
+        XCTAssertEqual(rows[0].count, 2)
+    }
+
     /// Rows from before `v26` carry neither a plan nor an account: they keep the pointer's plan.
     func testRowWithNeitherPlanNorAccountTakesThePointersPlan() async throws {
         let store = try SQLiteStore(path: dbPath)
