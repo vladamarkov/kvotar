@@ -167,12 +167,16 @@ final class HistoryReportReaderAccountTests: XCTestCase {
 
     /// When the owner cannot be decided, History shows no quota-side rows for the tool: the
     /// rows that name no account belong to the adopter, and the live account may not be it.
+    /// The local side shows no session either, tagged or not: whose they are is just as unknown.
     func testFailedOwnerLookupShowsNoQuotaRows() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
         try await write(store, nil, used: 10, day: 0)
         try await write(store, personal, used: 30, day: 1)
         try await write(store, business, used: 70, day: 2)
+        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 1)
+        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 2)
+        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 2)
         try await store.withPool { pool in
             try pool.write { db in try db.execute(sql: "DROP TABLE known_accounts") }
         }
@@ -188,6 +192,14 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertTrue(report.accountChanges.isEmpty)
         XCTAssertNil(report.watchingSince)
         XCTAssertNil(report.assumedBefore)
+        XCTAssertTrue(report.projects.isEmpty, "\(report.projects.map(\.name))")
+        XCTAssertTrue(report.topSessions.isEmpty)
+        XCTAssertEqual(report.totalTokens, 0)
+        XCTAssertEqual(report.sessions, 0)
+        XCTAssertEqual(report.value, 0)
+        XCTAssertEqual(report.weeks.reduce(0) { $0 + $1.tokens }, 0)
+        XCTAssertEqual(report.days.reduce(0) { $0 + $1.tokens }, 0)
+        XCTAssertNil(report.evidenceFrom)
     }
 
     func testUnidentifiedHistoryIsNeverAdopted() async throws {

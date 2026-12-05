@@ -41,9 +41,9 @@ public struct HistoryReportReader: Sendable {
         // another account's adopted history.
         let owner = (try? await store.historyOwner(tool: tool)) ?? .undecided
         // Whose sessions every local total reads: the live account's own, decided by the one
-        // helper; there is no legacy read on the local side. With no live account (none proven
-        // yet, or an owner that could not be read) every session of the tool is read.
-        let local = AccountKey.localOwner(tool: tool, live: owner.live)
+        // helper; there is no legacy read on the local side. With no account proven yet every
+        // session of the tool is read; when the owner could not be read, none is.
+        let local = owner.localOwner(tool: tool)
         let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: start, until: end,
                                                                owner: local)) ?? []
         // Each period model row priced on its own through the one engine (STEP_159 — REV-84

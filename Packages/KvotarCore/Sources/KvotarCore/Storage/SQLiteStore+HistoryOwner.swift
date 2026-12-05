@@ -43,6 +43,15 @@ extension SQLiteStore {
             self.assumedBefore = assumedBefore
         }
 
+        /// Whose sessions the History window's local side reads, as a local reader's `owner:`
+        /// parameter. The live account's, through `AccountKey.localOwner`; when the owner could
+        /// not be decided, no session, as on the quota side: an owner no session carries, because
+        /// a stored `account_key` is never the empty string.
+        public func localOwner(tool: Tool) -> AccountKey?? {
+            if readsNothing { return .some(AccountKey(rawValue: "")) }
+            return AccountKey.localOwner(tool: tool, live: live)
+        }
+
         var filter: OwnerFilter {
             if readsNothing { return OwnerFilter(keys: []) }
             guard let live else { return OwnerFilter(keys: [nil]) }
