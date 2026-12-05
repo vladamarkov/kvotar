@@ -63,7 +63,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         let (root, file) = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let consumer = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
         defer { consumer.cancel() }
@@ -94,7 +94,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         let (root, file) = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let consumer = Task { for await s in adapter.deltaSignals { await collector.add(s) } }
         defer { consumer.cancel() }
@@ -122,7 +122,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         let (root, file) = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let writes = Task { for await w in adapter.localWrites { await collector.add(w) } }
         let tokens = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
@@ -157,7 +157,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         let body = try String(contentsOf: fixture, encoding: .utf8)
             .split(separator: "\n", omittingEmptySubsequences: true).dropFirst()
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let writes = Task { for await w in adapter.localWrites { await collector.add(w) } }
         let tokens = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
@@ -200,7 +200,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         let file = sessionsDir.appendingPathComponent("rollout.jsonl")
         try Data(bigMeta.utf8).write(to: file)
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let consumer = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
         defer { consumer.cancel() }
@@ -245,7 +245,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         let file = sessionsDir.appendingPathComponent("rollout.jsonl")
         try Data().write(to: file)
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let writes = Task { for await w in adapter.localWrites { await collector.add(w) } }
         let tokens = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
@@ -291,7 +291,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
             + String(repeating: midTurnLine, count: 8)
         try Data(longer.utf8).write(to: file)
 
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let tokens = Task { for await b in adapter.tokenEvents { await collector.add(b) } }
         let writes = Task { for await w in adapter.localWrites { await collector.add(w) } }
@@ -318,7 +318,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
     func testUntaggedFileWriteCarriesNoOwner() async throws {
         let (root, file) = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let adapter = CodexLocalAdapter(roots: [root], debounceInterval: .milliseconds(50))
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated(), debounceInterval: .milliseconds(50))
         let collector = Collector()
         let writes = Task { for await w in adapter.localWrites { await collector.add(w) } }
         defer { writes.cancel() }

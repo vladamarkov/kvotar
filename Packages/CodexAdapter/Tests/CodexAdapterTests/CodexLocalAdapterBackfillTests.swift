@@ -51,7 +51,7 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         let collector = Collector()
 
         // No `startWatching()` — the sweep must resolve everything itself.
-        let adapter = CodexLocalAdapter(roots: [root])
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated())
         let summary = await adapter.backfillEvents(since: .distantPast) { events in
             await collector.add(events)
         }
@@ -123,7 +123,7 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
             .write(to: root.appendingPathComponent("sessions/rollout-partial.jsonl"))
 
         let collector = OwnerCollector()
-        let adapter = CodexLocalAdapter(roots: [root])
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated())
         let summary = await adapter.sessionOwners(batchSize: 1) { await collector.add($0) }
 
         XCTAssertEqual(summary.filesScanned, 4)
@@ -138,7 +138,7 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
     func testPassStampsOnlyAfterAllReadableFiles() async throws {
         try place("codex_local_tagged_personal", as: "rollout-p")
         try place("codex_local_tagged_business", as: "rollout-b")
-        let adapter = CodexLocalAdapter(roots: [root])
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated())
 
         let failing = OwnerCollector(failCall: 1)
         let failed = await adapter.sessionOwners(batchSize: 1) { await failing.add($0) }
@@ -158,7 +158,7 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         try place("codex_local_untagged", as: "rollout-u")
         let dbPath = root.appendingPathComponent("kvotar.sqlite").path
         let store = try SQLiteStore(path: dbPath)
-        let adapter = CodexLocalAdapter(roots: [root])
+        let adapter = CodexLocalAdapter(roots: [root], metadataReader: .isolated())
 
         // As a build from before accounts were stored left it: events without their account.
         _ = await adapter.backfillEvents(since: .distantPast) { events in
