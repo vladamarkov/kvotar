@@ -1,6 +1,6 @@
 ---
 summary: What a quota reading means — limits, windows, primary and secondary slots, width, reset time and used percent — and how Kvotar treats a null, not-started, expired, withdrawn or stale reading, a reset, an early reset, and the age of a reading.
-read_when: Changing QuotaSnapshot or AdditionalRateLimit fields and derived properties (isNullWindow, primaryWindowIsUnanchored, primaryWindowLength, primaryWindowStart, degradingExpiredWindows, withdrawingPrimaryWindow, resetJitterTolerance, isSameResetInstant), what an adapter puts in a window or reset field, StateEngine's reset detection or staleness (detectWindowReset, isStale, cachedStateTTL), DiscontinuityDetector window facts, or the launch restore of poll_snapshots.
+read_when: Changing QuotaSnapshot or AdditionalRateLimit fields and derived properties (isNullWindow, primaryWindowIsUnanchored, primaryWindowLength, primaryWindowStart, degradingExpiredWindows, withdrawingPrimaryWindow, resetJitterTolerance, isSameResetInstant), what an adapter puts in a window or reset field, StateEngine's reset detection or staleness (detectWindowReset, isStale, cachedStateTTL), DiscontinuityDetector window facts, the launch restore of poll_snapshots, or QuotaSnapshot.accountKey (whose reading it is).
 ---
 
 # Quota readings
@@ -51,6 +51,7 @@ Every page uses these words with these meanings.
 | Term | Meaning |
 |---|---|
 | **Reading** | One `QuotaSnapshot`: the normalized result of one account-quota poll, for one tool. (`Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift`: `QuotaSnapshot`) |
+| **Owner** | The account a reading belongs to (`QuotaSnapshot.accountKey`); see [A reading has an owner](#a-reading-has-an-owner) |
 | **Limit** | Any allowance the provider reports that can stop work: a window, a monthly limit, or a model allowance. |
 | **Window** | A limit that refills on a schedule. It has three facts: **used percent**, **reset time** and **width**. Each may be missing. |
 | **Primary / secondary** | The two account-wide window *slots* a provider fills. They are positions in the payload, not durations. The primary is usually five hours, but a Codex account can report its weekly as the primary with no secondary. |
@@ -68,7 +69,30 @@ Every page uses these words with these meanings.
 | **Reset** (rollover) | A window ending: its anchor passed, or a later anchor replaced it. |
 | **Early reset** | The provider replaced a window that still had usage, before its scheduled reset. |
 | **Fresh / stale** | See [Fresh and stale readings](#fresh-and-stale-readings): fresh for 600 s after the last successful poll, stale after that. |
-| **Restored reading** | The newest stored reading, loaded at launch. Always stale until a live poll succeeds. |
+| **Restored reading** | The newest stored reading of the live account, loaded at launch. Always stale until a live poll succeeds. |
+
+## A reading has an owner
+
+**Every reading belongs to one account** ([decision 0006](../decisions/0006-accounts.md)). Codex
+sets `QuotaSnapshot.accountKey` on every reading it returns. Claude leaves it nil, which every
+reader takes as "one unnamed account", as before accounts were tracked.
+
+**A reading whose owner is not established is a failed poll.** The adapter does not return it
+(`AccountAdapterError.ownerNotEstablished`), so it is neither stored under an account nor compared
+with the previous reading. The retained numbers stay, labelled as their own account's last reading
+with its own time, and a polling hold in force is kept ([polling](polling.md)). One account's block
+is never shown as another's. When Codex decides the owner is [Codex account](codex-account.md#whose-reading-it-is)'s.
+(Test `PollCoordinatorAccountSwitchTests.testUnprovenPollKeepsLastVerifiedReadingAndHold`)
+
+**Comparisons stay inside one account.** Window facts, plan changes, resets and the forecast
+compare a reading only with an earlier reading of the same account. A reading of another account
+is an account switch, recorded as its own event, never as a window or plan change
+([storage](storage.md#accounts); [History](history.md)). A returning account is compared with its
+own last reading, so what changed while it was away is recorded without guessing how many windows
+passed, and the reset anchor is seeded from that reading, so a rollover is still seen
+(`StateEngine.seedResetAnchor`; test `StateEngineTests.testReturnRestoresResetAnchorSoRolloverIsDetected`).
+Reason: a switch told as one account's story recorded false window and plan changes and fired a
+false `window_changed` notification each way.
 
 ## Limits and windows
 
@@ -276,10 +300,15 @@ Reason: wiping blanked the popover for hours overnight and during runs of refuse
 `DisplayFormatterTests.testStaleRenderDegradesExpiredPrimaryKeepsLiveWeekly`,
 `StateEngineTests.testStaleHardBlockSurvivesTTLOnPollFailure`)
 
-**A restored reading is never a live one.** At launch the newest stored reading per tool is loaded
-and goes through the stale path. It seeds the reset anchor (when still live) and the block it
+**A restored reading is never a live one.** At launch the newest stored reading of each tool's
+live account is loaded (an exact-owner read: for Claude, its rows with no account) and goes through
+the stale path. A Codex with no account proven yet restores nothing: its stored rows have no owner,
+so no card, forecast seed or notification comes from them until the first proven reading; History
+still shows them. It seeds the reset anchor (when still live) and the block it
 proves, but never the poll clock, the success flag or the forecast shown with it.
-(`SQLiteStore.readLatestPollSnapshot`; `PollCoordinator`, the restore block) A restored not-started
+(`SQLiteStore.readLatestPollSnapshot`; `PollCoordinator`, the restore block; tests
+`SQLiteStoreAccountsTests.testRestoreAndSeedReadOnlyTheLiveAccount`,
+`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`) A restored not-started
 reading keeps its width, so it still reads not started; the first live poll corrects it either way.
 
 Other sources keep their own clocks: the local collector ages from its newest local event, and the
