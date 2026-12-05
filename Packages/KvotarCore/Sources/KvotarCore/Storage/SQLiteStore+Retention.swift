@@ -85,13 +85,26 @@ struct HistoryRollup {
     /// two rows for the hour of the first verified poll (the one with no account and the
     /// account's). Neither may silently replace the other: they are folded with the merge rules
     /// above, in `last_polled_at` order, so the hour's `_last` values are its newest poll's and
-    /// its minimum, maximum and count cover both. `rows` must be ordered by hour, then
-    /// `last_polled_at`, as `historyRollups` returns them.
+    /// its minimum, maximum and count cover both. One exception: a window slot the newer row did
+    /// not observe at all keeps the older row's last value and reset, because the two rows are
+    /// two sources, not one series, and a null in one is not an observation of the other.
+    /// `rows` must be ordered by hour, then `last_polled_at`, as `historyRollups` returns them.
     static func oneRowPerHour(_ rows: [HistoryRollup]) -> [HistoryRollup] {
         var result: [HistoryRollup] = []
         for row in rows {
             if let last = result.last, last.tool == row.tool, last.hourStart == row.hourStart {
-                result[result.count - 1] = merged(stored: last, incoming: row, lastWinsOnTie: true)
+                var folded = merged(stored: last, incoming: row, lastWinsOnTie: true)
+                if row.primaryUsedPctLast == nil, row.primaryResetsAtLast == nil {
+                    folded.primaryUsedPctLast = last.primaryUsedPctLast
+                    folded.primaryResetsAtLast = last.primaryResetsAtLast
+                    folded.primaryWindowLimitLast = last.primaryWindowLimitLast
+                }
+                if row.secondaryUsedPctLast == nil, row.secondaryResetsAtLast == nil {
+                    folded.secondaryUsedPctLast = last.secondaryUsedPctLast
+                    folded.secondaryResetsAtLast = last.secondaryResetsAtLast
+                    folded.secondaryWindowLimitLast = last.secondaryWindowLimitLast
+                }
+                result[result.count - 1] = folded
             } else {
                 result.append(row)
             }

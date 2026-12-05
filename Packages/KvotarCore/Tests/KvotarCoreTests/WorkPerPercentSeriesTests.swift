@@ -97,6 +97,23 @@ final class WorkPerPercentSeriesTests: XCTestCase {
                        "a complete cycle ends at its anchor")
     }
 
+    /// The hour of the first verified poll holds two rows: the old one saw the primary at 40 %,
+    /// the account's later one carries no primary. The later null does not erase the earlier
+    /// value: the 30-point rise from the previous hour's 10 % counts, and the hour's work once.
+    func testBoundaryHourKeepsEachSlotsObservations() {
+        var legacy = rollup(hour: 1, pLast: 40, pAnchor: 5 * hourSecs)
+        legacy.lastPolledAt = base + hourSecs + 1000
+        var account = rollup(hour: 1, sLast: 5, sAnchor: 7 * day)
+        account.lastPolledAt = base + hourSecs + 3000
+        account.accountKey = "key-synthetic"
+        let rows = [rollup(hour: 0, pLast: 10, pAnchor: 5 * hourSecs), legacy, account]
+        let s = compute(rows, [work(hour: 1, dollars: 30, tokens: 900)])
+        let p = slot(s, primary: true)!
+        XCTAssertEqual(p.points.map(\.deltaPct), [30])
+        XCTAssertEqual(p.points.map(\.dollars), [30], "the hour's work is counted once")
+        XCTAssertEqual(p.points.map(\.tokens), [900])
+    }
+
     func testAnchorJitterWithinToleranceIsOneCycle() {
         let rows = [rollup(hour: 0, sLast: 10, sAnchor: 7 * day),
                     rollup(hour: 1, sLast: 12, sAnchor: 7 * day + 1),
