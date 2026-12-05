@@ -1,6 +1,6 @@
 ---
-summary: Where Kvotar keeps its data and how — the one database file, its tables grouped by purpose and how long each kind of row lives, the retention job, the settings table, how migrations are numbered and pinned in tests, which code may write to disk, the copy-only AgentPilot import and the single-instance lock.
-read_when: Adding or changing a table, a column or a migration (SQLiteStore+Migrations.swift); changing a retention rule (runRetentionCleanup, RetentionScheduler); adding a settings key or changing writeSetting; changing how SQLiteStore opens the database or what happens when it cannot; changing LegacyDataMigrator or PIDLock; adding a file writer to the R2 list in scripts/check_rules.sh.
+summary: Where Kvotar keeps its data and how — the one database file, its tables grouped by purpose and how long each kind of row lives, which account each row belongs to, the retention job, the settings table, how migrations are numbered and pinned in tests, which code may write to disk, the copy-only AgentPilot import and the single-instance lock.
+read_when: Adding or changing a table, a column or a migration (SQLiteStore+Migrations.swift); changing a retention rule (runRetentionCleanup, RetentionScheduler); adding a settings key or changing writeSetting; changing how SQLiteStore opens the database or what happens when it cannot; changing the account tables or columns (known_accounts, account_key, writeAccount, historyOwner, the owner filters); changing LegacyDataMigrator or PIDLock; adding a file writer to the R2 list in scripts/check_rules.sh.
 ---
 
 # Storage
@@ -48,7 +48,8 @@ What this page does **not** own:
 | The launch restore of the last reading, and why a restored reading is stale | [Quota readings](quota-readings.md) |
 | What happens when a second copy starts, and the message an AgentPilot conflict shows | [App lifecycle](app-lifecycle.md) |
 | The `kvotar` CLI's commands | [CLI](cli.md) |
-| Finding and parsing session logs, the backfill and its one-time repairs | [Local usage](local-usage.md) |
+| Finding and parsing session logs, the backfill and its one-time repairs, the session-owner pass | [Local usage](local-usage.md) |
+| What an account is and how a Codex reading's owner is proven | [decision 0006](../decisions/0006-accounts.md), [Codex account](codex-account.md#whose-reading-it-is) |
 
 ## Where the data lives
 
@@ -110,17 +111,18 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 
 ## Tables by purpose
 
-22 tables. "Kept" is what the code deletes, not a promise about disk size.
+23 tables. "Kept" is what the code deletes, not a promise about disk size.
 
 | Purpose | Table | One row is | Kept | Meaning owned by |
 |---|---|---|---|---|
-| Account quota | `poll_snapshots` | One account-quota poll, as normalized | 2 hours; the newest row per tool always stays; rolled up before deletion | [Quota readings](quota-readings.md) |
+| Account quota | `poll_snapshots` | One account-quota poll, as normalized, with its account and the plan at poll time | 2 hours; the newest row per tool and account always stays; rolled up before deletion | [Quota readings](quota-readings.md) |
 | | `quota_series` | A slim copy of a poll whose [primary](quota-readings.md#the-vocabulary) window had a used percent and a reset, whatever its width (used %, reset, width, the secondary beside it, the last local activity) | Permanent | Quota readings; [local usage](local-usage.md) |
 | | `model_limit_series` | One window of one model allowance, from one poll | Permanent | [Claude account](claude-account.md), [Codex account](codex-account.md) |
-| | `history_rollups` | One tool-hour of `poll_snapshots`: min, max and last values | Permanent | Read by the [History window](history.md) and [capacity learning](capacity-learning.md) |
-| | `accounts` | One tool's account email (plain text) and plan | Permanent, overwritten in place | [Claude account](claude-account.md), [Codex account](codex-account.md) |
-| | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover | Permanent | [Quota readings](quota-readings.md#resets) |
-| Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface | Permanent | [Local usage](local-usage.md) |
+| | `history_rollups` | One tool-account-hour of `poll_snapshots`: min, max and last values, and the plan of the hour's last poll | Permanent | Read by the [History window](history.md) and [capacity learning](capacity-learning.md) |
+| | `accounts` | One tool's live account: its key, email (plain text) and plan | Permanent, overwritten in place | [Accounts](#accounts) |
+| | `known_accounts` | One account ever proven for a tool: key, kind, email, plan, first and last seen, the adoption mark, the owed-baseline mark | Permanent | [Accounts](#accounts) |
+| | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover, an account switch | Permanent | [Quota readings](quota-readings.md#resets) |
+| Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account that started it | Permanent | [Local usage](local-usage.md) |
 | | `local_usage_events` | One request's token counts | Permanent | [Local usage](local-usage.md) |
 | | `session_summaries` | One session's totals, written once it has been idle 24 hours | Permanent | [Local usage](local-usage.md) |
 | | `unpriced_models` | One model the price table did not know | Permanent | [Estimated value](estimated-value.md) |
@@ -136,17 +138,24 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 
 Who writes:
 
-- **One poll is one transaction.** `writePoll` upserts `accounts` (only fields the poll carried),
-  appends the `poll_snapshots` row, the `quota_series` row (only when the primary window has a
-  used percent and a reset) and a `model_limit_series` row per reported model window. A failure
-  rolls back all of them. (`SQLiteStore+Poll.swift`)
+- **One poll is one transaction.** `writePoll` writes the account part (below), appends the
+  `poll_snapshots` row, the `quota_series` row (only when the primary window has a used percent
+  and a reset) and a `model_limit_series` row per reported model window, each with the reading's
+  account. A failure rolls back all of them. (`SQLiteStore+Poll.swift`)
 - **The account email is stored in plain text** in `accounts.email`, for both tools (maintainer's
   ruling, 2026-10-04). Reason: the launch restore shows it in the popover header before the first
   poll, and [credentials and privacy](../credentials-and-privacy.md#what-kvotar-keeps) tells users
   the database keeps it. Logs still write it as `<redacted>`. The old "redacted or hashed" wording
   is retired.
-- `quota_series` and `model_limit_series` use `INSERT OR REPLACE`, because two polls can land in the
-  same second and a key clash must not roll back the poll.
+- **A write never replaces another account's row.** `quota_series` and `model_limit_series` keep
+  their primary keys (one row per tool and second, and per allowance window). Two polls can land in
+  the same second and a key clash must not roll back the poll, so a write is
+  `INSERT … ON CONFLICT … DO UPDATE … WHERE <table>.account_key IS excluded.account_key`: the same
+  account at the same second replaces as before, and another account's row at that second is left
+  untouched. The later reading then adds no sample to that series for that second; the skip is
+  logged, and `poll_snapshots` and the hourly summary still hold the reading. Reason: no rebuild,
+  no new table, and one account's sample is never overwritten by another's. (Tests
+  `SQLiteStoreAccountsTests.testTwoOwnersInOneSecondFirstRowSurvives`, `testSameOwnerSameSecondReplaces`)
 - `StateEngine` writes `state_transitions` and `discontinuity_events`; `NotificationEngine` writes
   `notification_events`; the retention job writes `history_rollups` and `session_summaries`.
 
@@ -154,6 +163,79 @@ Who writes:
 about every two minutes per tool. The permanent tables keep only what a later question needs:
 window boundaries, an hourly summary, and the model allowances (`model_limit_series`, written on
 every successful poll that reports one, whether or not a five-hour window runs).
+
+## Accounts
+
+An account is one login in one workspace ([decision 0006](../decisions/0006-accounts.md)). Its key
+is `AccountKey`: the SHA-256 hex of `"<tool>|<user id>|<workspace id>"`, or the fixed value
+`unidentified` for Codex's "no sign-in file" mode. **No table holds a raw id or a workspace name.**
+(Test `SQLiteStoreAccountsTests.testAccountStorageHoldsNoRawId`)
+
+- **`known_accounts`**, primary key `(tool, account_key)`: `kind` (`identified` or `unidentified`),
+  `email`, `plan_type`, `first_seen_at`, `last_seen_at`, `adopted_history_before`,
+  `baseline_pending`. An account's email and plan are only ever its own: a poll that omits one
+  keeps what that account had.
+- **`accounts.account_key`** is the live account per tool. While the account is the same, a poll
+  that omits the email or plan keeps the stored one; when it differs both are replaced, also by
+  nothing, so the previous account's label is never borrowed. Claude's polls name no account and
+  leave the pointer alone.
+- **A nullable `account_key`** on `poll_snapshots`, `quota_series`, `model_limit_series`,
+  `discontinuity_events`, `notification_events`, `state_transitions`, `forecast_log`,
+  `quota_limit_events` and `history_rollups` says whose row it is; on `local_sessions` it is the
+  account that started the session ([local usage](local-usage.md)). NULL is Claude's one ordinary
+  history, and what Codex recorded before accounts were tracked.
+- **`poll_snapshots.plan_type`** is the plan at poll time, so an hour keeps the plan it was
+  recorded under.
+
+**The account part of a poll write** (`SQLiteStore.writeAccount`, inside `writePoll`'s
+transaction) upserts the account's `known_accounts` row and moves the live pointer. When the live
+account was another one, the same transaction sets `baseline_pending` on the arriving account and
+writes an `account_switched` row in `discontinuity_events` whose `old_value` and `new_value` are the
+two account keys. The first account ever proven for a tool moves the pointer with no event. So a
+crash or a failed write leaves either the previous account or the complete switch, and a retry
+gives exactly one event. `writePoll` returns what happened (`PollWrite.Change`: none, first proof,
+switched). (Tests `testSwitchAccountAndFirstReadingWrittenTogether`, `testFirstProvenAccountIsNotASwitch`,
+`testSwitchThereAndBackGivesTwoEvents`, `testSwitchMovesPointerWhenEmailAndPlanAreMissing`,
+`testUnnamedSnapshotDoesNotMoveThePointer`)
+
+**Adoption.** When the first identified account of a tool is written and the tool has rows with no
+account (in `quota_series`, `poll_snapshots` or `history_rollups`), its `adopted_history_before` is
+set to that moment. At most one account per tool carries it, and the unidentified account never
+does. Old rows are never rewritten; the mark is what shows them under the adopter, so it cannot be
+lost in compaction. (Tests `testOnlyOneAdopterPerToolAndNeverUnidentified`,
+`testNoAdoptionWithoutOlderHistory`, `testHourlySummariesAloneAreAdopted`,
+`testSummariesOfTheNoSignInFileModeAreNotAdopted`)
+
+**`baseline_pending`** is set in the switch transaction and cleared in the same transaction that
+records the arriving account's silent notification baseline; a process that ends in between finds
+it at launch ([notifications](notifications.md)).
+
+**Two kinds of read, never one helper.**
+
+- *Exact owner*: a reader's `owner:` or `account:` parameter returns rows whose `account_key` is
+  that key and nothing else (nil inside means the rows with no account). Launch restore, the
+  forecast seed, the first comparison, plan damping, notification caps, the Elsewhere estimate,
+  shadow training and window outcomes use only this. A reader called without it reads every row of
+  the tool, as before.
+- *Legacy presentation*: a reader's `history:` entry point, with the `HistoryOwner` that
+  `historyOwner(tool:)` decides: the live account's rows, plus the tool's rows with no account
+  when the live account carries the adoption mark, or when the tool has no live account yet (so
+  History is not empty on the day of the update). Rows with no account read this way are
+  *assumed*. Only the History window uses it ([History](history.md)). When the owner cannot be
+  read, History reads no quota row at all.
+
+(`SQLiteStore+Accounts.swift`, `SQLiteStore+HistoryOwner.swift`; tests
+`testExactOwnerReadsNeverReturnNullRows`, `testHistoryReadersGivenAnOwnerReturnOnlyItsRows`,
+`HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
+`testHistoryOwnerFollowsTheAdoptionMark`, `testFailedOwnerLookupShowsNoQuotaRows`)
+
+Local reads have one kind only: a session's real owner from its tag, or none
+([local usage](local-usage.md)). There is no legacy read on the local side.
+
+**Settings that hold one account's state** take the account key as a suffix for every Codex
+account, the unidentified one included, so no account starts from state recorded for another or
+before accounts were tracked (`AccountKey.settingsKey`). Claude's keys are unchanged. See
+[The settings table](#the-settings-table).
 
 ## Store observations, not conclusions
 
@@ -183,10 +265,17 @@ Two more rules with the same root:
 `SQLiteStore.runRetentionCleanup` runs these steps in **one transaction**:
 
 1. **Roll up, then purge.** Fold the `poll_snapshots` rows that step 2 will delete into
-   `history_rollups`, one row per tool and UTC hour, with the plan from `accounts`. An hour is purged
-   across up to three runs, so the write merges (min, max, count, and "last" only when newer).
-2. **Delete `poll_snapshots` older than 2 hours,** except the newest row (highest id) per tool. That
-   row stays for the launch restore and is rolled up once a newer row replaces it.
+   `history_rollups`, one row per tool, account and UTC hour. Rows of different accounts, or with
+   and without one, never merge, also when the first verified poll lands in an hour of old rows.
+   An hour's plan is the `plan_type` of its last poll; `accounts.plan_type` is the fallback only
+   for a row with neither a plan nor an account (rows from before `v26`). An hour is purged across
+   up to three runs, so the write merges (min, max, count, and "last" only when newer; a row folded
+   in a later run wins a tie of the same second).
+2. **Delete `poll_snapshots` older than 2 hours,** except the newest row (highest id) per tool and
+   account. That row stays for the launch restore and is rolled up once a newer row replaces it.
+   The rows with no account are exempt as a group only while the tool has no live account; once
+   one is live, the last reading from before the update reaches its hourly summary like any other
+   old row.
 3. **Summarize idle sessions:** every `local_sessions` row last seen more than 24 hours ago gets a
    full recomputed `session_summaries` row. A session that resumes is summarized again next time.
 4. **Delete after 90 days:** `poll_health_events` and `state_transitions` by `timestamp`,
@@ -194,7 +283,13 @@ Two more rules with the same root:
 5. **Delete `raw_payloads` older than 24 hours** ([diagnostics](diagnostics.md)).
 
 Reason for steps 1 and 2 sharing one transaction and one `WHERE` clause: nothing leaves
-`poll_snapshots` without leaving its summary behind.
+`poll_snapshots` without leaving its summary behind. Reason for the plan of the last poll: stamping
+today's plan from `accounts` labelled one account's past hours with another's plan. (Tests
+`SQLiteStoreRetentionTests.testTwoAccountsInOneHourGiveTwoRollups`,
+`testAssumedRowsStayApartWhenFirstVerifiedPollSharesTheHour`, `testHourKeepsPlanOfItsLastPoll`,
+`testPlanChangeInsideOneAccountHour`, `testNewestRowOfEachAccountIsKept`,
+`testThreeCleanupPassesMergeOneAccountHour`, `testLastReadingBeforeUpdateIsRolledUpOnceAnAccountIsLive`,
+`testRowWithNeitherPlanNorAccountTakesThePointersPlan`)
 
 **When it runs:** after the first poll of the launch completes (any tool, any outcome), so it never
 races the popover's first fill; then every 30 minutes. A failed run is logged and the schedule
@@ -254,14 +349,18 @@ The keys in use, by owner:
 |---|---|
 | `schema_version` | This page ([Migrations](#migrations)) |
 | `debug_mode_enabled`, `diagnostics_capture_enabled`, `diagnostics_capture_expires_at` | [Diagnostics](diagnostics.md) |
-| `poll_cooldown_until.<tool>` | [Polling](polling.md#the-hold) |
+| `poll_cooldown_until.<tool>` (per tool, never per account) | [Polling](polling.md#the-hold) |
 | `onboarding_completed` | [First-run window](first-run-window.md) |
 | `notification_<group>_enabled` (`at_risk`, `fast_burn`, `over_quota`, `window_reset`), `notification_project_name_enabled` | [First-run window](first-run-window.md); [notifications](notifications.md) |
-| `block_episode.<tool>`, `nearly_spent.<tool>.<limit>`, `ladder.<tool>.<limit>` | [notifications](notifications.md) |
-| `menu_bar_display_mode`, `reminder_episode.<tool>.<limit>` | [menu bar](menu-bar.md) |
-| `last_open_snapshot_<tool>` | [explanations](explanations.md) |
-| `monthly_attrib_accum_<tool>` | [Credits and monthly limits](credits-and-monthly-limits.md) |
-| `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95` | [Local usage](local-usage.md) |
+| `block_episode.<tool>`, `nearly_spent.<tool>.<limit>`, `ladder.<tool>.<limit>`, `prereset_seen.<tool>`; each `.<account key>` for Codex | [notifications](notifications.md) |
+| `menu_bar_display_mode`, `reminder_episode.<tool>.<limit>` (`.<account key>` for Codex) | [menu bar](menu-bar.md) |
+| `last_open_snapshot_<tool>` (`.<account key>` for Codex) | [explanations](explanations.md) |
+| `monthly_attrib_accum_<tool>` (`.<account key>` for Codex) | [Credits and monthly limits](credits-and-monthly-limits.md) |
+| `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_codex` | [Local usage](local-usage.md) |
+
+The notification preferences and `poll_cooldown_until.<tool>` stay per tool. A key written before
+accounts were tracked keeps its plain name and is read by no Codex account
+(test `NotificationEngineAccountTests.testUnidentifiedStartsWithFreshSettingsState`).
 
 ## Migrations
 
@@ -271,7 +370,18 @@ unapplied migration at launch, before the first read or write. GRDB records each
 identifier in its own `grdb_migrations` table; the newest one is what logs, `kvotar doctor` and
 diagnostics bundles report (`latestSchemaMigration`).
 
-**Today the schema is at `v25_model_limit_series`, and `schema_version` is `"25"`.**
+**Today the schema is at `v28_local_session_account`, and `schema_version` is `"28"`.** The
+three newest:
+
+| Migration | What it does |
+|---|---|
+| `v26_account_boundary` | Adds `known_accounts`, `accounts.account_key`, the nullable `account_key` on the eight quota tables and `poll_snapshots.plan_type`. Additive; nothing rebuilt or backfilled |
+| `v27_rollups_per_account` | Rebuilds `history_rollups` without its `(tool, hour_start)` primary key, adds a nullable `account_key` and a unique index on `(tool, IFNULL(account_key, ''), hour_start)`. Every row is copied unchanged and keeps NULL. The empty string is reserved and is never an account key, so rows with no account, account A and account B each keep their own row in one tool-hour |
+| `v28_local_session_account` | Adds a nullable `account_key` on `local_sessions` and an index on `(tool, account_key, last_seen_at)`. `local_usage_events` and `session_summaries` do not change: an event's account is its session's |
+
+(Tests `SQLiteStoreAccountsTests.testV26KeepsOldRowsAndAddsNullColumns`,
+`SQLiteStoreRetentionTests.testV27CopiesRollupsUnchanged`, `testFailedRollupRebuildKeepsOldRowsAndRetries`,
+`SQLiteStoreTokenEventsTests.testV28KeepsSessions`)
 
 ### Rules for a new migration
 
@@ -279,15 +389,18 @@ diagnostics bundles report (`latestSchemaMigration`).
    rename or remove one that has shipped. Reason: GRDB keys on the identifier string, so a database
    that already ran a migration never runs it again, and a renamed one runs twice.
 2. **Name it `v<N>_<what_it_does>`,** with N one more than the highest in the file (the next is
-   `v26_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
+   `v29_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
    and `v3_codex_desktop_surface_bucket` from work whose migrations were never registered here, so `v4` was named past
    them. Do not reuse those names.
 3. **End it by writing `schema_version`** = N, with `INSERT OR REPLACE INTO settings` (as every
    migration since `v1` does).
 4. **Add, don't rebuild.** Add nullable columns with `ALTER TABLE … ADD COLUMN` (or GRDB's
    `alter(table:)`). Never rebuild `local_usage_events`: some older databases carry an extra column
-   from the unregistered `v2`, and a rebuild would make machines behave differently. The only table
-   rebuild so far is `v8`, of `poll_health_events`, for a `NOT NULL` SQLite cannot drop in place.
+   from the unregistered `v2`, and a rebuild would make machines behave differently. Two tables
+   were rebuilt so far: `v8`, of `poll_health_events`, for a `NOT NULL` SQLite cannot drop in
+   place, and `v27`, of `history_rollups`, for a primary key SQLite cannot change in place (two
+   accounts could not share an hour). A failed rebuild rolls back and is retried at the next
+   launch; until then the app runs without storage, as after any failed migration.
 5. **No backfill** (see [above](#store-observations-not-conclusions)); a deletion follows
    [Permanent means permanent](#permanent-means-permanent); a value that must not drift is a
    literal, not a constant the app may tune later (as `v11`'s 50.0).
@@ -307,12 +420,14 @@ commit:
 
 | Test file (`Packages/KvotarCore/Tests/KvotarCoreTests/`) | Pins |
 |---|---|
-| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"25"`, and the list of every table (add a new table here) |
-| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"25"` |
-| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"25"` |
-| `SQLiteStoreTokenEventsTests.swift` | `schema_version` = `"25"` |
-| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"25"` |
-| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v25_model_limit_series"` |
+| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"28"`, and the list of every table (add a new table here) |
+| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"28"` |
+| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"28"` |
+| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"28"` |
+| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"28"` |
+| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"28"` |
+| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"28"` |
+| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v28_local_session_account"` |
 
 ## The AgentPilot import
 
@@ -375,8 +490,15 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 ## Rejected alternatives
 
 - **A current-state table per account** (`account_windows`). It would duplicate the newest
-  `poll_snapshots` row and could drift from it. The newest row per tool is kept by retention
+  `poll_snapshots` row and could drift from it. The newest row per tool and account is kept by
+  retention instead.
+- **Giving old rows to the first account by rewriting their `account_key`.** It would be a
+  backfill, and the ownership is assumed, not observed. One mark on the account instead
+  ([decision 0006](../decisions/0006-accounts.md)).
+- **A second rollup table per account, or account-keyed series tables so both same-second samples
+  survive.** Two code paths in every reader; the `v27` rebuild and the guarded series writes
   instead.
+- **Storing the raw user and workspace ids.** A digest is enough to tell accounts apart.
 - **A stored per-window attribution table** (`attribution_windows`). Computed on demand from
   `local_usage_events` instead.
 - **`DatabaseQueue`.** It cannot share the file with the CLI.
@@ -389,13 +511,15 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 
 | Gap | Today | Proposed |
 |---|---|---|
-| The version pin is copied into six test files | Each migration edits six files by hand | One test constant read by each test, plus a test that it matches the last registered migration |
+| The version pin is copied into eight test files | Each migration edits eight files by hand | One test constant read by each test, plus a test that it matches the last registered migration |
 | `extra_usage_is_enabled` cannot say "unknown" | `writePoll` writes `0` when a reading has no extra-usage data, including every Codex row; the restore always builds `isEnabled = false`. The column comment says Claude-only | Write `NULL` and restore `nil`, with a test; check the readers of a restored reading first |
 | A lock-file failure takes the second-copy path | `acquire` returns `.alreadyRunning(pid: -1)` on an open or write failure, and the app hands off and quits, quits silently, or shows the conflict window | (Decided 1) Report a distinct lock error (not PID −1), show the real cause, do not poll; tests for the open and write failures |
 | A missing support folder runs unguarded | `PIDLock.defaultPath` fails, the app logs an error and polls with no lock | (Decided 2) Report the same lock error and do not poll; a test with no support folder |
 | Columns never written | `poll_snapshots.raw_payload_redacted`, `primary_window_limit`, `secondary_window_limit` (and the two rollup copies); `poll_health_events.response_headers_json`, `response_body` | Keep them (rule 6); mark them retired in the `v1` / `v4` comments with the next change to that file |
 | `PATTERNS.md` names one GRDB carve-out | It omits `LegacyDataMigrator`, which `ARCHITECTURE.md` names | Add it with the next `PATTERNS.md` edit |
 | The privacy page's file list is incomplete | [What Kvotar keeps](../credentials-and-privacy.md#what-kvotar-keeps) omits the import receipt and the CLI's `analysis/` folder | Add both with the next edit to that page |
+| Hourly summaries merged across accounts by a stage 1 build | A database that ran an unreleased build from before `v27` has summaries merged across accounts; `v27` copies them as rows with no account | Accepted: that build was never released |
+| An account is never forgotten | `known_accounts` rows and their settings keys stay for good | Proposal, its own decision: a way to forget an account |
 | `RetentionScheduler` has no test | Start-after-first-poll and the 30-minute repeat are untested | Add a test with an injected interval with the next change to it |
 | Stale code comments | `SQLiteStore+Retention.swift` (permanent list omits `unpriced_models`, `model_limit_series`); `SQLiteStore.swift` (says `debug` is the CLI's only write); `SQLiteStore+Migrations.swift` (header cites a private file; `v1` "Pre-Alpha keys", "AgentPilot-caused"; `v13` "fixed at 60s"); `RetentionScheduler.swift` ("Step 15") | Fix with the next change to each file. The "7-day" comment in `SQLiteStore+PollHealth.swift` is on [polling](polling.md#known-gaps) |
 
@@ -403,12 +527,15 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 
 Under `Packages/KvotarCore/Sources/KvotarCore/`: `Storage/SQLiteStore.swift` (opening),
 `Storage/SQLiteStore+Migrations.swift`, `Storage/SQLiteStore+Poll.swift` (poll write, restore
-read), `Storage/SQLiteStore+Retention.swift`, `Lifecycle/RetentionScheduler.swift`,
+read), `Storage/SQLiteStore+Accounts.swift` (the account part of a write, `known_accounts`),
+`Storage/SQLiteStore+HistoryOwner.swift` (the two kinds of read), `Storage/SQLiteStore+LocalOwner.swift`,
+`Accounts/AccountKey.swift`, `Storage/SQLiteStore+Retention.swift`, `Lifecycle/RetentionScheduler.swift`,
 `Storage/SQLiteStore+Settings.swift`, `Storage/LegacyDataMigrator.swift`, `Lifecycle/PIDLock.swift`,
 `ProductIdentity.swift`. Launch order: `App/AppDelegate.swift`. Writer list: `scripts/check_rules.sh`.
 
 Tests in `Packages/KvotarCore/Tests/KvotarCoreTests/`: `SQLiteStoreTests` (tables, version,
-settings audit, `v21`), `SQLiteStoreRetentionTests`, `SQLiteStorePollTests`,
+settings audit, `v21`), `SQLiteStoreAccountsTests` (`v26`, accounts, the guarded series writes),
+`SQLiteStoreRetentionTests` (`v27`, retention per account), `AccountKeyTests`, `SQLiteStorePollTests`,
 `SQLiteStoreQuotaSeriesTests` and `SQLiteStoreModelLimitSeriesTests` (migrating from the previous
 version), `SQLiteStoreTokenEventsTests` (`v19`), `SQLiteStoreQuotaLimitEventsTests` (`v11`,
 `v13`), `LegacyDataMigratorTests`, `PIDLockTests`, `CredentialTreesUntouchedTests`; and
@@ -423,7 +550,8 @@ on malformed or unavailable storage. Effective writes retain the normal `setting
 An explicit rebind to a different identity writes one `account_rebound` discontinuity in the same
 transaction, with only tool/time/type and no identity payload. It also clears the prior
 `last_open_snapshot_claude` setting, retaining its settings-change audit, so a delta line cannot
-compare the new account with the previous account. Existing quota rows are retained;
-this introduces no schema migration or per-account history partitioning.
+compare the new account with the previous account. Existing quota rows are retained; Claude's
+rows carry no account and are not partitioned by account ([Accounts](#accounts) applies to Codex
+only today).
 
 Tests: `ClaudeAppPresenceTests.testConnectionAndReboundAreWrittenTogetherWithoutIdentityPayloadInEvent`.
