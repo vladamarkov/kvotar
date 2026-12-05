@@ -161,6 +161,9 @@ final class PollCoordinator {
     /// re-run — a burst of JSONL flushes must not queue a burst of reads.
     private var dailyRefreshInFlight: Set<Tool> = []
     private var dailyRefreshPending: Set<Tool> = []
+    /// Reads asked for while a switch was being published: they start once it is done, when the
+    /// attribution engine reads the incoming account's sessions.
+    private var dailyRefreshAfterPublish: Set<Tool> = []
     /// The next local-midnight refresh, re-armed after each fire and on wake / calendar change.
     private var midnightRefresh: Task<Void, Never>?
 
@@ -264,6 +267,8 @@ final class PollCoordinator {
     /// Tests only: runs inside a switch, after the account has changed in memory and before
     /// every engine holds the new one.
     var duringPublishForTesting: (() async -> Void)?
+    /// Tests only: called with every daily report a finished read hands to the view model.
+    var onDailyReportAppliedForTesting: ((Tool, DailyLocalReportState) -> Void)?
     /// Tests only: runs in a table rebuild after the tables are built and before they are
     /// handed over; and when a rebuild has ended.
     var beforeShadowAdoptForTesting: (() async -> Void)?
@@ -377,6 +382,11 @@ final class PollCoordinator {
                 await monthlyAttribution.resetAccount(tool: tool, account: account)
                 await attribution?.setLiveAccount(tool: tool, account: account)
                 viewModel.setAccount(tool: tool, account: account)
+                // A daily report read before the engine knew the account read every session of
+                // the tool: the new generation drops one still in flight, and one already shown
+                // is taken away, so the launch read below is the first that counts.
+                activation[tool, default: 0] += 1
+                viewModel.applyDailyReport(tool: tool, .loading)
             }
             // A tool that names its account, before any account was proven: the stored readings
             // have no owner, so none of them is restored as live state. No forecast seed, no
@@ -773,8 +783,14 @@ final class PollCoordinator {
     /// can show dated numbers rather than a fabricated zero (a failed read never renders as
     /// "no local activity observed today"). Runs at `.utility` off the poll loop; the calendar is
     /// read at call time so a zone change is honoured on the very next read.
-    private func refreshDailyReport(_ tool: Tool, reason: String) {
+    func refreshDailyReport(_ tool: Tool, reason: String) {
         guard let attribution else { return }
+        // Mid-switch the generation is already the incoming account's while the attribution
+        // engine may still read the outgoing one's sessions: the read waits for the publish.
+        if publishing.contains(tool) {
+            dailyRefreshAfterPublish.insert(tool)
+            return
+        }
         if dailyRefreshInFlight.contains(tool) {
             dailyRefreshPending.insert(tool)
             return
@@ -810,6 +826,7 @@ final class PollCoordinator {
         switch result {
         case .success(let report):
             viewModel.applyDailyReport(tool: tool, .available(report), now: now)
+            onDailyReportAppliedForTesting?(tool, .available(report))
             let selection = report.selection()
             Logger.info("Daily local report", component: .attributionEngine,
                         metadata: ["tool": tool.rawValue, "reason": reason,
@@ -823,6 +840,7 @@ final class PollCoordinator {
             let retained = viewModel.dailyReport(for: tool)?.report
             viewModel.applyDailyReport(tool: tool,
                                        .unavailable(retained: retained, failedAt: now), now: now)
+            onDailyReportAppliedForTesting?(tool, .unavailable(retained: retained, failedAt: now))
             Logger.warning("Daily local report read failed", component: .attributionEngine,
                            metadata: ["tool": tool.rawValue, "reason": reason,
                                       "retained": retained == nil ? "none" : "kept",
@@ -936,7 +954,12 @@ final class PollCoordinator {
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
         publishing.insert(tool)
-        defer { publishing.remove(tool) }
+        defer {
+            publishing.remove(tool)
+            if dailyRefreshAfterPublish.remove(tool) != nil {
+                refreshDailyReport(tool, reason: "account")
+            }
+        }
         lastSnapshot[tool] = nil
         // The first comparison is against this account's own last reading, or nothing.
         restoredSnapshot[tool] = ownLast?.0

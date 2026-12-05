@@ -180,6 +180,9 @@ public final class AppViewModel: ObservableObject {
         lastSuccessfulPollAt[tool] = nil; lastMonthlyAttribution[tool] = nil
         lastLocalDay[tool] = nil
         reminderEpisodes[tool] = nil
+        // The outgoing account's day report is never shown, nor kept to stand in for a failed
+        // first read, under the incoming one.
+        lastDailyReport[tool] = .loading
     }
 
     /// A verified switch: the line is shown at the next display of the tab, also when this

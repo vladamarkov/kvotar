@@ -907,4 +907,134 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         ownerOfPersonal = try await owner("rollout-personal")
         XCTAssertEqual(ownerOfPersonal, personal.rawValue)
     }
+
+    // MARK: The popover's day report across a switch
+
+    /// Stores one of today's events of a session that `account` started.
+    private func todaysSession(_ name: String, account: AccountKey, tokens: Int) async throws {
+        let at = Date().addingTimeInterval(-60)
+        var event = TokenEvent(
+            tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: at, inputTokens: tokens, outputTokens: 0,
+            cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at, dedupKey: "\(name)_1",
+            legacyDedupKey: nil, originator: "codex_cli_rs")
+        event.accountKey = account
+        try await store.writeTokenEvents([event])
+    }
+
+    /// Waits, a bounded time, until `condition` holds.
+    private func until(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
+    }
+
+    private var shownTokens: Int? { viewModel.dailyReport(for: .codex)?.report?.totalTokens }
+
+    /// A's populated day, then B with none: from the switch on, nothing of A is shown, and no
+    /// report handed over after the switch carries A's work.
+    func testDayReportOfPopulatedAIsNotShownUnderEmptyB() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aShown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(aShown, "A's own day is shown")
+
+        var applied: [Int?] = []
+        coordinator.onDailyReportAppliedForTesting = { _, state in
+            applied.append(state.report?.totalTokens)
+        }
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        XCTAssertNotEqual(shownTokens, 700, "A's day is gone at the switch")
+        let bShown = await until { self.shownTokens == 0 }
+        XCTAssertTrue(bShown, "B's own, empty day is shown")
+        XCTAssertFalse(applied.contains(700), "no report after the switch carries A: \(applied)")
+    }
+
+    /// B's first read fails: the failure keeps nothing of A to show in its place.
+    func testFailedFirstReadUnderBRetainsNothingOfA() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aShown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(aShown)
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+
+        struct ReadFailed: Error {}
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .failure(ReadFailed()),
+                                       now: Date(), startedUnder: coordinator.activation[.codex])
+        guard case .unavailable(let retained, _) = viewModel.dailyReport(for: .codex) else {
+            return XCTFail("the failure is shown")
+        }
+        XCTAssertNil(retained, "nothing of A stands in for B's failed read")
+    }
+
+    /// A, B, then A again: each shows its own day only.
+    func testDayReportFollowsABA() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-b", account: business, tokens: 40)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var shown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(shown, "A")
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        shown = await until { self.shownTokens == 40 }
+        XCTAssertTrue(shown, "B")
+        await poll(reading(personal, used: 12, plan: "prolite", email: "name@example.com"))
+        shown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(shown, "A again")
+    }
+
+    /// A read asked for while the switch is half published waits for it: it would carry B's
+    /// generation and still read A's sessions.
+    func testDayReportAskedForDuringPublishReadsTheIncomingAccount() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aShown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(aShown)
+
+        var applied: [Int?] = []
+        coordinator.onDailyReportAppliedForTesting = { _, state in
+            applied.append(state.report?.totalTokens)
+        }
+        coordinator.duringPublishForTesting = { [coordinator] in
+            coordinator!.refreshDailyReport(.codex, reason: "test")
+            // Give a read that did start the time to finish under the half-published switch.
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        coordinator.duringPublishForTesting = nil
+        let bShown = await until { self.shownTokens == 0 }
+        XCTAssertTrue(bShown)
+        XCTAssertFalse(applied.contains(700), "a mid-publish read showed A's day: \(applied)")
+    }
+
+    /// At launch a day report can be read before restore told the engine the live account, so
+    /// it counts every session of the tool. Shown or still in flight, it does not outlive the
+    /// restore.
+    func testDayReportReadBeforeRestoreDoesNotSurviveIt() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-b", account: business, tokens: 40)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        let everySession = DailyLocalReport(
+            tool: .codex, dayStart: Calendar.current.startOfDay(for: Date()), readUntil: Date(),
+            totalTokens: 740, sessionCount: 2, cacheHitRatio: nil, projects: [],
+            lastEventAt: nil, value: 0, surfaces: [])
+        let beforeRestore = coordinator.activation[.codex]
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .success(everySession),
+                                       now: Date(), startedUnder: beforeRestore)
+        XCTAssertEqual(shownTokens, 740, "shown before restore")
+
+        await coordinator.restoreForTesting()
+        XCTAssertNotEqual(shownTokens, 740, "a report shown before restore is taken away")
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .success(everySession),
+                                       now: Date(), startedUnder: beforeRestore)
+        XCTAssertNotEqual(shownTokens, 740, "a read in flight across the restore is dropped")
+        let own = await until { self.shownTokens == 40 }
+        XCTAssertTrue(own, "the live account's own day is read")
+    }
 }
+
