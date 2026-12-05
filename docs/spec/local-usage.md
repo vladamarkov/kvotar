@@ -607,7 +607,9 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   they describe the same moment and always reconcile. It reads the live account's sessions
   ([Sessions by account](#sessions-by-account)). A read that began while another account was live
   is dropped and read again; at a switch the previous account's report is never shown, nor kept
-  to stand in for a failed first read. (tests
+  to stand in for a failed first read. Until the new account's first reading is on screen its
+  report is kept and not drawn, so its projects never sit beside the previous account's quota
+  (`AppViewModel.shownDailyReport`; test `AppViewModelDailyReportTests.testBsDayReportWaitsForBsQuota`). (tests
   `PollCoordinatorAccountSwitchTests.testLateDailyReportForPreviousAccountDropped`,
   `testDayReportOfPopulatedAIsNotShownUnderEmptyB`, `testFailedFirstReadUnderBRetainsNothingOfA`,
   `testDayReportFollowsABA`)

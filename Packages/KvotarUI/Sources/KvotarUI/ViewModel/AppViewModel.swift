@@ -717,7 +717,7 @@ public final class AppViewModel: ObservableObject {
                     lastActiveWindow: lastActiveWindow,
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: lastDailyReport[.claude], connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: forecast,
@@ -726,7 +726,7 @@ public final class AppViewModel: ObservableObject {
                     lastActiveWindow: lastActiveWindow,
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: lastDailyReport[.codex], now: now)
+                    dailyReport: shownDailyReport(.codex), now: now)
             }
         case let .cached(snapshot, state, attribution, asOf, freezeReason):
             switch tool {
@@ -738,7 +738,7 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.claude],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.claude],
-                    dailyReport: lastDailyReport[.claude], connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: nil,
@@ -747,7 +747,7 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.codex],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.codex],
-                    dailyReport: lastDailyReport[.codex], now: now)
+                    dailyReport: shownDailyReport(.codex), now: now)
             }
         }
     }
@@ -1034,6 +1034,13 @@ public final class AppViewModel: ObservableObject {
     /// Whether the retained render is a reading of the account the tool is on now (decision
     /// record 0006). Between a switch and the new account's first reading the bar still draws
     /// the previous account's; no episode of the new account is judged against it.
+    /// The day report to draw beside the retained render. A report is read for the account the
+    /// tool is on now, so while the render is still the previous account's it is not drawn: one
+    /// account's projects never sit beside another's quota.
+    private func shownDailyReport(_ tool: Tool) -> DailyLocalReportState? {
+        renderIsCurrentAccount(tool) ? lastDailyReport[tool] : .loading
+    }
+
     private func renderIsCurrentAccount(_ tool: Tool) -> Bool {
         switch lastRender[tool] {
         case .live(let snapshot, _, _, _, _, _, _, _, _, _):
