@@ -908,6 +908,24 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(ownerOfPersonal, personal.rawValue)
     }
 
+    /// A session file that exists and cannot be opened keeps the pass from recording its
+    /// completion; once it can be read, the next run gives its session the owner and is done.
+    func testPassWithAnUnreadableFileRunsAgain() async throws {
+        try await pastSession("rollout-personal", workspace: personalWorkspace)
+        let file = directory.appendingPathComponent("sessions/rollout-personal.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNil(stamp)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(stamp)
+        let ownerOfPersonal = try await owner("rollout-personal")
+        XCTAssertEqual(ownerOfPersonal, personal.rawValue)
+    }
+
     // MARK: The popover's day report across a switch
 
     /// Stores one of today's events of a session that `account` started.

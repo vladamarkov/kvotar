@@ -1699,8 +1699,9 @@ final class PollCoordinator {
     /// the session row is touched), so the owner comes from this pass over every session file's
     /// first line instead. It ignores the backfill watermark, touches no token count, and sets an
     /// owner only where none is stored, so an interrupted pass simply runs again at the next
-    /// launch. The completion setting is written only after every readable file was handled; a
-    /// file with no tag, or one gone from disk, leaves its session unassigned. When it finishes,
+    /// launch. The completion setting is written only when every file was read or is gone from
+    /// both roots, every root was listed and every owner stored; a file with no tag, or one gone
+    /// from disk, leaves its session unassigned. When it finishes,
     /// the popover's local section and an open History window load again.
     func runCodexSessionOwnerPass() async {
         guard let store else { return }
@@ -1717,11 +1718,14 @@ final class PollCoordinator {
         Logger.info("Session owner pass finished", component: .codexLocalAdapter,
                     metadata: ["files": "\(summary.filesScanned)",
                                "unreadable": "\(summary.filesUnreadable)",
+                               "no_first_line": "\(summary.filesWithoutFirstLine)",
+                               "gone": "\(summary.filesGone)",
+                               "listing_failed": summary.listingFailed ? "true" : "false",
                                "tagged": "\(summary.filesTagged)",
                                "sessions_assigned": "\(assigned.withLock { $0 })",
-                               "complete": summary.allWritten ? "true" : "false",
+                               "complete": summary.complete ? "true" : "false",
                                "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
-        guard summary.allWritten else { return }
+        guard summary.complete else { return }
         try? await store.writeSetting(
             key: key, value: String(Int(passStart.timeIntervalSince1970)))
         refreshDailyReport(.codex, reason: "session-owners")

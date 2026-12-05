@@ -76,7 +76,21 @@ struct CodexJSONLParser {
     /// with no newline cannot drive an unbounded read. Nil when the file cannot be opened or has
     /// no complete first line.
     static func firstLine(ofFileAtPath path: String) -> Data? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        if case .line(let line) = readFirstLine(ofFileAtPath: path) { return line }
+        return nil
+    }
+
+    /// What reading a file's first line found.
+    enum FirstLine: Equatable {
+        case line(Data)
+        /// The file was opened and holds no complete first line (empty, or still being written).
+        case noLine
+        /// The file could not be opened: gone, or not readable.
+        case notOpened
+    }
+
+    static func readFirstLine(ofFileAtPath path: String) -> FirstLine {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return .notOpened }
         defer { try? handle.close() }
         var buffer = Data()
         let chunkSize = 64 * 1024
@@ -85,9 +99,9 @@ struct CodexJSONLParser {
             guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
             buffer.append(chunk)
             guard let newlineIndex = buffer.firstIndex(of: 0x0A) else { continue }
-            return Data(buffer[buffer.startIndex..<newlineIndex])
+            return .line(Data(buffer[buffer.startIndex..<newlineIndex]))
         }
-        return nil
+        return .noLine
     }
 
     /// The owner of the session file at `path`, from its first line; nil when the file is

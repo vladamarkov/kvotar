@@ -112,8 +112,8 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
     }
 
     /// Every file is visited whatever its age; a tagged file gives its session's account, an
-    /// untagged one gives nothing, and a file with no complete first line is counted as
-    /// unreadable without failing the pass.
+    /// untagged one gives nothing, and a file with no complete first line is skipped without
+    /// keeping the pass from being done.
     func testPassReadsEveryFileAndSkipsUntaggedOnes() async throws {
         try place("codex_local_tagged_personal", as: "rollout-p",
                   modified: Date(timeIntervalSince1970: 1_000_000))
@@ -127,11 +127,96 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         let summary = await adapter.sessionOwners(batchSize: 1) { await collector.add($0) }
 
         XCTAssertEqual(summary.filesScanned, 4)
-        XCTAssertEqual(summary.filesUnreadable, 1)
+        XCTAssertEqual(summary.filesWithoutFirstLine, 1)
+        XCTAssertEqual(summary.filesUnreadable, 0)
         XCTAssertEqual(summary.filesTagged, 2)
         XCTAssertTrue(summary.allWritten)
+        XCTAssertTrue(summary.complete)
         let owners = await collector.owners
         XCTAssertEqual(owners, ["rollout-p": personal, "rollout-b": business])
+    }
+
+    // MARK: Files that move, vanish or cannot be read
+
+    private var sessions: URL { root.appendingPathComponent("sessions") }
+    private var archived: URL { root.appendingPathComponent("archived_sessions") }
+
+    /// A rollout archived between the listing and its read is read where it now is.
+    func testFileArchivedMidPassIsReadWhereItNowIs() async throws {
+        try FileManager.default.createDirectory(at: archived, withIntermediateDirectories: true)
+        try place("codex_local_tagged_personal", as: "rollout-p")
+        let (from, to) = (sessions.appendingPathComponent("rollout-p.jsonl"),
+                          archived.appendingPathComponent("rollout-p.jsonl"))
+        let collector = OwnerCollector()
+        let adapter = CodexLocalAdapter(roots: [sessions, archived], metadataReader: .isolated())
+        let summary = await adapter.sessionOwners(beforeRead: { path in
+            // The listing may name the folder through its resolved path: match the name.
+            if path.hasSuffix("/sessions/rollout-p.jsonl") {
+                try? FileManager.default.moveItem(at: from, to: to)
+            }
+        }) { await collector.add($0) }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: from.path), "the file was moved")
+        XCTAssertEqual(summary.filesUnreadable, 0)
+        XCTAssertEqual(summary.filesGone, 0)
+        XCTAssertTrue(summary.complete)
+        let owners = await collector.owners
+        XCTAssertEqual(owners, ["rollout-p": personal])
+    }
+
+    /// A file deleted between the listing and its read is gone from both roots: nothing to read,
+    /// and the pass is still done.
+    func testFileGoneFromBothRootsLetsThePassFinish() async throws {
+        try place("codex_local_tagged_personal", as: "rollout-p")
+        let file = sessions.appendingPathComponent("rollout-p.jsonl")
+        let adapter = CodexLocalAdapter(roots: [sessions, archived], metadataReader: .isolated())
+        let summary = await adapter.sessionOwners(beforeRead: { path in
+            if path.hasSuffix("/sessions/rollout-p.jsonl") {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }) { _ in true }
+
+        XCTAssertEqual(summary.filesGone, 1)
+        XCTAssertEqual(summary.filesUnreadable, 0)
+        XCTAssertTrue(summary.complete)
+    }
+
+    /// A file that exists and cannot be opened leaves the pass to run again.
+    func testFileThatCannotBeOpenedKeepsThePassOpen() async throws {
+        let file = try place("codex_local_tagged_personal", as: "rollout-p")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: file.path)
+        }
+        let adapter = CodexLocalAdapter(roots: [sessions, archived], metadataReader: .isolated())
+        let summary = await adapter.sessionOwners { _ in true }
+
+        XCTAssertEqual(summary.filesUnreadable, 1)
+        XCTAssertFalse(summary.complete)
+    }
+
+    /// A root that does not exist holds nothing and is fine; one that exists and cannot be listed
+    /// leaves the pass to run again.
+    func testMissingRootIsFineUnlistableRootIsNot() async throws {
+        try place("codex_local_tagged_personal", as: "rollout-p")
+        let missing = root.appendingPathComponent("no-such-root")
+        var adapter = CodexLocalAdapter(roots: [sessions, missing], metadataReader: .isolated())
+        var summary = await adapter.sessionOwners { _ in true }
+        XCTAssertFalse(summary.listingFailed)
+        XCTAssertTrue(summary.complete)
+
+        let locked = root.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                   ofItemAtPath: locked.path)
+        }
+        adapter = CodexLocalAdapter(roots: [sessions, locked], metadataReader: .isolated())
+        summary = await adapter.sessionOwners { _ in true }
+        XCTAssertTrue(summary.listingFailed)
+        XCTAssertFalse(summary.complete)
     }
 
     /// One failed batch marks the pass incomplete, so its completion is not recorded.
