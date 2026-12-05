@@ -109,8 +109,7 @@ extension HistoryDisplay {
             quotaPoint($0, tool: t.tool, report: t, period: report, calendar: calendar)
         }
         let drawn = weekly.compactMap { window in
-            quotaCurve(window, period: report, calendar: calendar,
-                       assumedBefore: t.assumedBefore).map { (window, $0.curve, $0.sample) }
+            quotaCurve(window, period: report, calendar: calendar).map { (window, $0.curve, $0.sample) }
         }
         let weeklyPoints = drawn.map { window, _, sample in
             quotaPoint(window, tool: t.tool, report: t, period: report, calendar: calendar,
@@ -126,7 +125,7 @@ extension HistoryDisplay {
             stripTitle: strip.isEmpty ? nil : "\(quotaSectionWidth(strip)) · \(quotaUsedEyebrow)",
             summary: quotaSummary(completed),
             sparseNote: completed.count < quotaPatternFloor ? quotaSparseNote : nil,
-            segments: quotaSegments(strip, tool: t.tool, assumedBefore: t.assumedBefore),
+            segments: quotaSegments(strip, tool: t.tool),
             points: points,
             weeklyPoints: weeklyPoints,
             curves: curves,
@@ -135,18 +134,7 @@ extension HistoryDisplay {
             dayLenses: quotaDayLenses(strip, tool: t.tool, period: report, calendar: calendar),
             weeklyChartLabel: "\(t.tool.tabLabel) weekly chart",
             stripChartLabel: "\(t.tool.tabLabel) window chart",
-            caption: t.accountIdentified ? nil : accountNotIdentifiedCaption,
-            assumedBoundary: quotaAssumedBoundary(t, period: report))
-    }
-
-    /// The end of the history recorded before Kvotar tracked accounts, on the section's axis —
-    /// nil when nothing shown is assumed, or the moment falls outside the period.
-    static func quotaAssumedBoundary(_ t: HistoryReport.ToolReport,
-                                     period: HistoryReport) -> HistoryExperience.QuotaBoundary? {
-        guard let assumedBefore = t.assumedBefore,
-              assumedBefore > period.periodStart, assumedBefore <= period.periodEnd else { return nil }
-        return HistoryExperience.QuotaBoundary(x: quotaX(assumedBefore, period: period),
-                                               heading: assumedHistoryHeading)
+            caption: t.accountIdentified ? nil : accountNotIdentifiedCaption)
     }
 
     /// The provider's overall weekly limits, oldest first — the windows the section draws as
@@ -627,27 +615,17 @@ extension HistoryDisplay {
     /// samples instead of tens of thousands. The hover rests on the nearest kept reading: a
     /// reading inside a flat run is not drawn, and the run's ends stand for it. The formatters
     /// are built once per curve for the same reason.
-    ///
-    /// `assumedBefore`: the moment Kvotar began tracking accounts, when this tool shows history
-    /// from before it. A week whose readings straddle it is broken there (`breakIndex`), and
-    /// the readings on both sides of it are kept, so the break has an end on each side.
     static func quotaCurve(_ window: QuotaWindowOutcome, period: HistoryReport,
-                           calendar: Calendar, assumedBefore: Date? = nil)
+                           calendar: Calendar)
         -> (curve: HistoryExperience.QuotaCurve, sample: HistoryExperience.QuotaSample)? {
         let inPeriod = window.readings
             .filter { $0.at >= period.periodStart && $0.at <= period.periodEnd }
             .sorted { $0.at < $1.at }
         var readings: [QuotaWindowOutcome.Reading] = []
-        func straddles(_ a: Date, _ b: Date) -> Bool {
-            guard let assumedBefore else { return false }
-            return a < assumedBefore && b >= assumedBefore
-        }
         for (index, reading) in inPeriod.enumerated()
         where index == 0 || index == inPeriod.count - 1
             || reading.usedPct != inPeriod[index - 1].usedPct
-            || reading.usedPct != inPeriod[index + 1].usedPct
-            || straddles(inPeriod[index - 1].at, reading.at)
-            || straddles(reading.at, inPeriod[index + 1].at) {
+            || reading.usedPct != inPeriod[index + 1].usedPct {
             readings.append(reading)
         }
         if readings.isEmpty,
@@ -686,10 +664,7 @@ extension HistoryDisplay {
             faded: window.completion == .completedPartial,
             endLabel: endLabel,
             boundaryX: window.ending == .reachedReset ? nil : quotaX(window.endedAt, period: period),
-            markIndex: markIndex,
-            breakIndex: assumedBefore.flatMap { moment in
-                readings.firstIndex { $0.at >= moment }
-            })
+            markIndex: markIndex)
         return (curve, samples[markIndex])
     }
 
@@ -838,13 +813,8 @@ extension HistoryDisplay {
     /// that run is marked `connects: false`, because nothing can establish they abut. Rule 3 is
     /// therefore unreachable for them, and deliberately so: an absent start proves nothing about
     /// a gap either way.
-    ///
-    /// The run also breaks at `assumedBefore`, the moment Kvotar began tracking accounts, when
-    /// the section shows history from before it: no line joins an assumed window to the
-    /// account's own. That break carries no note of its own unless another rule applies; the
-    /// section's boundary names it.
-    static func quotaSegments(_ windows: [QuotaWindowOutcome], tool: Tool,
-                              assumedBefore: Date? = nil) -> [HistoryExperience.QuotaSegment] {
+    static func quotaSegments(_ windows: [QuotaWindowOutcome],
+                              tool: Tool) -> [HistoryExperience.QuotaSegment] {
         var segments: [HistoryExperience.QuotaSegment] = []
         var run: [QuotaWindowOutcome] = []
         var boundary: String?
@@ -881,10 +851,7 @@ extension HistoryDisplay {
                 continue
             }
             let reason = quotaBreak(previous: previous, next: window)
-            let crossesAdoption = assumedBefore.map {
-                quotaPlace(previous) < $0 && quotaPlace(window) >= $0
-            } ?? false
-            if reason != nil || crossesAdoption {
+            if let reason {
                 close()
                 boundary = reason
                 run = [window]

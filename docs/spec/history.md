@@ -290,17 +290,10 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
   `testHistoryOwnerFollowsTheAdoptionMark`, `testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
   `testFailedOwnerLookupShowsNoQuotaRows`, `testUnidentifiedHistoryIsNeverAdopted`,
   `testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`)
-- **Rows from before accounts were tracked are marked.** When the shown history includes adopted
-  rows, `ToolReport.assumedBefore` is the moment of adoption. Explore quota draws a hairline
-  through both charts at that moment with the heading `Recorded before Kvotar tracked accounts`
-  over the part before it, and no line joins an assumed window to the account's own (the strip and
-  the weekly curve both break there). A week in the recap, a day's detail and Hard blocks carry
-  the same heading when a block, a change or a weekly limit they show comes from before; activity
-  alone never does. (`quotaAssumedBoundary`, `quotaSegments`, `isAssumed`; tests
-  `HistoryExperienceAccountTests.testStripBreaksAtTheMomentAccountsWereTracked`,
-  `testWeeklyCurveIsTwoRunsAcrossTheMoment`, `testRecapOfAWeekBeforeAdoptionShowsOldRowsMarked`,
-  `testDayDetailAndHardBlocksMarkEventsFromBeforeTracking`, `testAReadingAloneOnEachSideIsDrawn`,
-  `testHeadingKeepsItsRoom`)
+- **Rows from before accounts were tracked carry no mark.** They are shown under the account
+  that adopted them like its own: no note in any view, and the charts' lines run through the
+  moment of adoption without a break. (test
+  `HistoryExperienceAccountTests.testAdoptedHistoryIsDrawnThroughWithNoMark`)
 - **`Account not identified`** is the caption under Codex's title in Explore quota in the
   "account not identified" mode; nowhere else. (test `testUnidentifiedModeIsCaptioned`)
 - **Never throws.** A failed read empties that part of that tool's section; the window degrades

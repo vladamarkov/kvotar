@@ -314,9 +314,6 @@ public struct HistoryExperience: Sendable {
         /// when Kvotar was not watching for all of it. Every conclusion that needs whole-week
         /// totals is suppressed while this is set.
         public let coverageNote: String?
-        /// `Recorded before Kvotar tracked accounts` when part of the week's quota history was
-        /// recorded before then and is shown under the account that adopted it.
-        public let assumedNote: String?
         public let lead: RecapLead
         /// `This week` — nil on a clipped week and on a week with no local activity.
         public let table: RecapTable?
@@ -327,7 +324,7 @@ public struct HistoryExperience: Sendable {
         public let action: RecapAction?
 
         public init(id: Date, end: Date, title: String, span: String, isLatest: Bool,
-                    coverageNote: String? = nil, assumedNote: String? = nil, lead: RecapLead,
+                    coverageNote: String? = nil, lead: RecapLead,
                     table: RecapTable? = nil, weeklyLimits: RecapWeeklyLimits? = nil,
                     observations: [RecapInsight] = [], action: RecapAction? = nil) {
             self.id = id
@@ -336,7 +333,6 @@ public struct HistoryExperience: Sendable {
             self.span = span
             self.isLatest = isLatest
             self.coverageNote = coverageNote
-            self.assumedNote = assumedNote
             self.lead = lead
             self.table = table
             self.weeklyLimits = weeklyLimits
@@ -578,15 +574,9 @@ public struct HistoryExperience: Sendable {
         /// later than the last reading the curve ends at. Nil for a week that reached its reset.
         public let boundaryX: Double?
         public let markIndex: Int
-        /// The first sample recorded after the moment Kvotar began tracking accounts, where the
-        /// week's readings straddle it: the line and the area stop before this sample and start
-        /// again at it, so no line joins the assumed readings to the account's own. Nil when the
-        /// curve does not straddle that moment.
-        public let breakIndex: Int?
 
         public init(id: String, pointID: String, samples: [QuotaSample], faded: Bool,
-                    endLabel: String?, boundaryX: Double?, markIndex: Int,
-                    breakIndex: Int? = nil) {
+                    endLabel: String?, boundaryX: Double?, markIndex: Int) {
             self.id = id
             self.pointID = pointID
             self.samples = samples
@@ -594,20 +584,6 @@ public struct HistoryExperience: Sendable {
             self.endLabel = endLabel
             self.boundaryX = boundaryX.map { min(max($0, 0), 1) }
             self.markIndex = min(max(markIndex, 0), max(samples.count - 1, 0))
-            self.breakIndex = breakIndex.flatMap { $0 > 0 && $0 < samples.count ? $0 : nil }
-        }
-
-        /// The runs of samples the line is drawn through: the whole curve, or the two sides of
-        /// `breakIndex`.
-        public var runs: [ArraySlice<QuotaSample>] {
-            guard let breakIndex else { return [samples[...]] }
-            return [samples[..<breakIndex], samples[breakIndex...]]
-        }
-
-        /// The samples that stand alone in their run: no line reaches them, so each is drawn as
-        /// a dot of its own.
-        public var isolatedSamples: [QuotaSample] {
-            runs.filter { $0.count == 1 }.compactMap(\.first)
         }
 
         /// The sample the window's mark sits on.
@@ -729,33 +705,6 @@ public struct HistoryExperience: Sendable {
         }
     }
 
-    /// The moment Kvotar began tracking accounts, placed on a section's date axis.
-    public struct QuotaBoundary: Sendable, Equatable {
-        /// Where the moment sits across the report period, clamped 0…1.
-        public let x: Double
-        /// `Recorded before Kvotar tracked accounts` — the heading over the part before `x`.
-        public let heading: String
-
-        public init(x: Double, heading: String) {
-            self.x = min(max(x, 0), 1)
-            self.heading = heading
-        }
-
-        /// The room the heading needs at the chart's note size, and its gap to the line.
-        public static let headingWidth: CGFloat = 230
-        public static let headingGap: CGFloat = 6
-
-        /// Where the heading's box starts across a plot `plotWidth` wide, and whether it ends
-        /// at the line. It ends just before the line where there is room; near the start of the
-        /// axis it starts at the plot's edge and runs on past the line, whole, rather than
-        /// shrinking to a few letters.
-        public func headingPlacement(plotWidth: CGFloat) -> (leading: CGFloat, endsAtLine: Bool) {
-            let end = CGFloat(x) * plotWidth - Self.headingGap
-            if end - Self.headingWidth >= 0 { return (end - Self.headingWidth, true) }
-            return (0, false)
-        }
-    }
-
     /// One provider's quota charts, full width: the weekly window's burn-up first where the
     /// provider has one, then the short-window strip, sharing one date axis and one hover
     /// cursor. On `All` the sections stack, Claude then Codex; they never sit side by side and
@@ -798,10 +747,6 @@ public struct HistoryExperience: Sendable {
         public let stripChartLabel: String
         /// `Account not identified` under the title in that mode; nil otherwise.
         public let caption: String?
-        /// Where the history recorded before Kvotar tracked accounts ends, when this section
-        /// shows it under the account that adopted it: a hairline through both charts at that
-        /// moment, with the heading over the part before it. Nil when nothing shown is assumed.
-        public let assumedBoundary: QuotaBoundary?
 
         public var id: Tool { provider }
 
@@ -902,10 +847,9 @@ public struct HistoryExperience: Sendable {
                     ticks: [QuotaAxisTick] = [], valueLabels: [QuotaValueLabel] = [],
                     dayLenses: [QuotaDayLens] = [],
                     weeklyChartLabel: String? = nil, stripChartLabel: String? = nil,
-                    caption: String? = nil, assumedBoundary: QuotaBoundary? = nil) {
+                    caption: String? = nil) {
             self.provider = provider
             self.caption = caption
-            self.assumedBoundary = assumedBoundary
             self.title = title
             self.weeklyChartLabel = weeklyChartLabel ?? "\(title) weekly chart"
             self.stripChartLabel = stripChartLabel ?? "\(title) window chart"
@@ -1003,16 +947,11 @@ public struct HistoryExperience: Sendable {
         public let changes: [HistoryScreen.RankedRow]
         /// The once-per-detail honesty sentence (REV-84 §5.1) — always present.
         public let evidenceNote: String
-        /// The heading for history recorded before Kvotar tracked accounts, when an event shown
-        /// here is from then. Nil otherwise.
-        public let assumedNote: String?
 
         public init(title: String, status: String? = nil, sections: [DaySection] = [],
                     combinedValue: String? = nil, blocks: [HistoryScreen.RankedRow] = [],
                     observations: [HistoryScreen.RankedRow] = [],
-                    changes: [HistoryScreen.RankedRow] = [], evidenceNote: String,
-                    assumedNote: String? = nil) {
-            self.assumedNote = assumedNote
+                    changes: [HistoryScreen.RankedRow] = [], evidenceNote: String) {
             self.title = title
             self.status = status
             self.sections = sections
@@ -1232,16 +1171,12 @@ public struct HistoryExperience: Sendable {
         public let allowance: AllowancePanel?
         /// Replaces the page body when this provider has neither work nor watching history.
         public let emptyMessage: String?
-        /// The heading for history recorded before Kvotar tracked accounts, when a listed block
-        /// is from then. Nil otherwise.
-        public let assumedNote: String?
 
         public init(eyebrow: String = "", conclusion: String, consequence: Stat? = nil,
                     rows: [HistoryScreen.RankedRow] = [],
                     chart: HistoryScreen.HourChart? = nil, patternNote: PatternNote? = nil,
                     coverageNote: String, allowance: AllowancePanel? = nil,
-                    emptyMessage: String? = nil, assumedNote: String? = nil) {
-            self.assumedNote = assumedNote
+                    emptyMessage: String? = nil) {
             self.eyebrow = eyebrow
             self.conclusion = conclusion
             self.consequence = consequence

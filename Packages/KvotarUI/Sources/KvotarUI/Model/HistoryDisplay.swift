@@ -259,9 +259,6 @@ public enum HistoryDisplay {
     public static let resetEarlyLabel = "Reset early"
     /// The overflow row's label, when more changes landed than the cap draws.
     public static let earlierChangesLabel = "Earlier changes"
-    /// Over quota history recorded before Kvotar tracked accounts, shown under the account that
-    /// adopted it (decision record 0006). The rows are its by assumption, not by proof.
-    public static let assumedHistoryHeading = "Recorded before Kvotar tracked accounts"
     /// Under Codex's quota history when Codex answers but there is no sign-in file to name the
     /// account. That history is its own and is never merged into a named account.
     public static let accountNotIdentifiedCaption = "Account not identified"

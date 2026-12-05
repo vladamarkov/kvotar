@@ -93,9 +93,6 @@ private struct QuotaPlot: View {
             let width = max(geo.size.width - gutter - rightPad, 1)
             ZStack(alignment: .topLeading) {
                 axis(width: width)
-                if let boundary = section.assumedBoundary {
-                    assumedBoundary(boundary, width: width)
-                }
                 switch chart {
                 case .weekly:
                     ForEach(section.curves) { curve in
@@ -226,20 +223,25 @@ private struct QuotaPlot: View {
     /// the words at its end. A single reading is a mark alone.
     @ViewBuilder
     private func curve(_ curve: HistoryExperience.QuotaCurve, width: CGFloat) -> some View {
-        // Each run is drawn on its own: a week that straddles the moment Kvotar began tracking
-        // accounts is two runs, and nothing joins them.
-        ForEach(Array(curve.runs.enumerated()), id: \.offset) { _, run in
-            self.run(Array(run), faded: curve.faded, width: width)
-        }
-        // A reading alone in its run has no line through it: a dot of its own, so a reading on
-        // each side of the moment accounts were tracked is two visible readings, not one.
-        ForEach(Array(curve.isolatedSamples.enumerated()), id: \.offset) { _, sample in
-            Circle()
-                .fill(HistoryTheme.accent(section.provider).opacity(curve.faded ? 0.5 : 0.9))
-                .frame(width: 5, height: 5)
-                .position(position(x: sample.x, fraction: sample.fraction, width: width))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+        let accent = HistoryTheme.accent(section.provider)
+        let positions = curve.samples.map { position(x: $0.x, fraction: $0.fraction, width: width) }
+        if positions.count > 1, let first = positions.first, let last = positions.last {
+            Path { path in
+                path.move(to: CGPoint(x: first.x, y: plotHeight))
+                for point in positions { path.addLine(to: point) }
+                path.addLine(to: CGPoint(x: last.x, y: plotHeight))
+                path.closeSubpath()
+            }
+            .fill(accent.opacity(curve.faded ? 0.05 : 0.1))
+            .allowsHitTesting(false)
+            Path { path in
+                for (index, point) in positions.enumerated() {
+                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+            }
+            .stroke(accent.opacity(curve.faded ? 0.5 : 0.9),
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            .allowsHitTesting(false)
         }
         if let boundaryX = curve.boundaryX {
             Path { path in
@@ -265,61 +267,6 @@ private struct QuotaPlot: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-        }
-    }
-
-    /// One run of a curve's samples: the light area under it and the line through it. A run of
-    /// one sample draws nothing here; the curve draws it as a dot.
-    @ViewBuilder
-    private func run(_ samples: [HistoryExperience.QuotaSample], faded: Bool,
-                     width: CGFloat) -> some View {
-        let accent = HistoryTheme.accent(section.provider)
-        let positions = samples.map { position(x: $0.x, fraction: $0.fraction, width: width) }
-        if positions.count > 1, let first = positions.first, let last = positions.last {
-            Path { path in
-                path.move(to: CGPoint(x: first.x, y: plotHeight))
-                for point in positions { path.addLine(to: point) }
-                path.addLine(to: CGPoint(x: last.x, y: plotHeight))
-                path.closeSubpath()
-            }
-            .fill(accent.opacity(faded ? 0.05 : 0.1))
-            .allowsHitTesting(false)
-            Path { path in
-                for (index, point) in positions.enumerated() {
-                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                }
-            }
-            .stroke(accent.opacity(faded ? 0.5 : 0.9),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            .allowsHitTesting(false)
-        }
-    }
-
-    /// The moment Kvotar began tracking accounts: a dashed hairline through the plot, and the
-    /// heading written just before it, at the top, over the history it names. Both words and
-    /// position are the model's.
-    @ViewBuilder
-    private func assumedBoundary(_ boundary: HistoryExperience.QuotaBoundary,
-                                 width: CGFloat) -> some View {
-        let x = gutter + width * boundary.x
-        Path { path in
-            path.move(to: CGPoint(x: x, y: 0))
-            path.addLine(to: CGPoint(x: x, y: plotHeight))
-        }
-        .stroke(HistoryTheme.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-        .allowsHitTesting(false)
-        if chart == .weekly || section.curves.isEmpty {
-            let place = boundary.headingPlacement(plotWidth: width)
-            Text(boundary.heading)
-                .font(HistoryTheme.note)
-                .foregroundStyle(HistoryTheme.tertiary)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(width: HistoryExperience.QuotaBoundary.headingWidth,
-                       alignment: place.endsAtLine ? .trailing : .leading)
-                .offset(x: gutter + place.leading, y: -2)
-                .allowsHitTesting(false)
-                .accessibilityLabel(boundary.heading)
         }
     }
 
