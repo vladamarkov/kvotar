@@ -659,4 +659,41 @@ final class AttributionEngineTests: XCTestCase {
         XCTAssertEqual(besideDay.surfaces.map(\.bucket), aloneDay.surfaces.map(\.bucket))
         await engine.stop()
     }
+
+    /// After a relaunch nothing is held in memory yet. The live account's own stored event is
+    /// its liveness and makes its surface active; a newer stored event of another account is
+    /// neither.
+    func testLivenessOfLiveAccountSurvivesRelaunch() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000b2")
+        let ownAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 120)
+        var own = TokenEvent(tool: .codex, sessionId: "a-cli", project: "/repo",
+                             model: "gpt-5.5", surfaceBucket: "Codex CLI", startedAt: ownAt,
+                             inputTokens: 500, outputTokens: 0, cacheCreationTokens: 0,
+                             cacheReadTokens: 0, recordedAt: ownAt, dedupKey: "a1")
+        own.accountKey = accountA
+        var other = TokenEvent(tool: .codex, sessionId: "b-app", project: "/repo",
+                               model: "gpt-5.5", surfaceBucket: "Codex Desktop",
+                               startedAt: ownAt.addingTimeInterval(60), inputTokens: 900,
+                               outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0,
+                               recordedAt: ownAt.addingTimeInterval(60), dedupKey: "b1")
+        other.accountKey = accountB
+        try await store.writeTokenEvents([own, other])
+
+        // The relaunched engine: no flush seen, the live account restored.
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                       codex: FakeLocalAdapter(), bundle: try pricingBundle())
+        await engine.setLiveAccount(tool: .codex, account: accountA)
+        let attribution = await engine.attribution(
+            for: .codex, windowStart: ownAt.addingTimeInterval(-3600))
+        XCTAssertEqual(attribution?.lastActivityAt, ownAt)
+        XCTAssertEqual(attribution?.surfaceShares.map(\.label), ["Codex CLI"])
+        XCTAssertEqual(attribution?.surfaceShares.first?.lastEventAt, ownAt)
+        let active = SurfaceWorkSplit(attribution?.surfaceShares ?? [])
+            .activeSurfaces(now: ownAt.addingTimeInterval(60))
+        XCTAssertEqual(active.count, 1)
+    }
 }

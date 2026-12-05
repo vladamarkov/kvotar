@@ -128,10 +128,6 @@ public actor AttributionEngine {
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
     /// The account each tool is on (decision record 0006); absent for a tool that names none.
     private var liveAccounts: [Tool: AccountKey] = [:]
-    /// Surface bucket → newest event seen in memory, per tool, from the live account's own
-    /// sessions. For an identified account this is what makes a surface "active": the stored
-    /// totals are still per tool and cannot say whose session an event came from.
-    private var surfaceSeen: [Tool: [String: Date]] = [:]
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -201,7 +197,6 @@ public actor AttributionEngine {
         subagentSeen[tool] = nil
         lastEventAt[tool] = nil
         lastWriteAt[tool] = nil
-        surfaceSeen[tool] = nil
     }
 
     /// The tool's live account when it is an identified one; nil for a tool that names no
@@ -263,10 +258,6 @@ public actor AttributionEngine {
             if event.recordedAt > (lastEventAt[tool] ?? .distantPast) {
                 lastEventAt[tool] = event.recordedAt
             }
-            let seen = surfaceSeen[tool]?[event.surfaceBucket] ?? .distantPast
-            if event.recordedAt > seen {
-                surfaceSeen[tool, default: [:]][event.surfaceBucket] = event.recordedAt
-            }
         }
         let rateCutoff = Date().addingTimeInterval(-Self.rateWindow)
         tokens.removeAll { $0.at < rateCutoff }
@@ -322,12 +313,11 @@ public actor AttributionEngine {
         // STEP_170 adds the third term: a watched file that gained completed lines is a live
         // surface even when none of them carried token accounting. Codex writes a turn's
         // `token_count` twenty to thirty minutes late, so without it a working machine reads idle.
-        // For an identified account the stored term is left out: the stored rows do not say
-        // whose session they came from yet, and another account's event must not read as this
-        // one's liveness. After a relaunch liveness then starts at the first matching write.
-        let identified = identifiedLiveAccount(tool) != nil
-        let storedLastEventAt = identified
-            ? nil : (try? await store.mostRecentEventAt(tool: tool)) ?? nil
+        // The stored term reads the live account's own sessions (decision record 0006), so
+        // another account's event never reads as this one's liveness, and this one's survives a
+        // relaunch.
+        let storedLastEventAt = (try? await store.mostRecentEventAt(tool: tool, owner: owner))
+            ?? nil
         let liveness = [lastEventAt[tool], storedLastEventAt, lastWriteAt[tool]]
             .compactMap { $0 }.max()
 
@@ -367,18 +357,15 @@ public actor AttributionEngine {
             tool: tool, since: windowStart, owner: localOwner(tool)) else { return [] }
         let sum = totals.reduce(0) { $0 + $1.totalTokens }
         guard sum > 0 else { return [] }
-        // The shares are the tool's stored totals. Which of them is *active* is, for an
-        // identified account, decided by the events seen in memory from that account's own
-        // sessions; the stored newest-event time could be another account's.
-        let ownSeen: [String: Date]? =
-            identifiedLiveAccount(tool) != nil ? (surfaceSeen[tool] ?? [:]) : nil
+        // The totals and each surface's newest event are the live account's own sessions', so a
+        // surface is active only when this account worked on it.
         return totals
             .filter { $0.totalTokens > 0 }
             .sorted { $0.totalTokens > $1.totalTokens }
             .map { total in
                 SurfaceShare(label: total.surfaceBucket,
                              fraction: Double(total.totalTokens) / Double(sum),
-                             lastEventAt: ownSeen.map { $0[total.surfaceBucket] } ?? total.lastEventAt)
+                             lastEventAt: total.lastEventAt)
             }
     }
 
