@@ -146,10 +146,13 @@ final class PollCoordinator {
     private(set) var activation: [Tool: Int] = [:]
     /// Tools whose switch is between raising the generation and the last engine reset.
     private var publishing: Set<Tool> = []
-    /// Called on the main actor after an account is first proven or a verified switch, and after
-    /// past sessions got their accounts, so an open History window reloads: what it reads and
-    /// marks depends on the live account and on which sessions it owns.
+    /// Called on the main actor after an account is first proven or a verified switch, so the
+    /// History window drops what it shows and an open one reloads: what it reads and marks
+    /// depends on the live account.
     var onAccountActivated: (() -> Void)?
+    /// Called on the main actor after past sessions got their accounts, so an open History
+    /// window reloads for the same account; what it shows stays until the load lands.
+    var onSessionOwnersAssigned: (() -> Void)?
 
     /// The switch could not be written, so it did not happen: the previous account stays live
     /// and the poll counts as failed. The next poll tries again.
@@ -1729,7 +1732,7 @@ final class PollCoordinator {
         try? await store.writeSetting(
             key: key, value: String(Int(passStart.timeIntervalSince1970)))
         refreshDailyReport(.codex, reason: "session-owners")
-        onAccountActivated?()
+        onSessionOwnersAssigned?()
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {

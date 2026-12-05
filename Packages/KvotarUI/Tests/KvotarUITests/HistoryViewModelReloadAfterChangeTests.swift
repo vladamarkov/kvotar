@@ -59,4 +59,51 @@ final class HistoryViewModelReloadAfterChangeTests: XCTestCase {
         let started = await loader.started
         XCTAssertEqual(started, 1)
     }
+
+    // MARK: Account change (decision record 0006)
+
+    private var shown: HistoryReport { HXFix.report([HXFix.tool(.codex)]) }
+
+    /// A switch: the previous account's experience leaves at once, the reader's place stays,
+    /// and a load that returns nothing brings none of it back.
+    func testAccountChangeClearsTheExperienceAndANilLoadKeepsNothing() async {
+        var answer: HistoryReport? = shown
+        let model = HistoryViewModel(load: { answer })
+        model.reload()
+        await waitUntil { model.experience != nil }
+        XCTAssertNotNil(model.experience)
+        model.mode = .exploreUsage
+        model.provider = .tool(.codex)
+
+        answer = nil
+        model.accountChanged()
+        XCTAssertNil(model.experience, "nothing of the previous account while the load runs")
+        await waitUntil { !model.isLoading }
+        XCTAssertNil(model.experience, "a load that returned nothing keeps nothing")
+        XCTAssertEqual(model.mode, .exploreUsage)
+        XCTAssertEqual(model.provider, .tool(.codex))
+    }
+
+    /// A closed window's content goes too, so its next open does not show it first.
+    func testAccountChangeWhileClosedClearsWithoutLoading() async {
+        let model = HistoryViewModel(experience: HXFix.experience([HXFix.tool(.codex)]))
+        model.accountChanged(reload: false)
+        XCTAssertNil(model.experience)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    /// A reload for the same account, after past sessions got their owners, never blanks: a nil
+    /// result keeps what is shown.
+    func testSameAccountRefreshNeverBlanks() async {
+        var answer: HistoryReport? = shown
+        let model = HistoryViewModel(load: { answer })
+        model.reload()
+        await waitUntil { model.experience != nil }
+        answer = nil
+        model.reloadAfterChange()
+        XCTAssertNotNil(model.experience)
+        await waitUntil { !model.isLoading }
+        XCTAssertNotNil(model.experience)
+    }
 }
+

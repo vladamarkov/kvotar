@@ -354,6 +354,15 @@ public final class HistoryViewModel: ObservableObject {
         if inFlight != nil { reloadWhenDone = true } else { reload() }
     }
 
+    /// A tool's account changed: what is shown was read for the previous account, so it goes now
+    /// instead of staying up while the next load runs, and nothing of it comes back if that load
+    /// returns nothing. Mode, provider and selections are the reader's place and stay. `reload`
+    /// is false for a closed window, which loads at its next open.
+    public func accountChanged(reload: Bool = true) {
+        experience = nil
+        if reload { reloadAfterChange() }
+    }
+
     /// Pointer entered (`hovering == true`) or left a day column.
     public func dayHover(_ column: Int, hovering: Bool) {
         hover(.day(column), hovering: hovering)

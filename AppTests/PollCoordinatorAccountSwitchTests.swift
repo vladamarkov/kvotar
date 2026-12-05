@@ -864,7 +864,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         try await pastSession("rollout-business", workspace: businessWorkspace)
         try await pastSession("rollout-untagged", workspace: nil)
         var refreshes = 0
-        coordinator.onAccountActivated = { refreshes += 1 }
+        var switches = 0
+        coordinator.onSessionOwnersAssigned = { refreshes += 1 }
+        coordinator.onAccountActivated = { switches += 1 }
         XCTAssertNil(coordinator.liveAccount[.codex])
 
         await coordinator.runCodexSessionOwnerPass()
@@ -878,6 +880,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         let stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
         XCTAssertNotNil(stamp)
         XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(switches, 0, "no account changed: History keeps what it shows meanwhile")
     }
 
     /// A pass whose write fails records no completion, so the next launch runs it again; the
