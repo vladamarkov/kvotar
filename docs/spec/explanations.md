@@ -325,6 +325,14 @@ line each, with cells separated by ` | `; a ` | ` inside a cell would break the 
 
 ### Cards built outside the table
 
+**The Codex E-23 card for an identified account** is the table's cell followed by one sentence,
+`Activity is grouped by the account that started each session.`
+(`ExplanationRegistry.accountGroupingSentence`), because the figures are then that account's own
+sessions ([local usage](local-usage.md#sessions-by-account)). Not for Claude, not in the "account
+not identified" mode, not before an account is proven. The fixture row stays the plain cell.
+(`DisplayFormatter.localActivitySection`; test
+`DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingOnlyForAnIdentifiedCodexAccount`)
+
 **The source-tag card (E-09)** is assembled from what the tag shows right now, so it can never
 explain a term that is not on screen (`ExplanationRegistry.sourceTagCard`):
 
@@ -605,6 +613,24 @@ each only when its trigger fired (`testTokenOrderWithDeltaAsContext`, `testClock
 |---|---|---|
 | Used-percent move that fires alone, and Elsewhere rise | 5 points | `DeltaLine.pctWhenUnseen` |
 | Reset wobble that is still the same window | 60 s | `DeltaLine.resetJitterTolerance` |
+
+### The account switch
+
+**A Codex account switch is the whole news of the next display.** After a verified switch the next
+display of the Codex tab shows `Codex account changed`, followed by ` · ` and the arrived account's
+email and plan badge name where known (`Codex account changed · name@example.com · Business`). It
+never names the previous account, and it shows even when the arrived account was never looked at
+before. Nothing is compared across a switch: the look before belongs to another account.
+(`DeltaLine.accountChangedLine`, `AppViewModel.noteAccountChanged`; tests
+`CodexAccountChangedCopyTests.testCodexAccountChangedLines`, `testNoPollingWordInAnyForm`,
+`PollCoordinatorAccountSwitchTests.testSwitchLineShownWithoutEarlierLook`)
+
+- **The last look is kept per account.** `last_open_snapshot_codex` takes the account key as a
+  suffix ([storage](storage.md#the-settings-table)), and a switch drops what the tab remembered of the
+  previous account. A returning account compares with its own last look.
+- **A render drawn mid-switch is not a look.** While the tab still draws the previous account's
+  reading and the key already names the new one, nothing is saved and the line waits.
+  (test `testLookTakenMidSwitchIsNotSavedForTheNewAccount`)
 
 ### The boundary form
 
