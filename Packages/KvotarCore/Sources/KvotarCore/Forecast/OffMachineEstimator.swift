@@ -301,9 +301,12 @@ public actor OffMachineEstimator {
                 // its span must be in the bucket (REV-56 §5 — STEP_84). Upper bound covers the
                 // newest interval's guard span; a failed read degrades to nil = "unknown" ⇒
                 // nothing settles (never "no tokens" ⇒ over-attribution).
+                // Only the live account's own sessions are local work of this window: another
+                // account's session on this Mac spends that account, not this one.
                 tokens = try? await store.tokenEventTimestamps(
                     tool: tool, since: windowStart,
-                    until: now.addingTimeInterval(Self.inFlightGuard + 1))
+                    until: now.addingTimeInterval(Self.inFlightGuard + 1),
+                    owner: AccountKey.localOwner(tool: tool, live: accounts[tool]))
                 // App coverage over `[windowStart, t_first]`. The series row at `first.polledAt`
                 // is the liveness evidence `processRunningSince` requires — only a running
                 // process could have written it — so a launch at or before the window start

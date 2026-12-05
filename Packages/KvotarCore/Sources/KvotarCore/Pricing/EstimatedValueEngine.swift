@@ -70,12 +70,18 @@ public actor EstimatedValueEngine {
     }
 
     /// Est. token value for `tool`, aggregated across all models observed in each window.
-    public func estimatedValue(for tool: Tool) async throws -> WindowValue {
+    /// `owner` given: only the sessions of exactly that account (decision record 0006).
+    public func estimatedValue(for tool: Tool,
+                               owner: AccountKey?? = nil) async throws -> WindowValue {
         let now = Date()
         return WindowValue(
-            weekly: try await value(for: tool, since: now.addingTimeInterval(-Self.weeklySeconds)),
-            thirtyDay: try await value(for: tool, since: now.addingTimeInterval(-Self.thirtyDaySeconds)),
-            today: try await value(for: tool, since: Calendar.current.startOfDay(for: now))
+            weekly: try await value(for: tool, since: now.addingTimeInterval(-Self.weeklySeconds),
+                                    owner: owner),
+            thirtyDay: try await value(for: tool,
+                                       since: now.addingTimeInterval(-Self.thirtyDaySeconds),
+                                       owner: owner),
+            today: try await value(for: tool, since: Calendar.current.startOfDay(for: now),
+                                   owner: owner)
         )
     }
 

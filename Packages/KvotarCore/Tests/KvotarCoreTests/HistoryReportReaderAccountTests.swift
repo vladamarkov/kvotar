@@ -256,4 +256,80 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(folded.first?.primaryUsedPctLast, 20)
         XCTAssertEqual(folded.first?.primaryResetsAtLast, nextReset)
     }
+
+    // MARK: Local activity per account
+
+    /// One Codex session of `account` (nil: no tag) with one event `day` days after `base`.
+    private func session(_ store: SQLiteStore, _ id: String, _ account: AccountKey?,
+                         project: String, tokens: Int, day: Double) async throws {
+        let at = base.addingTimeInterval(day * 86_400 + 600)
+        var event = TokenEvent(tool: .codex, sessionId: id, project: project,
+                               model: "gpt-synthetic", surfaceBucket: "CLI", startedAt: at,
+                               inputTokens: tokens, outputTokens: 0, cacheCreationTokens: 0,
+                               cacheReadTokens: 0, recordedAt: at, dedupKey: "\(id)_1")
+        event.accountKey = account
+        try await store.writeTokenEvents([event])
+    }
+
+    private func localTotals(_ report: HistoryReport.ToolReport) -> [String: AnyHashable] {
+        [
+            "tokens": report.totalTokens,
+            "sessions": report.sessions,
+            "value": report.value,
+            "projects": report.projects.map { $0.name ?? "-" },
+            "top": report.topSessions.map(\.sessionId),
+            "weeks": report.weeks.reduce(0) { $0 + $1.tokens },
+            "days": report.days.reduce(0) { $0 + $1.tokens },
+            "daySessions": report.days.reduce(0) { $0 + $1.sessions },
+        ]
+    }
+
+    /// A session tagged with Business adds nothing to Personal's History, while Personal is
+    /// live: tokens, sessions, projects, the top sessions, the weeks, the days and the value are
+    /// the same as if Business had never worked on this Mac. A session with no tag counts under
+    /// neither.
+    func testOtherAccountsSessionAddsNothingToTokensProjectsOrValue() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await write(store, personal, used: 30, day: 1)
+        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+        let alone = try codex(await reader.report(now: now))
+
+        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
+        let beside = try codex(await reader.report(now: now))
+        XCTAssertEqual(localTotals(beside), localTotals(alone))
+        XCTAssertEqual(beside.totalTokens, 1_000)
+        XCTAssertEqual(beside.projects.map(\.name), ["/work/p"])
+        XCTAssertEqual(beside.evidenceFrom, base.addingTimeInterval(2 * 86_400 + 600))
+
+        // Business live: its own session only.
+        try await write(store, business, used: 40, day: 5)
+        let underBusiness = try codex(await reader.report(now: now))
+        XCTAssertEqual(underBusiness.totalTokens, 50_000)
+        XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+    }
+
+    /// The "account not identified" mode, a Codex with no account proven yet, and Claude read
+    /// every session of the tool, tagged or not.
+    func testUnidentifiedModeAndClaudeReadEverySession() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
+
+        let unproven = try codex(await reader.report(now: now))
+        XCTAssertEqual(unproven.totalTokens, 58_000)
+
+        try await write(store, .unidentified, used: 50, day: 5)
+        let unidentified = try codex(await reader.report(now: now))
+        XCTAssertEqual(unidentified.totalTokens, 58_000)
+        XCTAssertEqual(unidentified.sessions, 3)
+
+        XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil))
+        XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil))
+        XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified))
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal), .some(personal))
+    }
 }

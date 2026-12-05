@@ -558,22 +558,23 @@ final class AttributionEngineTests: XCTestCase {
         codex.emit([lateA])
         try await Task.sleep(nanoseconds: 300_000_000)
 
+        // A's sessions are recorded, and none of them is B's: no totals, no surfaces, no
+        // liveness.
         let underB = await engine.attribution(for: .codex)
-        XCTAssertNotNil(underB, "A's sessions are still recorded")
-        XCTAssertNil(underB?.lastActivityAt, "but none of it is B's liveness")
-        XCTAssertTrue(SurfaceWorkSplit(underB?.surfaceShares ?? []).activeSurfaces(now: Date()).isEmpty,
-                      "and A's surfaces are not active for B")
+        XCTAssertNil(underB, "A's sessions add nothing to B")
         var inMemory = await engine.lastActivityAt(for: .codex)
         XCTAssertNil(inMemory)
         let recent = await engine.localTokensLast2Min(for: .codex)
         XCTAssertEqual(recent, 0)
+        let signal = await engine.lastLocalSignalAt(for: .codex)
+        XCTAssertNil(signal)
 
         // B's own write is B's liveness.
         codex.emitWrite(at: Date(), account: accountB)
         var live: Date?
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
-            live = await engine.attribution(for: .codex)?.lastActivityAt
+            live = await engine.lastLocalSignalAt(for: .codex)
             if live != nil { break }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
@@ -614,5 +615,48 @@ final class AttributionEngineTests: XCTestCase {
         XCTAssertEqual(signal, at)
         let attribution = await engine.attribution(for: .codex)
         XCTAssertNil(attribution, "there is still nothing stored to attribute")
+    }
+
+    /// The popover totals and the daily report of the live account: a session of another
+    /// account, stored beside its own, adds no token, session, project, surface or dollar.
+    func testOtherAccountsSessionAddsNothingToPopoverOrDailyReport() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                       codex: FakeLocalAdapter(), bundle: try pricingBundle())
+        await engine.start()
+        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000b2")
+        await engine.setLiveAccount(tool: .codex, account: accountA)
+        var own = codexEvent(session: "a-cli", dedup: "a1", surface: "Codex CLI", tokens: 500)
+        own.accountKey = accountA
+        try await store.writeTokenEvents([own])
+        let windowStart = Date().addingTimeInterval(-3600)
+        let alone = await engine.attribution(for: .codex, windowStart: windowStart)
+        // A moment ahead, so the day's half-open read includes events of this very second.
+        let dayEnd = Date().addingTimeInterval(5)
+        let aloneDay = try await engine.dailyReport(for: .codex, now: dayEnd)
+        XCTAssertEqual(aloneDay.sessionCount, 1)
+
+        var other = codexEvent(session: "b-app", dedup: "b1", surface: "Codex Desktop",
+                               tokens: 90_000, output: 9_000)
+        other.accountKey = accountB
+        let untagged = codexEvent(session: "u-ide", dedup: "u1", surface: "IDE extension",
+                                  tokens: 7_000)
+        try await store.writeTokenEvents([other, untagged])
+        let beside = await engine.attribution(for: .codex, windowStart: windowStart)
+        let besideDay = try await engine.dailyReport(for: .codex, now: dayEnd)
+
+        XCTAssertEqual(beside?.modelTotals, alone?.modelTotals)
+        XCTAssertEqual(beside?.sessionCount, 1)
+        XCTAssertEqual(beside?.surfaceShares.map(\.label), ["Codex CLI"])
+        XCTAssertEqual(beside?.windowValue, alone?.windowValue)
+        XCTAssertEqual(beside?.estValue.thirtyDay, alone?.estValue.thirtyDay)
+        XCTAssertEqual(besideDay.totalTokens, aloneDay.totalTokens)
+        XCTAssertEqual(besideDay.sessionCount, 1)
+        XCTAssertEqual(besideDay.value, aloneDay.value)
+        XCTAssertEqual(besideDay.surfaces.map(\.bucket), aloneDay.surfaces.map(\.bucket))
+        await engine.stop()
     }
 }

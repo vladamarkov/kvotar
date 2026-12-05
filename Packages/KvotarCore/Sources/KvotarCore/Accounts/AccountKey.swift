@@ -43,4 +43,14 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
     public static func settingsKey(_ base: String, account: AccountKey?) -> String {
         account.map { "\(base).\($0.rawValue)" } ?? base
     }
+
+    /// Whose local sessions a local read for `tool` takes, as a local reader's `owner:`
+    /// parameter. The one place that decides it: an identified live Codex account reads its own
+    /// sessions only, so a session started by another account, or one with no tag, adds nothing
+    /// to it. Claude, the "account not identified" mode and a Codex with no account proven yet
+    /// read every session of the tool (nil), as before accounts were tracked.
+    public static func localOwner(tool: Tool, live: AccountKey?) -> AccountKey?? {
+        guard tool == .codex, let live, !live.isUnidentified else { return nil }
+        return .some(live)
+    }
 }

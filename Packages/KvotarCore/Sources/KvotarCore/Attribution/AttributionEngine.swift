@@ -211,6 +211,12 @@ public actor AttributionEngine {
         return live
     }
 
+    /// Whose stored sessions the local reads of `tool` take (`AccountKey.localOwner`): an
+    /// identified live account reads its own, everything else reads every session of the tool.
+    private func localOwner(_ tool: Tool) -> AccountKey?? {
+        AccountKey.localOwner(tool: tool, live: liveAccounts[tool])
+    }
+
     /// Whether a signal owned by `owner` counts as activity of the tool's live account. For an
     /// identified account only a signal whose session is tagged with that account does: another
     /// account's work must not keep this one "active", and a signal with no tag proves nothing.
@@ -281,20 +287,27 @@ public actor AttributionEngine {
     /// else the sliding `now − 5h` as the last resort.
     public func attribution(for tool: Tool, windowStart: Date? = nil,
                             now: Date = Date()) async -> LocalAttribution? {
+        // Every stored total below is the live account's own (decision record 0006).
+        let owner = localOwner(tool)
         var resolvedStart = windowStart
         if resolvedStart == nil {
-            resolvedStart = (try? await store.mostRecentSessionStart(tool: tool)) ?? nil
+            resolvedStart = (try? await store.mostRecentSessionStart(tool: tool, owner: owner))
+                ?? nil
         }
         let windowStart = resolvedStart ?? now.addingTimeInterval(-Self.fallbackWindowSeconds)
-        let session = (try? await store.currentSession(tool: tool, since: windowStart)) ?? nil
-        let estValue = (try? await valueEngine.estimatedValue(for: tool))
+        let session = (try? await store.currentSession(tool: tool, since: windowStart,
+                                                       owner: owner)) ?? nil
+        let estValue = (try? await valueEngine.estimatedValue(for: tool, owner: owner))
             ?? EstimatedValueEngine.WindowValue(weekly: 0, thirtyDay: 0)
         let shares = await surfaceShares(tool: tool, windowStart: windowStart)
         // REV-44 §2.5a/§2.5b: per-model token totals (also the cache-hit input, so fetched once) and
         // the reset-anchored this-window est-value — both scoped to the same `windowStart`.
-        let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: windowStart)) ?? []
-        let windowValue = (try? await valueEngine.value(for: tool, from: windowStart, until: now)) ?? 0
-        let sessionCount = (try? await store.sessionCount(tool: tool, since: windowStart)) ?? 0
+        let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: windowStart,
+                                                               owner: owner)) ?? []
+        let windowValue = (try? await valueEngine.value(for: tool, from: windowStart, until: now,
+                                                        owner: owner)) ?? 0
+        let sessionCount = (try? await store.sessionCount(tool: tool, since: windowStart,
+                                                          owner: owner)) ?? 0
 
         // Nothing local to show.
         if session == nil, estValue.thirtyDay == 0, shares.isEmpty { return nil }
@@ -350,7 +363,8 @@ public actor AttributionEngine {
     }
 
     private func surfaceShares(tool: Tool, windowStart: Date) async -> [SurfaceShare] {
-        guard let totals = try? await store.tokenTotalsBySurface(tool: tool, since: windowStart) else { return [] }
+        guard let totals = try? await store.tokenTotalsBySurface(
+            tool: tool, since: windowStart, owner: localOwner(tool)) else { return [] }
         let sum = totals.reduce(0) { $0 + $1.totalTokens }
         guard sum > 0 else { return [] }
         // The shares are the tool's stored totals. Which of them is *active* is, for an
@@ -382,7 +396,8 @@ public actor AttributionEngine {
     public func localValuePerMin(for tool: Tool, from start: Date, until end: Date) async -> Double? {
         let minutes = end.timeIntervalSince(start) / 60
         guard minutes > 0 else { return nil }
-        guard let value = try? await valueEngine.value(for: tool, from: start, until: end) else {
+        guard let value = try? await valueEngine.value(for: tool, from: start, until: end,
+                                                       owner: localOwner(tool)) else {
             return nil
         }
         return value / minutes
@@ -410,7 +425,7 @@ public actor AttributionEngine {
     public func dailyReport(for tool: Tool, now: Date = Date(),
                             calendar: Calendar = .current) async throws -> DailyLocalReport {
         try await DailyLocalReportReader(store: store, valueEngine: valueEngine)
-            .report(tool: tool, now: now, calendar: calendar)
+            .report(tool: tool, now: now, calendar: calendar, owner: localOwner(tool))
     }
 
     /// Local tokens attributed on this machine over the last 2 minutes — the Off-machine idle-floor

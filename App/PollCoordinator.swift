@@ -1917,7 +1917,7 @@ final class PollCoordinator {
     /// as on Claude.
     ///
     /// Shared by the poll path and the JSONL-delta re-render so the two can never disagree about
-    /// which day is being shown. `sessionCount` is per-tool scoped already.
+    /// which day is being shown. `sessionCount` reads the live account's own sessions.
     /// Whether the idle "last window" retrospective can fire for this snapshot (REV-82 — STEP_151).
     /// Beyond a prior window on record it needs the current window to be the **5-hour** width:
     /// `quota_series` persists no width, so `lastActiveWindow`'s span is five hours by construction
@@ -1936,11 +1936,15 @@ final class PollCoordinator {
             guard tool == .codex, !windowConfirmed, !hasRetrospective else { return (nil, nil) }
             return (.today, midnight)
         }
-        let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight)) ?? nil) ?? 0
+        // The live account's own sessions only (decision record 0006): another account's work
+        // must not choose which day this account's section shows.
+        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool])
+        let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
+                                                             owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }
         let yesterdayMidnight = midnight.addingTimeInterval(-86_400)
-        let yesterdaySessions =
-            ((try? await store?.sessionCount(tool: tool, since: yesterdayMidnight)) ?? nil) ?? 0
+        let yesterdaySessions = ((try? await store?.sessionCount(
+            tool: tool, since: yesterdayMidnight, owner: owner)) ?? nil) ?? 0
         if yesterdaySessions > 0 { return (.yesterday, yesterdayMidnight) }
         return (LocalDayGrain.none, midnight)
     }
