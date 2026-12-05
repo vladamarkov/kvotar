@@ -18,9 +18,6 @@ extension SQLiteStore {
         public let live: AccountKey?
         /// The rows that name no account are read too.
         public let includesRowsWithNoAccount: Bool
-        /// When the live account adopted the rows recorded before accounts were tracked: those
-        /// rows are shown marked as assumed. Nil when nothing read is assumed.
-        public let assumedBefore: Date?
 
         /// Set only when the owner could not be decided: then nothing is read, because any
         /// guess could show one account's rows under another.
@@ -31,16 +28,14 @@ extension SQLiteStore {
 
         /// The owner when `historyOwner(tool:)` failed: no quota rows at all.
         public static let undecided: HistoryOwner = {
-            var owner = HistoryOwner(live: nil, includesRowsWithNoAccount: false,
-                                     assumedBefore: nil)
+            var owner = HistoryOwner(live: nil, includesRowsWithNoAccount: false)
             owner.readsNothing = true
             return owner
         }()
 
-        public init(live: AccountKey?, includesRowsWithNoAccount: Bool, assumedBefore: Date?) {
+        public init(live: AccountKey?, includesRowsWithNoAccount: Bool) {
             self.live = live
             self.includesRowsWithNoAccount = includesRowsWithNoAccount
-            self.assumedBefore = assumedBefore
         }
 
         /// Whose sessions the History window's local side reads, as a local reader's `owner:`
@@ -62,8 +57,7 @@ extension SQLiteStore {
 
     /// The one place that decides what History reads for `tool`: the live account's rows; plus
     /// the tool's rows with no account when the live account carries the adoption mark, or when
-    /// the tool has no live account yet (so History is not empty on the day of the update). A row
-    /// is assumed when it has no account and the live account is the adopter.
+    /// the tool has no live account yet (so History is not empty on the day of the update).
     public func historyOwner(tool: Tool) throws -> HistoryOwner {
         try withPool { pool in
             try pool.read { db in
@@ -71,17 +65,14 @@ extension SQLiteStore {
                       let live = try String.fetchOne(
                         db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
                         arguments: [tool.rawValue]) else {
-                    return HistoryOwner(live: nil, includesRowsWithNoAccount: true,
-                                        assumedBefore: nil)
+                    return HistoryOwner(live: nil, includesRowsWithNoAccount: true)
                 }
                 let adopted = try Int.fetchOne(db, sql: """
                     SELECT adopted_history_before FROM known_accounts
                     WHERE tool = ? AND account_key = ?
                     """, arguments: [tool.rawValue, live])
-                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 return HistoryOwner(live: AccountKey(rawValue: live),
-                                    includesRowsWithNoAccount: adopted != nil,
-                                    assumedBefore: adopted)
+                                    includesRowsWithNoAccount: adopted != nil)
             }
         }
     }

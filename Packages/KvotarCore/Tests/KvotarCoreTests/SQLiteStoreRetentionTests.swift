@@ -697,8 +697,7 @@ final class SQLiteStoreRetentionTests: XCTestCase {
         XCTAssertTrue(range.contains(
             "USING INDEX history_rollups_tool_account_hour (tool=? AND <expr>=? AND hour_start>? AND hour_start<?)"),
             range)
-        let legacy = SQLiteStore.HistoryOwner(live: .unidentified, includesRowsWithNoAccount: true,
-                                              assumedBefore: nil).filter
+        let legacy = SQLiteStore.HistoryOwner(live: .unidentified, includesRowsWithNoAccount: true).filter
         let both = try await plan(SQLiteStore.rollupRangeSQL(legacy),
                                   ["codex", 0, 3_600] + legacy.arguments)
         XCTAssertTrue(both.contains("USING INDEX history_rollups_tool_account_hour (tool=? AND <expr>=?"),

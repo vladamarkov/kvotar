@@ -24,9 +24,9 @@ final class HistoryExperienceAccountTests: XCTestCase {
         return HXFix.utcCalendar.date(from: components)!
     }
 
-    /// The rows from before accounts were tracked are shown under the account that adopted
-    /// them like any of its own: the strip and the weekly curve run straight through the
-    /// moment of adoption, and no note names it (decided on 2026-12-05).
+    /// The rows from before accounts were tracked reach the display as the adopting account's
+    /// own rows: the report no longer carries the moment of adoption, so the strip and the weekly
+    /// curve run through it unbroken, and no view names it (decided on 2026-12-05).
     func testAdoptedHistoryIsDrawnThroughWithNoMark() throws {
         let end = adoption.addingTimeInterval(2 * 6 * 3600)
         let readings = HXFix.readings(endingAt: end.addingTimeInterval(6 * 3600),
@@ -35,19 +35,15 @@ final class HistoryExperienceAccountTests: XCTestCase {
                                      used: 20, readings: readings)
         let block = HXFix.block(at: adoption.addingTimeInterval(-3_600))
         let codex = HXFix.tool(.codex, limitBlocks: [block], quotaWindows: contiguous,
-                               weeklyLimits: [week], assumedBefore: adoption)
+                               weeklyLimits: [week])
         let section = try XCTUnwrap(quota([codex]).sections.first)
         XCTAssertEqual(section.segments.map(\.pointIDs.count), [4])
         XCTAssertEqual(section.segments.first?.joinedIDs.count, 4)
+        XCTAssertEqual(section.curves.count, 1)
 
-        let plain = try XCTUnwrap(quota([HXFix.tool(
-            .codex, limitBlocks: [block], quotaWindows: contiguous,
-            weeklyLimits: [week])]).sections.first)
-        XCTAssertEqual(section.curves, plain.curves, "the weekly curve is not broken")
-
-        let experience = HXFix.experience([codex])
-        let strings = HXFix.allStrings(of: experience.recap)
-            + HXFix.allStrings(of: HXFix.pages([codex], .tool(.codex)).hardBlocks)
+        let pages = HXFix.pages([codex], .tool(.codex))
+        let strings = HXFix.allStrings(of: HXFix.experience([codex]).recap)
+            + HXFix.allStrings(of: pages.hardBlocks) + HXFix.allStrings(of: pages.quota)
         XCTAssertFalse(strings.contains { $0.contains("Recorded before") }, "\(strings)")
     }
 

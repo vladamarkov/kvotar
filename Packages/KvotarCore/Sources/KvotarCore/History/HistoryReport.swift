@@ -319,10 +319,6 @@ public struct HistoryReport: Sendable, Equatable {
         /// Starts where their readings start — 2026-09-13 for the secondary, 2026-09-16 for model
         /// allowances — and is empty for a tool with no weekly limit.
         public let weeklyLimits: [WeeklyLimitOutcome]
-        /// The quota-side rows recorded before this moment were recorded before Kvotar tracked
-        /// accounts and are shown under the live account, which adopted them, marked as assumed
-        /// (decision record 0006). Nil when nothing shown is assumed.
-        public let assumedBefore: Date?
         /// False in the "account not identified" mode (Codex answers but there is no sign-in
         /// file); that history is its own.
         public let accountIdentified: Bool
@@ -339,7 +335,7 @@ public struct HistoryReport: Sendable, Equatable {
                     modelValues: [ModelValue] = [],
                     quotaWindows: [QuotaWindowOutcome] = [],
                     weeklyLimits: [WeeklyLimitOutcome] = [],
-                    assumedBefore: Date? = nil, accountIdentified: Bool = true) {
+                    accountIdentified: Bool = true) {
             self.tool = tool
             self.sessions = sessions
             self.totalTokens = totalTokens
@@ -360,7 +356,6 @@ public struct HistoryReport: Sendable, Equatable {
             self.criticalObservations = criticalObservations
             self.quotaWindows = quotaWindows
             self.weeklyLimits = weeklyLimits
-            self.assumedBefore = assumedBefore
             self.accountIdentified = accountIdentified
         }
 

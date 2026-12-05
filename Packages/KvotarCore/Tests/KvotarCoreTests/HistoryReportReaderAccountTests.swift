@@ -89,29 +89,27 @@ final class HistoryReportReaderAccountTests: XCTestCase {
                 .map(\.usedPct)
         }
 
-        // No live account yet: the rows from before accounts were tracked, not marked.
+        // No live account yet: the rows from before accounts were tracked.
         var owner = try await store.historyOwner(tool: .codex)
         XCTAssertNil(owner.live)
-        XCTAssertNil(owner.assumedBefore)
+        XCTAssertTrue(owner.includesRowsWithNoAccount)
         var values = try await read(owner)
         XCTAssertEqual(values, [10])
 
-        let adopter = SQLiteStore.HistoryOwner(live: personal, includesRowsWithNoAccount: true,
-                                               assumedBefore: base)
+        let adopter = SQLiteStore.HistoryOwner(live: personal, includesRowsWithNoAccount: true)
         values = try await read(adopter)
         XCTAssertEqual(values, [10, 30])
         values = try await read(SQLiteStore.HistoryOwner(
-            live: business, includesRowsWithNoAccount: false, assumedBefore: nil))
+            live: business, includesRowsWithNoAccount: false))
         XCTAssertEqual(values, [40])
-        owner = SQLiteStore.HistoryOwner(live: .unidentified, includesRowsWithNoAccount: false,
-                                         assumedBefore: nil)
+        owner = SQLiteStore.HistoryOwner(live: .unidentified, includesRowsWithNoAccount: false)
         values = try await read(owner)
         XCTAssertEqual(values, [20])
         XCTAssertFalse(owner.accountIdentified)
         XCTAssertTrue(adopter.accountIdentified)
     }
 
-    /// The decision is the store's: the adopter reads the old rows marked, another account never.
+    /// The decision is the store's: the adopter reads the old rows, another account never.
     func testHistoryOwnerFollowsTheAdoptionMark() async throws {
         let store = try SQLiteStore(path: dbPath)
         try await write(store, nil, used: 10, day: 0)
@@ -119,18 +117,15 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         var owner = try await store.historyOwner(tool: .codex)
         XCTAssertEqual(owner.live, personal)
         XCTAssertTrue(owner.includesRowsWithNoAccount)
-        XCTAssertEqual(owner.assumedBefore, base.addingTimeInterval(86_400))
 
         try await write(store, business, used: 40, day: 2)
         owner = try await store.historyOwner(tool: .codex)
         XCTAssertEqual(owner.live, business)
         XCTAssertFalse(owner.includesRowsWithNoAccount)
-        XCTAssertNil(owner.assumedBefore)
 
         let claude = try await store.historyOwner(tool: .claude)
         XCTAssertNil(claude.live)
         XCTAssertTrue(claude.includesRowsWithNoAccount)
-        XCTAssertNil(claude.assumedBefore, "Claude's history is its one ordinary history")
         XCTAssertTrue(claude.accountIdentified)
     }
 
@@ -147,16 +142,14 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         // Business is live: none of the old rows, none of Personal's.
         var report = try codex(await reader.report(now: now))
         XCTAssertEqual(report.quotaWindows.map(\.highWaterPct), [70])
-        XCTAssertNil(report.assumedBefore)
         XCTAssertTrue(report.accountIdentified)
         XCTAssertEqual(report.accountChanges.filter { $0.kind == .accountSwitched }.count, 1,
                        "a switch shows under either account")
 
-        // Back to Personal, the adopter: the old rows are shown and marked.
+        // Back to Personal, the adopter: the old rows are shown.
         try await write(store, personal, used: 35, day: 3)
         report = try codex(await reader.report(now: now))
         XCTAssertEqual(report.quotaWindows.map(\.highWaterPct), [20, 30, 35])
-        XCTAssertEqual(report.assumedBefore, base.addingTimeInterval(86_400))
         XCTAssertEqual(report.accountChanges.filter { $0.kind == .accountSwitched }.count, 2)
 
         // The forecast reads Personal's own rows only.
@@ -191,7 +184,6 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertTrue(report.limitBlocks.isEmpty)
         XCTAssertTrue(report.accountChanges.isEmpty)
         XCTAssertNil(report.watchingSince)
-        XCTAssertNil(report.assumedBefore)
         XCTAssertTrue(report.projects.isEmpty, "\(report.projects.map(\.name))")
         XCTAssertTrue(report.topSessions.isEmpty)
         XCTAssertEqual(report.totalTokens, 0)
@@ -210,14 +202,12 @@ final class HistoryReportReaderAccountTests: XCTestCase {
 
         let report = try codex(await reader.report(now: now))
         XCTAssertEqual(report.quotaWindows.map(\.highWaterPct), [50])
-        XCTAssertNil(report.assumedBefore)
         XCTAssertFalse(report.accountIdentified)
 
         // The first named account after it adopts the old rows; the unidentified ones stay apart.
         try await write(store, personal, used: 30, day: 2)
         let named = try codex(await reader.report(now: now))
         XCTAssertEqual(named.quotaWindows.map(\.highWaterPct), [10, 30])
-        XCTAssertNotNil(named.assumedBefore)
     }
 
     /// The hour of the first verified poll holds two hourly summaries, the old one and the
@@ -245,8 +235,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
                                      hour, nextReset, hour + 3_000, personalKey])
             }
         }
-        let owner = SQLiteStore.HistoryOwner(live: personal, includesRowsWithNoAccount: true,
-                                             assumedBefore: base)
+        let owner = SQLiteStore.HistoryOwner(live: personal, includesRowsWithNoAccount: true)
         let hit = SQLiteStore.LimitHit(
             firedAt: Date(timeIntervalSince1970: TimeInterval(hour + 500)),
             windowStart: Date(timeIntervalSince1970: TimeInterval(blockingReset - 18_000)))

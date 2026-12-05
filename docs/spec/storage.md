@@ -223,8 +223,8 @@ it at launch ([notifications](notifications.md)).
 - *Legacy presentation*: a reader's `history:` entry point, with the `HistoryOwner` that
   `historyOwner(tool:)` decides: the live account's rows, plus the tool's rows with no account
   when the live account carries the adoption mark, or when the tool has no live account yet (so
-  History is not empty on the day of the update). Rows with no account read this way are
-  *assumed*. Only the History window uses it ([History](history.md)). When the owner cannot be
+  History is not empty on the day of the update). Those rows are shown as the account's own,
+  with no mark. Only the History window uses it ([History](history.md)). When the owner cannot be
   read, History reads no quota row at all.
 
 (`SQLiteStore+Accounts.swift`, `SQLiteStore+HistoryOwner.swift`; tests

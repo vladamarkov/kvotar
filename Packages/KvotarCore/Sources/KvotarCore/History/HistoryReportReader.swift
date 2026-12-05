@@ -176,7 +176,7 @@ public struct HistoryReportReader: Sendable {
             workPerPercent: workPerPercent, days: days, workByHour: workByHour,
             criticalObservations: criticalObservations, modelValues: modelValues,
             quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
-            assumedBefore: owner.assumedBefore, accountIdentified: owner.accountIdentified)
+            accountIdentified: owner.accountIdentified)
     }
 
     // MARK: - Weekly limits (STEP_227 — REV-104 §4)
