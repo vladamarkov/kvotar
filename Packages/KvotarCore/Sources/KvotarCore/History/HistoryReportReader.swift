@@ -40,9 +40,10 @@ public struct HistoryReportReader: Sendable {
         // cannot be read, no quota-side row is shown: the rows that name no account could be
         // another account's adopted history.
         let owner = (try? await store.historyOwner(tool: tool)) ?? .undecided
-        // Whose sessions every local total reads: the live account's own, decided by the one
-        // helper; there is no legacy read on the local side. With no account proven yet every
-        // session of the tool is read; when the owner could not be read, none is.
+        // Whose sessions every local total reads, decided by the one helper: the live account's
+        // own, plus the sessions that name no account when it adopted the older rows. With no
+        // account proven yet every session of the tool is read; when the owner could not be
+        // read, none is.
         let local = owner.localOwner(tool: tool)
         let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: start, until: end,
                                                                owner: local)) ?? []
@@ -392,7 +393,7 @@ public struct HistoryReportReader: Sendable {
     func workPerPercentSeries(tool: Tool, from start: Date, until end: Date,
                               calendar: Calendar = .current,
                               owner: SQLiteStore.HistoryOwner,
-                              local: AccountKey?? = nil) async -> WorkPerPercentSeries {
+                              local: LocalOwner? = nil) async -> WorkPerPercentSeries {
         guard start < end,
               let rollups = try? await store.historyRollups(tool: tool, since: start, until: end,
                                                             history: owner),
@@ -438,7 +439,7 @@ public struct HistoryReportReader: Sendable {
     /// token.
     private func dayBuckets(tool: Tool, hourly: [SQLiteStore.HourlyModelTokenTotals],
                             hourlyProjects: [SQLiteStore.HourlyProjectTokenTotals] = [],
-                            from start: Date, until end: Date, owner: AccountKey?? = nil,
+                            from start: Date, until end: Date, owner: LocalOwner? = nil,
                             limitHits: [Date], calendar: Calendar) async -> [HistoryReport.Day] {
         guard start < end else { return [] }
         var tokens: [Date: Int] = [:]
@@ -529,7 +530,7 @@ public struct HistoryReportReader: Sendable {
     /// 7-day buckets walking back from `end`; the last one is clipped at `start` and flagged
     /// partial. For the 30-day period that is four full weeks and one 2-day remainder.
     private func weekBuckets(tool: Tool, from start: Date, until end: Date,
-                             owner: AccountKey??) async -> [HistoryReport.Week] {
+                             owner: LocalOwner?) async -> [HistoryReport.Week] {
         var weeks: [HistoryReport.Week] = []
         var bucketEnd = end
         while bucketEnd > start {

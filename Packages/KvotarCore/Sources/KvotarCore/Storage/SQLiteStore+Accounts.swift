@@ -57,6 +57,21 @@ extension SQLiteStore {
         }
     }
 
+    /// Whether `account` adopted the tool's rows from before accounts were tracked (its
+    /// `adopted_history_before` is set; at most one account per tool). Stored state that never
+    /// changes once set, so a caller reads it where it learns the live account, not per query.
+    public func adoptedHistory(tool: Tool, account: AccountKey) throws -> Bool {
+        try withPool { pool in
+            try pool.read { db in
+                guard try Self.tracksAccounts(db) else { return false }
+                return try Bool.fetchOne(db, sql: """
+                    SELECT adopted_history_before IS NOT NULL FROM known_accounts
+                    WHERE tool = ? AND account_key = ?
+                    """, arguments: [tool.rawValue, account.rawValue]) ?? false
+            }
+        }
+    }
+
     /// Whether this database has the account columns (migration `v26_account_boundary`).
     static func tracksAccounts(_ db: Database) throws -> Bool {
         try db.columns(in: "poll_snapshots").contains { $0.name == "account_key" }

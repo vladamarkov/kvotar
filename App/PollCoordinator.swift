@@ -140,6 +140,10 @@ final class PollCoordinator {
     /// from the store. Absent for a tool that has named none: Claude, and Codex before its first
     /// proven reading.
     private(set) var liveAccount: [Tool: AccountKey] = [:]
+    /// Whether the live account adopted the history from before accounts were tracked, so its
+    /// local reads also take the sessions that name no account. Read from the store where the
+    /// live account is learnt (launch, activation); it never changes for an account.
+    private var liveAdopted: [Tool: Bool] = [:]
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -381,11 +385,15 @@ final class PollCoordinator {
             // The account the tool was last on. Everything restored below is that account's own.
             let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
             if let account {
+                // A failed read is no adoption: the account then reads its own sessions only.
+                let adopted = (try? await store.adoptedHistory(tool: tool, account: account))
+                    ?? false
                 liveAccount[tool] = account
+                liveAdopted[tool] = adopted
                 await notificationEngine.resetAccount(tool: tool, account: account)
-                await offMachine.reset(tool: tool, account: account)
+                await offMachine.reset(tool: tool, account: account, adopted: adopted)
                 await monthlyAttribution.resetAccount(tool: tool, account: account)
-                await attribution?.setLiveAccount(tool: tool, account: account)
+                await attribution?.setLiveAccount(tool: tool, account: account, adopted: adopted)
                 viewModel.setAccount(tool: tool, account: account)
                 // A daily report read before the engine knew the account read every session of
                 // the tool: the new generation drops one still in flight, and one already shown
@@ -950,11 +958,16 @@ final class PollCoordinator {
                 throw AccountSwitchNotCommitted()
             }
         }
+        // Whether the incoming account adopted the older history: the write above may just have
+        // set the mark. A failed read is no adoption: the account reads its own sessions only.
+        let adopted = ((try? await store?.adoptedHistory(tool: tool, account: incoming)) ?? nil)
+            ?? false
         // Publish. From here every engine holds the incoming account's state and no other.
         // The generation and everything this object and the view model hold of the outgoing
         // account go in one step, before the first suspension: work that resumes in between
         // finds neither the old generation nor the old inputs.
         liveAccount[tool] = incoming
+        liveAdopted[tool] = adopted
         activation[tool, default: 0] += 1
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
@@ -982,10 +995,10 @@ final class PollCoordinator {
         await stateEngine.resetAccount(tool: tool)
         await stateEngine.seedResetAnchor(tool: tool, resetsAt: ownLast?.0.primaryResetsAt,
                                           usedPct: ownLast?.0.primaryUsedPct)
-        await offMachine.reset(tool: tool, account: incoming)
+        await offMachine.reset(tool: tool, account: incoming, adopted: adopted)
         await monthlyAttribution.resetAccount(tool: tool, account: incoming)
         await notificationEngine.resetAccount(tool: tool, account: incoming)
-        await attribution?.setLiveAccount(tool: tool, account: incoming)
+        await attribution?.setLiveAccount(tool: tool, account: incoming, adopted: adopted)
         await seedAccountDisplay(tool: tool, account: incoming)
         if change == .switched {
             viewModel.noteAccountChanged(tool: tool, email: snapshot.email,
@@ -1987,7 +2000,8 @@ final class PollCoordinator {
         }
         // The live account's own sessions only (decision record 0006): another account's work
         // must not choose which day this account's section shows.
-        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool])
+        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool],
+                                          adopted: liveAdopted[tool] ?? false)
         let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
                                                              owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }

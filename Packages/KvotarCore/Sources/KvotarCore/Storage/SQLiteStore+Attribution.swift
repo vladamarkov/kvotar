@@ -44,10 +44,10 @@ extension SQLiteStore {
     /// call carry very different cached shares, and the bar tilted toward whichever surface cached
     /// most.
     ///
-    /// `owner` given: only the sessions of exactly that account (decision record 0006); left
+    /// `owner` given: only the sessions it names (`LocalOwner`, decision record 0006); left
     /// out, every session of the tool. The same parameter on every local reader below.
     public func tokenTotalsBySurface(tool: Tool, since windowStart: Date,
-                                     owner: AccountKey?? = nil) throws -> [SurfaceTokenTotals] {
+                                     owner: LocalOwner? = nil) throws -> [SurfaceTokenTotals] {
         let start = Int(windowStart.timeIntervalSince1970)
         let filter = LocalOwnerFilter(owner)
         let tokenSum: String
@@ -97,7 +97,7 @@ extension SQLiteStore {
     /// no start time) is recorded. The §3.3 null-window attribution fallback: when the poll side
     /// cannot supply a real quota-window start, the most recent session's start stands in
     /// (UI Spec §3.3 "most recent JSONL session_meta.timestamp"; STEP_26).
-    public func mostRecentSessionStart(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
+    public func mostRecentSessionStart(tool: Tool, owner: LocalOwner? = nil) throws -> Date? {
         let filter = LocalOwnerFilter(owner)
         return try withPool { pool in
             try pool.read { db in
@@ -118,7 +118,7 @@ extension SQLiteStore {
     /// across launches, so the burn-card liveness gap survives a restart instead of falsely
     /// reading "Claude Code idle" until the first successful poll. Covered by the
     /// `local_usage_events_tool_recorded_at` index, so it is a cheap MAX lookup.
-    public func mostRecentEventAt(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
+    public func mostRecentEventAt(tool: Tool, owner: LocalOwner? = nil) throws -> Date? {
         let filter = LocalOwnerFilter(owner)
         return try withPool { pool in
             try pool.read { db in
@@ -133,7 +133,7 @@ extension SQLiteStore {
     /// The most recently active session for `tool` whose `last_seen_at >= windowStart`, or `nil`
     /// when no session has been seen in that window (nothing to show as the current session).
     public func currentSession(tool: Tool, since windowStart: Date,
-                               owner: AccountKey?? = nil) throws -> CurrentSession? {
+                               owner: LocalOwner? = nil) throws -> CurrentSession? {
         let start = Int(windowStart.timeIntervalSince1970)
         let filter = LocalOwnerFilter(owner)
         return try withPool { pool in

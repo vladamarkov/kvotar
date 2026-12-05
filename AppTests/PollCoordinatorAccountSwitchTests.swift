@@ -959,8 +959,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
 
     // MARK: The popover's day report across a switch
 
-    /// Stores one of today's events of a session that `account` started.
-    private func todaysSession(_ name: String, account: AccountKey, tokens: Int) async throws {
+    /// Stores one of today's events of a session that `account` started (nil: a session file
+    /// with no tag).
+    private func todaysSession(_ name: String, account: AccountKey?, tokens: Int) async throws {
         let at = Date().addingTimeInterval(-60)
         var event = TokenEvent(
             tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
@@ -1084,5 +1085,31 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertNotEqual(shownTokens, 740, "a read in flight across the restore is dropped")
         let own = await until { self.shownTokens == 40 }
         XCTAssertTrue(own, "the live account's own day is read")
+    }
+
+    /// A reading stored before accounts were tracked makes the first proven account the
+    /// adopter: its day also holds the sessions that name no account, at first proof, after
+    /// A → B → A and after a relaunch. The other account's day never does.
+    func testAdopterDayHoldsSessionsWithNoAccount() async throws {
+        try await store.writePoll(snapshot: reading(nil, used: 5, plan: nil, email: nil),
+                                  now: Date().addingTimeInterval(-3600))
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-b", account: business, tokens: 40)
+        try await todaysSession("rollout-u", account: nil, tokens: 7)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A, the adopter: its own and the unowned session")
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        shown = await until { self.shownTokens == 40 }
+        XCTAssertTrue(shown, "B: its own only")
+        await poll(reading(personal, used: 12, plan: "prolite", email: "name@example.com"))
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A again")
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A after a relaunch")
     }
 }

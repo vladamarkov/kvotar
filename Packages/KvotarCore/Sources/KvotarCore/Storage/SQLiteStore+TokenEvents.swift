@@ -106,9 +106,9 @@ extension SQLiteStore {
     /// first — the token-presence input the off-machine recompute buckets per poll interval
     /// (REV-53 §3). Timestamps only, no token counts: the recompute classifies intervals by
     /// presence, and the caller buckets against irregular series boundaries in Swift.
-    /// `owner` given: only the events of exactly that account's sessions.
+    /// `owner` given: only the events of the sessions it names (`LocalOwner`).
     public func tokenEventTimestamps(tool: Tool, since: Date, until: Date,
-                                     owner: AccountKey?? = nil) throws -> [Date] {
+                                     owner: LocalOwner? = nil) throws -> [Date] {
         let filter = LocalOwnerFilter(owner)
         return try withPool { pool in
             try pool.read { db in

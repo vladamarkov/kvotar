@@ -94,8 +94,10 @@ extension DisplayFormatter {
                                     now: now),
             lastEventAt: report?.lastEventAt,
             readAt: report?.readUntil,
-            // The same rule that decides whose sessions the report read.
-            groupedByAccount: AccountKey.localOwner(tool: tool, live: snapshot?.accountKey) != nil)
+            // The same rule that decides whose sessions the report read. Adoption only widens
+            // an account's read; whether the read is per account does not depend on it.
+            groupedByAccount: AccountKey.localOwner(tool: tool, live: snapshot?.accountKey,
+                                                    adopted: false) != nil)
     }
 
     /// The day's local apps as rows (STEP_197 — UI Spec §REV92 / D-118).

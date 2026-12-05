@@ -19,7 +19,7 @@ public struct DailyLocalReportReader: Sendable {
     /// `owner`: whose sessions the day holds, as `AccountKey.localOwner` decides it; left out,
     /// every session of the tool.
     public func report(tool: Tool, now: Date, calendar: Calendar,
-                       owner: AccountKey?? = nil) async throws -> DailyLocalReport {
+                       owner: LocalOwner? = nil) async throws -> DailyLocalReport {
         let population = LocalDayPolicy.population(now: now, calendar: calendar)
         let read = try await store.dailyLocalRead(tool: tool, since: population.start,
                                                   until: population.end, owner: owner)

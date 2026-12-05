@@ -3,21 +3,33 @@ import GRDB
 
 // Whose local sessions a local reader reads (decision record 0006). A local session's account is
 // the one named in its session file's tag, stored on `local_sessions.account_key`; an event's
-// account is its session's. There is no legacy read on the local side: a past session has its
-// real account, from the one-time pass, or none, and a session with none is returned to no
-// account.
+// account is its session's. A past session has its real account, from the one-time pass, or none;
+// a session with none is read by the account that adopted the history from before accounts were
+// tracked, and by no other identified account. Nothing is rewritten: the column stays NULL.
+// An event whose session row is missing is read by no identified account, the adopter included:
+// the joined readers drop it for every owner, so the `EXISTS` form does the same.
 extension SQLiteStore {
 
     /// The condition a local reader adds for its `owner:` parameter: left out, every session of
-    /// the tool; given, exactly that account's sessions (nil inside = sessions that name none).
+    /// the tool; given, the sessions `LocalOwner` names. One bound value in every form.
     struct LocalOwnerFilter {
-        let owner: AccountKey??
+        let owner: LocalOwner?
 
-        init(_ owner: AccountKey??) { self.owner = owner }
+        init(_ owner: LocalOwner?) { self.owner = owner }
+
+        /// The condition on the `account_key` of the session row `table`.
+        private func accountCondition(_ table: String) -> String {
+            switch owner {
+            case nil: return ""
+            case .only: return "\(table).account_key IS ?"
+            case .withUnowned:
+                return "(\(table).account_key IS ? OR \(table).account_key IS NULL)"
+            }
+        }
 
         /// The condition on a `local_sessions` row, or on a query that joins it as `table`.
         func sessions(_ table: String = "local_sessions") -> String {
-            owner == nil ? "" : "AND \(table).account_key IS ?"
+            owner == nil ? "" : "AND \(accountCondition(table))"
         }
 
         /// The condition on a `local_usage_events` row read without its session, through the
@@ -28,7 +40,7 @@ extension SQLiteStore {
                 AND EXISTS (SELECT 1 FROM local_sessions AS owning_session
                             WHERE owning_session.session_id = \(table).session_id
                               AND owning_session.tool = \(table).tool
-                              AND owning_session.account_key IS ?)
+                              AND \(accountCondition("owning_session")))
                 """
         }
 
@@ -45,14 +57,14 @@ extension SQLiteStore {
                                    WHERE event.session_id = session.session_id
                                      AND event.tool = session.tool))
                 FROM local_sessions AS session
-                WHERE session.tool = ? AND session.account_key IS ?
+                WHERE session.tool = ? AND \(accountCondition("session"))
                 """
         }
 
         /// The bound value of either condition.
         var arguments: [DatabaseValueConvertible?] {
             guard let owner else { return [] }
-            return [owner?.rawValue]
+            return [owner.account?.rawValue]
         }
     }
 }

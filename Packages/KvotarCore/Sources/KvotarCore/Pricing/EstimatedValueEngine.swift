@@ -70,9 +70,9 @@ public actor EstimatedValueEngine {
     }
 
     /// Est. token value for `tool`, aggregated across all models observed in each window.
-    /// `owner` given: only the sessions of exactly that account (decision record 0006).
+    /// `owner` given: only the sessions it names (`LocalOwner`, decision record 0006).
     public func estimatedValue(for tool: Tool,
-                               owner: AccountKey?? = nil) async throws -> WindowValue {
+                               owner: LocalOwner? = nil) async throws -> WindowValue {
         let now = Date()
         return WindowValue(
             weekly: try await value(for: tool, since: now.addingTimeInterval(-Self.weeklySeconds),
@@ -89,9 +89,9 @@ public actor EstimatedValueEngine {
     /// pricing-weighted local burn numerator (REV-18). Same per-model valuation as the display
     /// windows, just bounded on both sides.
     ///
-    /// `owner` given: only the sessions of exactly that account (decision record 0006).
+    /// `owner` given: only the sessions it names (`LocalOwner`, decision record 0006).
     public func value(for tool: Tool, from start: Date, until end: Date,
-                      owner: AccountKey?? = nil) async throws -> Double {
+                      owner: LocalOwner? = nil) async throws -> Double {
         try await value(for: tool, since: start, until: end, owner: owner)
     }
 
@@ -116,7 +116,7 @@ public actor EstimatedValueEngine {
     }
 
     private func value(for tool: Tool, since start: Date, until end: Date? = nil,
-                       owner: AccountKey?? = nil) async throws -> Double {
+                       owner: LocalOwner? = nil) async throws -> Double {
         let totals = try await store.tokenTotalsByModel(tool: tool, since: start, until: end,
                                                         owner: owner)
         return totals.reduce(0.0) { partial, totals in

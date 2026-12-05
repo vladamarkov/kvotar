@@ -158,6 +158,9 @@ public actor OffMachineEstimator {
     /// The account each tool is on. Every series read below is of that account's own rows; for
     /// a tool that names none it is the rows that name none.
     private var accounts: [Tool: AccountKey] = [:]
+    /// Whether that account adopted the history from before accounts were tracked: its local
+    /// work then includes the sessions that name no account.
+    private var adopted: [Tool: Bool] = [:]
     /// Raised by every `reset`. A computation notes it at its start and keeps nothing it
     /// computed when it has moved: the account key alone would match again after A → B → A.
     private var resets: [Tool: Int] = [:]
@@ -183,9 +186,10 @@ public actor OffMachineEstimator {
 
     /// Forgets the tool's window in memory. Called when the tool's account changes (decision
     /// record 0006): the last attribution and the window it described belong to the previous
-    /// account.
-    public func reset(tool: Tool, account: AccountKey?) {
+    /// account. `adopted` is the account's stored adoption mark, read once by the caller.
+    public func reset(tool: Tool, account: AccountKey?, adopted: Bool) {
         accounts[tool] = account
+        self.adopted[tool] = account != nil && adopted
         resets[tool, default: 0] += 1
         lastAttribution[tool] = nil
         lastResetsAt[tool] = nil
@@ -328,12 +332,15 @@ public actor OffMachineEstimator {
                 // its span must be in the bucket (REV-56 §5 — STEP_84). Upper bound covers the
                 // newest interval's guard span; a failed read degrades to nil = "unknown" ⇒
                 // nothing settles (never "no tokens" ⇒ over-attribution).
-                // Only the live account's own sessions are local work of this window: another
-                // account's session on this Mac spends that account, not this one.
+                // Only the sessions the live account reads are local work of this window:
+                // another account's session on this Mac spends that account, not this one. The
+                // mark read here after an await can only be a later account's when a reset came
+                // in between, and then the caller keeps nothing of this computation.
                 tokens = try? await store.tokenEventTimestamps(
                     tool: tool, since: windowStart,
                     until: now.addingTimeInterval(Self.inFlightGuard + 1),
-                    owner: AccountKey.localOwner(tool: tool, live: account))
+                    owner: AccountKey.localOwner(tool: tool, live: account,
+                                                 adopted: adopted[tool] ?? false))
                 // App coverage over `[windowStart, t_first]`. The series row at `first.polledAt`
                 // is the liveness evidence `processRunningSince` requires — only a running
                 // process could have written it — so a launch at or before the window start

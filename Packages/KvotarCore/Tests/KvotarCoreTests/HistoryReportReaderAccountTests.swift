@@ -167,6 +167,9 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         try await write(store, nil, used: 10, day: 0)
         try await write(store, personal, used: 30, day: 1)
         try await write(store, business, used: 70, day: 2)
+        // Personal, the adopter, is live again: its own and the unowned sessions are still not
+        // shown when the lookup fails.
+        try await write(store, personal, used: 35, day: 3)
         try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 1)
         try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 2)
         try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 2)
@@ -288,7 +291,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     /// A session tagged with Business adds nothing to Personal's History, while Personal is
     /// live: tokens, sessions, projects, the top sessions, the weeks, the days and the value are
     /// the same as if Business had never worked on this Mac. A session with no tag counts under
-    /// neither.
+    /// neither: no account adopted older rows here.
     func testOtherAccountsSessionAddsNothingToTokensProjectsOrValue() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
@@ -311,6 +314,43 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
     }
 
+    /// The adopter of the rows from before accounts were tracked reads every session with no
+    /// tag beside its own, whatever its date: tokens, sessions, projects, the top sessions, the
+    /// weeks, the days and the value. Business reads its own only, and Personal the same again
+    /// after A → B → A.
+    func testAdopterReadsItsOwnAndUnownedSessions() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await write(store, nil, used: 10, day: 0)
+        try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
+        try await write(store, personal, used: 30, day: 1)
+        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+        try await session(store, "rollout-u", nil, project: "/work/u2", tokens: 7_000, day: 4)
+
+        let underPersonal = try codex(await reader.report(now: now))
+        XCTAssertEqual(underPersonal.totalTokens, 13_000)
+        XCTAssertEqual(underPersonal.sessions, 3)
+        XCTAssertEqual(Set(underPersonal.projects.map(\.name)), ["/work/p", "/work/u", "/work/u2"])
+        XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
+                       ["rollout-p", "rollout-u", "rollout-u-old"])
+        XCTAssertEqual(underPersonal.weeks.reduce(0) { $0 + $1.tokens }, 13_000)
+        XCTAssertEqual(underPersonal.days.reduce(0) { $0 + $1.tokens }, 13_000)
+        // 13,000 input tokens at the synthetic $2.00 per million.
+        XCTAssertEqual(underPersonal.value, 0.026, accuracy: 1e-9)
+        XCTAssertEqual(underPersonal.evidenceFrom, base.addingTimeInterval(600))
+
+        try await write(store, business, used: 40, day: 5)
+        let underBusiness = try codex(await reader.report(now: now))
+        XCTAssertEqual(underBusiness.totalTokens, 50_000)
+        XCTAssertEqual(underBusiness.sessions, 1)
+        XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+
+        try await write(store, personal, used: 35, day: 6)
+        let again = try codex(await reader.report(now: now))
+        XCTAssertEqual(localTotals(again), localTotals(underPersonal))
+    }
+
     /// The "account not identified" mode, a Codex with no account proven yet, and Claude read
     /// every session of the tool, tagged or not.
     func testUnidentifiedModeAndClaudeReadEverySession() async throws {
@@ -328,9 +368,15 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(unidentified.totalTokens, 58_000)
         XCTAssertEqual(unidentified.sessions, 3)
 
-        XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil))
-        XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil))
-        XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified))
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal), .some(personal))
+        for adopted in [false, true] {
+            XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil, adopted: adopted))
+            XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil, adopted: adopted))
+            XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified,
+                                               adopted: adopted))
+        }
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, adopted: false),
+                       .only(personal))
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, adopted: true),
+                       .withUnowned(personal))
     }
 }
