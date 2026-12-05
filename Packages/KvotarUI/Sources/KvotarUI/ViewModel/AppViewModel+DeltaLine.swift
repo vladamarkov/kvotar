@@ -20,6 +20,10 @@ extension AppViewModel {
         // and pill read from the same instant as the degraded window.
         renderDisplay(tool: tool, now: now)
         guard let inputs = snapshotInputs(for: tool, now: now) else { return }
+        // Mid-switch the tab can still draw the previous account's reading while the key already
+        // names the new one. That render is not a look at the new account: nothing is saved and
+        // the switch line waits for the display that shows the new account's own reading.
+        guard inputs.snapshot.accountKey == accountKeys[tool] else { return }
 
         let header: HeaderSection?
         let pill: String?
@@ -49,6 +53,13 @@ extension AppViewModel {
         let previous = lastOpenSnapshot[tool]
         lastOpenSnapshot[tool] = current
         onPersistLastOpenSnapshot?(tool, current.encoded())
+
+        // A switch since the tab was last shown is the whole news of this display. Nothing is
+        // compared across it: the look before belongs to another account, or there was none.
+        if let line = pendingAccountChange.removeValue(forKey: tool) {
+            deltaLines[tool] = line
+            return
+        }
 
         // Absent snapshot (first ever open of this tab, or a reset database) → no line.
         guard let previous else { return }

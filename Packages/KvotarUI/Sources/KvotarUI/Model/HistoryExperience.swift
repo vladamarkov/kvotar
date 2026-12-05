@@ -745,6 +745,8 @@ public struct HistoryExperience: Sendable {
         /// What VoiceOver calls each plot: `Claude weekly chart`, `Claude window chart`.
         public let weeklyChartLabel: String
         public let stripChartLabel: String
+        /// `Account not identified` under the title in that mode; nil otherwise.
+        public let caption: String?
 
         public var id: Tool { provider }
 
@@ -844,8 +846,10 @@ public struct HistoryExperience: Sendable {
                     weeklyPoints: [QuotaPoint] = [], curves: [QuotaCurve] = [],
                     ticks: [QuotaAxisTick] = [], valueLabels: [QuotaValueLabel] = [],
                     dayLenses: [QuotaDayLens] = [],
-                    weeklyChartLabel: String? = nil, stripChartLabel: String? = nil) {
+                    weeklyChartLabel: String? = nil, stripChartLabel: String? = nil,
+                    caption: String? = nil) {
             self.provider = provider
+            self.caption = caption
             self.title = title
             self.weeklyChartLabel = weeklyChartLabel ?? "\(title) weekly chart"
             self.stripChartLabel = stripChartLabel ?? "\(title) window chart"

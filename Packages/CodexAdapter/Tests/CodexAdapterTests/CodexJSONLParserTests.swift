@@ -649,4 +649,73 @@ final class CodexJSONLParserTests: XCTestCase {
         XCTAssertEqual(batch.lastCumulativeTotal, 20,
                        "the dropped inherited block must not become the carry")
     }
+
+    // MARK: The session's owner (decision record 0006)
+
+    /// The session's tag gives the same key the account adapter gives a reading of that login
+    /// and workspace.
+    func testSessionMetaTagBecomesKey() throws {
+        let file = try jsonlData("codex_local_tagged")
+        let header = Data(file[file.startIndex..<(try XCTUnwrap(file.firstIndex(of: 0x0A)))])
+        let resolved = try XCTUnwrap(parser.parseSessionMeta(header))
+        XCTAssertEqual(resolved.surfaceBucket, "CLI")
+        XCTAssertEqual(resolved.account, SyntheticAccount.personalKey)
+        XCTAssertFalse(try XCTUnwrap(resolved.account).rawValue.contains("user-synthetic"),
+                       "the key is a digest, never a raw id")
+    }
+
+    /// A header whose surface cannot be told still says whose session it is, and an id that is
+    /// only white space or a line break is no id, by the same rule the account adapter uses.
+    func testOwnerIsReadWithoutAnOriginatorAndBlankIdsAreNoOwner() throws {
+        let ownerOnly = #"{"type":"session_meta","payload":{"creator_user_id":"user-synthetic-0001","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}}"#
+        let resolved = try XCTUnwrap(parser.parseSessionMeta(Data(ownerOnly.utf8)))
+        XCTAssertEqual(resolved.account, SyntheticAccount.personalKey)
+        XCTAssertEqual(resolved.surfaceBucket, CodexJSONLParser.surfaceUnknown)
+
+        for blank in [" ", "\\n", "\\t \\n"] {
+            let meta = #"{"type":"session_meta","payload":{"originator":"codex_cli_rs","creator_user_id":""# + blank + #"","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}}"#
+            let parsed = try XCTUnwrap(parser.parseSessionMeta(Data(meta.utf8)), meta)
+            XCTAssertNil(parsed.account, meta)
+        }
+        XCTAssertNil(parser.parseSessionMeta(Data(#"{"type":"session_meta","payload":{}}"#.utf8)))
+    }
+
+    /// No tag, half a tag or a tag of the wrong shape: the file has no owner, and nothing else
+    /// about it is lost.
+    /// A read that fails after the file opened is not "no first line": the owner pass counts
+    /// it as unreadable and stays open, where "no line" would let it finish.
+    func testReadFailingAfterTheOpenIsNotNoLine() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("first-line-\(UUID().uuidString).jsonl")
+        try Data(#"{"type":"session_meta","payload":{}}"#.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct ReadFailed: Error {}
+        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path,
+                                                      read: { _, _ in throw ReadFailed() }),
+                       .readFailed)
+        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path), .noLine,
+                       "the same file read normally has no complete first line")
+    }
+
+    func testUntaggedFileHasNoKey() throws {
+        for payload in [
+            #"{"originator":"codex_cli_rs"}"#,
+            #"{"originator":"codex_cli_rs","creator_user_id":"user-synthetic-0001"}"#,
+            #"{"originator":"codex_cli_rs","creator_account_id":"00000000-0000-4000-8000-0000000000a1"}"#,
+            #"{"originator":"codex_cli_rs","creator_user_id":7,"creator_account_id":{"id":1}}"#,
+        ] {
+            let meta = #"{"type":"session_meta","payload":"# + payload + "}"
+            let resolved = try XCTUnwrap(parser.parseSessionMeta(Data(meta.utf8)), payload)
+            XCTAssertNil(resolved.account, payload)
+            XCTAssertEqual(resolved.originator, "codex_cli_rs")
+        }
+    }
+
+    /// A limit event carries the owner of the file it was seen in.
+    func testQuota429ObservationCarriesTheSessionsOwner() {
+        let line = #"{"type":"error","payload":{"type":"error"},"message":"usage limit reached 429"}"#
+        let seen = parser.detectQuota429(Data(line.utf8), sourceFile: "rollout-a.jsonl",
+                                         account: SyntheticAccount.businessKey)
+        XCTAssertEqual(seen.map(\.accountKey), [SyntheticAccount.businessKey])
+    }
 }

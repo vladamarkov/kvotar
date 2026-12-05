@@ -113,6 +113,8 @@ final class SQLiteStoreTests: XCTestCase {
             "unpriced_models",
             // v25 model limit series (§17.1 — STEP_209).
             "model_limit_series",
+            // v26 account boundary (decision record 0006).
+            "known_accounts",
         ]
 
         try await store.withPool { pool in
@@ -122,8 +124,8 @@ final class SQLiteStoreTests: XCTestCase {
                 }
                 let version = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-                XCTAssertEqual(version, "25",
-                               "v25 model limit series applied (STEP_209)")
+                XCTAssertEqual(version, "28",
+                               "the migration lineage reaches the account boundary")
                 // v2 additive forensic columns on poll_health_events (§9.5 — R31-4).
                 let cols = try db.columns(in: "poll_health_events").map(\.name)
                 for col in ["response_headers_json", "response_body", "category",

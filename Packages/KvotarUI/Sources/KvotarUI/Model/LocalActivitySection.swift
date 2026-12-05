@@ -127,12 +127,15 @@ public struct LocalActivitySection: Sendable, Equatable {
     public let lastEventAt: Date?
     /// When the shown report was read.
     public let readAt: Date?
+    /// The figures are the live account's own sessions (decision record 0006): true for an
+    /// identified Codex account, so the summary's card says how activity is grouped.
+    public let groupedByAccount: Bool
 
     public init(availability: Availability, statusCopy: String?, summary: LabeledRow?,
                 recentRate: String, cacheHit: String, surfaces: [SurfaceRow] = [],
                 projects: [ProjectRow], moreCount: Int, valueRows: [LabeledRow],
                 valueNote: String, overflowLabel: String? = nil, sourceTag: SourceTag? = nil,
-                lastEventAt: Date?, readAt: Date?) {
+                lastEventAt: Date?, readAt: Date?, groupedByAccount: Bool = false) {
         self.availability = availability
         self.statusCopy = statusCopy
         self.summary = summary
@@ -147,5 +150,6 @@ public struct LocalActivitySection: Sendable, Equatable {
         self.sourceTag = sourceTag
         self.lastEventAt = lastEventAt
         self.readAt = readAt
+        self.groupedByAccount = groupedByAccount
     }
 }

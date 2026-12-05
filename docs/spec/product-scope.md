@@ -38,6 +38,10 @@ panel).
 What it does and what "local" means: [README.md](../../README.md). Scope going forward:
 [VISION.md](../../VISION.md). Code layout: [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
+It shows one live account per tool and remembers the others it has seen
+([decision 0006](../decisions/0006-accounts.md)). Only Codex names its account today; Claude is
+one unnamed account.
+
 It ships the menu bar and popover, notifications, the History window, the
 [first-run window](first-run-window.md), the right-click menu (which holds the settings available today; a separate Settings window is planned future work, Decided 1), the
 `kvotar` command-line tool and one local database ([storage](storage.md)).
@@ -54,7 +58,7 @@ sync or Kvotar server receiving your usage, for now), three rules shape every pa
 | Not | Why |
 |---|---|
 | A tracker of API-key or gateway billing | Quota comes from each tool's subscription sign-in |
-| A multi-account or team view | One account per tool, the one it is signed in to now; a Team or Enterprise seat is one person's seat (`App/AppDelegate.swift`) |
+| A multi-account or team view | One live account per tool, the one it is signed in to now; the others are remembered with their own history but shown nowhere yet. A Team, Business or Enterprise seat is one person's seat (`App/AppDelegate.swift`) |
 | Something that acts for you | It never pauses, stops or changes a session; the user decides when to push or pace ([VISION.md](../../VISION.md)) |
 
 What Kvotar never does with credentials and content is the four safety rules in
@@ -100,7 +104,10 @@ percent left in [display semantics](display-semantics.md); poll, refusal and hol
 | Term | Meaning |
 |---|---|
 | **Tool** | Claude or Codex: one of the two `Tool` cases |
-| **Account** | The one subscription a tool is signed in to now. Kvotar has no account of its own |
+| **Login** | The person signed in to a tool: one email, one user id |
+| **Workspace** | What a login works under: personal, or a Business organisation. One login can hold several |
+| **Account** | One login in one workspace. It has the quota, and Kvotar keeps history for it. The live account is the one the tool is signed in to now; Kvotar remembers the others by a digest ([decision 0006](../decisions/0006-accounts.md)). Kvotar has no account of its own |
+| **Plan** | A property of an account (`pro`, `team`, …). It can change without the account changing; a change of login or workspace is an account switch, not a plan change |
 | **Surface** | A local app that spends a tool's quota on this Mac. Claude has one, Claude Code. Codex has `Desktop`, `CLI` and `IDE extension`; an unmapped one is `Unknown`. (`CodexSurface.bucket`; `SurfaceWorkSplit.claudeMainAgent`) |
 | **Local activity** | Token use read from a tool's own session logs on this Mac (with Codex's local metadata). Kvotar does not decode or store message, prompt, or code content; it scans raw error-flagged lines for quota markers. Owned by [local usage](local-usage.md) |
 | **Elsewhere** | Quota use no local activity on this Mac explains: Claude Desktop chat (no session log), the web, a phone, another computer. Estimated, not measured. The popover header says `Not seen locally`; identifiers say `offMachine` |
@@ -113,7 +120,7 @@ conventions](../../PATTERNS.md#naming-conventions-baseline-4). Window names belo
 ## Rejected alternatives
 
 From the private scope record; reopening any needs the maintainer's approval: more tools (Cursor,
-Copilot, Windsurf); API or gateway usage; several accounts per tool; telling editor hosts apart
+Copilot, Windsurf); API or gateway usage; several accounts per tool side by side with live numbers; telling editor hosts apart
 beyond `IDE extension`; syncing session logs between machines; a dashboard, a team view, automatic
 intervention or blocking.
 
@@ -123,6 +130,8 @@ intervention or blocking.
 |---|---|---|
 | Comments promise the window for "Step 30" | `MenuBarController`, `AppDelegate`, `AppViewModel` and `MenuBarDisplay` say Step 30's settings window absorbs the display picker; Step 30 shipped without one | Replace the obsolete "Step 30" promise: settings available today live in the right-click menu; a separate Settings window remains planned future work, with no release target assigned (Decided 1) |
 | PATTERNS naming table fixes window names | Fixed `5-hour` and `Weekly`; quota-readings names windows from their width | Point the two PATTERNS rows at quota-readings |
+| Only the live account is shown | Remembered accounts have their own history, shown nowhere; nothing says another account was used ([decision 0006](../decisions/0006-accounts.md)) | Proposals, each its own decision: a History account picker, a "last seen" line for an inactive account, a way to forget an account; live reading of the other workspace under the same login |
+| Claude names no account | Claude is one unnamed account; a Claude switch is the `account_rebound` event of the Claude app only | Proposal: the same account boundary for Claude, with Claude's own identity |
 | `off-machine` in shipped copy | The since-last-look line says `+N% off-machine` (`DeltaLine.swift`); PATTERNS bans it | Say `elsewhere` ([explanations Decided 2](explanations.md#decided)) |
 
 ## Code and test pointers
@@ -135,3 +144,5 @@ intervention or blocking.
 - `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift`: `DetectionStatus.classify`.
   Test: `DetectionStatusTests`.
 - `Packages/KvotarCore/Sources/KvotarCore/Attribution/CodexSurface.swift`: the Codex surfaces.
+- `Packages/KvotarCore/Sources/KvotarCore/Accounts/AccountKey.swift`: the account key. Test:
+  `AccountKeyTests`.

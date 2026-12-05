@@ -95,6 +95,17 @@ public enum AccountAdapterError: Error, Equatable {
     case httpStatus(Int)
     /// Response body could not be decoded into the expected shape.
     case decoding(String)
+    /// The tool answered, but the reading could not be tied to an account: its ids are missing, the
+    /// two calls of the poll name different workspaces, or the sign-in file changed while the poll
+    /// ran (decision record 0006). The reading is not returned, so it is neither stored under an
+    /// account nor compared with the previous one; the poll is an ordinary failed poll. The payload
+    /// is a short reason for the log line and never holds an id.
+    case ownerNotEstablished(String)
+
+    public var isOwnerNotEstablished: Bool {
+        if case .ownerNotEstablished = self { return true }
+        return false
+    }
 }
 
 /// Makes the error legible in a log line (REV-91).
@@ -129,6 +140,8 @@ extension AccountAdapterError: LocalizedError {
             return "http_status: \(code)"
         case .decoding(let reason):
             return "decoding: \(reason)"
+        case .ownerNotEstablished(let reason):
+            return "owner_not_established: \(reason)"
         }
     }
 }
@@ -358,6 +371,10 @@ public struct QuotaSnapshot: Sendable, Equatable {
     public let email: String?
     /// Raw plan string, never a Swift enum (PATTERNS.md §Naming conventions).
     public let planType: String?
+    /// The account this reading belongs to (decision record 0006). Codex sets it on every
+    /// snapshot it returns: a reading whose owner is not established is never returned, the poll
+    /// fails instead. Claude leaves it nil, which every reader takes as "one unnamed account".
+    public let accountKey: AccountKey?
 
     public init(
         tool: Tool,
@@ -381,7 +398,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         source: QuotaSource? = nil,
         nullWindowSource: NullWindowSource? = nil,
         email: String? = nil,
-        planType: String? = nil
+        planType: String? = nil,
+        accountKey: AccountKey? = nil
     ) {
         self.tool = tool
         self.primaryUsedPct = primaryUsedPct
@@ -405,6 +423,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.nullWindowSource = nullWindowSource
         self.email = email
         self.planType = planType
+        self.accountKey = accountKey
     }
 
     /// True when both quota windows are null — the §13 Null-window state (Codex healthy idle).
@@ -823,7 +842,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             source: source,
             nullWindowSource: nullWindowSource,
             email: email,
-            planType: planType)
+            planType: planType,
+            accountKey: accountKey)
     }
 
     public func degradingExpiredWindows(now: Date) -> QuotaSnapshot {
@@ -885,7 +905,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             source: source,
             nullWindowSource: nullWindowSource,
             email: email,
-            planType: planType)
+            planType: planType,
+            accountKey: accountKey)
     }
 }
 

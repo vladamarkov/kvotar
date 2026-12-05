@@ -262,6 +262,17 @@ signal need no transition. The launch rules are the
 (`StateEngineTests.testFirstEvaluationHardBlockEmitsChange`,
 `testFirstEvaluationNearlySpentEmitsChange`)
 
+**An account switch starts the tool's state again** ([decision 0006](../decisions/0006-accounts.md)).
+Before the arrived account's first reading is classified, the engine drops what it held for the
+previous account (`resetAccount`: the state, the de-escalation and glyph streaks, the last poll time and the last
+reading's reset and used percent) and takes only the reset anchor of the arrived account's own last reading
+(`seedResetAnchor`), so a return after its window rolled over is an ordinary rollover and a return
+inside the same window is not. Window, plan and block comparisons stay inside one account
+([quota readings](quota-readings.md#a-reading-has-an-owner)). (`PollCoordinator.activateAccount`;
+tests `StateEngineTests.testReturnRestoresResetAnchorSoRolloverIsDetected`,
+`PollCoordinatorAccountSwitchTests.testSameWorkspaceAndSameResetBorrowNothing`,
+`testPlanAndWindowChangeInsideOneAccountStillRecorded`)
+
 ## What is not inferred from incomplete evidence
 
 The rule throughout: **an absent input is "cannot confirm", never calm-by-default and never zero.**

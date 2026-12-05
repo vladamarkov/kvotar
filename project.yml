@@ -85,10 +85,15 @@ targets:
       # STEP_233: the debug notification fixture's scripts — pinned so each one sends what its
       # name says through the real engine.
       - path: App/NotificationFixture.swift
+      # The poll coordinator, for the account-switch tests: it runs with a recording presenter,
+      # scripted adapters and local adapters rooted in a temporary folder.
+      - path: App/PollCoordinator.swift
       - path: AppTests
     dependencies:
       - package: KvotarCore
       - package: KvotarUI
+      - package: ClaudeAdapter
+      - package: CodexAdapter
     scheme:
       testTargets:
         - KvotarTests

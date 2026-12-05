@@ -1,0 +1,35 @@
+{
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "primary": {
+      "usedPercent": 9,
+      "windowDurationMins": 10080,
+      "resetsAt": 1900000000
+    },
+    "secondary": null,
+    "credits": null,
+    "individualLimit": null,
+    "planType": "prolite",
+    "rateLimitReachedType": null,
+    "spendControlReached": false
+  },
+  "rateLimitsByLimitId": {
+    "codex": {
+      "limitId": "codex",
+      "limitName": null,
+      "primary": {
+        "usedPercent": 9,
+        "windowDurationMins": 10080,
+        "resetsAt": 1900000000
+      },
+      "secondary": null,
+      "credits": null,
+      "individualLimit": null,
+      "planType": "prolite",
+      "rateLimitReachedType": null,
+      "spendControlReached": false
+    }
+  },
+  "accountId": "00000000-0000-4000-8000-0000000000a1"
+}

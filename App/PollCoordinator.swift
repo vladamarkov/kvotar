@@ -136,6 +136,27 @@ final class PollCoordinator {
     /// into a dictionary removes the key rather than recording the absence.
     private var shadowTablesAnchor: [Tool: Date] = [:]
     private var shadowTablesBuilt: Set<Tool> = []
+    /// The account each tool is on, as last committed (decision record 0006). Restored at launch
+    /// from the store. Absent for a tool that has named none: Claude, and Codex before its first
+    /// proven reading.
+    private(set) var liveAccount: [Tool: AccountKey] = [:]
+    /// Raised each time a tool's account is activated. Work started for a tool captures it and
+    /// drops its result when it has moved. The account key alone would not do: after A → B → A
+    /// it matches again.
+    private(set) var activation: [Tool: Int] = [:]
+    /// Tools whose switch is between raising the generation and the last engine reset.
+    private var publishing: Set<Tool> = []
+    /// Called on the main actor after an account is first proven or a verified switch, so the
+    /// History window drops what it shows and an open one reloads: what it reads and marks
+    /// depends on the live account.
+    var onAccountActivated: (() -> Void)?
+    /// Called on the main actor after past sessions got their accounts, so an open History
+    /// window reloads for the same account; what it shows stays until the load lands.
+    var onSessionOwnersAssigned: (() -> Void)?
+
+    /// The switch could not be written, so it did not happen: the previous account stays live
+    /// and the poll counts as failed. The next poll tries again.
+    private struct AccountSwitchNotCommitted: Error {}
     private var shadowRefreshInFlight: Set<Tool> = []
     private var tasks: [Task<Void, Never>] = []
     /// STEP_177 daily local report (REV-92 / Baseline §15.2 "Availability and updates"): one
@@ -143,6 +164,9 @@ final class PollCoordinator {
     /// re-run — a burst of JSONL flushes must not queue a burst of reads.
     private var dailyRefreshInFlight: Set<Tool> = []
     private var dailyRefreshPending: Set<Tool> = []
+    /// Reads asked for while a switch was being published: they start once it is done, when the
+    /// attribution engine reads the incoming account's sessions.
+    private var dailyRefreshAfterPublish: Set<Tool> = []
     /// The next local-midnight refresh, re-armed after each fire and on wake / calendar change.
     private var midnightRefresh: Task<Void, Never>?
 
@@ -151,13 +175,60 @@ final class PollCoordinator {
     // constant, one meaning (STEP_45). `wakeRefresh` applies it, plus the ladder delay while
     // the transient 429 ladder is elevated.
 
+    convenience init(viewModel: AppViewModel,
+                     store: SQLiteStore?,
+                     presenter: UserNotificationPresenter,
+                     claude: any AccountAdapter,
+                     codex: any AccountAdapter,
+                     codexRPC: CodexRPCClient,
+                     diagnostics: DiagnosticsSink? = nil) {
+        self.init(viewModel: viewModel, store: store, notificationPresenter: presenter,
+                  claude: claude, codex: codex, codexRPC: codexRPC,
+                  claudeLocal: ClaudeLocalAdapter(diagnostics: diagnostics),
+                  codexLocal: CodexLocalAdapter(diagnostics: diagnostics))
+        // User dismissal/open arms the at-risk re-arm path (Baseline §13.2). Weak-captured so the
+        // presenter's callback does not retain the engine.
+        presenter.onAcknowledge = { [weak notificationEngine] tool, event, account, window in
+            Task {
+                // A notice names the account and window it fired for; one delivered before that
+                // was carried falls back to the live account's current window.
+                switch PollCoordinator.dismissal(tool: tool, window: window) {
+                case .namedWindow(let window):
+                    await notificationEngine?.markDismissed(tool: tool, eventType: event,
+                                                            account: account, windowStart: window)
+                case .currentWindow:
+                    await notificationEngine?.markDismissed(tool: tool, eventType: event)
+                case .none:
+                    break
+                }
+            }
+        }
+    }
+
+    /// Which notification row a dismissed notice marks.
+    enum Dismissal: Equatable { case namedWindow(Int), currentWindow, none }
+
+    /// A notice names the window it fired for. One with no window was delivered before that
+    /// was carried: for a tool that names no account it marks the current window, as before.
+    /// For a tool that names its account, whose row it is cannot be told, and marking the live
+    /// account's current one could re-arm a notice that was never dismissed, so nothing is
+    /// marked.
+    nonisolated static func dismissal(tool: Tool, window: Int?) -> Dismissal {
+        if let window { return .namedWindow(window) }
+        return namesAccounts(tool) ? .none : .currentWindow
+    }
+
+    /// The designated initializer. The app goes through the one above; tests come here with a
+    /// recording presenter and local adapters rooted in a temporary folder, so nothing is shown
+    /// to the user and no real session file is read.
     init(viewModel: AppViewModel,
          store: SQLiteStore?,
-         presenter: UserNotificationPresenter,
+         notificationPresenter presenter: any NotificationPresenter,
          claude: any AccountAdapter,
          codex: any AccountAdapter,
          codexRPC: CodexRPCClient,
-         diagnostics: DiagnosticsSink? = nil) {
+         claudeLocal: ClaudeLocalAdapter,
+         codexLocal: CodexLocalAdapter) {
         self.viewModel = viewModel
         self.store = store
         self.forecast = ForecastEngine()
@@ -170,20 +241,66 @@ final class PollCoordinator {
         self.codexRPC = codexRPC
         // §17.1 `parse_anomalies` (STEP_72): the sink is the local adapters' only diagnostics
         // dependency — they hand it undecodable JSONL lines (field **names** only, never values).
-        let claudeLocal = ClaudeLocalAdapter(diagnostics: diagnostics)
-        let codexLocal = CodexLocalAdapter(diagnostics: diagnostics)
         self.claudeLocal = claudeLocal
         self.codexLocal = codexLocal
         self.attribution = store.map {
             AttributionEngine(store: $0, claude: claudeLocal, codex: codexLocal)
         }
         self.retention = store.map { RetentionScheduler(store: $0) }
+    }
 
-        // User dismissal/open arms the at-risk re-arm path (Baseline §13.2). Weak-captured so the
-        // presenter's callback does not retain the engine.
-        presenter.onAcknowledge = { [weak notificationEngine] tool, event in
-            Task { await notificationEngine?.markDismissed(tool: tool, eventType: event) }
+    /// One poll of `tool`, outside the loop: no sleep, no backoff. Tests only. Returns whether
+    /// the poll succeeded.
+    @discardableResult
+    func pollOnceForTesting(tool: Tool) async -> Bool {
+        if case .success = await pollOnce(tool: tool, adapter: tool == .claude ? claude : codex) {
+            return true
         }
+        return false
+    }
+
+    /// One poll of `tool` that fails, followed by the loop's own step for a failed poll. Tests
+    /// only. Returns the wait the loop would take, or nil when the poll did not fail that way.
+    func pollThenFailureStepForTesting(tool: Tool) async -> TimeInterval? {
+        guard case .failed(let networkShaped) = await pollOnce(
+            tool: tool, adapter: tool == .claude ? claude : codex) else { return nil }
+        return intervalAfterFailure(tool: tool, networkShaped: networkShaped, now: Date())
+    }
+
+    /// Tests only: runs inside a switch, after the account has changed in memory and before
+    /// every engine holds the new one.
+    var duringPublishForTesting: (() async -> Void)?
+    /// Tests only: called with the local attribution of every redraw from the cached reading.
+    var onCachedRedrawForTesting: ((Tool, LocalAttribution?) -> Void)?
+    /// Tests only: called with every daily report a finished read hands to the view model.
+    var onDailyReportAppliedForTesting: ((Tool, DailyLocalReportState) -> Void)?
+    /// Tests only: runs in a table rebuild after the tables are built and before they are
+    /// handed over; and when a rebuild has ended.
+    var beforeShadowAdoptForTesting: (() async -> Void)?
+    var afterShadowRebuildForTesting: (() -> Void)?
+    func refreshShadowTablesForTesting(tool: Tool) {
+        refreshShadowTables(tool, anchor: nil, reason: "test")
+    }
+    func isShadowRebuildInFlightForTesting(tool: Tool) -> Bool {
+        shadowRefreshInFlight.contains(tool)
+    }
+
+    /// The launch restore, outside `start()`. Tests only.
+    func restoreForTesting() async { await restorePersistedSnapshots() }
+
+    /// One local-delta evaluation, as the watcher would deliver it. Tests only.
+    func handleLocalDeltaForTesting(_ signal: LocalDeltaSignal) async {
+        await handleLocalDelta(signal)
+    }
+
+    /// The change between the tool's last two readings as the forecast holds it. Tests only.
+    func lastTwoPollDeltaForTesting(tool: Tool) async -> Double? {
+        await forecast.utilDeltaLast2Polls(for: tool)
+    }
+
+    /// Seconds left of the tool's polling hold. Tests only.
+    func holdRemainingForTesting(tool: Tool) -> TimeInterval {
+        backoff[tool]!.holdRemaining(now: Date())
     }
 
     func start() {
@@ -247,12 +364,45 @@ final class PollCoordinator {
         })
     }
 
+    /// When the tool last showed local work. The attribution carries it when there are stored
+    /// token rows to attribute; a session that has only written lines so far has none, and its
+    /// write is taken from the engine directly so the machine is not read as idle.
+    private func localActivityAt(_ tool: Tool, _ local: LocalAttribution?) async -> Date? {
+        if let at = local?.lastActivityAt { return at }
+        return await attribution?.lastLocalSignalAt(for: tool)
+    }
+
+    /// Whether the tool's readings name the account they belong to (decision record 0006).
+    nonisolated static func namesAccounts(_ tool: Tool) -> Bool { tool == .codex }
+
     private func restorePersistedSnapshots() async {
         guard let store else { return }
         for tool in [Tool.claude, .codex] {
+            // The account the tool was last on. Everything restored below is that account's own.
+            let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
+            if let account {
+                liveAccount[tool] = account
+                await notificationEngine.resetAccount(tool: tool, account: account)
+                await offMachine.reset(tool: tool, account: account)
+                await monthlyAttribution.resetAccount(tool: tool, account: account)
+                await attribution?.setLiveAccount(tool: tool, account: account)
+                viewModel.setAccount(tool: tool, account: account)
+                // A daily report read before the engine knew the account read every session of
+                // the tool: the new generation drops one still in flight, and one already shown
+                // is taken away, so the launch read below is the first that counts.
+                activation[tool, default: 0] += 1
+                viewModel.applyDailyReport(tool: tool, .loading)
+            }
+            // A tool that names its account, before any account was proven: the stored readings
+            // have no owner, so none of them is restored as live state. No forecast seed, no
+            // restored card, no notification from them. The first proven reading starts clean.
+            // The cooldown below is the endpoint's, not an account's, and is kept; History
+            // still shows the rows.
+            let unproven = Self.namesAccounts(tool) && account == nil
             let seedNow = Date()
-            if let samples = try? await store.readForecastSeedSamples(
-                tool: tool, since: seedNow.addingTimeInterval(-ForecastEngine.seedLookback)) {
+            if !unproven, let samples = try? await store.readForecastSeedSamples(
+                tool: tool, since: seedNow.addingTimeInterval(-ForecastEngine.seedLookback),
+                account: account) {
                 await forecast.seed(tool: tool, samples: samples, now: seedNow)
             }
             // An advertised cooldown outlives the process (STEP_168 / REV-88): the tester's
@@ -273,7 +423,9 @@ final class PollCoordinator {
                     cooldownPersisted.insert(tool)   // stale row — cleared on the next success
                 }
             }
-            guard let (snapshot, polledAt) = try? await store.readLatestPollSnapshot(tool: tool)
+            if unproven { continue }
+            guard let (snapshot, polledAt) = try? await store.readLatestPollSnapshot(
+                tool: tool, account: account)
             else { continue }
             // Seed engine memory before any display decision (R33-3/R33-5): the forensic
             // fallback and the persisted poll clock hold regardless of what renders.
@@ -309,6 +461,18 @@ final class PollCoordinator {
             staleShown[tool] = evaluation.state
             viewModel.applyCached(tool: tool, state: evaluation.state, snapshot: snapshot,
                                   asOf: polledAt, localAttribution: local, now: now)
+            // A switch whose silent baseline was never recorded (the process ended in between):
+            // the stored reading is the arrival reading, so the baseline is taken from it now.
+            // A later reading is then compared with what the arrival showed.
+            let arrival = snapshot.degradingExpiredWindows(now: now)
+            await notificationEngine.recoverBaseline(signal: NotificationSignal(
+                tool: tool, state: evaluation.state, utilizationPct: arrival.primaryUsedPct,
+                runwayMinutes: nil, resetsAt: arrival.primaryResetsAt,
+                primaryWindowSeconds: arrival.primaryWindowSeconds,
+                isLowAllowanceShape: arrival.isLowAllowanceShape,
+                blockEpisode: evaluation.blockEpisode,
+                longLimit: arrival.longLimit(now: now),
+                weekly: arrival.weeklyForNotifications(now: now), now: now))
             await notificationEngine.evaluateCycle(change: evaluation.change, signal: nil,
                                                    now: now)
             // A restorable snapshot is a detected tool — the gate need not wait out the
@@ -494,21 +658,25 @@ final class PollCoordinator {
                 interval = backoff[tool]!.failed(jitter: .random(in: -5...5),
                                                  now: pollCompletedAt)
             case .failed(let networkShaped):
-                // Startup network-retry ladder (§9.3, STEP_38): a transient network-shaped
-                // failure before the first success retries on 15s→45s→120s→300s, then clears.
-                // 429s never reach this branch (caught as `.rateLimited` above) — rate-shaped
-                // and network-shaped failures never share a ladder (§9.1).
-                if networkShaped, let rung = startupRetry[tool]!.networkFailureDelay() {
-                    Logger.info("Startup network retry", component: .pollEngine,
-                                metadata: ["tool": tool.rawValue, "delay": "\(Int(rung))s"])
-                    interval = rung
-                } else {
-                    interval = backoff[tool]!.failed(jitter: .random(in: -5...5),
-                                                     now: pollCompletedAt)
-                }
+                interval = intervalAfterFailure(tool: tool, networkShaped: networkShaped,
+                                                now: pollCompletedAt)
             }
             await sleepRespectingHold(tool: tool, adapter: adapter, total: interval)
         }
+    }
+
+    /// The loop's step after a failed poll: how long to wait before the next one.
+    /// Startup network-retry ladder (§9.3, STEP_38): a transient network-shaped failure before
+    /// the first success retries on 15s→45s→120s→300s, then clears. 429s never reach this step
+    /// (caught as `.rateLimited`) — rate-shaped and network-shaped failures never share a
+    /// ladder (§9.1).
+    private func intervalAfterFailure(tool: Tool, networkShaped: Bool, now: Date) -> TimeInterval {
+        if networkShaped, let rung = startupRetry[tool]!.networkFailureDelay() {
+            Logger.info("Startup network retry", component: .pollEngine,
+                        metadata: ["tool": tool.rawValue, "delay": "\(Int(rung))s"])
+            return rung
+        }
+        return backoff[tool]!.failed(jitter: .random(in: -5...5), now: now)
     }
 
     /// The one inter-poll sleep (STEP_168). Tracked in `sleepers` so `wakeRefresh`, the tripwire,
@@ -620,13 +788,20 @@ final class PollCoordinator {
     /// can show dated numbers rather than a fabricated zero (a failed read never renders as
     /// "no local activity observed today"). Runs at `.utility` off the poll loop; the calendar is
     /// read at call time so a zone change is honoured on the very next read.
-    private func refreshDailyReport(_ tool: Tool, reason: String) {
+    func refreshDailyReport(_ tool: Tool, reason: String) {
         guard let attribution else { return }
+        // Mid-switch the generation is already the incoming account's while the attribution
+        // engine may still read the outgoing one's sessions: the read waits for the publish.
+        if publishing.contains(tool) {
+            dailyRefreshAfterPublish.insert(tool)
+            return
+        }
         if dailyRefreshInFlight.contains(tool) {
             dailyRefreshPending.insert(tool)
             return
         }
         dailyRefreshInFlight.insert(tool)
+        let startedUnder = activation[tool]
         Task(priority: .utility) { [weak self] in
             let now = Date()
             let calendar = Calendar.current
@@ -638,15 +813,25 @@ final class PollCoordinator {
                 result = .failure(error)
             }
             await MainActor.run { self?.finishDailyRefresh(tool: tool, reason: reason,
-                                                            result: result, now: now) }
+                                                            result: result, now: now,
+                                                            startedUnder: startedUnder) }
         }
     }
 
-    private func finishDailyRefresh(tool: Tool, reason: String,
-                                    result: Result<DailyLocalReport, Error>, now: Date) {
+    func finishDailyRefresh(tool: Tool, reason: String,
+                                    result: Result<DailyLocalReport, Error>, now: Date,
+                                    startedUnder: Int?) {
+        // A report read while another account was live is dropped and read again.
+        guard activation[tool] == startedUnder else {
+            dailyRefreshInFlight.remove(tool)
+            dailyRefreshPending.remove(tool)
+            refreshDailyReport(tool, reason: "account")
+            return
+        }
         switch result {
         case .success(let report):
             viewModel.applyDailyReport(tool: tool, .available(report), now: now)
+            onDailyReportAppliedForTesting?(tool, .available(report))
             let selection = report.selection()
             Logger.info("Daily local report", component: .attributionEngine,
                         metadata: ["tool": tool.rawValue, "reason": reason,
@@ -660,6 +845,7 @@ final class PollCoordinator {
             let retained = viewModel.dailyReport(for: tool)?.report
             viewModel.applyDailyReport(tool: tool,
                                        .unavailable(retained: retained, failedAt: now), now: now)
+            onDailyReportAppliedForTesting?(tool, .unavailable(retained: retained, failedAt: now))
             Logger.warning("Daily local report read failed", component: .attributionEngine,
                            metadata: ["tool": tool.rawValue, "reason": reason,
                                       "retained": retained == nil ? "none" : "kept",
@@ -711,7 +897,122 @@ final class PollCoordinator {
     /// The History window's payload (STEP_109), through the attribution engine so it prices with
     /// the same table the popover does. `nil` when there is no store — the window then says so.
     func historyReport() async -> HistoryReport? {
-        await attribution?.historyReport()
+        await loadUnderOneAccount { [attribution] in await attribution?.historyReport() }
+    }
+
+    /// How often a load is repeated when an account changed under it.
+    private static let loadAttempts = 4
+
+    /// Runs `load` until one run began and ended with no account change in between, and returns
+    /// that run's result. A result read across a switch may mix two accounts' state and is never
+    /// returned. Bounded, so a tool that keeps switching cannot hold the caller.
+    func loadUnderOneAccount<Value>(_ load: () async -> Value?) async -> Value? {
+        for _ in 0..<Self.loadAttempts {
+            let startedUnder = activation
+            let value = await load()
+            if activation == startedUnder { return value }
+        }
+        // Every attempt ran across a switch. Nothing is returned, so the caller keeps what it
+        // shows; the switch has already asked for another load.
+        return nil
+    }
+
+    // MARK: - Account switch (decision record 0006)
+
+    /// Makes `incoming` the tool's live account: resolve, commit, publish. Returns how it
+    /// arrived — `.firstProof` for the first account ever proven for the tool, `.switched` for a
+    /// change from another account. Throws when the store refused the write; then nothing here
+    /// has changed and the previous account is still live in memory and on disk.
+    private func activateAccount(tool: Tool, incoming: AccountKey,
+                                 snapshot: QuotaSnapshot) async throws -> SQLiteStore.PollWrite.Change {
+        let previous = liveAccount[tool]
+        let now = Date()
+        // Resolve: the incoming account's own last reading and recent samples. A new account has
+        // neither. Nothing is changed yet.
+        let ownLast = (try? await store?.readLatestPollSnapshot(tool: tool, account: incoming)) ?? nil
+        let ownSamples = ((try? await store?.readForecastSeedSamples(
+            tool: tool, since: now.addingTimeInterval(-ForecastEngine.seedLookback),
+            account: incoming)) ?? nil) ?? []
+        // Commit: one transaction for the pointer, the account's row, this reading and the event.
+        // Without a store the switch happens in memory only.
+        var change: SQLiteStore.PollWrite.Change = previous == nil ? .firstProof : .switched
+        if let store {
+            do {
+                // No liveness stamp on this reading, on purpose: the only local activity held
+                // in memory at this moment is the previous account's.
+                let written = try await store.writePoll(snapshot: snapshot,
+                                                        lastLocalActivityAt: nil, now: now)
+                // The store's own pointer decides whether this was a switch: it wrote the event.
+                if written.change != .none { change = written.change }
+            } catch {
+                Logger.warning("Account switch not written — previous account stays live",
+                               component: .pollEngine, metadata: ["tool": tool.rawValue])
+                throw AccountSwitchNotCommitted()
+            }
+        }
+        // Publish. From here every engine holds the incoming account's state and no other.
+        // The generation and everything this object and the view model hold of the outgoing
+        // account go in one step, before the first suspension: work that resumes in between
+        // finds neither the old generation nor the old inputs.
+        liveAccount[tool] = incoming
+        activation[tool, default: 0] += 1
+        // Until every engine below holds the incoming account, no local evaluation starts: one
+        // that began now would carry the new generation and still read the old account's state.
+        publishing.insert(tool)
+        defer {
+            publishing.remove(tool)
+            if dailyRefreshAfterPublish.remove(tool) != nil {
+                refreshDailyReport(tool, reason: "account")
+            }
+        }
+        lastSnapshot[tool] = nil
+        // The first comparison is against this account's own last reading, or nothing.
+        restoredSnapshot[tool] = ownLast?.0
+        lastSuccessAt[tool] = nil
+        staleShown[tool] = nil
+        shadowTables[tool] = nil
+        shadowTablesBuilt.remove(tool)
+        shadowTablesAnchor[tool] = nil
+        shadowRefreshInFlight.remove(tool)
+        forecastLog.reset(tool: tool)
+        viewModel.resetAccountDisplay(tool: tool, account: incoming)
+        await forecast.reset(tool: tool)
+        await duringPublishForTesting?()
+        await forecast.seed(tool: tool, samples: ownSamples, now: now)
+        await stateEngine.resetAccount(tool: tool)
+        await stateEngine.seedResetAnchor(tool: tool, resetsAt: ownLast?.0.primaryResetsAt,
+                                          usedPct: ownLast?.0.primaryUsedPct)
+        await offMachine.reset(tool: tool, account: incoming)
+        await monthlyAttribution.resetAccount(tool: tool, account: incoming)
+        await notificationEngine.resetAccount(tool: tool, account: incoming)
+        await attribution?.setLiveAccount(tool: tool, account: incoming)
+        await seedAccountDisplay(tool: tool, account: incoming)
+        if change == .switched {
+            viewModel.noteAccountChanged(tool: tool, email: snapshot.email,
+                                         planType: snapshot.planType)
+        }
+        if change != .none { onAccountActivated?() }
+        // No ids, no email: the log says only that it happened.
+        Logger.info("Account activated", component: .pollEngine,
+                    metadata: ["tool": tool.rawValue, "change": "\(change)",
+                               "returning": ownLast == nil ? "no" : "yes"])
+        return change
+    }
+
+    /// The incoming account's own stored display state: its last look and its warning episodes.
+    private func seedAccountDisplay(tool: Tool, account: AccountKey) async {
+        guard let store else { return }
+        let lookKey = AccountKey.settingsKey(LastOpenSnapshot.settingsKey(tool), account: account)
+        if let json = (try? await store.readSetting(key: lookKey)) ?? nil {
+            viewModel.seedLastOpenSnapshot(tool: tool, json: json)
+        }
+        for limit in [BlockEpisode.Limit.secondary, .monthly] {
+            let key = AccountKey.settingsKey(
+                ReminderEpisode.settingsKey(tool: tool, limit: limit), account: account)
+            if let raw = (try? await store.readSetting(key: key)) ?? nil {
+                viewModel.seedReminderEpisode(tool: tool, limit: limit, storedValue: raw)
+            }
+        }
     }
 
     // Serialize the whole poll transaction with reconnection, not only credential resolution:
@@ -767,6 +1068,13 @@ final class PollCoordinator {
         do {
             let snapshot = try await adapter.fetchQuotaSnapshot()
             let health = await adapter.health
+            // A reading for an account other than the live one: activate that account before
+            // anything else touches the reading. `arrival` then says how it got here.
+            var arrival: SQLiteStore.PollWrite.Change?
+            if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
+                arrival = try await activateAccount(tool: tool, incoming: incoming,
+                                                    snapshot: snapshot)
+            }
             // One table set and one instant for this evaluation's forecast and its shadow row
             // (REV-105 — STEP_230): the blend the runway divided by is the blend the log keeps,
             // even if a table rebuild lands between the awaits below. An absent entry is
@@ -800,7 +1108,8 @@ final class PollCoordinator {
                 for: tool, withinSeconds: ForecastEngine.fastBurnMaxPollGap, now: now)
             let lastActiveWindow: DateInterval? =
                 (snapshot.primaryResetsAt == nil && snapshot.monthlyLimit == nil)
-                ? (try? await store?.lastActiveWindow(tool: tool, now: now)) ?? nil
+                ? (try? await store?.lastActiveWindow(
+                    tool: tool, now: now, owner: .some(snapshot.accountKey))) ?? nil
                 : nil
             // Local-day anchor for the §2.5a/§2.5b sections (REV-47/48 §2.4 monthly — STEP_65/67;
             // REV-49 §2.3 windowed Codex — STEP_69): when there is no window to anchor on, the
@@ -815,6 +1124,7 @@ final class PollCoordinator {
                 now: now)
             let attributionWindowStart = localDayAnchor ?? lastActiveWindow?.start ?? windowStart
             let local = await attribution?.attribution(for: tool, windowStart: attributionWindowStart)
+            let localActivityAt = await localActivityAt(tool, local)
             // Helper buckets are not surfaces (D-99). `surfaceShares` mixes real surfaces with
             // `Subagent · …` threads, and a helper *runs inside* the surface that spawned it — so
             // counting the raw list read one Codex Desktop plus its own subagents as concurrent
@@ -832,7 +1142,7 @@ final class PollCoordinator {
                                      localTokensLast2Min: localTokens,
                                      activeSurfaceBucketCount: activeSurfaces.count,
                                      subagentCount: local?.subagentCount ?? 0,
-                                     lastLocalActivityAt: local?.lastActivityAt)
+                                     lastLocalActivityAt: localActivityAt)
             let evaluation = await stateEngine.evaluate(inputs)
             let state = evaluation.state
             // `now:` threaded so the `quota_series` row's `polled_at` and the recompute's clock
@@ -843,9 +1153,11 @@ final class PollCoordinator {
             // stretch the user worked through from one they were away for, twenty minutes before
             // Codex writes the turn's `token_count` (STEP_173). Same value, so the row and the
             // Elsewhere number cannot disagree.
-            if let store {
+            // On an arrival the reading is already written, in the same transaction as the
+            // account pointer.
+            if let store, arrival == nil {
                 try? await store.writePoll(snapshot: snapshot,
-                                           lastLocalActivityAt: local?.lastActivityAt, now: now)
+                                           lastLocalActivityAt: localActivityAt, now: now)
             }
             // §11.5 shadow (STEP_190): rebuild the tables when this poll's window is not the one
             // they were built under (launch, then once per rollover), then compute this
@@ -872,7 +1184,7 @@ final class PollCoordinator {
                 recentPlanChanges = ((try? await store.planChanges(
                     tool: tool,
                     since: now.addingTimeInterval(-PlanChangeStability.dampingWindow),
-                    until: now)) ?? [])
+                    until: now, owner: .some(snapshot.accountKey))) ?? [])
                     .map { PlanTransition(at: $0.at, from: $0.from, to: $0.to) }
                 if PlanChangeStability.isDamped(from: previousPlan, to: currentPlan, at: now,
                                                 history: recentPlanChanges) {
@@ -900,7 +1212,8 @@ final class PollCoordinator {
             }
             if let store, !moments.isEmpty {
                 try? await store.writeDiscontinuityEvents(tool: tool, observedAt: now,
-                                                          events: moments)
+                                                          events: moments,
+                                                          account: snapshot.accountKey)
                 Logger.info("Discontinuity recorded", component: .pollEngine,
                             metadata: ["tool": tool.rawValue,
                                        "types": moments.map(\.eventType.rawValue)
@@ -936,7 +1249,8 @@ final class PollCoordinator {
                     tool: tool, cycleReset: limit.resetsAt, usedAmount: limit.usedAmount,
                     localValueLast8Min: localValueLast8Min, now: now)
                 let samples = ((try? await store?.readMonthlyUsedSamples(
-                    tool: tool, since: now.addingTimeInterval(-3_900))) ?? nil) ?? []
+                    tool: tool, since: now.addingTimeInterval(-3_900),
+                    owner: .some(snapshot.accountKey))) ?? nil) ?? []
                 monthlyRatePerHour = MonthlySpendRate.compute(samples: samples)
             }
             // Unpriced-model drain (REV-62 §5.3 / STEP_92): everything `resolvePricing`
@@ -986,12 +1300,18 @@ final class PollCoordinator {
                 utilDeltaShortWindow: shortDelta, fastBurnDelta: fastBurnDelta,
                 utilDeltaLast2Polls: twoPollDelta,
                 localTokensLast2Min: localTokens,
-                lastLocalActivityAt: local?.lastActivityAt,
+                lastLocalActivityAt: localActivityAt,
                 activeSurfaceBucketCount: activeSurfaces.count,
                 model: local?.model, project: local?.project,
                 surfaces: activeSurfaces.map(\.label), now: now)
-            await notificationEngine.evaluateCycle(change: evaluation.change,
-                                                   signal: signal, now: now)
+            if arrival == .switched {
+                // The first poll after a switch sends nothing; what it shows becomes the
+                // account's baseline, so the next unchanged poll sends nothing either.
+                await notificationEngine.establishBaseline(signal: signal)
+            } else {
+                await notificationEngine.evaluateCycle(change: evaluation.change,
+                                                       signal: signal, now: now)
+            }
             Logger.info("Poll complete", component: .pollEngine,
                         metadata: ["tool": tool.rawValue, "state": state.rawValue,
                                    "util": snapshot.primaryUsedPct.map { "\(Int($0))%" } ?? "—"])
@@ -1128,6 +1448,9 @@ final class PollCoordinator {
     private func startJSONLBackfill() {
         guard store != nil else { return }
         tasks.append(Task(priority: .utility) { [weak self] in
+            // Past Codex sessions get their account first: it reads one line per file, needs no
+            // live account and no poll, and the local totals of an account depend on it.
+            await self?.runCodexSessionOwnerPass()
             await self?.runBackfill(tool: .claude)
             await self?.refreshDailyReport(.claude, reason: "backfill")
             await self?.runBackfill(tool: .codex)
@@ -1375,6 +1698,51 @@ final class PollCoordinator {
             key: key, value: String(Int(sweepStart.timeIntervalSince1970)))
     }
 
+    /// The one-time pass that gives past Codex sessions their account (decision record 0006).
+    /// Sessions stored before the account was recorded have none, and a session whose events are
+    /// all stored never passes through the token write again (its duplicates are skipped before
+    /// the session row is touched), so the owner comes from this pass over every session file's
+    /// first line instead. It ignores the backfill watermark, touches no token count, and sets an
+    /// owner only where none is stored, so an interrupted pass simply runs again at the next
+    /// launch. The completion setting is written only when every file was read or is gone from
+    /// both roots, every root was listed and every owner stored; a file with no tag, or one gone
+    /// from disk, leaves its session unassigned. When it finishes,
+    /// the popover's local section and an open History window load again.
+    func runCodexSessionOwnerPass() async {
+        guard let store else { return }
+        let key = "jsonl_account_tag_done_codex"
+        guard ((try? await store.readSetting(key: key)) ?? nil) == nil else { return }
+        let passStart = Date()
+        let assigned = OSAllocatedUnfairLock(initialState: 0)
+        let summary = await codexLocal.sessionOwners { owners in
+            guard let updated = try? await store.setSessionOwners(tool: .codex, owners: owners)
+            else { return false }
+            assigned.withLock { $0 += updated }
+            return true
+        }
+        Logger.info("Session owner pass finished", component: .codexLocalAdapter,
+                    metadata: ["files": "\(summary.filesScanned)",
+                               "unreadable": "\(summary.filesUnreadable)",
+                               "no_first_line": "\(summary.filesWithoutFirstLine)",
+                               "gone": "\(summary.filesGone)",
+                               "listing_failed": summary.listingFailed ? "true" : "false",
+                               "tagged": "\(summary.filesTagged)",
+                               "sessions_assigned": "\(assigned.withLock { $0 })",
+                               "complete": summary.complete ? "true" : "false",
+                               "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
+        guard summary.complete else { return }
+        try? await store.writeSetting(
+            key: key, value: String(Int(passStart.timeIntervalSince1970)))
+        refreshDailyReport(.codex, reason: "session-owners")
+        // The popover's local figures (the 7- and 30-day values among them) were computed
+        // before these sessions had owners: computed again now from the reading on screen,
+        // not at the next poll, which may be far off while polling is on hold.
+        if lastSnapshot[.codex] ?? restoredSnapshot[.codex] != nil {
+            await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
+        }
+        onSessionOwnersAssigned?()
+    }
+
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {
         guard let delay = alignment[tool]!.activityObserved(now: Date(),
                                                             latestEventAt: latestEventAt)
@@ -1412,6 +1780,8 @@ final class PollCoordinator {
     /// clock, so this cannot keep stale account data alive.
     private func handleLocalDelta(_ signal: LocalDeltaSignal) async {
         let tool = signal.tool
+        // An evaluation that began on one account must not land on another.
+        let startedUnder = activation[tool]
         // JSONL tripwire (§9.2, STEP_38): the first delta after an idle stretch cancels this
         // tool's sleeper — the loop iterates into an immediate poll, so fresh account data lands
         // seconds after the first turn of a session. Same mechanism as `wakeRefresh`, same 45s
@@ -1428,6 +1798,26 @@ final class PollCoordinator {
             sleepers[tool]?.cancel()
         }
         await writeQuota429Events(signal)
+        guard let state = await reevaluateFromCache(tool: tool, startedUnder: startedUnder)
+        else { return }
+        Logger.debug("JSONL delta evaluated", component: .pollEngine,
+                     metadata: ["tool": tool.rawValue, "state": state.rawValue,
+                                "surface": "\(signal.surfaceBucketChanged)",
+                                "subagent": "\(signal.subagentCountChanged)",
+                                "burn_tier": "\(signal.burnTierCrossed)",
+                                "quota_429s": "\(signal.quota429Observations.count)"])
+        // STEP_177: local ingestion landed — refresh the day's report (coalesced).
+        refreshDailyReport(tool, reason: "jsonl")
+    }
+
+    /// Evaluates `tool` again against the cached reading with fresh local figures, and redraws
+    /// it. Used by a meaningful JSONL delta and after past sessions got their owners. Returns
+    /// the evaluated state, or nil when the account moved and nothing was drawn.
+    @discardableResult
+    private func reevaluateFromCache(tool: Tool, startedUnder: Int?) async -> AppState? {
+        // A switch is being published: the engines are part old account, part new. The poll that
+        // is switching draws the new account itself, so this evaluation is skipped.
+        guard !publishing.contains(tool), activation[tool] == startedUnder else { return nil }
 
         // Before any live success the launch-restored snapshot backs delta evaluations (R33-4) —
         // without it a JSONL delta would classify from a nil snapshot and wipe a restored block.
@@ -1463,7 +1853,8 @@ final class PollCoordinator {
         // rolling `now−5h` and the header flipped back to the live grain between polls.
         let lastActiveWindow: DateInterval? =
             (cached != nil && cached?.primaryResetsAt == nil && cached?.monthlyLimit == nil)
-            ? (try? await store?.lastActiveWindow(tool: tool, now: now)) ?? nil
+            ? (try? await store?.lastActiveWindow(
+                tool: tool, now: now, owner: .some(cached?.accountKey))) ?? nil
             : nil
         let (localDay, localDayAnchor) = await localDayGrain(
             tool: tool, isMonthlyLayout: isMonthlyLayout,
@@ -1488,7 +1879,8 @@ final class PollCoordinator {
                                  localTokensLast2Min: localTokens,
                                  activeSurfaceBucketCount: activeSurfaces.count,
                                  subagentCount: local?.subagentCount ?? 0,
-                                 lastLocalActivityAt: local?.lastActivityAt)
+                                 lastLocalActivityAt: await localActivityAt(tool, local))
+        guard activation[tool] == startedUnder else { return nil }
         let evaluation = await stateEngine.evaluate(inputs)
         let state = evaluation.state
         // §11.5 shadow (STEP_190). No table refresh here — a JSONL delta is not a window boundary,
@@ -1498,12 +1890,19 @@ final class PollCoordinator {
         if let cached {
             shadow = await forecast.shadow(for: cached, tables: blendTables, now: forecastAt)
         }
+        // Before the recorder is advanced and a row is written: not for an account that is no
+        // longer the live one.
+        guard activation[tool] == startedUnder else { return nil }
         await logForecast(tool: tool, snapshot: cached, forecast: forecastResult,
                           evaluation: evaluation, shadow: shadow, now: now)
         // Path-1 notification for a delta-driven transition (e.g. JSONL-observed over-quota)
         // fires immediately through the same arbitration entry point — no poll signal here, so
         // the transition is the only candidate (STEP_28).
+        guard activation[tool] == startedUnder else { return nil }
         await notificationEngine.evaluateCycle(change: evaluation.change, signal: nil, now: now)
+        // Checked again at the display write: nothing computed for one account is drawn for
+        // another.
+        guard activation[tool] == startedUnder else { return nil }
         // Refresh the popover with the delta-driven result. `recordsPoll: false` — this is
         // cached account data; the footer's staleness clock must reflect real polls only.
         // A tool already showing the stale (past-TTL) render stays on the stale path so the
@@ -1530,9 +1929,12 @@ final class PollCoordinator {
                     // recomputing it here returns the same answer the last poll produced rather
                     // than blinking the `$/hr` row to `—` between polls.
                     let samples = ((try? await store?.readMonthlyUsedSamples(
-                        tool: tool, since: now.addingTimeInterval(-3_900))) ?? nil) ?? []
+                        tool: tool, since: now.addingTimeInterval(-3_900),
+                        owner: .some(cached.accountKey))) ?? nil) ?? []
                     monthlyRate = MonthlySpendRate.compute(samples: samples)
                 }
+                // The reads above suspended: the account may have changed under them.
+                guard activation[tool] == startedUnder else { return nil }
                 viewModel.apply(tool: tool, snapshot: cached, forecast: forecastResult,
                                 state: state, localAttribution: local,
                                 offMachine: windowAttribution,
@@ -1543,15 +1945,9 @@ final class PollCoordinator {
                                 monthlyRatePerHour: monthlyRate,
                                 localDay: localDay, recordsPoll: false)
             }
+            onCachedRedrawForTesting?(tool, local)
         }
-        Logger.debug("JSONL delta evaluated", component: .pollEngine,
-                     metadata: ["tool": tool.rawValue, "state": state.rawValue,
-                                "surface": "\(signal.surfaceBucketChanged)",
-                                "subagent": "\(signal.subagentCountChanged)",
-                                "burn_tier": "\(signal.burnTierCrossed)",
-                                "quota_429s": "\(signal.quota429Observations.count)"])
-        // STEP_177: local ingestion landed — refresh the day's report (coalesced).
-        refreshDailyReport(tool, reason: "jsonl")
+        return state
     }
 
     /// The local sections' day grain and their attribution anchor. `(nil, nil)` means "keep the
@@ -1570,7 +1966,7 @@ final class PollCoordinator {
     /// as on Claude.
     ///
     /// Shared by the poll path and the JSONL-delta re-render so the two can never disagree about
-    /// which day is being shown. `sessionCount` is per-tool scoped already.
+    /// which day is being shown. `sessionCount` reads the live account's own sessions.
     /// Whether the idle "last window" retrospective can fire for this snapshot (REV-82 — STEP_151).
     /// Beyond a prior window on record it needs the current window to be the **5-hour** width:
     /// `quota_series` persists no width, so `lastActiveWindow`'s span is five hours by construction
@@ -1589,11 +1985,15 @@ final class PollCoordinator {
             guard tool == .codex, !windowConfirmed, !hasRetrospective else { return (nil, nil) }
             return (.today, midnight)
         }
-        let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight)) ?? nil) ?? 0
+        // The live account's own sessions only (decision record 0006): another account's work
+        // must not choose which day this account's section shows.
+        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool])
+        let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
+                                                             owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }
         let yesterdayMidnight = midnight.addingTimeInterval(-86_400)
-        let yesterdaySessions =
-            ((try? await store?.sessionCount(tool: tool, since: yesterdayMidnight)) ?? nil) ?? 0
+        let yesterdaySessions = ((try? await store?.sessionCount(
+            tool: tool, since: yesterdayMidnight, owner: owner)) ?? nil) ?? 0
         if yesterdaySessions > 0 { return (.yesterday, yesterdayMidnight) }
         return (LocalDayGrain.none, midnight)
     }
@@ -1611,9 +2011,10 @@ final class PollCoordinator {
                              evaluation: StateEvaluation, shadow: ShadowForecast? = nil,
                              now: Date) async {
         guard let store,
-              let entry = forecastLog.entry(tool: tool, snapshot: snapshot, forecast: forecast,
+              var entry = forecastLog.entry(tool: tool, snapshot: snapshot, forecast: forecast,
                                             evaluation: evaluation, shadow: shadow, now: now)
         else { return }
+        entry.accountKey = snapshot?.accountKey
         try? await store.writeForecastLog(entry)
     }
 
@@ -1631,15 +2032,24 @@ final class PollCoordinator {
     private func refreshShadowTables(_ tool: Tool, anchor: Date?, reason: String) {
         guard let store, !shadowRefreshInFlight.contains(tool) else { return }
         shadowRefreshInFlight.insert(tool)
+        let startedUnder = activation[tool]
+        let owner = liveAccount[tool]
         let task = Task(priority: .utility) { [weak self] in
-            defer { self?.shadowRefreshInFlight.remove(tool) }
+            // A rebuild that a switch overtook no longer holds the slot: the switch freed it so
+            // the new account's own rebuild could start.
+            defer {
+                if let self, self.activation[tool] == startedUnder {
+                    self.shadowRefreshInFlight.remove(tool)
+                }
+                self?.afterShadowRebuildForTesting?()
+            }
             let now = Date()
             let since = now.addingTimeInterval(-ShadowPolicy.trainingLookback)
-            guard let points = try? await store.quotaSeriesRange(tool: tool, since: since,
-                                                                 until: now),
-                  let exposures = try? await store.forecastLogWindowExposure(tool: tool,
-                                                                            since: since,
-                                                                            until: now)
+            // Trained on the live account's own rows only.
+            guard let points = try? await store.quotaSeriesRange(
+                    tool: tool, since: since, until: now, owner: .some(owner)),
+                  let exposures = try? await store.forecastLogWindowExposure(
+                    tool: tool, since: since, until: now, owner: .some(owner))
             else {
                 Logger.debug("Shadow tables read failed — keeping previous",
                              component: .forecastEngine, metadata: ["tool": tool.rawValue])
@@ -1647,16 +2057,27 @@ final class PollCoordinator {
             }
             let tables = ShadowTablesReader.build(tool: tool, points: points,
                                                   exposures: exposures, now: now)
-            guard let self else { return }
-            self.shadowTables[tool] = tables
-            self.shadowTablesBuilt.insert(tool)
-            self.shadowTablesAnchor[tool] = anchor
+            await self?.beforeShadowAdoptForTesting?()
+            guard let self, self.adoptShadowTables(tables, tool: tool, anchor: anchor,
+                                                   startedUnder: startedUnder) else { return }
             Logger.info("Shadow tables rebuilt", component: .forecastEngine,
                         metadata: ["tool": tool.rawValue, "reason": reason,
                                    "windows": "\(tables.completedWindows)",
                                    "origins": "\(tables.originCount)"])
         }
         tasks.append(task)
+    }
+
+    /// Takes freshly built tables, unless the tool's account changed since the build began:
+    /// tables trained while another account was live are not this account's. Returns whether
+    /// they were taken.
+    func adoptShadowTables(_ tables: ShadowTables, tool: Tool, anchor: Date?,
+                           startedUnder: Int?) -> Bool {
+        guard activation[tool] == startedUnder else { return false }
+        shadowTables[tool] = tables
+        shadowTablesBuilt.insert(tool)
+        shadowTablesAnchor[tool] = anchor
+        return true
     }
 
     /// Rebuilds the tables when this poll's window is not the one they were built under — the
@@ -1677,6 +2098,14 @@ final class PollCoordinator {
         refreshShadowTables(tool, anchor: anchor, reason: built ? "window_close" : "launch")
     }
 
+    /// The limit events that belong to the live account. With no identified account live, all of
+    /// them, as before accounts were tracked.
+    static func limitEvents(_ observations: [Quota429Observation],
+                            live: AccountKey?) -> [Quota429Observation] {
+        guard let live, !live.isUnidentified else { return observations }
+        return observations.filter { $0.accountKey == live }
+    }
+
     /// §9.4 — joins JSONL quota-429 observations with poll-side context (utilization%,
     /// plan_type) into `quota_limit_events`, the self-learning ceiling's input. Working
     /// assumption: attributed to the 5-hour window — JSONL carries no window discriminator
@@ -1693,12 +2122,16 @@ final class PollCoordinator {
         // The store applies the §9.4 plausibility floor (STEP_80) and reports what it accepted, so
         // this line counts writes rather than observations — a sub-floor observation used to log
         // "recorded" for a row that was never written.
+        // A session's limit event says something about the account that session ran under. For
+        // an identified live account only its own sessions' events are kept: one from another
+        // account's session, or from a file with no tag, would be joined to the wrong reading.
+        let observations = Self.limitEvents(signal.quota429Observations, live: liveAccount[tool])
         var recorded = 0
-        for observation in signal.quota429Observations {
+        for observation in observations {
             let written = (try? await store.writeQuotaLimitEvent(
                 tool: tool, timestamp: observation.observedAt, utilizationPct: util,
                 windowType: .fiveHour, sourceFile: observation.sourceFile,
-                planType: snapshot.planType ?? "")) ?? false
+                planType: snapshot.planType ?? "", account: snapshot.accountKey)) ?? false
             if written { recorded += 1 }
         }
         Logger.info("Quota 429 observed", component: .pollEngine,

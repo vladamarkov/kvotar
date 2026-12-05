@@ -739,8 +739,40 @@ final class StateEngineTests: XCTestCase {
         _ = await engine.evaluate(inputs(snapshot: snapshot(used: 5, resetMinutes: 330)))
 
         var iterator = engine.windowResets.makeAsyncIterator()
-        let tool = await iterator.next()
+        let tool = await iterator.next()?.tool
         XCTAssertEqual(tool, .claude)
+    }
+
+    /// After an account switch the engine is given the returning account's own reset anchor
+    /// (decision record 0006). A return across a rollover is then an ordinary window reset, and
+    /// a return inside the same window is not: Claude is the control, since the stream keeps
+    /// order and its reset must be the second one seen.
+    func testReturnRestoresResetAnchorSoRolloverIsDetected() async {
+        let engine = StateEngine()
+        // Codex account A, then B, each with its own window.
+        _ = await engine.evaluate(inputs(tool: .codex, snapshot: snapshot(tool: .codex, used: 90, resetMinutes: 30)))
+        await engine.resetAccount(tool: .codex)
+        _ = await engine.evaluate(inputs(tool: .codex, snapshot: snapshot(tool: .codex, used: 5, resetMinutes: 200)))
+
+        // Back to A inside the same window: seeded with A's own anchor, no reset.
+        await engine.resetAccount(tool: .codex)
+        await engine.seedResetAnchor(tool: .codex, resetsAt: now.addingTimeInterval(30 * 60),
+                                     usedPct: 90)
+        _ = await engine.evaluate(inputs(tool: .codex, snapshot: snapshot(tool: .codex, used: 92, resetMinutes: 30)))
+
+        // To B and back to A after A's window rolled over: one reset.
+        await engine.resetAccount(tool: .codex)
+        await engine.seedResetAnchor(tool: .codex, resetsAt: now.addingTimeInterval(30 * 60),
+                                     usedPct: 92)
+        _ = await engine.evaluate(inputs(tool: .codex, snapshot: snapshot(tool: .codex, used: 3, resetMinutes: 330)))
+        _ = await engine.evaluate(inputs(snapshot: snapshot(used: 90, resetMinutes: 30)))
+        _ = await engine.evaluate(inputs(snapshot: snapshot(used: 5, resetMinutes: 330)))
+
+        var iterator = engine.windowResets.makeAsyncIterator()
+        let first = await iterator.next()?.tool
+        let second = await iterator.next()?.tool
+        XCTAssertEqual(first, .codex, "the rollover on return is detected")
+        XCTAssertEqual(second, .claude, "and nothing else was emitted for Codex before it")
     }
 
     func testWindowResetIgnoresSubSecondJitter() async {
@@ -754,7 +786,7 @@ final class StateEngineTests: XCTestCase {
         _ = await engine.evaluate(inputs(tool: .codex, snapshot: snapshot(tool: .codex, used: 5, resetMinutes: 330)))
 
         var iterator = engine.windowResets.makeAsyncIterator()
-        let tool = await iterator.next()
+        let tool = await iterator.next()?.tool
         XCTAssertEqual(tool, .codex, "sub-second Claude jitter must not emit a windowReset")
     }
 
@@ -1128,7 +1160,7 @@ final class StateEngineTests: XCTestCase {
                        "the §13.4 bypass must fire on the expired anchor, not wait 3 calm polls")
 
         var iterator = engine.windowResets.makeAsyncIterator()
-        let tool = await iterator.next()
+        let tool = await iterator.next()?.tool
         XCTAssertEqual(tool, .claude, "a reset into a not-started window emits windowReset")
     }
 
@@ -1151,8 +1183,8 @@ final class StateEngineTests: XCTestCase {
         _ = await engine.evaluate(inputs(tool: .codex, snapshot: snapshot(tool: .codex, used: 5, resetMinutes: 330)))
 
         var iterator = engine.windowResets.makeAsyncIterator()
-        let first = await iterator.next()
-        let second = await iterator.next()
+        let first = await iterator.next()?.tool
+        let second = await iterator.next()?.tool
         XCTAssertEqual(first, .claude, "the expiry fire")
         XCTAssertEqual(second, .codex,
                        "no second Claude yield — the anchor was cleared on the expiry fire")

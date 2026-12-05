@@ -1,0 +1,1088 @@
+import XCTest
+@testable import KvotarCore
+import ClaudeAdapter
+import CodexAdapter
+import KvotarUI
+
+/// The coordinator across a Codex account switch (decision record 0006), one poll at a time.
+/// Everything is synthetic: scripted readings, a recording presenter, a database in a temporary
+/// folder, and local adapters rooted in that same folder, so no real session file is read and
+/// nothing is shown.
+@MainActor
+final class PollCoordinatorAccountSwitchTests: XCTestCase {
+
+    // MARK: Doubles
+
+    /// Hands out the next scripted reading, or throws the next scripted error.
+    private actor ScriptedAdapter: AccountAdapter {
+        private var script: [Result<QuotaSnapshot, Error>] = []
+        func enqueue(_ snapshot: QuotaSnapshot) { script.append(.success(snapshot)) }
+        func enqueue(error: Error) { script.append(.failure(error)) }
+
+        func fetchQuotaSnapshot() async throws -> QuotaSnapshot {
+            guard !script.isEmpty else { throw AccountAdapterError.setupRequired }
+            return try script.removeFirst().get()
+        }
+        /// `holdNextHealthRead()` makes the next read of `health` wait for `release()`: the
+        /// point where work that began on one account is suspended while the account changes.
+        private var armed = false
+        private var gate: CheckedContinuation<Void, Never>?
+        private(set) var isHeld = false
+        func holdNextHealthRead() { armed = true }
+        func release() { gate?.resume(); gate = nil }
+
+        /// How often `health` was read: every evaluation that runs to its end reads it once.
+        private(set) var healthReads = 0
+        var health: AdapterHealth {
+            get async {
+                healthReads += 1
+                if armed {
+                    armed = false
+                    isHeld = true
+                    await withCheckedContinuation { gate = $0 }
+                    isHeld = false
+                }
+                return .healthy
+            }
+        }
+        func credentialChanged() async -> Bool { false }
+        var claudeAppConnection: ClaudeAppConnection? { nil }
+        func connectClaudeApp() async {}
+    }
+
+    private final class RecordingPresenter: NotificationPresenter, @unchecked Sendable {
+        private let lock = NSLock()
+        private var decisions: [NotificationDecision] = []
+        func present(_ decision: NotificationDecision) async {
+            lock.withLock { decisions.append(decision) }
+        }
+        var presented: [NotificationEventType] { lock.withLock { decisions.map(\.eventType) } }
+    }
+
+    // MARK: Fixture
+
+    private var directory: URL!
+    private var store: SQLiteStore!
+    private var presenter: RecordingPresenter!
+    private var codex: ScriptedAdapter!
+    private var viewModel: AppViewModel!
+    private var coordinator: PollCoordinator!
+
+    private let user = "user-synthetic-0001"
+    private let otherUser = "user-synthetic-0002"
+    private let personalWorkspace = "00000000-0000-4000-8000-0000000000a1"
+    private let businessWorkspace = "00000000-0000-4000-8000-0000000000b2"
+    private var personal: AccountKey {
+        .identified(tool: .codex, userId: user, workspaceId: personalWorkspace)
+    }
+    private var business: AccountKey {
+        .identified(tool: .codex, userId: user, workspaceId: businessWorkspace)
+    }
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-switch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        store = try SQLiteStore(path: directory.appendingPathComponent("kvotar.sqlite").path)
+        presenter = RecordingPresenter()
+        codex = ScriptedAdapter()
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+    }
+
+    override func tearDown() async throws {
+        coordinator = nil
+        store = nil
+        // The folder is removed after the whole class: background work the coordinator started
+        // (the daily report, the table rebuild) may still hold the database open for a moment,
+        // and a database file must not be unlinked while it is open.
+        Self.used.append(directory)
+    }
+
+    private static var used: [URL] = []
+
+    override class func tearDown() {
+        MainActor.assumeIsolated {
+            for directory in used { try? FileManager.default.removeItem(at: directory) }
+            used.removeAll()
+        }
+        super.tearDown()
+    }
+
+    private func makeCoordinator(viewModel: AppViewModel) -> PollCoordinator {
+        let sessions = directory.appendingPathComponent("sessions")
+        return PollCoordinator(
+            viewModel: viewModel, store: store, notificationPresenter: presenter,
+            claude: ScriptedAdapter(), codex: codex, codexRPC: CodexRPCClient(),
+            claudeLocal: ClaudeLocalAdapter(root: sessions),
+            codexLocal: CodexLocalAdapter(
+                roots: [sessions],
+                metadataReader: CodexSQLiteMetadataReader(
+                    statePath: directory.appendingPathComponent("state.sqlite"),
+                    goalsPath: directory.appendingPathComponent("goals.sqlite"))))
+    }
+
+    /// A five-hour reading three hours from its reset. `weekly` adds a secondary window.
+    private func reading(_ account: AccountKey?, used: Double, plan: String?, email: String?,
+                         blocked: Bool = false, weekly: Double? = nil,
+                         resetsIn: TimeInterval = 3 * 3600,
+                         resetsAt: Date? = nil) -> QuotaSnapshot {
+        QuotaSnapshot(
+            tool: .codex, primaryUsedPct: used,
+            primaryResetsAt: resetsAt ?? Date().addingTimeInterval(resetsIn),
+            primaryWindowSeconds: 18_000,
+            secondaryUsedPct: weekly,
+            secondaryResetsAt: weekly == nil ? nil : Date().addingTimeInterval(4 * 86_400),
+            secondaryWindowSeconds: weekly == nil ? nil : 604_800,
+            rateLimitReached: blocked, source: .appServerRPC, email: email, planType: plan,
+            accountKey: account)
+    }
+
+    @discardableResult
+    private func poll(_ snapshot: QuotaSnapshot) async -> Bool {
+        await codex.enqueue(snapshot)
+        return await coordinator.pollOnceForTesting(tool: .codex)
+    }
+
+    private static let recordedKinds = [
+        "account_switched", "plan_changed", "window_added", "window_removed",
+        "window_width_changed", "early_reset",
+    ]
+
+    private func events() async throws -> [SQLiteStore.DiscontinuityRow] {
+        try await store.discontinuityEvents(
+            tool: .codex, since: .distantPast, until: Date().addingTimeInterval(60),
+            types: Self.recordedKinds)
+    }
+
+    private func count(_ sql: String) async throws -> Int {
+        try await store.withPool { pool in try pool.read { db in try Int.fetchOne(db, sql: sql) ?? 0 } }
+    }
+
+    // MARK: A → B → A
+
+    /// The shared walk: A is proven, B arrives, A returns. Each real switch writes one event,
+    /// sends nothing, and records nothing that compares one account with the other.
+    private func walkABA(a: AccountKey, aEmail: String, aPlan: String,
+                         b: AccountKey, bEmail: String, bPlan: String) async throws {
+        // A, proven for the first time: not a switch.
+        var ok = await poll(reading(a, used: 9, plan: aPlan, email: aEmail, weekly: 20))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(coordinator.liveAccount[.codex], a)
+        var rows = try await events()
+        XCTAssertTrue(rows.isEmpty, "the first proven account is not a switch")
+        let afterFirstProof = presenter.presented.count
+
+        // B: another shape of windows, a far higher reading. None of it is a change of A's.
+        ok = await poll(reading(b, used: 80, plan: bPlan, email: bEmail))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(coordinator.liveAccount[.codex], b)
+        rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched"])
+        XCTAssertEqual(rows.first?.oldValue, a.rawValue)
+        XCTAssertEqual(rows.first?.newValue, b.rawValue)
+        XCTAssertEqual(viewModel.codexState.header?.email, bEmail)
+
+        // The next unchanged poll of B is quiet too.
+        ok = await poll(reading(b, used: 80, plan: bPlan, email: bEmail))
+        XCTAssertTrue(ok)
+
+        // Back to A, a little further along its own window.
+        ok = await poll(reading(a, used: 12, plan: aPlan, email: aEmail, weekly: 21))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(coordinator.liveAccount[.codex], a)
+        rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched", "account_switched"],
+                       "one event per switch, and no window or plan change across accounts")
+        XCTAssertEqual(rows.last?.newValue, a.rawValue)
+        XCTAssertEqual(viewModel.codexState.header?.email, aEmail)
+        XCTAssertEqual(presenter.presented.count, afterFirstProof,
+                       "a switch sends nothing: \(presenter.presented)")
+
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertEqual(Set(known.map(\.key)), [a, b], "both accounts are remembered")
+        let aReadings = try await count(
+            "SELECT COUNT(*) FROM poll_snapshots WHERE account_key = '\(a.rawValue)'")
+        XCTAssertEqual(aReadings, 2, "A's own history is kept and continued")
+    }
+
+    func testSwitchABAOneUserTwoWorkspaces() async throws {
+        try await walkABA(a: personal, aEmail: "name@example.com", aPlan: "prolite",
+                          b: business, bEmail: "name@example.com", bPlan: "team")
+    }
+
+    func testSwitchABATwoUsersOneWorkspace() async throws {
+        let other = AccountKey.identified(tool: .codex, userId: otherUser,
+                                          workspaceId: personalWorkspace)
+        try await walkABA(a: personal, aEmail: "name@example.com", aPlan: "prolite",
+                          b: other, bEmail: "other@example.com", bPlan: "plus")
+    }
+
+    func testSwitchWithIdenticalPlanNames() async throws {
+        try await walkABA(a: personal, aEmail: "name@example.com", aPlan: "prolite",
+                          b: business, bEmail: "name@example.com", bPlan: "prolite")
+    }
+
+    // MARK: Inside one account
+
+    /// The account boundary hides nothing that happens inside an account.
+    func testPlanAndWindowChangeInsideOneAccountStillRecorded() async throws {
+        await poll(reading(personal, used: 9, plan: "plus", email: "name@example.com"))
+        await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com",
+                           weekly: 5))
+        let rows = try await events()
+        XCTAssertTrue(rows.contains { $0.eventType == "plan_changed" })
+        XCTAssertTrue(rows.contains { $0.eventType == "window_added" })
+        XCTAssertFalse(rows.contains { $0.eventType == "account_switched" })
+        let unowned = try await count(
+            "SELECT COUNT(*) FROM discontinuity_events WHERE account_key IS NOT '\(personal.rawValue)'")
+        XCTAssertEqual(unowned, 0, "every event carries its account")
+    }
+
+    // MARK: Unproven and failed
+
+    /// A poll whose owner is not established changes nothing: the last verified reading stays,
+    /// and so does a polling hold, through the loop's step for a failed poll and through the
+    /// switch that follows (a switch itself never touches the hold).
+    func testUnprovenPollKeepsLastVerifiedReadingAndHold() async throws {
+        // A real hold: an advertised wait stored by an earlier run, picked up at launch.
+        let until = Date().addingTimeInterval(1_800).timeIntervalSince1970
+        try await store.writeSetting(key: "poll_cooldown_until.codex", value: String(until))
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 1_700)
+        defer {
+            XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 1_700,
+                                 "the hold is the endpoint's: no poll outcome here ends it")
+        }
+
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let readingsBefore = try await count("SELECT COUNT(*) FROM poll_snapshots")
+
+        // Through the loop's own step for a failed poll, which is where a hold could be lost.
+        await codex.enqueue(error: AccountAdapterError.ownerNotEstablished("synthetic"))
+        let wait = await coordinator.pollThenFailureStepForTesting(tool: .codex)
+
+        XCTAssertNotNil(wait, "an unproven poll is a failed poll")
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 1_700)
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+        XCTAssertEqual(viewModel.codexState.header?.email, "name@example.com")
+        let readingsAfter = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(readingsAfter, readingsBefore)
+        let rows = try await events()
+        XCTAssertTrue(rows.isEmpty)
+
+        await poll(reading(business, used: 30, plan: "team", email: "name@example.com"))
+        XCTAssertEqual(coordinator.liveAccount[.codex], business)
+    }
+
+    /// A switch that could not be written did not happen; the retry gives exactly one event.
+    func testFailedSwitchWriteKeepsPreviousAccountAndRetryGivesOneEvent() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_series BEFORE INSERT ON quota_series
+                    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END
+                    """)
+            }
+        }
+
+        var ok = await poll(reading(business, used: 0, plan: "team", email: "name@example.com"))
+        XCTAssertFalse(ok, "the poll counts as failed")
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+        var live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, personal)
+        XCTAssertEqual(viewModel.codexState.header?.planBadge, "Pro",
+                       "the display still shows the previous account")
+        var rows = try await events()
+        XCTAssertTrue(rows.isEmpty)
+
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TRIGGER fail_series") }
+        }
+        ok = await poll(reading(business, used: 0, plan: "team", email: "name@example.com"))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(coordinator.liveAccount[.codex], business)
+        live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, business)
+        rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched"])
+    }
+
+    /// The pointer and the first reading are one transaction, so a process that ends right after
+    /// a switch comes back on the new account with that account's own reading.
+    func testCrashBetweenSwitchAndFirstReading() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        // The switch as the store commits it, and nothing after: the process ended before the
+        // coordinator published the account or recorded its silent baseline.
+        let write = try await store.writePoll(
+            snapshot: reading(business, used: 40, plan: "team", email: "work@example.com"))
+        XCTAssertEqual(write.change, .switched)
+        var owed = try await store.isBaselinePending(tool: .codex, account: business)
+        XCTAssertTrue(owed)
+        let sentBefore = presenter.presented.count
+
+        let relaunchedModel = AppViewModel()
+        let relaunched = makeCoordinator(viewModel: relaunchedModel)
+        await relaunched.restoreForTesting()
+
+        XCTAssertEqual(relaunched.liveAccount[.codex], business)
+        XCTAssertEqual(relaunchedModel.accountKeys[.codex], business)
+        XCTAssertEqual(relaunchedModel.codexState.header?.email, "work@example.com",
+                       "the restored reading is the live account's own")
+        XCTAssertEqual(relaunchedModel.codexState.header?.planBadge, "Business")
+        let rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched"], "one event, not a second")
+        owed = try await store.isBaselinePending(tool: .codex, account: business)
+        XCTAssertFalse(owed, "the baseline is taken at launch from the stored arrival reading")
+        XCTAssertEqual(presenter.presented.count, sentBefore, "and sends nothing")
+
+        // The account was at 40% when it arrived. A block the first poll finds is news.
+        coordinator = relaunched
+        await poll(reading(business, used: 100, plan: "team", email: "work@example.com",
+                           blocked: true))
+        XCTAssertEqual(Array(presenter.presented.dropFirst(sentBefore)), [.overQuota])
+    }
+
+    // MARK: Arrival is silent
+
+    /// Arriving on an account that is already blocked sends nothing, on that poll and on the
+    /// next unchanged one.
+    func testArrivalOnBlockedAccountIsSilent() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let before = presenter.presented.count
+
+        await poll(reading(business, used: 100, plan: "team", email: "name@example.com",
+                           blocked: true))
+        await poll(reading(business, used: 100, plan: "team", email: "name@example.com",
+                           blocked: true))
+
+        XCTAssertEqual(presenter.presented.count, before, "\(presenter.presented)")
+        let rows = try await count("SELECT COUNT(*) FROM notification_events")
+        XCTAssertEqual(rows, 0, "the baseline writes no notification row")
+    }
+
+    // MARK: The line
+
+    /// The line is shown at the next display of the tab also when the account arrived at was
+    /// never looked at before, and it names that account, never the previous one.
+    func testSwitchLineShownWithoutEarlierLook() async throws {
+        let other = AccountKey.identified(tool: .codex, userId: otherUser,
+                                          workspaceId: personalWorkspace)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(other, used: 30, plan: "plus", email: "other@example.com"))
+
+        viewModel.selectTab(.codex)
+
+        XCTAssertEqual(viewModel.deltaLines[.codex],
+                       "Codex account changed · other@example.com · Plus")
+        // Consumed by the display that showed it.
+        viewModel.popoverDidClose()
+        viewModel.selectTab(.claude)
+        viewModel.selectTab(.codex)
+        XCTAssertNil(viewModel.deltaLines[.codex])
+    }
+
+    /// A switch that happens while another tab is shown leaves that tab shown.
+    func testBackgroundSwitchKeepsActiveTab() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        viewModel.activeTab = .claude
+
+        await poll(reading(business, used: 30, plan: "team", email: "name@example.com"))
+
+        XCTAssertEqual(viewModel.activeTab, .claude)
+        XCTAssertEqual(coordinator.liveAccount[.codex], business)
+    }
+
+    // MARK: Local limit events
+
+    /// A limit event seen in another account's session, or in a file with no tag, is not joined
+    /// to the live account's reading. Before any account is identified nothing is filtered.
+    func testLate429FromAnotherAccountIgnored() async throws {
+        let at = Date()
+        let mine = Quota429Observation(sourceFile: "a.jsonl", observedAt: at, accountKey: personal)
+        let theirs = Quota429Observation(sourceFile: "b.jsonl", observedAt: at, accountKey: business)
+        let untagged = Quota429Observation(sourceFile: "c.jsonl", observedAt: at)
+        let all = [mine, theirs, untagged]
+
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: personal), [mine])
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: nil), all)
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: .unidentified), all)
+
+        // And what is written: one row, the live account's own session's, under its key.
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true))
+        await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
+            tool: .codex, subagentCountChanged: false, surfaceBucketChanged: false,
+            quota429Observations: all))
+        let files = try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchAll(db, sql: """
+                    SELECT source_file || '|' || COALESCE(account_key, '') FROM quota_limit_events
+                    """)
+            }
+        }
+        XCTAssertEqual(files, ["a.jsonl|\(personal.rawValue)"])
+    }
+
+    // MARK: Nothing carried across, nothing late
+
+    /// The forecast of the account arrived at starts from its own readings: the jump from A's
+    /// number to B's is not a rate.
+    func testBurnRateIsNotInheritedAcrossASwitch() async throws {
+        await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com"))
+        await poll(reading(personal, used: 11, plan: "prolite", email: "name@example.com"))
+        var delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertEqual(delta, 1)
+
+        await poll(reading(business, used: 80, plan: "team", email: "name@example.com"))
+        delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertNil(delta, "one reading of B is no rate, and A's reading is not its predecessor")
+
+        await poll(reading(business, used: 81, plan: "team", email: "name@example.com"))
+        delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertEqual(delta, 1)
+
+        // Back on A: its own two readings are its predecessors again, not B's 81.
+        await poll(reading(personal, used: 12, plan: "prolite", email: "name@example.com"))
+        delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertEqual(delta, 1)
+    }
+
+    /// A relaunch on B, then a poll that finds A again: one more switch, nothing sent, and A's
+    /// own history continued.
+    func testRelaunchThenPollBackToTheFirstAccount() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        let before = presenter.presented.count
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        XCTAssertEqual(coordinator.liveAccount[.codex], business)
+
+        let ok = await poll(reading(personal, used: 12, plan: "prolite", email: "name@example.com"))
+
+        XCTAssertTrue(ok)
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+        XCTAssertEqual(viewModel.accountKeys[.codex], personal)
+        XCTAssertEqual(viewModel.codexState.header?.email, "name@example.com")
+        let rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched", "account_switched"])
+        XCTAssertEqual(presenter.presented.count, before, "\(presenter.presented)")
+        let own = try await count(
+            "SELECT COUNT(*) FROM poll_snapshots WHERE account_key = '\(personal.rawValue)'")
+        XCTAssertEqual(own, 2)
+    }
+
+    /// A local evaluation that began on A and was suspended while the tool went to B and came
+    /// back to A draws nothing when it resumes: what it holds is A's reading from before.
+    func testWorkSuspendedAcrossASwitchAndBackDrawsNothing() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+
+        await codex.holdNextHealthRead()
+        let late = Task { [coordinator] in
+            await coordinator!.handleLocalDeltaForTesting(
+                LocalDeltaSignal(tool: .codex, subagentCountChanged: false,
+                                 surfaceBucketChanged: true))
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if await codex.isHeld { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let held = await codex.isHeld
+        XCTAssertTrue(held, "the evaluation is suspended mid-way")
+
+        await poll(reading(business, used: 80, plan: "team", email: "work@example.com"))
+        // A again. Its sign-in now reports another address, which is what tells the two of A's
+        // readings apart on screen.
+        await poll(reading(personal, used: 12, plan: "prolite", email: "renamed@example.com"))
+        let logged = try await count("SELECT COUNT(*) FROM forecast_log")
+        let sent = presenter.presented.count
+
+        await codex.release()
+        await late.value
+
+        XCTAssertEqual(viewModel.codexState.header?.email, "renamed@example.com",
+                       "the suspended evaluation did not draw its old reading")
+        let loggedAfter = try await count("SELECT COUNT(*) FROM forecast_log")
+        XCTAssertEqual(loggedAfter, logged, "and recorded nothing")
+        XCTAssertEqual(presenter.presented.count, sent)
+    }
+
+    /// The popover shown while the key already names B and the tab still draws A: that is not a
+    /// look at B. Nothing is saved under B's key, and the switch line waits for B's own reading.
+    func testLookTakenMidSwitchIsNotSavedForTheNewAccount() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var saved: [String] = []
+        viewModel.onPersistLastOpenSnapshot = { _, json in saved.append(json) }
+
+        // The moment inside a switch: the key has moved, the render has not.
+        viewModel.resetAccountDisplay(tool: .codex, account: business)
+        viewModel.noteAccountChanged(tool: .codex, email: "work@example.com", planType: "team")
+        viewModel.selectTab(.codex)
+        XCTAssertTrue(saved.isEmpty, "A's reading is not saved as a look at B")
+        XCTAssertNil(viewModel.deltaLines[.codex])
+        viewModel.popoverDidClose()
+        viewModel.selectTab(.claude)
+
+        // The switch completes with B's reading.
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        viewModel.selectTab(.codex)
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(viewModel.deltaLines[.codex],
+                       "Codex account changed · work@example.com · Business")
+    }
+
+    // MARK: Before any account is proven
+
+    /// The first launch after the update: Codex has stored readings and no proven account. A
+    /// block among them, still inside its window, is not restored as live state. No card, no
+    /// notification, no row. The polling hold is kept, and the first proven reading is handled
+    /// as any first reading is.
+    func testStoredBlockWithNoProvenAccountIsNotRestoredAsLive() async throws {
+        try await store.writePoll(
+            snapshot: reading(nil, used: 100, plan: "prolite", email: "name@example.com",
+                              blocked: true),
+            lastLocalActivityAt: nil, now: Date().addingTimeInterval(-600))
+        let pointer = try await store.liveAccountKey(tool: .codex)
+        XCTAssertNil(pointer)
+        let until = Date().addingTimeInterval(1_800).timeIntervalSince1970
+        try await store.writeSetting(key: "poll_cooldown_until.codex", value: String(until))
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+
+        XCTAssertNil(viewModel.codexState.header, "no card from readings that have no owner")
+        XCTAssertTrue(presenter.presented.isEmpty, "\(presenter.presented)")
+        var rows = try await count("SELECT COUNT(*) FROM notification_events")
+        XCTAssertEqual(rows, 0)
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 1_700)
+        let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertNil(delta, "the forecast was not seeded from them either")
+
+        // The first proven reading: blocked, and told as a first reading is.
+        let ok = await poll(reading(personal, used: 100, plan: "prolite",
+                                    email: "name@example.com", blocked: true))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(presenter.presented, [.overQuota])
+        rows = try await count("""
+            SELECT COUNT(*) FROM notification_events WHERE account_key = '\(personal.rawValue)'
+            """)
+        XCTAssertEqual(rows, 1)
+        let switches = try await events()
+        XCTAssertTrue(switches.isEmpty, "a first proof is not a switch")
+    }
+
+    /// Every row a poll writes for an identified account names it.
+    func testNewRowsCarryTheirAccount() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true))
+        for table in ["forecast_log", "state_transitions", "poll_snapshots", "quota_series"] {
+            let all = try await count("SELECT COUNT(*) FROM \(table) WHERE tool = 'codex'")
+            let owned = try await count("""
+                SELECT COUNT(*) FROM \(table)
+                WHERE tool = 'codex' AND account_key = '\(personal.rawValue)'
+                """)
+            XCTAssertGreaterThan(all, 0, table)
+            XCTAssertEqual(owned, all, table)
+        }
+    }
+
+    // MARK: Late results of other work
+
+    /// A day report that was read while A was live and arrives when B is: dropped, not drawn.
+    func testLateDailyReportForPreviousAccountDropped() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let startedUnder = coordinator.activation[.codex]
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+
+        struct ReadFailed: Error {}
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .failure(ReadFailed()),
+                                       now: Date(), startedUnder: startedUnder)
+
+        if case .unavailable = viewModel.dailyReport(for: .codex) {
+            XCTFail("a result read under the previous account was drawn")
+        }
+        // The same result for the account that is live is taken.
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .failure(ReadFailed()),
+                                       now: Date(), startedUnder: coordinator.activation[.codex])
+        guard case .unavailable = viewModel.dailyReport(for: .codex) else {
+            return XCTFail("the live account's own result is drawn")
+        }
+    }
+
+    /// Tables built, and a History report loaded, while the tool went from A to B and back to
+    /// A: the same account is live again, and the results are still not taken.
+    func testLateShadowRebuildAndHistoryLoadDroppedAfterABA() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let startedUnder = coordinator.activation[.codex]
+
+        var loads = 0
+        let loaded: Int? = await coordinator.loadUnderOneAccount {
+            loads += 1
+            if loads == 1 {
+                // The account changes twice while the first load runs.
+                await self.poll(self.reading(self.business, used: 40, plan: "team",
+                                             email: "work@example.com"))
+                await self.poll(self.reading(self.personal, used: 12, plan: "prolite",
+                                             email: "name@example.com"))
+            }
+            return loads
+        }
+        XCTAssertEqual(loaded, 2, "the load that ran across the switches is not the one returned")
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+
+        XCTAssertFalse(coordinator.adoptShadowTables(.empty, tool: .codex, anchor: nil,
+                                                     startedUnder: startedUnder))
+        XCTAssertTrue(coordinator.adoptShadowTables(.empty, tool: .codex, anchor: nil,
+                                                    startedUnder: coordinator.activation[.codex]))
+    }
+
+    /// A first proof and a switch ask an open History window to load again: the adopted rows
+    /// appear without a refocus. An unchanged poll does not. Only the switch writes an event
+    /// and a popover line.
+    func testOpenHistoryRefreshesAtFirstProofAndSwitch() async throws {
+        var refreshes = 0
+        coordinator.onAccountActivated = { refreshes += 1 }
+
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        XCTAssertEqual(refreshes, 1, "first proof")
+        XCTAssertNil(viewModel.deltaLines[.codex])
+        var rows = try await events()
+        XCTAssertTrue(rows.isEmpty)
+        await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com"))
+        XCTAssertEqual(refreshes, 1)
+
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        XCTAssertEqual(refreshes, 2)
+        rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched"])
+        await poll(reading(business, used: 41, plan: "team", email: "work@example.com"))
+        XCTAssertEqual(refreshes, 2)
+    }
+
+    // MARK: Second review
+
+    /// A returns after B. Its forecast continues from its own last reading, a plan change that
+    /// happened while it was away is recorded as A's, and none of it sends anything.
+    func testReturnResumesOwnForecastAndRecordsChangeWithoutNotifying() async throws {
+        await poll(reading(personal, used: 10, plan: "plus", email: "name@example.com"))
+        await poll(reading(personal, used: 11, plan: "plus", email: "name@example.com"))
+        await poll(reading(business, used: 80, plan: "team", email: "work@example.com"))
+        let sent = presenter.presented.count
+
+        await poll(reading(personal, used: 13, plan: "prolite", email: "name@example.com"))
+
+        let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertEqual(delta, 2, "from A's own 11, not from B's 80")
+        let rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType),
+                       ["account_switched", "account_switched", "plan_changed"])
+        let planOwner = try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT account_key FROM discontinuity_events WHERE event_type = 'plan_changed'
+                    """)
+            }
+        }
+        XCTAssertEqual(planOwner, personal.rawValue)
+        XCTAssertEqual(presenter.presented.count, sent, "\(presenter.presented)")
+        XCTAssertEqual(viewModel.codexState.header?.planBadge, "Pro")
+    }
+
+    /// Another user in the same workspace, with the same reset time and A blocked: B is not
+    /// blocked, has no history, and its own later block is told as its own.
+    func testSameWorkspaceAndSameResetBorrowNothing() async throws {
+        let colleague = AccountKey.identified(tool: .codex, userId: otherUser,
+                                              workspaceId: personalWorkspace)
+        let reset = Date().addingTimeInterval(3 * 3600)
+        await poll(reading(personal, used: 50, plan: "team", email: "name@example.com",
+                           resetsAt: reset))
+        await poll(reading(personal, used: 100, plan: "team", email: "name@example.com",
+                           blocked: true, resetsAt: reset))
+        XCTAssertEqual(presenter.presented, [.overQuota])
+
+        await poll(reading(colleague, used: 40, plan: "team", email: "other@example.com",
+                           resetsAt: reset))
+        XCTAssertEqual(presenter.presented, [.overQuota], "arrival sends nothing")
+        let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .codex)
+        XCTAssertNil(delta, "A's readings are not B's history")
+        let own = try await count(
+            "SELECT COUNT(*) FROM poll_snapshots WHERE account_key = '\(colleague.rawValue)'")
+        XCTAssertEqual(own, 1)
+        let blockedRows = try await count("""
+            SELECT COUNT(*) FROM state_transitions
+            WHERE account_key = '\(colleague.rawValue)' AND to_state = 'over_quota'
+            """)
+        XCTAssertEqual(blockedRows, 0, "A's block is not B's")
+
+        // B's own block in the window with the same reset: its own episode, told once.
+        await poll(reading(colleague, used: 100, plan: "team", email: "other@example.com",
+                           blocked: true, resetsAt: reset))
+        XCTAssertEqual(presenter.presented, [.overQuota, .overQuota])
+    }
+
+    /// A load that an account change overtakes every time gives nothing back: the caller keeps
+    /// what it shows.
+    func testLoadOvertakenEveryTimeReturnsNothing() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var loads = 0
+        let loaded: Int? = await coordinator.loadUnderOneAccount {
+            loads += 1
+            let next = loads % 2 == 1 ? self.business : self.personal
+            await self.poll(self.reading(next, used: 40, plan: "team", email: "work@example.com"))
+            return loads
+        }
+        XCTAssertNil(loaded)
+        XCTAssertEqual(loads, 4, "bounded")
+    }
+
+    /// A local evaluation that starts while a switch is half published is skipped: it would
+    /// read part of the old account's state under the new account's generation.
+    func testLocalEvaluationDuringPublishIsSkipped() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let signal = LocalDeltaSignal(tool: .codex, subagentCountChanged: false,
+                                      surfaceBucketChanged: true)
+        // Outside a switch the same signal is evaluated to its end, which reads the adapter's
+        // health.
+        let before = await codex.healthReads
+        await coordinator.handleLocalDeltaForTesting(signal)
+        let control = await codex.healthReads
+        XCTAssertGreaterThan(control, before, "the control evaluation runs")
+
+        var during: (before: Int, after: Int)?
+        coordinator.duringPublishForTesting = { [coordinator, codex] in
+            let b = await codex!.healthReads
+            await coordinator!.handleLocalDeltaForTesting(signal)
+            during = (b, await codex!.healthReads)
+        }
+        await poll(reading(business, used: 80, plan: "team", email: "work@example.com"))
+        coordinator.duringPublishForTesting = nil
+
+        let seen = try XCTUnwrap(during, "the switch ran its publish step")
+        XCTAssertEqual(seen.after, seen.before, "nothing is evaluated mid-publish")
+        XCTAssertEqual(viewModel.codexState.header?.email, "work@example.com")
+    }
+
+    /// A table rebuild that a switch overtook ends later than the new account's rebuild began.
+    /// It hands over nothing and does not free the slot the new rebuild holds.
+    func testOvertakenRebuildNeitherHandsOverNorFreesTheNewSlot() async throws {
+        actor Gate {
+            private var waiting: [CheckedContinuation<Void, Never>] = []
+            private(set) var arrivals = 0
+            func wait() async {
+                arrivals += 1
+                await withCheckedContinuation { waiting.append($0) }
+            }
+            func releaseFirst() { if !waiting.isEmpty { waiting.removeFirst().resume() } }
+        }
+        func until(_ condition: @escaping () async -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                if await condition() { return true }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return false
+        }
+        let gate = Gate()
+        var ended = 0
+        coordinator.beforeShadowAdoptForTesting = { await gate.wait() }
+        coordinator.afterShadowRebuildForTesting = { ended += 1 }
+
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        coordinator.refreshShadowTablesForTesting(tool: .codex)
+        var reached = await until { await gate.arrivals == 1 }
+        XCTAssertTrue(reached, "A's rebuild is held before the handover")
+
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        coordinator.refreshShadowTablesForTesting(tool: .codex)
+        reached = await until { await gate.arrivals == 2 }
+        XCTAssertTrue(reached, "B's rebuild started: the switch freed the slot")
+
+        // A's rebuild ends first.
+        await gate.releaseFirst()
+        reached = await until { ended == 1 }
+        XCTAssertTrue(reached)
+        XCTAssertTrue(coordinator.isShadowRebuildInFlightForTesting(tool: .codex),
+                      "B's rebuild still holds the slot")
+
+        await gate.releaseFirst()
+        reached = await until { ended == 2 }
+        XCTAssertTrue(reached)
+        XCTAssertFalse(coordinator.isShadowRebuildInFlightForTesting(tool: .codex))
+    }
+
+    /// A dismissed notice with no window, from before notices named one: for Codex nothing is
+    /// marked, since it cannot be told whose notice it was.
+    func testDismissalOfANoticeWithNoWindow() {
+        XCTAssertEqual(PollCoordinator.dismissal(tool: .codex, window: 1_700_000_000),
+                       .namedWindow(1_700_000_000))
+        XCTAssertEqual(PollCoordinator.dismissal(tool: .codex, window: nil), .none)
+        XCTAssertEqual(PollCoordinator.dismissal(tool: .claude, window: nil), .currentWindow)
+    }
+
+    // MARK: Past sessions get their account
+
+    /// Writes a session file whose first line names `account` (nil: no tag), and stores one
+    /// event of it with no account, as a build from before accounts were stored left it.
+    private func pastSession(_ name: String, workspace: String?) async throws {
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let tag = workspace.map {
+            #","creator_user_id":"\#(user)","creator_account_id":"\#($0)""#
+        } ?? ""
+        try Data((#"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli"\#(tag)}}"#
+                  + "\n").utf8)
+            .write(to: sessions.appendingPathComponent("\(name).jsonl"))
+        try await store.writeTokenEvents([TokenEvent(
+            tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            inputTokens: 10, outputTokens: 5, cacheCreationTokens: 0, cacheReadTokens: 0,
+            recordedAt: Date(timeIntervalSince1970: 1_800_000_000), dedupKey: "\(name)_1",
+            legacyDedupKey: nil, originator: "codex_cli_rs")])
+    }
+
+    private func owner(_ session: String) async throws -> String? {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT account_key FROM local_sessions WHERE session_id = ? AND tool = 'codex'
+                    """, arguments: [session])
+            }
+        }
+    }
+
+    /// The pass runs before any poll, with no live account, and records its completion; an
+    /// untagged session stays unassigned. An open History window loads again.
+    func testPassRunsWithNoLiveAccount() async throws {
+        try await pastSession("rollout-personal", workspace: personalWorkspace)
+        try await pastSession("rollout-business", workspace: businessWorkspace)
+        try await pastSession("rollout-untagged", workspace: nil)
+        var refreshes = 0
+        var switches = 0
+        coordinator.onSessionOwnersAssigned = { refreshes += 1 }
+        coordinator.onAccountActivated = { switches += 1 }
+        XCTAssertNil(coordinator.liveAccount[.codex])
+
+        await coordinator.runCodexSessionOwnerPass()
+
+        let ownerOfPersonal = try await owner("rollout-personal")
+        let ownerOfBusiness = try await owner("rollout-business")
+        let ownerOfUntagged = try await owner("rollout-untagged")
+        XCTAssertEqual(ownerOfPersonal, personal.rawValue)
+        XCTAssertEqual(ownerOfBusiness, business.rawValue)
+        XCTAssertNil(ownerOfUntagged)
+        let stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(stamp)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(switches, 0, "no account changed: History keeps what it shows meanwhile")
+    }
+
+    /// A pass whose write fails records no completion, so the next launch runs it again; the
+    /// second run finishes the job and records it.
+    func testPassWithAFailedWriteRunsAgain() async throws {
+        try await pastSession("rollout-personal", workspace: personalWorkspace)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER refuse_owner BEFORE UPDATE OF account_key ON local_sessions
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """)
+            }
+        }
+        await coordinator.runCodexSessionOwnerPass()
+        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNil(stamp)
+        var ownerOfPersonal = try await owner("rollout-personal")
+        XCTAssertNil(ownerOfPersonal)
+
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TRIGGER refuse_owner") }
+        }
+        await coordinator.runCodexSessionOwnerPass()
+        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(stamp)
+        ownerOfPersonal = try await owner("rollout-personal")
+        XCTAssertEqual(ownerOfPersonal, personal.rawValue)
+    }
+
+    /// A session file that exists and cannot be opened keeps the pass from recording its
+    /// completion; once it can be read, the next run gives its session the owner and is done.
+    func testPassWithAnUnreadableFileRunsAgain() async throws {
+        try await pastSession("rollout-personal", workspace: personalWorkspace)
+        let file = directory.appendingPathComponent("sessions/rollout-personal.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNil(stamp)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(stamp)
+        let ownerOfPersonal = try await owner("rollout-personal")
+        XCTAssertEqual(ownerOfPersonal, personal.rawValue)
+    }
+
+    /// The popover's local figures are computed again when the pass completes, from the reading
+    /// on screen: a past session of the live account counts for it at once, not at the next poll.
+    func testPassRecomputesTheLocalFiguresFromTheReadingOnScreen() async throws {
+        let at = Date().addingTimeInterval(-3_600)
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try Data((#"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli","creator_user_id":"\#(user)","creator_account_id":"\#(personalWorkspace)"}}"#
+                  + "\n").utf8)
+            .write(to: sessions.appendingPathComponent("rollout-past.jsonl"))
+        // Stored by a build from before accounts were recorded: no owner.
+        try await store.writeTokenEvents([TokenEvent(
+            tool: .codex, sessionId: "rollout-past", project: "/synthetic", model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: at, inputTokens: 10, outputTokens: 5,
+            cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at,
+            dedupKey: "rollout-past_1", legacyDedupKey: nil, originator: "codex_cli_rs")])
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+
+        var redrawn: [LocalAttribution?] = []
+        coordinator.onCachedRedrawForTesting = { _, local in redrawn.append(local) }
+        await coordinator.runCodexSessionOwnerPass()
+
+        XCTAssertEqual(redrawn.count, 1, "one redraw from the reading on screen")
+        let local = try XCTUnwrap(redrawn.first ?? nil)
+        XCTAssertEqual(local.lastActivityAt?.timeIntervalSince1970 ?? 0,
+                       at.timeIntervalSince1970, accuracy: 1,
+                       "the past session now counts for the live account")
+    }
+
+    // MARK: The popover's day report across a switch
+
+    /// Stores one of today's events of a session that `account` started.
+    private func todaysSession(_ name: String, account: AccountKey, tokens: Int) async throws {
+        let at = Date().addingTimeInterval(-60)
+        var event = TokenEvent(
+            tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: at, inputTokens: tokens, outputTokens: 0,
+            cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at, dedupKey: "\(name)_1",
+            legacyDedupKey: nil, originator: "codex_cli_rs")
+        event.accountKey = account
+        try await store.writeTokenEvents([event])
+    }
+
+    /// Waits, a bounded time, until `condition` holds.
+    private func until(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
+    }
+
+    private var shownTokens: Int? { viewModel.dailyReport(for: .codex)?.report?.totalTokens }
+
+    /// A's populated day, then B with none: from the switch on, nothing of A is shown, and no
+    /// report handed over after the switch carries A's work.
+    func testDayReportOfPopulatedAIsNotShownUnderEmptyB() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aShown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(aShown, "A's own day is shown")
+
+        var applied: [Int?] = []
+        coordinator.onDailyReportAppliedForTesting = { _, state in
+            applied.append(state.report?.totalTokens)
+        }
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        XCTAssertNotEqual(shownTokens, 700, "A's day is gone at the switch")
+        let bShown = await until { self.shownTokens == 0 }
+        XCTAssertTrue(bShown, "B's own, empty day is shown")
+        XCTAssertFalse(applied.contains(700), "no report after the switch carries A: \(applied)")
+    }
+
+    /// B's first read fails: the failure keeps nothing of A to show in its place.
+    func testFailedFirstReadUnderBRetainsNothingOfA() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aShown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(aShown)
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+
+        struct ReadFailed: Error {}
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .failure(ReadFailed()),
+                                       now: Date(), startedUnder: coordinator.activation[.codex])
+        guard case .unavailable(let retained, _) = viewModel.dailyReport(for: .codex) else {
+            return XCTFail("the failure is shown")
+        }
+        XCTAssertNil(retained, "nothing of A stands in for B's failed read")
+    }
+
+    /// A, B, then A again: each shows its own day only.
+    func testDayReportFollowsABA() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-b", account: business, tokens: 40)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var shown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(shown, "A")
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        shown = await until { self.shownTokens == 40 }
+        XCTAssertTrue(shown, "B")
+        await poll(reading(personal, used: 12, plan: "prolite", email: "name@example.com"))
+        shown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(shown, "A again")
+    }
+
+    /// A read asked for while the switch is half published waits for it: it would carry B's
+    /// generation and still read A's sessions.
+    func testDayReportAskedForDuringPublishReadsTheIncomingAccount() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aShown = await until { self.shownTokens == 700 }
+        XCTAssertTrue(aShown)
+
+        var applied: [Int?] = []
+        coordinator.onDailyReportAppliedForTesting = { _, state in
+            applied.append(state.report?.totalTokens)
+        }
+        coordinator.duringPublishForTesting = { [coordinator] in
+            coordinator!.refreshDailyReport(.codex, reason: "test")
+            // Give a read that did start the time to finish under the half-published switch.
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        coordinator.duringPublishForTesting = nil
+        let bShown = await until { self.shownTokens == 0 }
+        XCTAssertTrue(bShown)
+        XCTAssertFalse(applied.contains(700), "a mid-publish read showed A's day: \(applied)")
+    }
+
+    /// At launch a day report can be read before restore told the engine the live account, so
+    /// it counts every session of the tool. Shown or still in flight, it does not outlive the
+    /// restore.
+    func testDayReportReadBeforeRestoreDoesNotSurviveIt() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-b", account: business, tokens: 40)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        let everySession = DailyLocalReport(
+            tool: .codex, dayStart: Calendar.current.startOfDay(for: Date()), readUntil: Date(),
+            totalTokens: 740, sessionCount: 2, cacheHitRatio: nil, projects: [],
+            lastEventAt: nil, value: 0, surfaces: [])
+        let beforeRestore = coordinator.activation[.codex]
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .success(everySession),
+                                       now: Date(), startedUnder: beforeRestore)
+        XCTAssertEqual(shownTokens, 740, "shown before restore")
+
+        await coordinator.restoreForTesting()
+        XCTAssertNotEqual(shownTokens, 740, "a report shown before restore is taken away")
+        coordinator.finishDailyRefresh(tool: .codex, reason: "test", result: .success(everySession),
+                                       now: Date(), startedUnder: beforeRestore)
+        XCTAssertNotEqual(shownTokens, 740, "a read in flight across the restore is dropped")
+        let own = await until { self.shownTokens == 40 }
+        XCTAssertTrue(own, "the live account's own day is read")
+    }
+}

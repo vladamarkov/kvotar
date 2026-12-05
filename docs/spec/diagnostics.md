@@ -125,7 +125,11 @@ Every reply passes `DiagnosticsPayloadSanitizer` on its way to the database
   `message_content`, `content`, `email`, `full_name`, `display_name`, `uuid` — becomes
   `"<redacted>"`. So does any string value that starts with `bearer `.
 - **Kept on purpose:** field names (so the reply's shape stays comparable), bare `name` (model and
-  plan names), and Codex's `user_id` and `account_id`. This is redaction, not anonymization.
+  plan names), and Codex's `user_id` and `account_id`. This is redaction, not anonymization. The
+  database's own account tables hold only a digest of those ids
+  ([decision 0006](../decisions/0006-accounts.md)); a captured reply is the one place the raw ids
+  are kept, under the consent window and its expiry
+  ([decision 0004](../decisions/0004-diagnostics-consent-and-redaction.md)).
 - **Why `uuid` and not `organization`:** the profile's `account.uuid`, `organization.uuid` and
   `application.uuid` are identifiers. `organization` names an object; redacting it would collapse
   the whole object, change the shape and destroy the plan fields the adapter reads.
@@ -222,7 +226,8 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
 - `extended-payloads.json`: the redacted replies, the shapes, and the parse anomalies (file name only,
   not the full path). (`SQLiteStore.extendedDiagnosticsJSON`)
 - `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders,
-  months of usage. That is why it is behind the consent window. If the copy fails, the manifest
+  months of usage, and every account Kvotar has seen (`known_accounts`: the digest, email and plan
+  of each, the same digest in every export). That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.
 
@@ -245,6 +250,15 @@ kvotar import <bundle>...                          # read bundles into a separat
 ```
 
 `capture --disable` also deletes the captured replies, even when the app is not running.
+
+`import --print-queries` prints the starter queries for the analysis database. The two that read
+quota readings (the utilization series, and whether a forecast's time to 100 % came true) keep, per
+tester, only the account in that tester's `accounts` row with the newest `updated_at`, and grade a
+forecast only against readings of its own account; on a corpus built from bundles made before accounts were tracked every reading
+counts. Bundles from before and after the v27 rollup rebuild import into one analysis database.
+(`StarterQueries.swift`; tests `StarterQueriesAccountTests.testStarterQueriesRunOnAnOldCorpusAndAMixedOne`,
+`testUtilizationSeriesReadsTheLiveAccount`, `testVerdictCorrectnessReadsTheLiveAccount`,
+`AnalysisStoreTests.testAppDatabasesBeforeAndAfterTheRollupRebuildImport`)
 (`Packages/KvotarCLI/Sources/KvotarCLI/`: `Debug.swift`, `Capture.swift`, `Logs.swift`,
 `Import.swift`)
 
@@ -253,4 +267,5 @@ kvotar import <bundle>...                          # read bundles into a separat
 | Gap | Today | Proposed |
 |---|---|---|
 | `kvotar capture --disable` leaves the expiry | It writes `"0"` and deletes the replies but keeps `diagnostics_capture_expires_at`; the app's off switch clears it. Harmless: `"0"` is off whatever the expiry says | Clear the expiry in `Capture.swift` with the next change to it |
+| The starter queries can pick the wrong account | They take the account of the tester's `accounts` row with the newest `updated_at`; two rows with the same time, or a bundle from a restored database whose pointer is older than another bundle's, can pick an account that was not live when the tester looked | Pick the account from the newest bundle by its capture time, with a test, if a real corpus shows the case |
 | Stale code comments | `DiagnosticsBundle.build`'s doc comment says the ordinary bundle has no logs; `LiveDiagnosticsSink.capture` says capture is "beta-gated" | Fix with the next change to either file |

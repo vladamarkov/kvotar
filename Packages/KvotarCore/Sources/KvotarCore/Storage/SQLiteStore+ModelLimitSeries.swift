@@ -33,21 +33,35 @@ extension SQLiteStore {
     /// Every model-allowance reading for `tool` in `[since, until)`, oldest first. Rows without
     /// a utilization or a reset are skipped — there is no window to fold them into. Half-open,
     /// matching `quotaSeriesRange`.
-    public func modelLimitSeriesRange(tool: Tool, since: Date,
-                                      until: Date) throws -> [ModelLimitSeriesRow] {
-        try withPool { pool in
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
+                                      owner: AccountKey?? = nil) throws -> [ModelLimitSeriesRow] {
+        try modelLimitSeriesRange(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
+                                      history: HistoryOwner) throws -> [ModelLimitSeriesRow] {
+        try modelLimitSeriesRange(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
+                                       filter: OwnerFilter) throws -> [ModelLimitSeriesRow] {
+        let arguments: [DatabaseValueConvertible?] = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ] + filter.arguments
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, limit_key, limit_name, window_slot, used_pct, resets_at,
                            window_seconds
                       FROM model_limit_series
                     WHERE tool = ? AND polled_at >= ? AND polled_at < ?
-                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL
+                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL \(filter.sql)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: StatementArguments(arguments))
                 .map { row in
                     ModelLimitSeriesRow(
                         polledAt: Date(timeIntervalSince1970:

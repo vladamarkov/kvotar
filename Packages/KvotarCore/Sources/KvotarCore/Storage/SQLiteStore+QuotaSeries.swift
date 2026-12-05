@@ -60,20 +60,30 @@ extension SQLiteStore {
     /// a `polled_at` range — because each row records the reset the endpoint itself attributed
     /// the reading to, which stays correct across the rollover edge and endpoint ±1s wobble
     /// (REV-53/STEP_76; tolerance mirrors `OffMachineEstimator.resetJitterToleranceUnix`).
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none). Two accounts
+    /// can share a reset time, and one's readings are not the other's window.
     public func quotaSeries(tool: Tool, resetsAtNear resetsAt: Date,
-                            tolerance: TimeInterval = 60) throws -> [QuotaSeriesPoint] {
+                            tolerance: TimeInterval = 60,
+                            owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
         let target = Int(resetsAt.timeIntervalSince1970)
+        var filter = ""
+        var arguments: StatementArguments = [
+            tool.rawValue, target - Int(tolerance), target + Int(tolerance),
+        ]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ? AND primary_resets_at BETWEEN ? AND ?
+                    WHERE tool = ? AND primary_resets_at BETWEEN ? AND ? \(filter)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue, target - Int(tolerance), target + Int(tolerance),
-                    ])
+                    """, arguments: arguments)
                 .map(Self.seriesPoint(from:))
             }
         }
@@ -83,17 +93,24 @@ extension SQLiteStore {
     /// a restart (REV-53/STEP_76: a nil-window poll must still be able to return the last
     /// window's attribution, which the REV-46 idle retrospective renders). Returns nil when no
     /// window poll was ever persisted.
-    public func latestQuotaSeriesPoint(tool: Tool) throws -> QuotaSeriesPoint? {
-        try withPool { pool in
+    public func latestQuotaSeriesPoint(tool: Tool,
+                                       owner: AccountKey?? = nil) throws -> QuotaSeriesPoint? {
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchOne(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ?
+                    WHERE tool = ? \(filter)
                     ORDER BY polled_at DESC
                     LIMIT 1
-                    """, arguments: [tool.rawValue])
+                    """, arguments: arguments)
                 .map(Self.seriesPoint(from:))
             }
         }
@@ -111,19 +128,32 @@ extension SQLiteStore {
     ///
     /// Half-open on both sides, matching `discontinuityEvents(tool:since:until:types:)`, so two
     /// adjacent periods partition the series without double-counting a poll.
-    public func quotaSeriesRange(tool: Tool, since: Date, until: Date) throws -> [QuotaSeriesPoint] {
-        try withPool { pool in
+    public func quotaSeriesRange(tool: Tool, since: Date, until: Date,
+                                 owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
+        try quotaSeriesRange(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func quotaSeriesRange(tool: Tool, since: Date, until: Date,
+                                 history: HistoryOwner) throws -> [QuotaSeriesPoint] {
+        try quotaSeriesRange(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func quotaSeriesRange(tool: Tool, since: Date, until: Date,
+                                  filter: OwnerFilter) throws -> [QuotaSeriesPoint] {
+        let arguments: [DatabaseValueConvertible?] = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ] + filter.arguments
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, primary_used_pct, primary_resets_at, last_local_activity_at,
                            primary_window_seconds
                       FROM quota_series
-                    WHERE tool = ? AND polled_at >= ? AND polled_at < ?
+                    WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter.sql)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: StatementArguments(arguments))
                 .map(Self.seriesPoint(from:))
             }
         }
@@ -163,8 +193,9 @@ extension SQLiteStore {
     /// time in the `Window` row. Returning nil lands on D-41's specced no-prior-window path.
     /// Read-only — a passive read of already-persisted polls; no write, no refresh. Returns nil
     /// when no active window was ever persisted (fresh install).
-    public func lastActiveWindow(tool: Tool, now: Date = Date()) throws -> DateInterval? {
-        guard let latest = try latestQuotaSeriesPoint(tool: tool),
+    public func lastActiveWindow(tool: Tool, now: Date = Date(),
+                                 owner: AccountKey?? = nil) throws -> DateInterval? {
+        guard let latest = try latestQuotaSeriesPoint(tool: tool, owner: owner),
               latest.resetsAt <= now else { return nil }
         return DateInterval(start: latest.resetsAt.addingTimeInterval(-18_000), end: latest.resetsAt)
     }
@@ -184,25 +215,36 @@ extension SQLiteStore {
     /// provider-null form (`Last window ended at [N]% — reset [t]`), where the previous window is
     /// simply the newest one that has ended — the window `lastActiveWindow` names. Read-only.
     /// nil when no earlier window was ever persisted (fresh install, or only null polls).
+    ///
+    /// `owner` given: only that account's windows (nil = rows that name none). Another account's
+    /// window is not the one the live account's line describes.
     public func previousWindowOutcome(tool: Tool, before: Date?, now: Date = Date(),
-                                      tolerance: TimeInterval = 60) throws -> WindowOutcome? {
+                                      tolerance: TimeInterval = 60,
+                                      owner: AccountKey?? = nil) throws -> WindowOutcome? {
         var ceiling = Int(now.timeIntervalSince1970)
         if let before {
             ceiling = min(ceiling, Int(before.timeIntervalSince1970) - Int(tolerance))
+        }
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, ceiling]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
         }
         let anchor: Int? = try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
                     SELECT primary_resets_at FROM quota_series
-                    WHERE tool = ? AND primary_resets_at <= ?
+                    WHERE tool = ? AND primary_resets_at <= ? \(filter)
                     ORDER BY polled_at DESC
                     LIMIT 1
-                    """, arguments: [tool.rawValue, ceiling])
+                    """, arguments: arguments)
             }
         }
         guard let anchor else { return nil }
         let resetsAt = Date(timeIntervalSince1970: TimeInterval(anchor))
-        let rows = try quotaSeries(tool: tool, resetsAtNear: resetsAt, tolerance: tolerance)
+        let rows = try quotaSeries(tool: tool, resetsAtNear: resetsAt, tolerance: tolerance,
+                                   owner: owner)
         guard let highWater = rows.map(\.usedPct).max() else { return nil }
         return WindowOutcome(resetsAt: resetsAt, highWaterPct: highWater,
                              hitLimitAt: rows.first { $0.usedPct >= 100 }?.polledAt)
@@ -213,9 +255,28 @@ extension SQLiteStore {
     /// Only rows that carried a secondary (`v24` onward, and only where the provider reported
     /// one). `lastLocalActivityAt` is the row's own stamp; the width is the wire's, which Claude's
     /// `seven_day` never states — the fold's provider contract supplies it.
-    public func quotaSeriesSecondaryRange(tool: Tool, since: Date,
-                                          until: Date) throws -> [QuotaSeriesPoint] {
-        try withPool { pool in
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
+                                          owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
+        try quotaSeriesSecondaryRange(tool: tool, since: since, until: until,
+                                      filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
+                                          history: HistoryOwner) throws -> [QuotaSeriesPoint] {
+        try quotaSeriesSecondaryRange(tool: tool, since: since, until: until,
+                                      filter: history.filter)
+    }
+
+    private func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
+                                           filter: OwnerFilter) throws -> [QuotaSeriesPoint] {
+        let arguments: [DatabaseValueConvertible?] = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ] + filter.arguments
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, secondary_used_pct, secondary_resets_at,
@@ -223,11 +284,9 @@ extension SQLiteStore {
                       FROM quota_series
                     WHERE tool = ? AND polled_at >= ? AND polled_at < ?
                       AND secondary_used_pct IS NOT NULL AND secondary_resets_at IS NOT NULL
+                      \(filter.sql)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: StatementArguments(arguments))
                 .map { row in
                     QuotaSeriesPoint(
                         polledAt: Date(timeIntervalSince1970:

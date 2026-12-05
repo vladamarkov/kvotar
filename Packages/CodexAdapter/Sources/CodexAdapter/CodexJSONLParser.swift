@@ -42,19 +42,80 @@ struct CodexJSONLParser {
     /// `forkedHistoryWindow` drop rule in `parseTokenEvents`. A marker whose timestamp does not
     /// parse yields `nil` (no anchor ⇒ no drops), and neither field's shape can cost the file
     /// its originator: both decode leniently, like `source` (REV-63).
+    ///
+    /// `account` is the session's owner, from the line's `creator_user_id` and
+    /// `creator_account_id` (decision record 0006): the same key the account adapter gives a
+    /// reading of that login and workspace. Nil when either is missing. The raw ids go no further.
     func parseSessionMeta(_ data: Data)
-        -> (originator: String, surfaceBucket: String, forkMarkerAt: Date?)? {
+        -> (originator: String, surfaceBucket: String, forkMarkerAt: Date?, account: AccountKey?)? {
         guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data),
-              raw.type == "session_meta",
-              let originator = raw.payload?.originator, !originator.isEmpty else { return nil }
-        let bucket = Self.surfaceBucket(originator: originator, source: raw.payload?.source,
-                                        threadSource: raw.payload?.threadSource,
-                                        agentNickname: raw.payload?.agentNickname,
-                                        parentThreadId: raw.payload?.parentThreadId)
+              raw.type == "session_meta" else { return nil }
+        // The owner is read on its own: a header whose surface cannot be told still says whose
+        // session it is.
+        var account: AccountKey?
+        if let user = AccountKey.usableId(raw.payload?.creatorUserId),
+           let workspace = AccountKey.usableId(raw.payload?.creatorAccountId) {
+            account = .identified(tool: .codex, userId: user, workspaceId: workspace)
+        }
+        let originator = raw.payload?.originator ?? ""
+        if originator.isEmpty && account == nil { return nil }
+        let bucket = originator.isEmpty ? Self.surfaceUnknown : Self.surfaceBucket(
+            originator: originator, source: raw.payload?.source,
+            threadSource: raw.payload?.threadSource,
+            agentNickname: raw.payload?.agentNickname,
+            parentThreadId: raw.payload?.parentThreadId)
         let hasForkMarker = raw.payload?.forkedFromId != nil || raw.payload?.parentThreadId != nil
         let forkMarkerAt = hasForkMarker
             ? raw.timestamp.flatMap(Self.parseISOTimestamp) : nil
-        return (originator, bucket, forkMarkerAt)
+        return (originator, bucket, forkMarkerAt, account)
+    }
+
+    /// The first line of a session file, read directly. `session_meta` is not always short: it
+    /// embeds the session's instructions and is regularly larger than one small read (20 KB
+    /// observed), so chunks are accumulated until the first newline. The scan is capped so a file
+    /// with no newline cannot drive an unbounded read. Nil when the file cannot be opened or has
+    /// no complete first line.
+    static func firstLine(ofFileAtPath path: String) -> Data? {
+        if case .line(let line) = readFirstLine(ofFileAtPath: path) { return line }
+        return nil
+    }
+
+    /// What reading a file's first line found.
+    enum FirstLine: Equatable {
+        case line(Data)
+        /// The file was opened and holds no complete first line (empty, or still being written).
+        case noLine
+        /// The file could not be opened: gone, or not readable.
+        case notOpened
+        /// The file was opened and a read failed: what it holds is not known.
+        case readFailed
+    }
+
+    /// `read` is the one read call, replaceable by tests to make a read fail after the open.
+    static func readFirstLine(
+        ofFileAtPath path: String,
+        read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
+    ) -> FirstLine {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return .notOpened }
+        defer { try? handle.close() }
+        var buffer = Data()
+        let chunkSize = 64 * 1024
+        let scanLimit = 1 << 20   // 1 MiB — far beyond any real session_meta line
+        while buffer.count < scanLimit {
+            let chunk: Data?
+            do { chunk = try read(handle, chunkSize) } catch { return .readFailed }
+            guard let chunk, !chunk.isEmpty else { break }
+            buffer.append(chunk)
+            guard let newlineIndex = buffer.firstIndex(of: 0x0A) else { continue }
+            return .line(Data(buffer[buffer.startIndex..<newlineIndex]))
+        }
+        return .noLine
+    }
+
+    /// The owner of the session file at `path`, from its first line; nil when the file is
+    /// missing, unreadable or carries no tag.
+    func sessionOwner(ofFileAtPath path: String) -> AccountKey? {
+        Self.firstLine(ofFileAtPath: path).flatMap(parseSessionMeta)?.account
     }
 
     /// One parsed blob: its token events plus the per-file carry values the adapter keeps
@@ -290,8 +351,8 @@ struct CodexJSONLParser {
     /// usage/rate limit or a 429/529 status. The marker scan runs on the raw line so message
     /// content is never decoded (§8.4 confirmed field set / §10.6 privacy boundary). Isolated
     /// here so the shape can be corrected in one place once a real capture lands.
-    func detectQuota429(_ data: Data, sourceFile: String,
-                        recordedAt: Date = Date()) -> [Quota429Observation] {
+    func detectQuota429(_ data: Data, sourceFile: String, recordedAt: Date = Date(),
+                        account: AccountKey? = nil) -> [Quota429Observation] {
         guard let text = String(data: data, encoding: .utf8) else { return [] }
         var observations: [Quota429Observation] = []
         for line in text.split(whereSeparator: \.isNewline) {
@@ -300,7 +361,8 @@ struct CodexJSONLParser {
             guard let raw = try? JSONDecoder().decode(RawEvent.self, from: lineData),
                   raw.payload?.type == "error" || raw.type == "error",
                   Quota429Observation.lineContainsQuotaLimitMarker(trimmed) else { continue }
-            observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: recordedAt))
+            observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: recordedAt,
+                                                    accountKey: account))
         }
         return observations
     }
@@ -396,9 +458,16 @@ private struct RawPayload: Decodable {
     /// label — and neither needed a new decode.
     let forkedFromId: String?
     let parentThreadId: String?
+    /// `session_meta` only — the login and the workspace the session was created under. Read
+    /// only to make the account key; decoded leniently, so an unexpected shape leaves the
+    /// session without an owner and costs nothing else.
+    let creatorUserId: String?
+    let creatorAccountId: String?
 
     private enum CodingKeys: String, CodingKey {
         case type, originator, source, info, model
+        case creatorUserId = "creator_user_id"
+        case creatorAccountId = "creator_account_id"
         case threadSource = "thread_source"
         case forkedFromId = "forked_from_id"
         case parentThreadId = "parent_thread_id"
@@ -414,6 +483,8 @@ private struct RawPayload: Decodable {
         threadSource = try? container.decodeIfPresent(String.self, forKey: .threadSource)
         forkedFromId = try? container.decodeIfPresent(String.self, forKey: .forkedFromId)
         parentThreadId = try? container.decodeIfPresent(String.self, forKey: .parentThreadId)
+        creatorUserId = try? container.decodeIfPresent(String.self, forKey: .creatorUserId)
+        creatorAccountId = try? container.decodeIfPresent(String.self, forKey: .creatorAccountId)
         // The **same** `source` key, read a second time as the nested shape. A plain-string
         // `source` simply fails this decode and leaves the nickname nil, which is correct —
         // `decode` rather than `decodeIfPresent` so an absent key is one optional, not two.

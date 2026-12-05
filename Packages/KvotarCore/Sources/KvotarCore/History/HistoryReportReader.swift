@@ -34,7 +34,18 @@ public struct HistoryReportReader: Sendable {
 
     private func toolReport(tool: Tool, from start: Date, until end: Date,
                             calendar: Calendar) async -> HistoryReport.ToolReport {
-        let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: start, until: end)) ?? []
+        // Whose quota-side rows the whole report reads: one legacy read decision for every
+        // section, the weekly recap included (decision record 0006). The live account's rows,
+        // plus the rows from before accounts were tracked when it adopted them. When the owner
+        // cannot be read, no quota-side row is shown: the rows that name no account could be
+        // another account's adopted history.
+        let owner = (try? await store.historyOwner(tool: tool)) ?? .undecided
+        // Whose sessions every local total reads: the live account's own, decided by the one
+        // helper; there is no legacy read on the local side. With no account proven yet every
+        // session of the tool is read; when the owner could not be read, none is.
+        let local = owner.localOwner(tool: tool)
+        let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: start, until: end,
+                                                               owner: local)) ?? []
         // Each period model row priced on its own through the one engine (STEP_159 — REV-84
         // §5.3): the same per-row formula `value` reduces over, so the list sums to it.
         var modelValues: [HistoryReport.ModelValue] = []
@@ -43,13 +54,15 @@ public struct HistoryReportReader: Sendable {
                 model: totals.model, value: await valueEngine.value(for: [totals], tool: tool)))
         }
         // Active-in-period, subagents folded in — the same semantics as the popover's Sessions row.
-        let sessions = (try? await store.sessionCount(tool: tool, since: start)) ?? 0
-        let value = (try? await valueEngine.value(for: tool, from: start, until: end)) ?? 0
+        let sessions = (try? await store.sessionCount(tool: tool, since: start, owner: local)) ?? 0
+        let value = (try? await valueEngine.value(for: tool, from: start, until: end,
+                                                  owner: local)) ?? 0
 
         // Project rows are grouped by `ProjectGrouping` **before** truncation: every stored folder
         // is its own row, and temp/home directories fold into one nil ("no project") row.
         // Grouping after the top-N cut could drop a non-project row whose fold survived.
-        let rawProjects = (try? await store.projectTotals(tool: tool, since: start, until: end)) ?? []
+        let rawProjects = (try? await store.projectTotals(tool: tool, since: start, until: end,
+                                                          owner: local)) ?? []
         var grouped: [String?: (sessions: Int, tokens: Int)] = [:]
         for row in rawProjects {
             let key = ProjectGrouping.canonical(row.project)
@@ -66,7 +79,8 @@ public struct HistoryReportReader: Sendable {
         // Session values are priced **per event model** (the session-level `model` is display
         // only — pricing at it is the mis-attribution STEP_93 removed), and only for the top N, so
         // this is ≤5 session-scoped queries, not one per session in the corpus.
-        let sessionRows = ((try? await store.sessionTotals(tool: tool, since: start, until: end)) ?? [])
+        let sessionRows = ((try? await store.sessionTotals(tool: tool, since: start, until: end,
+                                                           owner: local)) ?? [])
             .map { ($0, DisplayedTokens.sum($0.totals, tool: tool)) }
             .filter { $0.1 > 0 }
             .sorted { $0.1 > $1.1 }
@@ -74,7 +88,8 @@ public struct HistoryReportReader: Sendable {
         var topSessions: [HistoryReport.Session] = []
         for (row, tokens) in sessionRows {
             let byModel = (try? await store.tokenTotalsByModel(
-                tool: tool, since: start, until: end, sessionId: row.sessionId)) ?? []
+                tool: tool, since: start, until: end, sessionId: row.sessionId,
+                owner: local)) ?? []
             let sessionValue = await valueEngine.value(for: byModel, tool: tool)
             // Same grouping as the project rows, so a session's label names the row its
             // tokens were counted under.
@@ -85,21 +100,23 @@ public struct HistoryReportReader: Sendable {
                 lastSeenAt: row.lastSeenAt, tokens: tokens, value: sessionValue))
         }
 
-        let weeks = await weekBuckets(tool: tool, from: start, until: end)
-        let evidenceFrom = (try? await store.oldestEventDate(tool: tool)) ?? nil
+        let weeks = await weekBuckets(tool: tool, from: start, until: end, owner: local)
+        let evidenceFrom = (try? await store.oldestEventDate(tool: tool, owner: local)) ?? nil
 
         // Events — poll-side evidence, recorded from the day the app starts watching.
-        let accountChanges = await accountChanges(tool: tool, from: start, until: end)
+        let accountChanges = await accountChanges(tool: tool, from: start, until: end,
+                                                  owner: owner)
         // One read, three uses: the block rows, the Events count/newest date derived from them,
         // and the strip's blocked days.
-        let hits = (try? await store.limitHits(tool: tool, since: start, until: end)) ?? []
-        let limitBlocks = await limitBlocks(tool: tool, hits: hits)
-        let watchingSince = (try? await store.watchingSince(tool: tool)) ?? nil
+        let hits = (try? await store.limitHits(tool: tool, since: start, until: end,
+                                               history: owner)) ?? []
+        let limitBlocks = await limitBlocks(tool: tool, hits: hits, owner: owner)
+        let watchingSince = (try? await store.watchingSince(tool: tool, history: owner)) ?? nil
         // Recorded entries into the four critical states (STEP_158 — REV-84 §3.2). The raw
         // string is typed here, the reader being the owning component; an unfamiliar stored
         // state never matches the query's IN-list, and this guard is the second belt.
         let criticalObservations = ((try? await store.criticalStateEntries(
-            tool: tool, since: start, until: end)) ?? [])
+            tool: tool, since: start, until: end, history: owner)) ?? [])
             .compactMap { entry in
                 HistoryReport.CriticalObservation.State(rawValue: entry.toState).map {
                     HistoryReport.CriticalObservation(at: entry.at, state: $0,
@@ -107,19 +124,20 @@ public struct HistoryReportReader: Sendable {
                 }
             }
         let workPerPercent = await workPerPercentSeries(
-            tool: tool, from: max(start, watchingSince ?? start), until: end, calendar: calendar)
+            tool: tool, from: max(start, watchingSince ?? start), until: end, calendar: calendar,
+            owner: owner, local: local)
         // One hourly read, two folds: local calendar days (the strip) and local clock hours (the
         // limits chart). Both are Swift-side, because both grains are the caller's calendar's.
         let hourly = (try? await store.hourlyTokenTotalsByModel(tool: tool, since: start,
-                                                                until: end)) ?? []
+                                                                until: end, owner: local)) ?? []
         // The day's project rows (STEP_178) — a second bounded hourly read, folded on the same
         // calendar and grouped by the same `ProjectGrouping` rule as the popover's own daily
         // report, so a day here and the popover name a repo the same way (Baseline §15.2: the
         // destination payload is what reconciles the two lists).
         let hourlyProjects = (try? await store.hourlyProjectTotals(tool: tool, since: start,
-                                                                   until: end)) ?? []
+                                                                   until: end, owner: local)) ?? []
         let days = await dayBuckets(tool: tool, hourly: hourly, hourlyProjects: hourlyProjects,
-                                    from: start, until: end,
+                                    from: start, until: end, owner: local,
                                     limitHits: hits.map(\.firedAt), calendar: calendar)
         let workByHour = Self.hourProfile(hourly: hourly, tool: tool, calendar: calendar)
         // Provider-observed quota windows (STEP_181/186 — REV-93 §4). One bounded series read plus
@@ -129,18 +147,18 @@ public struct HistoryReportReader: Sendable {
         // Absence of rows is absence of observation: the fold invents nothing for a period the app
         // did not watch.
         let quotaSeries = (try? await store.quotaSeriesRange(tool: tool, since: start,
-                                                             until: end)) ?? []
+                                                             until: end, history: owner)) ?? []
         let quotaBreaks = (try? await store.discontinuityEvents(
             tool: tool, since: start, until: end,
-            types: QuotaWindowOutcomes.evidenceEventTypes)) ?? []
+            types: QuotaWindowOutcomes.evidenceEventTypes, history: owner)) ?? []
         let quotaWindows = QuotaWindowOutcomes.compute(
             tool: tool, points: quotaSeries, discontinuities: quotaBreaks, now: end)
         // Weekly limits (STEP_227 — REV-104 §4): the secondary window and every model allowance's
         // weekly, through the same fold. Two more bounded reads; a failure is an empty list.
         let secondarySeries = (try? await store.quotaSeriesSecondaryRange(
-            tool: tool, since: start, until: end)) ?? []
+            tool: tool, since: start, until: end, history: owner)) ?? []
         let modelLimitRows = (try? await store.modelLimitSeriesRange(
-            tool: tool, since: start, until: end)) ?? []
+            tool: tool, since: start, until: end, history: owner)) ?? []
         let weeklyLimits = Self.weeklyLimits(
             tool: tool, secondary: secondarySeries, mainWindows: quotaWindows,
             modelRows: modelLimitRows, discontinuities: quotaBreaks, now: end)
@@ -157,7 +175,8 @@ public struct HistoryReportReader: Sendable {
             watchingSince: watchingSince,
             workPerPercent: workPerPercent, days: days, workByHour: workByHour,
             criticalObservations: criticalObservations, modelValues: modelValues,
-            quotaWindows: quotaWindows, weeklyLimits: weeklyLimits)
+            quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
+            accountIdentified: owner.accountIdentified)
     }
 
     // MARK: - Weekly limits (STEP_227 — REV-104 §4)
@@ -222,15 +241,33 @@ public struct HistoryReportReader: Sendable {
     /// `window_demolished` and `limit_changed` are deliberately **not** here: D-81 names the five
     /// kinds this block re-homes, and the withdrawn window is REV-64's own event with its own story.
     /// They stay on the developer surfaces that already print them.
-    func accountChanges(tool: Tool, from start: Date,
-                        until end: Date) async -> [HistoryReport.AccountChange] {
-        let rows = (try? await store.discontinuityEvents(
+    ///
+    /// The rows are `owner`'s, except `account_switched`, which is read for the whole tool: a
+    /// switch belongs to both accounts it joins and shows under either.
+    func accountChanges(tool: Tool, from start: Date, until end: Date,
+                        owner: SQLiteStore.HistoryOwner) async -> [HistoryReport.AccountChange] {
+        let switched = HistoryReport.AccountChange.Kind.accountSwitched.rawValue
+        let owned = (try? await store.discontinuityEvents(
             tool: tool, since: start, until: end,
-            types: HistoryReport.AccountChange.Kind.allCases.map(\.rawValue))) ?? []
+            types: HistoryReport.AccountChange.Kind.allCases.map(\.rawValue)
+                .filter { $0 != switched },
+            history: owner)) ?? []
+        let switches = owner.readsNothing ? [] : (try? await store.discontinuityEvents(
+            tool: tool, since: start, until: end, types: [switched])) ?? []
+        // Both reads are oldest first; the merge keeps that order (a stable sort by time).
+        let rows = (owned + switches).enumerated()
+            .sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
+            .map(\.element)
         let plans = PlanChangeStability.settled(
             rows.filter { $0.eventType == HistoryReport.AccountChange.Kind.planChanged.rawValue }
                 .map { PlanTransition(at: $0.at, from: $0.oldValue, to: $0.newValue) })
         let kept = Set(plans.map(\.at))
+        // A switch row holds account keys. The name shown is the arrived-at account's own email
+        // and plan, read from its row in `known_accounts`.
+        let known: [String: SQLiteStore.KnownAccount] = rows.contains { $0.eventType == switched }
+            ? Dictionary(uniqueKeysWithValues: ((try? await store.knownAccounts(tool: tool)) ?? [])
+                .map { ($0.key.rawValue, $0) })
+            : [:]
         return rows.compactMap { row in
             guard let kind = HistoryReport.AccountChange.Kind(rawValue: row.eventType) else {
                 return nil
@@ -238,8 +275,10 @@ public struct HistoryReportReader: Sendable {
             // A collapsed plan row keeps its instant, so identity by instant is enough — and two
             // plan rows at the same second would be the same disagreement anyway.
             if kind == .planChanged, !kept.contains(row.at) { return nil }
+            let account = kind == .accountSwitched ? row.newValue.flatMap { known[$0] } : nil
             return HistoryReport.AccountChange(at: row.at, kind: kind, windowType: row.windowType,
-                                               oldValue: row.oldValue, newValue: row.newValue)
+                                               oldValue: row.oldValue, newValue: row.newValue,
+                                               email: account?.email, planType: account?.planType)
         }
     }
 
@@ -263,27 +302,44 @@ public struct HistoryReportReader: Sendable {
     ///    smaller than the lockout it implies. That is what catches the one unusable stored key
     ///    (§2.3). Fail it and both the reset and the width go nil together: without a width there is
     ///    nothing left to check the reset against, and a guessed duration is worse than none.
-    func limitBlocks(tool: Tool, hits: [SQLiteStore.LimitHit]) async -> [HistoryReport.LimitBlock] {
+    func limitBlocks(tool: Tool, hits: [SQLiteStore.LimitHit],
+                     owner: SQLiteStore.HistoryOwner) async -> [HistoryReport.LimitBlock] {
         guard let first = hits.first, let last = hits.last else { return [] }
-        // One range read covering every block's hour and the hour before it.
+        // One range read covering every block's hour and the hour before it. The hour of the
+        // first verified poll can hold two rows, the old one and the account's. The rollover
+        // check reads them folded into one; every row's reset stays a candidate, so the earlier
+        // row's reset is not lost to the later one.
         let rollups = (try? await store.historyRollups(
             tool: tool,
             since: first.firedAt.addingTimeInterval(-2 * Self.hour),
-            until: last.firedAt.addingTimeInterval(Self.hour))) ?? []
+            until: last.firedAt.addingTimeInterval(Self.hour), history: owner)) ?? []
         var byHour: [Int: HistoryRollup] = [:]
-        for rollup in rollups { byHour[rollup.hourStart] = rollup }
-        return hits.map { Self.limitBlock(hit: $0, rollupsByHour: byHour) }
+        for rollup in HistoryRollup.oneRowPerHour(rollups) { byHour[rollup.hourStart] = rollup }
+        var resetsByHour: [Int: [Int]] = [:]
+        for rollup in rollups {
+            if let reset = rollup.primaryResetsAtLast {
+                resetsByHour[rollup.hourStart, default: []].append(reset)
+            }
+        }
+        return hits.map {
+            Self.limitBlock(hit: $0, rollupsByHour: byHour, resetsByHour: resetsByHour)
+        }
     }
 
     static let hour: TimeInterval = 3600
 
+    /// `resetsByHour` holds every stored row's last reset per hour, where an hour has more than
+    /// one row; left out, each hour's one row gives its own.
     static func limitBlock(hit: SQLiteStore.LimitHit,
-                           rollupsByHour: [Int: HistoryRollup]) -> HistoryReport.LimitBlock {
+                           rollupsByHour: [Int: HistoryRollup],
+                           resetsByHour: [Int: [Int]]? = nil) -> HistoryReport.LimitBlock {
         let fired = Int(hit.firedAt.timeIntervalSince1970)
         let firedHour = fired - fired % 3600
         let hourRollup = rollupsByHour[firedHour]
-        let candidates = [rollupsByHour[firedHour - 3600], hourRollup]
-            .compactMap { $0?.primaryResetsAtLast }
+        let resets: (Int) -> [Int] = { hour in
+            resetsByHour?[hour] ?? [rollupsByHour[hour]?.primaryResetsAtLast].compactMap { $0 }
+        }
+        let candidates = (resets(firedHour - 3600) + resets(firedHour))
             .filter { $0 >= fired }
         guard let reset = candidates.min() else { return .init(firedAt: hit.firedAt, resetAt: nil,
                                                                windowSeconds: nil) }
@@ -334,11 +390,14 @@ public struct HistoryReportReader: Sendable {
     /// mode STEP_109 named). Never throws; a failed read yields `.empty`. `calendar` picks the
     /// local day for the 5-hour rollup; injectable so tests are timezone-independent.
     func workPerPercentSeries(tool: Tool, from start: Date, until end: Date,
-                              calendar: Calendar = .current) async -> WorkPerPercentSeries {
+                              calendar: Calendar = .current,
+                              owner: SQLiteStore.HistoryOwner,
+                              local: AccountKey?? = nil) async -> WorkPerPercentSeries {
         guard start < end,
-              let rollups = try? await store.historyRollups(tool: tool, since: start, until: end),
+              let rollups = try? await store.historyRollups(tool: tool, since: start, until: end,
+                                                            history: owner),
               let hourly = try? await store.hourlyTokenTotalsByModel(tool: tool, since: start,
-                                                                     until: end)
+                                                                     until: end, owner: local)
         else { return .empty }
         var work: [WorkPerPercentSeries.HourlyWork] = []
         work.reserveCapacity(hourly.count)
@@ -348,13 +407,18 @@ public struct HistoryReportReader: Sendable {
                               tokens: DisplayedTokens.sum(row.totals, tool: tool)))
         }
         let markers = ((try? await store.discontinuityEvents(
-            tool: tool, since: start, until: end, types: Self.markerEventTypes)) ?? [])
+            tool: tool, since: start, until: end, types: Self.markerEventTypes,
+            history: owner)) ?? [])
             .map { WorkPerPercentSeries.Marker(at: $0.at, eventType: $0.eventType,
                                                windowType: $0.windowType,
                                                oldValue: $0.oldValue, newValue: $0.newValue) }
         // The width the provider currently reports for the primary window — Codex carries one on
         // every poll and the rollups do not keep it (STEP_101/P1-28: `poll_snapshots` does).
-        let width = (try? await store.readLatestPollSnapshot(tool: tool))??.snapshot.primaryWindowSeconds
+        // Read from the live account's last reading: the width is what that account's window
+        // is now, and the default read would find only rows that name no account.
+        let width = owner.readsNothing ? nil
+            : (try? await store.readLatestPollSnapshot(tool: tool, account: owner.live))??
+                .snapshot.primaryWindowSeconds
         return WorkPerPercentSeries.compute(tool: tool, rollups: rollups, hourly: work,
                                             markers: markers, until: end,
                                             primaryWindowSeconds: width, calendar: calendar)
@@ -374,7 +438,7 @@ public struct HistoryReportReader: Sendable {
     /// token.
     private func dayBuckets(tool: Tool, hourly: [SQLiteStore.HourlyModelTokenTotals],
                             hourlyProjects: [SQLiteStore.HourlyProjectTokenTotals] = [],
-                            from start: Date, until end: Date,
+                            from start: Date, until end: Date, owner: AccountKey?? = nil,
                             limitHits: [Date], calendar: Calendar) async -> [HistoryReport.Day] {
         guard start < end else { return [] }
         var tokens: [Date: Int] = [:]
@@ -398,7 +462,7 @@ public struct HistoryReportReader: Sendable {
         }
 
         let hours = (try? await store.sessionActivityHours(tool: tool, since: start,
-                                                           until: end)) ?? []
+                                                           until: end, owner: owner)) ?? []
         var sessions: [Date: Set<String>] = [:]
         for hour in hours {
             sessions[calendar.startOfDay(for: hour.hourStart), default: []].insert(hour.sessionId)
@@ -464,8 +528,8 @@ public struct HistoryReportReader: Sendable {
 
     /// 7-day buckets walking back from `end`; the last one is clipped at `start` and flagged
     /// partial. For the 30-day period that is four full weeks and one 2-day remainder.
-    private func weekBuckets(tool: Tool, from start: Date,
-                             until end: Date) async -> [HistoryReport.Week] {
+    private func weekBuckets(tool: Tool, from start: Date, until end: Date,
+                             owner: AccountKey??) async -> [HistoryReport.Week] {
         var weeks: [HistoryReport.Week] = []
         var bucketEnd = end
         while bucketEnd > start {
@@ -473,8 +537,10 @@ public struct HistoryReportReader: Sendable {
             let bucketStart = max(fullStart, start)
             let isPartial = fullStart < start
             let totals = (try? await store.tokenTotalsByModel(tool: tool, since: bucketStart,
-                                                               until: bucketEnd)) ?? []
-            let value = (try? await valueEngine.value(for: tool, from: bucketStart, until: bucketEnd)) ?? 0
+                                                               until: bucketEnd,
+                                                               owner: owner)) ?? []
+            let value = (try? await valueEngine.value(for: tool, from: bucketStart,
+                                                      until: bucketEnd, owner: owner)) ?? 0
             weeks.append(HistoryReport.Week(start: bucketStart, end: bucketEnd, isPartial: isPartial,
                                             tokens: DisplayedTokens.total(totals, tool: tool),
                                             value: value))

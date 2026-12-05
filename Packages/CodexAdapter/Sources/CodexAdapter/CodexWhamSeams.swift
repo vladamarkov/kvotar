@@ -36,9 +36,14 @@ public struct CodexRateLimitHeaders: Sendable, Equatable {
 public struct CodexWhamResult: Sendable, Equatable {
     public let usage: CodexWhamUsage
     public let headers: CodexRateLimitHeaders
+    /// The workspace id the request named in `ChatGPT-Account-Id`, nil when the sign-in file had
+    /// none. The adapter accepts the reply only when it names the same workspace.
+    public let sentWorkspaceId: String?
 
-    public init(usage: CodexWhamUsage, headers: CodexRateLimitHeaders = .empty) {
+    public init(usage: CodexWhamUsage, headers: CodexRateLimitHeaders = .empty,
+                sentWorkspaceId: String? = nil) {
         self.usage = usage
         self.headers = headers
+        self.sentWorkspaceId = sentWorkspaceId
     }
 }

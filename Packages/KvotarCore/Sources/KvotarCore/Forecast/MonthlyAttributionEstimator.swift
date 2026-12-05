@@ -80,7 +80,23 @@ public actor MonthlyAttributionEstimator {
         self.store = store
     }
 
-    private static func key(_ tool: Tool) -> String { "monthly_attrib_accum_\(tool.rawValue)" }
+    /// The account each tool's accumulator belongs to (decision record 0006); nil for a tool
+    /// that names none.
+    private var accounts: [Tool: AccountKey] = [:]
+
+    /// The accumulator's `settings` key. One account's running split is never another's, so a
+    /// tool that names its account gets the account key as a suffix.
+    private func key(_ tool: Tool) -> String {
+        AccountKey.settingsKey("monthly_attrib_accum_\(tool.rawValue)", account: accounts[tool])
+    }
+
+    /// Points the tool's accumulator at `account` and drops what is held in memory; the next
+    /// `record` loads that account's own stored state, or starts empty.
+    public func resetAccount(tool: Tool, account: AccountKey?) {
+        accounts[tool] = account
+        states[tool] = nil
+        loaded.remove(tool)
+    }
 
     // MARK: - Record
 
@@ -150,7 +166,7 @@ public actor MonthlyAttributionEstimator {
         guard !loaded.contains(tool) else { return }
         loaded.insert(tool)
         guard let store else { return }
-        guard let raw = (try? await store.readSetting(key: Self.key(tool))) ?? nil,
+        guard let raw = (try? await store.readSetting(key: key(tool))) ?? nil,
               let data = raw.data(using: .utf8),
               let state = try? JSONDecoder().decode(AccumState.self, from: data) else { return }
         states[tool] = state
@@ -160,6 +176,6 @@ public actor MonthlyAttributionEstimator {
         guard let store, let state = states[tool],
               let data = try? JSONEncoder().encode(state),
               let json = String(data: data, encoding: .utf8) else { return }
-        try? await store.writeSetting(key: Self.key(tool), value: json)
+        try? await store.writeSetting(key: key(tool), value: json)
     }
 }

@@ -174,6 +174,9 @@ public struct WorkPerPercentSeries: Sendable, Equatable {
             buckets[Int(h.hourStart.timeIntervalSince1970), default: []]
                 .append((h.model, h.dollars, h.tokens))
         }
+        // One row per hour: the hour of the first verified poll can hold two (see
+        // `HistoryRollup.oneRowPerHour`), and an interval is between two different hours.
+        let rollups = HistoryRollup.oneRowPerHour(rollups)
         let primaryIntervals = intervals(rollups: rollups, primary: true, buckets: buckets)
         let secondaryIntervals = intervals(rollups: rollups, primary: false, buckets: buckets)
 

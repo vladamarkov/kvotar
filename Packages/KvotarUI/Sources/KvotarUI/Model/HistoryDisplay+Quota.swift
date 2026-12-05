@@ -133,7 +133,8 @@ extension HistoryDisplay {
             valueLabels: quotaValueLabels,
             dayLenses: quotaDayLenses(strip, tool: t.tool, period: report, calendar: calendar),
             weeklyChartLabel: "\(t.tool.tabLabel) weekly chart",
-            stripChartLabel: "\(t.tool.tabLabel) window chart")
+            stripChartLabel: "\(t.tool.tabLabel) window chart",
+            caption: t.accountIdentified ? nil : accountNotIdentifiedCaption)
     }
 
     /// The provider's overall weekly limits, oldest first — the windows the section draws as

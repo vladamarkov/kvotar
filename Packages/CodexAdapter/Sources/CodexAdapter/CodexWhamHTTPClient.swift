@@ -51,7 +51,8 @@ public struct CodexWhamHTTPClient: CodexWhamClient {
             throw AccountAdapterError.decoding("\(error)")
         }
 
-        return CodexWhamResult(usage: usage, headers: Self.parseRateLimitHeaders(response))
+        return CodexWhamResult(usage: usage, headers: Self.parseRateLimitHeaders(response),
+                               sentWorkspaceId: credential.accountId)
     }
 
     // MARK: - Status handling (Baseline §8.2, §9.3 — mirrors ClaudeAccountAdapter)

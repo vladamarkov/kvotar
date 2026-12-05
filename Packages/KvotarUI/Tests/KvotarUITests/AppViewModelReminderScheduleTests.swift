@@ -590,4 +590,62 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: 420, burnRatePerMin: 0.2,
                  isEstimate: false, pollCount: 10)
     }
+
+    // MARK: Accounts (decision record 0006)
+
+    /// **A return to B keeps B's acknowledged reminder.** B's stored episode is seeded while the
+    /// bar still draws A's reading, which either has no warning at that limit or warns about a
+    /// week with another reset. Neither says anything about B: the episode is held, B's own first
+    /// reading confirms it, and the acknowledgement keeps the bar silent.
+    func testReturnToBKeepsBsAcknowledgedReminder() {
+        let a = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-a")
+        let b = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-b")
+        let f = LongLimitFixture.codexAheadOfPace
+        func keyed(_ s: QuotaSnapshot, _ key: AccountKey, shiftReset: TimeInterval = 0)
+            -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: s.primaryUsedPct,
+                          primaryResetsAt: s.primaryResetsAt,
+                          primaryWindowSeconds: s.primaryWindowSeconds,
+                          secondaryUsedPct: s.secondaryUsedPct,
+                          secondaryResetsAt: s.secondaryResetsAt?.addingTimeInterval(shiftReset),
+                          secondaryWindowSeconds: s.secondaryWindowSeconds,
+                          rateLimitReached: s.rateLimitReached, source: s.source,
+                          planType: s.planType, accountKey: key)
+        }
+        let aReadings: [(String, QuotaSnapshot, AppState)] = [
+            ("A has no warning at that limit", keyed(calmCodex, a), .healthy),
+            ("A warns about a week with another reset",
+             keyed(f.snapshot, a, shiftReset: -2 * 86_400), f.state),
+        ]
+        for (label, aSnapshot, aState) in aReadings {
+            let vm = AppViewModel()
+            vm.clock = { [entry] in entry.addingTimeInterval(8_000) }
+            vm.setAccount(tool: .codex, account: a)
+            vm.apply(tool: .codex, snapshot: aSnapshot, forecast: calmCodexForecast,
+                     state: aState, now: entry)
+
+            vm.resetAccountDisplay(tool: .codex, account: b)
+            var cleared = false
+            vm.onPersistReminderEpisode = { _, _, value in if value == nil { cleared = true } }
+            let stored = ReminderEpisode(
+                tool: .codex, limit: .secondary, tier: .aheadOfPace,
+                enteredAt: entry, tierAt: entry, resetsAt: f.snapshot.secondaryResetsAt!,
+                acknowledgedAt: entry.addingTimeInterval(90)).storedValue
+            vm.seedReminderEpisode(tool: .codex, limit: .secondary, storedValue: stored)
+            XCTAssertFalse(cleared, "\(label): B's episode is not judged against A's render")
+
+            vm.apply(tool: .codex, snapshot: keyed(f.snapshot, b), forecast: f.forecast!,
+                     state: f.state, now: entry)
+            XCTAssertFalse(cleared, label)
+            let line = vm.menuBarRender.lines.first { $0.text.hasPrefix("CX") }?.text ?? "-"
+            XCTAssertFalse(line.contains("⚠"), "\(label): acknowledged, so no reminder: \(line)")
+            for offset in [7.0, 60, 600] {
+                vm.advanceReminderPhase(now: entry.addingTimeInterval(8_000 + offset))
+                let later = vm.menuBarRender.lines.first { $0.text.hasPrefix("CX") }?.text ?? "-"
+                XCTAssertFalse(later.contains("⚠"), "\(label) at +\(offset)s: \(later)")
+            }
+        }
+    }
 }

@@ -78,7 +78,8 @@ struct LocalActivitySectionView: View {
 
     private func card(_ element: ExplanationElement) -> String? {
         guard let explanation else { return nil }
-        return ExplanationRegistry.card(element, tool: explanation.tool, grain: explanation.grain)
+        return ExplanationRegistry.card(element, tool: explanation.tool, grain: explanation.grain,
+                                        groupedByAccount: section.groupedByAccount)
     }
 }
 

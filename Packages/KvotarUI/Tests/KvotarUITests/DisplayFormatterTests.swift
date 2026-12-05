@@ -761,15 +761,41 @@ final class DisplayFormatterTests: XCTestCase {
     // MARK: STEP_27 — plan badge, resets-red rule, burn tier, source tags
 
     func testPlanDisplayNameMapping() {
-        XCTAssertEqual(DisplayFormatter.planDisplayName("plus"), "Plus")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("prolite"), "Pro")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("max"), "Max")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("self_serve_business_usage_based"), "Business")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("enterprise_cbp_usage_based"), "Enterprise")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("k12"), "Education")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("guest"), "Free")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("wat_new_tier"), "wat_new_tier",
+        XCTAssertEqual(DisplayFormatter.planDisplayName("plus", tool: .codex), "Plus")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("prolite", tool: .codex), "Pro")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("max", tool: .codex), "Max")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("self_serve_business_usage_based", tool: .codex), "Business")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("enterprise_cbp_usage_based", tool: .codex), "Enterprise")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("k12", tool: .codex), "Education")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("guest", tool: .codex), "Free")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("wat_new_tier", tool: .codex), "wat_new_tier",
                        "unknown plan strings show raw — never crash (§0.4)")
+    }
+
+    /// Codex calls its Business plan `team` on the wire; Claude's Team plan is a Team plan. The
+    /// stored value stays `team` either way.
+    func testCodexTeamPlanReadsBusinessAndClaudeTeamStaysTeam() {
+        XCTAssertEqual(DisplayFormatter.planDisplayName("team", tool: .codex), "Business")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("team", tool: .claude), "Team")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("plus", tool: .codex), "Plus")
+
+        let codex = DisplayFormatter.codex(
+            state: .healthy, snapshot: snapshot(tool: .codex, plan: "team", extraUsage: nil),
+            forecast: forecast(tool: .codex), now: now)
+        XCTAssertEqual(codex.header?.planBadge, "Business")
+        let claude = DisplayFormatter.claude(
+            state: .healthy, snapshot: snapshot(plan: "team"), forecast: forecast(), now: now)
+        XCTAssertEqual(claude.header?.planBadge, "Team")
+
+        XCTAssertEqual(DeltaLine.accountChangedLine(email: nil, planType: "team"),
+                       "Codex account changed · Business")
+        let switched = HistoryReport.AccountChange(
+            at: now, kind: .accountSwitched, windowType: nil, oldValue: nil, newValue: nil,
+            email: "name@example.com", planType: "team")
+        XCTAssertEqual(HistoryDisplay.changeParts(.single(switched), tool: .codex).value,
+                       "name@example.com · Business")
+        XCTAssertTrue(DisplayFormatter.isOrganizationPlan("team", tool: .codex))
+        XCTAssertTrue(DisplayFormatter.isOrganizationPlan("team", tool: .claude))
     }
 
     func testPlanBadgeNoCreditSuffixWhileOnCredits() {

@@ -222,4 +222,38 @@ final class CodexSQLiteMetadataReaderTests: XCTestCase {
             return
         }
     }
+
+    // MARK: Every usage-limited goal, resolved to its session file (decision record 0006)
+
+    func testUsageLimitedRolloutPathsResolveEveryRow() throws {
+        let statePath = tempDir.appendingPathComponent("state_5.sqlite")
+        let goalsPath = tempDir.appendingPathComponent("goals_1.sqlite")
+        try execSQL(statePath, """
+            CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, model TEXT, cwd TEXT, source TEXT, git_branch TEXT);
+            INSERT INTO threads (id, rollout_path) VALUES ('t1', '/synthetic/rollout-1.jsonl');
+            INSERT INTO threads (id, rollout_path) VALUES ('t2', '/synthetic/rollout-2.jsonl');
+            INSERT INTO threads (id, rollout_path) VALUES ('t3', '/synthetic/rollout-3.jsonl');
+            INSERT INTO threads (id, rollout_path) VALUES ('t5', NULL);
+            """)
+        try execSQL(goalsPath, """
+            CREATE TABLE thread_goals (thread_id TEXT PRIMARY KEY, status TEXT);
+            INSERT INTO thread_goals (thread_id, status) VALUES ('t1', 'usage_limited');
+            INSERT INTO thread_goals (thread_id, status) VALUES ('t2', 'active');
+            INSERT INTO thread_goals (thread_id, status) VALUES ('t3', 'usage_limited');
+            INSERT INTO thread_goals (thread_id, status) VALUES ('t4', 'usage_limited');
+            INSERT INTO thread_goals (thread_id, status) VALUES ('t5', 'usage_limited');
+            """)
+        let reader = CodexSQLiteMetadataReader(statePath: statePath, goalsPath: goalsPath)
+
+        // t2 is not limited, t4's thread is gone, t5 has no path.
+        XCTAssertEqual(Set(reader.usageLimitedRolloutPaths()),
+                       ["/synthetic/rollout-1.jsonl", "/synthetic/rollout-3.jsonl"])
+    }
+
+    func testUsageLimitedRolloutPathsEmptyWithoutDatabases() {
+        let reader = CodexSQLiteMetadataReader(
+            statePath: tempDir.appendingPathComponent("missing-state.sqlite"),
+            goalsPath: tempDir.appendingPathComponent("missing-goals.sqlite"))
+        XCTAssertTrue(reader.usageLimitedRolloutPaths().isEmpty)
+    }
 }

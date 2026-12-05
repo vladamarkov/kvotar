@@ -126,6 +126,8 @@ public actor AttributionEngine {
     /// carries meaningful deltas, and its "seen buckets" sets are cumulative). `tokenEvents` has a
     /// single consumer by construction, so the notice is a hook rather than a second stream.
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
+    /// The account each tool is on (decision record 0006); absent for a tool that names none.
+    private var liveAccounts: [Tool: AccountKey] = [:]
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -167,8 +169,8 @@ public actor AttributionEngine {
             // hook, and a token-less append is neither a turn nor a token.
             let writes = adapter.localWrites
             consumerTasks.append(Task { [weak self] in
-                for await at in writes {
-                    await self?.noteLocalWrite(tool: tool, at: at)
+                for await write in writes {
+                    await self?.noteLocalWrite(tool: tool, write: write)
                 }
             })
         }
@@ -183,13 +185,50 @@ public actor AttributionEngine {
         started = false
     }
 
+    // MARK: - Account boundary
+
+    /// The tool is now on `account`. What was held in memory — recent tokens, subagents seen,
+    /// the last event and the last write — described the previous account, so it is dropped;
+    /// the store keeps every row. The tool's adapter is told too.
+    public func setLiveAccount(tool: Tool, account: AccountKey?) async {
+        guard liveAccounts[tool] != account else { return }
+        liveAccounts[tool] = account
+        recentTokens[tool] = nil
+        subagentSeen[tool] = nil
+        lastEventAt[tool] = nil
+        lastWriteAt[tool] = nil
+    }
+
+    /// The tool's live account when it is an identified one; nil for a tool that names no
+    /// account or whose account is not identified, where nothing is told apart.
+    private func identifiedLiveAccount(_ tool: Tool) -> AccountKey? {
+        guard let live = liveAccounts[tool], !live.isUnidentified else { return nil }
+        return live
+    }
+
+    /// Whose stored sessions the local reads of `tool` take (`AccountKey.localOwner`): an
+    /// identified live account reads its own, everything else reads every session of the tool.
+    private func localOwner(_ tool: Tool) -> AccountKey?? {
+        AccountKey.localOwner(tool: tool, live: liveAccounts[tool])
+    }
+
+    /// Whether a signal owned by `owner` counts as activity of the tool's live account. For an
+    /// identified account only a signal whose session is tagged with that account does: another
+    /// account's work must not keep this one "active", and a signal with no tag proves nothing.
+    private func countsForLiveAccount(_ owner: AccountKey?, tool: Tool) -> Bool {
+        guard let live = identifiedLiveAccount(tool) else { return true }
+        return owner == live
+    }
+
     // MARK: - Liveness
 
     /// Records that a watched file for `tool` gained completed lines at `at` (STEP_170).
     ///
     /// Monotone: a rescan re-draining an already-seen file cannot walk the timestamp backwards.
     /// Nothing else is touched — the caller's whole contract is "a local surface is alive".
-    private func noteLocalWrite(tool: Tool, at: Date) {
+    private func noteLocalWrite(tool: Tool, write: LocalWrite) {
+        guard countsForLiveAccount(write.accountKey, tool: tool) else { return }
+        let at = write.at
         if at > (lastWriteAt[tool] ?? .distantPast) { lastWriteAt[tool] = at }
     }
 
@@ -207,6 +246,9 @@ public actor AttributionEngine {
                                     "events": "\(events.count)"])
         }
 
+        // Every event was stored above. Only the live account's count as its activity.
+        let events = events.filter { countsForLiveAccount($0.accountKey, tool: tool) }
+        guard !events.isEmpty else { return }
         var tokens = recentTokens[tool] ?? []
         for event in events {
             tokens.append((at: event.recordedAt, tokens: event.inputTokens + event.outputTokens))
@@ -236,20 +278,27 @@ public actor AttributionEngine {
     /// else the sliding `now − 5h` as the last resort.
     public func attribution(for tool: Tool, windowStart: Date? = nil,
                             now: Date = Date()) async -> LocalAttribution? {
+        // Every stored total below is the live account's own (decision record 0006).
+        let owner = localOwner(tool)
         var resolvedStart = windowStart
         if resolvedStart == nil {
-            resolvedStart = (try? await store.mostRecentSessionStart(tool: tool)) ?? nil
+            resolvedStart = (try? await store.mostRecentSessionStart(tool: tool, owner: owner))
+                ?? nil
         }
         let windowStart = resolvedStart ?? now.addingTimeInterval(-Self.fallbackWindowSeconds)
-        let session = (try? await store.currentSession(tool: tool, since: windowStart)) ?? nil
-        let estValue = (try? await valueEngine.estimatedValue(for: tool))
+        let session = (try? await store.currentSession(tool: tool, since: windowStart,
+                                                       owner: owner)) ?? nil
+        let estValue = (try? await valueEngine.estimatedValue(for: tool, owner: owner))
             ?? EstimatedValueEngine.WindowValue(weekly: 0, thirtyDay: 0)
         let shares = await surfaceShares(tool: tool, windowStart: windowStart)
         // REV-44 §2.5a/§2.5b: per-model token totals (also the cache-hit input, so fetched once) and
         // the reset-anchored this-window est-value — both scoped to the same `windowStart`.
-        let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: windowStart)) ?? []
-        let windowValue = (try? await valueEngine.value(for: tool, from: windowStart, until: now)) ?? 0
-        let sessionCount = (try? await store.sessionCount(tool: tool, since: windowStart)) ?? 0
+        let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: windowStart,
+                                                               owner: owner)) ?? []
+        let windowValue = (try? await valueEngine.value(for: tool, from: windowStart, until: now,
+                                                        owner: owner)) ?? 0
+        let sessionCount = (try? await store.sessionCount(tool: tool, since: windowStart,
+                                                          owner: owner)) ?? 0
 
         // Nothing local to show.
         if session == nil, estValue.thirtyDay == 0, shares.isEmpty { return nil }
@@ -264,7 +313,11 @@ public actor AttributionEngine {
         // STEP_170 adds the third term: a watched file that gained completed lines is a live
         // surface even when none of them carried token accounting. Codex writes a turn's
         // `token_count` twenty to thirty minutes late, so without it a working machine reads idle.
-        let storedLastEventAt = (try? await store.mostRecentEventAt(tool: tool)) ?? nil
+        // The stored term reads the live account's own sessions (decision record 0006), so
+        // another account's event never reads as this one's liveness, and this one's survives a
+        // relaunch.
+        let storedLastEventAt = (try? await store.mostRecentEventAt(tool: tool, owner: owner))
+            ?? nil
         let liveness = [lastEventAt[tool], storedLastEventAt, lastWriteAt[tool]]
             .compactMap { $0 }.max()
 
@@ -285,6 +338,14 @@ public actor AttributionEngine {
         )
     }
 
+    /// The newest sign of local work on `tool` seen since launch: a token event or a file write,
+    /// of the live account's own sessions where the tool names its account. Unlike
+    /// `attribution(for:)` it does not need any stored token rows, so a session that has
+    /// written lines and no token count yet still counts as active.
+    public func lastLocalSignalAt(for tool: Tool) -> Date? {
+        [lastEventAt[tool], lastWriteAt[tool]].compactMap { $0 }.max()
+    }
+
     /// Most recent local JSONL event time for `tool` — the §15.1 default-tab middle tie-break
     /// input. `nil` when no local activity has been observed this run.
     public func lastActivityAt(for tool: Tool) -> Date? {
@@ -292,14 +353,20 @@ public actor AttributionEngine {
     }
 
     private func surfaceShares(tool: Tool, windowStart: Date) async -> [SurfaceShare] {
-        guard let totals = try? await store.tokenTotalsBySurface(tool: tool, since: windowStart) else { return [] }
+        guard let totals = try? await store.tokenTotalsBySurface(
+            tool: tool, since: windowStart, owner: localOwner(tool)) else { return [] }
         let sum = totals.reduce(0) { $0 + $1.totalTokens }
         guard sum > 0 else { return [] }
+        // The totals and each surface's newest event are the live account's own sessions', so a
+        // surface is active only when this account worked on it.
         return totals
             .filter { $0.totalTokens > 0 }
             .sorted { $0.totalTokens > $1.totalTokens }
-            .map { SurfaceShare(label: $0.surfaceBucket, fraction: Double($0.totalTokens) / Double(sum),
-                                lastEventAt: $0.lastEventAt) }
+            .map { total in
+                SurfaceShare(label: total.surfaceBucket,
+                             fraction: Double(total.totalTokens) / Double(sum),
+                             lastEventAt: total.lastEventAt)
+            }
     }
 
     private func subagentCount(tool: Tool, now: Date) -> Int {
@@ -316,7 +383,8 @@ public actor AttributionEngine {
     public func localValuePerMin(for tool: Tool, from start: Date, until end: Date) async -> Double? {
         let minutes = end.timeIntervalSince(start) / 60
         guard minutes > 0 else { return nil }
-        guard let value = try? await valueEngine.value(for: tool, from: start, until: end) else {
+        guard let value = try? await valueEngine.value(for: tool, from: start, until: end,
+                                                       owner: localOwner(tool)) else {
             return nil
         }
         return value / minutes
@@ -344,7 +412,7 @@ public actor AttributionEngine {
     public func dailyReport(for tool: Tool, now: Date = Date(),
                             calendar: Calendar = .current) async throws -> DailyLocalReport {
         try await DailyLocalReportReader(store: store, valueEngine: valueEngine)
-            .report(tool: tool, now: now, calendar: calendar)
+            .report(tool: tool, now: now, calendar: calendar, owner: localOwner(tool))
     }
 
     /// Local tokens attributed on this machine over the last 2 minutes — the Off-machine idle-floor
