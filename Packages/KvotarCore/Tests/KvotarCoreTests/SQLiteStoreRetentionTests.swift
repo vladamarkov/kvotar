@@ -602,32 +602,46 @@ final class SQLiteStoreRetentionTests: XCTestCase {
         XCTAssertEqual(version, "27")
     }
 
-    /// A rebuild that fails leaves the old table and its rows as they were; the next launch
-    /// tries again.
+    /// A rebuild that fails at its last step, the unique index, after the copy, the drop and
+    /// the rename, is rolled back whole: the old table and its rows are as they were, and the
+    /// next launch tries again.
     func testFailedRollupRebuildKeepsOldRowsAndRetries() throws {
         try SQLiteStore.createDatabaseForTesting(path: dbPath, through: "v26_account_boundary") {
             try self.seedRollups($0)
-            // A leftover with the rebuild's working name makes the rebuild fail.
-            try $0.execute(sql: "CREATE TABLE history_rollups_new (x INTEGER)")
+            // An index already holding the rebuild's index name, on another table: every step
+            // before the index succeeds, the index fails.
+            try $0.execute(sql: "CREATE INDEX history_rollups_tool_account_hour ON settings (key)")
         }
         let pool = try DatabasePool(path: dbPath)
         let original = try rollupRows(pool)
         try pool.close()
 
-        XCTAssertThrowsError(try SQLiteStore(path: dbPath))
+        XCTAssertThrowsError(try SQLiteStore(path: dbPath)) { error in
+            XCTAssertTrue("\(error)".contains("history_rollups_tool_account_hour"), "\(error)")
+        }
 
         let failed = try DatabasePool(path: dbPath)
         XCTAssertEqual(try rollupRows(failed), original)
-        let hasAccountColumn = try failed.read { db in
-            try db.columns(in: "history_rollups").contains { $0.name == "account_key" }
+        let (hasAccountColumn, leftover, version) = try failed.read { db in
+            (try db.columns(in: "history_rollups").contains { $0.name == "account_key" },
+             try db.tableExists("history_rollups_new"),
+             try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"))
         }
-        XCTAssertFalse(hasAccountColumn)
-        try failed.write { db in try db.execute(sql: "DROP TABLE history_rollups_new") }
+        XCTAssertFalse(hasAccountColumn, "the rename was rolled back")
+        XCTAssertFalse(leftover, "the working table was rolled back")
+        XCTAssertNotEqual(version, "27")
+        try failed.write { db in
+            try db.execute(sql: "DROP INDEX history_rollups_tool_account_hour")
+        }
         try failed.close()
 
         _ = try SQLiteStore(path: dbPath)
         let retried = try DatabasePool(path: dbPath)
         defer { try? retried.close() }
         XCTAssertEqual(try rollupRows(retried), original)
+        let rebuilt = try retried.read { db in
+            try db.columns(in: "history_rollups").contains { $0.name == "account_key" }
+        }
+        XCTAssertTrue(rebuilt)
     }
 }
