@@ -1297,6 +1297,24 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "27", Int(Date().timeIntervalSince1970)])
         }
+
+        // v28: local sessions per account. A Codex session file names the account that started
+        // it, so the session row carries that account's key and every local total can be read
+        // for one account. Nullable: a session whose file carries no account, or whose file was
+        // gone before the one-time pass, stays unassigned. `local_usage_events` and
+        // `session_summaries` are not changed: an event's account is its session's.
+        migrator.registerMigration("v28_local_session_account") { db in
+            try db.alter(table: "local_sessions") { t in
+                t.add(column: "account_key", .text)
+            }
+            try db.create(
+                index: "local_sessions_tool_account_last_seen_at",
+                on: "local_sessions",
+                columns: ["tool", "account_key", "last_seen_at"])
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "28", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

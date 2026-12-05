@@ -113,8 +113,9 @@ public struct TokenEvent: Sendable, Equatable {
     public let originator: String?
 
     /// The account the event's session belongs to, from the session file's own tag (decision
-    /// record 0006). Nil when the file has no tag, and always for Claude. Held in memory only:
-    /// it decides whether the event counts as activity of the live account.
+    /// record 0006). Nil when the file has no tag, and always for Claude. It decides whether the
+    /// event counts as activity of the live account, and is stored on the event's session row
+    /// (`local_sessions.account_key`) when that row is first written.
     public var accountKey: AccountKey?
 
     /// The model this event's tokens may be attributed to: `model`, unless the event carries no

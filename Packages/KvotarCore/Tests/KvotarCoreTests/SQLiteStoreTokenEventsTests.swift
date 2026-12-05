@@ -925,7 +925,87 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
 
             let version = try String.fetchOne(
                 db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-            XCTAssertEqual(version, "27")
+            XCTAssertEqual(version, "28")
         }
+    }
+
+    // MARK: - Local sessions per account (migration v28_local_session_account)
+
+    private let accountA = AccountKey(rawValue: "account-a-digest")
+    private let accountB = AccountKey(rawValue: "account-b-digest")
+
+    private func storedOwner(_ store: SQLiteStore, session: String,
+                             tool: Tool = .codex) async throws -> String? {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT account_key FROM local_sessions WHERE session_id = ? AND tool = ?
+                    """, arguments: [session, tool.rawValue])
+            }
+        }
+    }
+
+    /// A database from `v27` keeps every session and event; the new column starts empty.
+    func testV28KeepsSessions() throws {
+        try SQLiteStore.createDatabaseForTesting(path: dbPath, through: "v27_rollups_per_account") {
+            try $0.execute(sql: """
+                INSERT INTO local_sessions (session_id, tool, project, started_at, last_seen_at)
+                VALUES ('rollout-one', 'codex', '/p', 100, 200),
+                       ('claude-one', 'claude', '/q', 100, 300)
+                """)
+            try $0.execute(sql: """
+                INSERT INTO local_usage_events (session_id, tool, dedup_key, recorded_at,
+                    input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens)
+                VALUES ('rollout-one', 'codex', 'rollout-one_1', 150, 10, 5, 0, 0)
+                """)
+        }
+        _ = try SQLiteStore(path: dbPath)
+        let pool = try DatabasePool(path: dbPath)
+        defer { try? pool.close() }
+        try pool.read { db in
+            XCTAssertEqual(try String.fetchOne(
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "28")
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM local_sessions"), 2)
+            XCTAssertEqual(try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM local_sessions WHERE account_key IS NULL
+                """), 2)
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM local_usage_events"), 1)
+            XCTAssertEqual(try String.fetchOne(db, sql: """
+                SELECT project FROM local_sessions WHERE session_id = 'rollout-one'
+                """), "/p")
+            XCTAssertTrue(try db.indexes(on: "local_sessions").contains {
+                $0.name == "local_sessions_tool_account_last_seen_at"
+                    && $0.columns == ["tool", "account_key", "last_seen_at"]
+            })
+        }
+    }
+
+    /// The first write stores the session's account; a later write from a file naming another
+    /// account keeps it, and a NULL is filled — on both the live and the backfill path.
+    func testStoredOwnerIsNeverReplaced() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        var first = makeEvent(tool: .codex, sessionId: "rollout-a", dedupKey: "rollout-a_1")
+        first.accountKey = accountA
+        try await store.writeTokenEvents([first])
+        var other = makeEvent(tool: .codex, sessionId: "rollout-a", dedupKey: "rollout-a_2")
+        other.accountKey = accountB
+        try await store.writeTokenEvents([other])
+        var otherBackfill = makeEvent(tool: .codex, sessionId: "rollout-a", dedupKey: "rollout-a_3")
+        otherBackfill.accountKey = accountB
+        _ = try await store.backfillTokenEvents([otherBackfill])
+        let untagged = makeEvent(tool: .codex, sessionId: "rollout-a", dedupKey: "rollout-a_4")
+        try await store.writeTokenEvents([untagged])
+        let ownerOfA = try await storedOwner(store, session: "rollout-a")
+        XCTAssertEqual(ownerOfA, accountA.rawValue)
+
+        _ = try await store.backfillTokenEvents([
+            makeEvent(tool: .codex, sessionId: "rollout-n", dedupKey: "rollout-n_1")])
+        let unowned = try await storedOwner(store, session: "rollout-n")
+        XCTAssertNil(unowned)
+        var tagged = makeEvent(tool: .codex, sessionId: "rollout-n", dedupKey: "rollout-n_2")
+        tagged.accountKey = accountB
+        _ = try await store.backfillTokenEvents([tagged])
+        let filled = try await storedOwner(store, session: "rollout-n")
+        XCTAssertEqual(filled, accountB.rawValue)
     }
 }

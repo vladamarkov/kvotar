@@ -34,40 +34,10 @@ extension SQLiteStore {
                     for event in events {
                         let tool = event.tool.rawValue
                         let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
-                        let startedAt = event.startedAt.map { Int($0.timeIntervalSince1970) }
                         if try Self.duplicateExists(db, event: event) { continue }
 
-                        // local_sessions — upsert; keep earliest started_at, advance last_seen_at,
-                        // take the project from the earliest request, adopt newest non-null
-                        // metadata otherwise. A zero-usage event's model is withheld
-                        // (STEP_93 task 3): `<synthetic>` — Claude Code's zero-token placeholder
-                        // for a turn that died before the API — must never rename the session it
-                        // happens to land last in (REV-62 §4.3: one such line relabelled 196
-                        // genuine turns).
-                        try db.execute(sql: """
-                            INSERT INTO local_sessions (
-                                session_id, tool, project, model, originator, surface_bucket,
-                                started_at, last_seen_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(session_id, tool) DO UPDATE SET
-                                project = CASE
-                                    WHEN excluded.project IS NULL THEN local_sessions.project
-                                    WHEN local_sessions.project IS NULL THEN excluded.project
-                                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
-                                    ELSE local_sessions.project
-                                END,
-                                model = COALESCE(excluded.model, local_sessions.model),
-                                originator = COALESCE(excluded.originator, local_sessions.originator),
-                                surface_bucket = COALESCE(excluded.surface_bucket, local_sessions.surface_bucket),
-                                started_at = MIN(
-                                    COALESCE(excluded.started_at, local_sessions.started_at),
-                                    COALESCE(local_sessions.started_at, excluded.started_at)
-                                ),
-                                last_seen_at = MAX(excluded.last_seen_at, local_sessions.last_seen_at)
-                            """, arguments: [
-                                event.sessionId, tool, event.project, event.attributableModel,
-                                event.originator, event.surfaceBucket, startedAt, recordedAt,
-                            ])
+                        // local_sessions — upsert (rules on `upsertSession`).
+                        try Self.upsertSession(db, event: event)
 
                         // local_usage_events — dedup at PK level; replays are ignored. `model` and
                         // `surface_bucket` are per-event (STEP_93): pricing and the surface split
@@ -162,31 +132,7 @@ extension SQLiteStore {
                         if try Self.duplicateExists(db, event: event) { continue }
 
                         let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
-                        let startedAt = event.startedAt.map { Int($0.timeIntervalSince1970) }
-                        try db.execute(sql: """
-                            INSERT INTO local_sessions (
-                                session_id, tool, project, model, originator, surface_bucket,
-                                started_at, last_seen_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(session_id, tool) DO UPDATE SET
-                                project = CASE
-                                    WHEN excluded.project IS NULL THEN local_sessions.project
-                                    WHEN local_sessions.project IS NULL THEN excluded.project
-                                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
-                                    ELSE local_sessions.project
-                                END,
-                                model = COALESCE(excluded.model, local_sessions.model),
-                                originator = COALESCE(excluded.originator, local_sessions.originator),
-                                surface_bucket = COALESCE(excluded.surface_bucket, local_sessions.surface_bucket),
-                                started_at = MIN(
-                                    COALESCE(excluded.started_at, local_sessions.started_at),
-                                    COALESCE(local_sessions.started_at, excluded.started_at)
-                                ),
-                                last_seen_at = MAX(excluded.last_seen_at, local_sessions.last_seen_at)
-                            """, arguments: [
-                                event.sessionId, tool, event.project, event.attributableModel,
-                                event.originator, event.surfaceBucket, startedAt, recordedAt,
-                            ])
+                        try Self.upsertSession(db, event: event)
                         try db.execute(sql: """
                             INSERT OR IGNORE INTO local_usage_events (
                                 session_id, tool, dedup_key, recorded_at,
@@ -471,6 +417,57 @@ extension SQLiteStore {
                   AND (local_sessions.surface_bucket IS NULL
                        OR e.surface_bucket <> local_sessions.surface_bucket))
             """, arguments: [tool.rawValue])
+    }
+
+    /// Upserts the `local_sessions` row of one event: keep the earliest `started_at`, advance
+    /// `last_seen_at`, take the project from the earliest request, adopt the newest non-null
+    /// metadata otherwise. A zero-usage event's model is withheld (STEP_93 task 3):
+    /// `<synthetic>` — Claude Code's zero-token placeholder for a turn that died before the API
+    /// — must never rename the session it happens to land last in (REV-62 §4.3: one such line
+    /// relabelled 196 genuine turns).
+    ///
+    /// The session's account (decision record 0006) is written when the row is first stored and
+    /// fills a NULL later; a stored account is never replaced. A file rewritten under the same
+    /// path by another account keeps the first account in storage, and the case is logged.
+    static func upsertSession(_ db: Database, event: TokenEvent) throws {
+        let tool = event.tool.rawValue
+        let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
+        let startedAt = event.startedAt.map { Int($0.timeIntervalSince1970) }
+        if let incoming = event.accountKey,
+           let stored = try String.fetchOne(db, sql: """
+               SELECT account_key FROM local_sessions WHERE session_id = ? AND tool = ?
+               """, arguments: [event.sessionId, tool]),
+           stored != incoming.rawValue {
+            Logger.warning("Session file names another account than its stored session; "
+                           + "the stored account is kept",
+                           component: .sqliteStore, metadata: ["session": event.sessionId])
+        }
+        try db.execute(sql: """
+            INSERT INTO local_sessions (
+                session_id, tool, project, model, originator, surface_bucket,
+                started_at, last_seen_at, account_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id, tool) DO UPDATE SET
+                project = CASE
+                    WHEN excluded.project IS NULL THEN local_sessions.project
+                    WHEN local_sessions.project IS NULL THEN excluded.project
+                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
+                    ELSE local_sessions.project
+                END,
+                model = COALESCE(excluded.model, local_sessions.model),
+                originator = COALESCE(excluded.originator, local_sessions.originator),
+                surface_bucket = COALESCE(excluded.surface_bucket, local_sessions.surface_bucket),
+                started_at = MIN(
+                    COALESCE(excluded.started_at, local_sessions.started_at),
+                    COALESCE(local_sessions.started_at, excluded.started_at)
+                ),
+                last_seen_at = MAX(excluded.last_seen_at, local_sessions.last_seen_at),
+                account_key = COALESCE(local_sessions.account_key, excluded.account_key)
+            """, arguments: [
+                event.sessionId, tool, event.project, event.attributableModel,
+                event.originator, event.surfaceBucket, startedAt, recordedAt,
+                event.accountKey?.rawValue,
+            ])
     }
 
     /// True when this event's key already exists under **any** session id — the duplicate
