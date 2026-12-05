@@ -323,9 +323,10 @@ public enum DeltaLine {
 
     public static let codexAccountChanged = "Codex account changed"
 
-    /// An account's name: its email, then its plan, whichever are known.
+    /// A Codex account's name: its email, then its plan, whichever are known.
     static func accountNameParts(email: String?, planType: String?) -> [String] {
-        [email, planType.map(DisplayFormatter.planDisplayName)].compactMap { $0 }
+        [email, planType.map { DisplayFormatter.planDisplayName($0, tool: .codex) }]
+            .compactMap { $0 }
     }
 
     // MARK: Pieces

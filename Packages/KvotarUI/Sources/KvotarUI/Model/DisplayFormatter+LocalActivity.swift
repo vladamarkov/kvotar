@@ -82,7 +82,7 @@ extension DisplayFormatter {
             projects: projects,
             moreCount: moreCount,
             valueRows: valueRows,
-            valueNote: isOrganizationPlan(snapshot?.planType)
+            valueNote: isOrganizationPlan(snapshot?.planType, tool: tool)
                 ? LocalActivitySection.organizationValueNote : LocalActivitySection.valueNote,
             overflowLabel: moreCount > 0
                 ? "\(moreCount) more project\(moreCount == 1 ? "" : "s")" : nil,
@@ -168,9 +168,9 @@ extension DisplayFormatter {
     /// Whether the value note names an organization's spend (UI Spec §REV92): the plan strings
     /// both providers use for a seat someone else pays for. Education is deliberately not here —
     /// a student's plan is their own.
-    static func isOrganizationPlan(_ planType: String?) -> Bool {
+    static func isOrganizationPlan(_ planType: String?, tool: Tool) -> Bool {
         guard let planType else { return false }
-        switch planDisplayName(planType) {
+        switch planDisplayName(planType, tool: tool) {
         case "Team", "Business", "Enterprise": return true
         default: return false
         }

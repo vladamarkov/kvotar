@@ -296,8 +296,8 @@ final class DisplayFormatterWindowGrainTests: XCTestCase {
 
     /// `go` was absent from the table and would have fallen through to the raw-value row.
     func testGoPlanLabel() {
-        XCTAssertEqual(DisplayFormatter.planDisplayName("go"), "Go")
-        XCTAssertEqual(DisplayFormatter.planDisplayName("free"), "Free")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("go", tool: .codex), "Go")
+        XCTAssertEqual(DisplayFormatter.planDisplayName("free", tool: .codex), "Free")
     }
 
     // MARK: The lookup itself
