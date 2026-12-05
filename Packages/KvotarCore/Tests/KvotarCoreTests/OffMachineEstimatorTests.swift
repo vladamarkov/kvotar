@@ -122,6 +122,71 @@ final class OffMachineEstimatorTests: XCTestCase {
         XCTAssertEqual(r?.offMachinePct ?? -1, 0, accuracy: 1e-9)
     }
 
+    // MARK: A computation overtaken by a switch (decision record 0006)
+
+    /// A's window with a rise, A's and B's local sessions in it.
+    private func twoAccountWindow() async throws -> (a: AccountKey, b: AccountKey) {
+        let a = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-a")
+        let b = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-b")
+        for (pct, at) in [(0.0, base), (6.0, base.addingTimeInterval(240))] {
+            try await store.writePoll(snapshot: QuotaSnapshot(
+                tool: .codex, primaryUsedPct: pct, primaryResetsAt: resetsAt,
+                secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: nil,
+                accountKey: a), now: at)
+        }
+        var event = TokenEvent(
+            tool: .codex, sessionId: "s-b", surfaceBucket: "CLI",
+            inputTokens: 10, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0,
+            recordedAt: base.addingTimeInterval(120), dedupKey: "s-b-1")
+        event.accountKey = b
+        try await store.writeTokenEvents([event])
+        return (a, b)
+    }
+
+    /// Started on A, the account moved to B between its reads: it neither mixes A's readings
+    /// with B's sessions nor leaves a result that a null-window poll of B would return.
+    func testComputationOvertakenBySwitchKeepsNothing() async throws {
+        let (a, b) = try await twoAccountWindow()
+        let e = OffMachineEstimator(store: store)
+        await e.reset(tool: .codex, account: a)
+        await e.setAfterSeriesReadForTesting { [e] in
+            await e.setAfterSeriesReadForTesting(nil)
+            await e.reset(tool: .codex, account: b)
+        }
+        let overtaken = await e.record(tool: .codex, resetsAt: resetsAt, windowSeconds: 18_000,
+                                       currentUsedPct: 6, now: base.addingTimeInterval(900))
+        XCTAssertNil(overtaken, "a result of A computed across the switch is not handed out")
+        let nullWindow = await e.record(tool: .codex, resetsAt: nil, windowSeconds: 18_000,
+                                        currentUsedPct: nil, now: base.addingTimeInterval(960))
+        XCTAssertNil(nullWindow, "B has no window of its own, and nothing of A is cached for it")
+    }
+
+    /// A → B → A while one computation ran: the same account is live again, and the overtaken
+    /// result is still kept nowhere; the next null-window poll computes afresh.
+    func testComputationOvertakenByABAKeepsNothing() async throws {
+        let (a, b) = try await twoAccountWindow()
+        let e = OffMachineEstimator(store: store)
+        await e.reset(tool: .codex, account: a)
+        await e.setAfterSeriesReadForTesting { [e] in
+            await e.setAfterSeriesReadForTesting(nil)
+            await e.reset(tool: .codex, account: b)
+            await e.reset(tool: .codex, account: a)
+        }
+        let overtaken = await e.current(for: .codex, now: base.addingTimeInterval(900))
+        XCTAssertNil(overtaken)
+
+        final class Count: @unchecked Sendable { var reads = 0 }
+        let count = Count()
+        await e.setAfterSeriesReadForTesting { count.reads += 1 }
+        let nullWindow = await e.record(tool: .codex, resetsAt: nil, windowSeconds: 18_000,
+                                        currentUsedPct: nil, now: base.addingTimeInterval(960))
+        XCTAssertEqual(count.reads, 1, "nothing was cached, so the window is read again")
+        XCTAssertEqual(nullWindow?.offMachinePct ?? -1, 6, accuracy: 1e-9,
+                       "A's own window, with B's session not counted as A's work")
+    }
+
     // MARK: The core regression — off-machine survives local going active
 
     func testOffMachineStaysVisibleAfterLocalGoesActive() async throws {
