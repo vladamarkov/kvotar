@@ -464,4 +464,34 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         let lastC = try await store.lastActiveWindow(tool: .codex, now: after, owner: .some(c))
         XCTAssertNil(lastC, "an account with no readings has no last window")
     }
+
+    /// The popover's "last window ended at" line reads only the live account's window. Account B
+    /// polled after A's window ended; A's previous window is still A's own.
+    func testPreviousWindowOutcomeReadsOnlyTheLiveAccount() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let ended = base.addingTimeInterval(3_600)
+        func reading(_ account: AccountKey, used: Double, reset: Date) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: used, primaryResetsAt: reset,
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: nil,
+                          secondaryResetsAt: nil, rateLimitReached: false, accountKey: account)
+        }
+        let a = personal, b = business
+        try await store.writePoll(snapshot: reading(a, used: 40, reset: ended), now: base)
+        try await store.writePoll(snapshot: reading(b, used: 100, reset: ended.addingTimeInterval(600)),
+                                  now: base.addingTimeInterval(60))
+        let now = ended.addingTimeInterval(1_200)
+
+        let outcomeA = try await store.previousWindowOutcome(tool: .codex, before: nil, now: now,
+                                                             owner: .some(a))
+        XCTAssertEqual(outcomeA?.highWaterPct, 40)
+        XCTAssertEqual(outcomeA?.resetsAt, ended)
+        XCTAssertNil(outcomeA?.hitLimitAt)
+
+        let c = AccountKey.identified(tool: .codex, userId: "user-synthetic-0003",
+                                      workspaceId: "workspace-synthetic-personal")
+        let outcomeC = try await store.previousWindowOutcome(tool: .codex, before: nil, now: now,
+                                                             owner: .some(c))
+        XCTAssertNil(outcomeC, "an account with no readings has no previous window")
+    }
 }

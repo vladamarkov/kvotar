@@ -208,25 +208,36 @@ extension SQLiteStore {
     /// provider-null form (`Last window ended at [N]% — reset [t]`), where the previous window is
     /// simply the newest one that has ended — the window `lastActiveWindow` names. Read-only.
     /// nil when no earlier window was ever persisted (fresh install, or only null polls).
+    ///
+    /// `owner` given: only that account's windows (nil = rows that name none). Another account's
+    /// window is not the one the live account's line describes.
     public func previousWindowOutcome(tool: Tool, before: Date?, now: Date = Date(),
-                                      tolerance: TimeInterval = 60) throws -> WindowOutcome? {
+                                      tolerance: TimeInterval = 60,
+                                      owner: AccountKey?? = nil) throws -> WindowOutcome? {
         var ceiling = Int(now.timeIntervalSince1970)
         if let before {
             ceiling = min(ceiling, Int(before.timeIntervalSince1970) - Int(tolerance))
+        }
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, ceiling]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
         }
         let anchor: Int? = try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
                     SELECT primary_resets_at FROM quota_series
-                    WHERE tool = ? AND primary_resets_at <= ?
+                    WHERE tool = ? AND primary_resets_at <= ? \(filter)
                     ORDER BY polled_at DESC
                     LIMIT 1
-                    """, arguments: [tool.rawValue, ceiling])
+                    """, arguments: arguments)
             }
         }
         guard let anchor else { return nil }
         let resetsAt = Date(timeIntervalSince1970: TimeInterval(anchor))
-        let rows = try quotaSeries(tool: tool, resetsAtNear: resetsAt, tolerance: tolerance)
+        let rows = try quotaSeries(tool: tool, resetsAtNear: resetsAt, tolerance: tolerance,
+                                   owner: owner)
         guard let highWater = rows.map(\.usedPct).max() else { return nil }
         return WindowOutcome(resetsAt: resetsAt, highWaterPct: highWater,
                              hitLimitAt: rows.first { $0.usedPct >= 100 }?.polledAt)

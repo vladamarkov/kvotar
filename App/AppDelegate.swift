@@ -314,8 +314,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
-            viewModel.loadWindowOutcome = { tool, before in
-                (try? await store.previousWindowOutcome(tool: tool, before: before)) ?? nil
+            // The live account's own previous window only (exact owner): another account's
+            // window is not what this tab last showed.
+            viewModel.loadWindowOutcome = { [weak viewModel] tool, before in
+                (try? await store.previousWindowOutcome(
+                    tool: tool, before: before,
+                    owner: .some(viewModel?.accountKeys[tool]))) ?? nil
             }
             // §2.8 trigger 6 (STEP_146): the window facts since the last look. Plan changes are
             // not read here — they are not window facts and the line does not carry them.
