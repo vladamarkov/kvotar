@@ -644,4 +644,37 @@ final class SQLiteStoreRetentionTests: XCTestCase {
         }
         XCTAssertTrue(rebuilt)
     }
+
+    /// The hourly-summary lookups use the unique index on tool, account and hour, not `tool`
+    /// alone.
+    func testRollupLookupsUseTheAccountHourIndex() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        func plan(_ sql: String, _ arguments: [DatabaseValueConvertible?]) async throws -> String {
+            let values = arguments.map { $0?.databaseValue ?? .null }
+            return try await store.withPool { pool in
+                try pool.read { db in
+                    try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql,
+                                     arguments: StatementArguments(values))
+                        .map { $0["detail"] as String? ?? "" }.joined(separator: " | ")
+                }
+            }
+        }
+        let point = try await plan(SQLiteStore.rollupLookupSQL, ["codex", "key-synthetic", 0])
+        XCTAssertTrue(point.contains(
+            "USING INDEX history_rollups_tool_account_hour (tool=? AND <expr>=? AND hour_start=?)"),
+            point)
+
+        let exact = SQLiteStore.OwnerFilter.exact(.some(nil))
+        let range = try await plan(SQLiteStore.rollupRangeSQL(exact),
+                                   ["codex", 0, 3_600] + exact.arguments)
+        XCTAssertTrue(range.contains(
+            "USING INDEX history_rollups_tool_account_hour (tool=? AND <expr>=? AND hour_start>? AND hour_start<?)"),
+            range)
+        let legacy = SQLiteStore.HistoryOwner(live: .unidentified, includesRowsWithNoAccount: true,
+                                              assumedBefore: nil).filter
+        let both = try await plan(SQLiteStore.rollupRangeSQL(legacy),
+                                  ["codex", 0, 3_600] + legacy.arguments)
+        XCTAssertTrue(both.contains("USING INDEX history_rollups_tool_account_hour (tool=? AND <expr>=?"),
+                      both)
+    }
 }

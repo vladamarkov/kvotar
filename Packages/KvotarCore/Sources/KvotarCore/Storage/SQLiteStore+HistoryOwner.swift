@@ -44,13 +44,10 @@ extension SQLiteStore {
         }
 
         var filter: OwnerFilter {
-            if readsNothing { return OwnerFilter(sql: "AND 0", arguments: []) }
-            guard let live else { return OwnerFilter(sql: "AND account_key IS NULL", arguments: []) }
-            if includesRowsWithNoAccount {
-                return OwnerFilter(sql: "AND (account_key IS ? OR account_key IS NULL)",
-                                   arguments: [live.rawValue])
-            }
-            return OwnerFilter(sql: "AND account_key IS ?", arguments: [live.rawValue])
+            if readsNothing { return OwnerFilter(keys: []) }
+            guard let live else { return OwnerFilter(keys: [nil]) }
+            return OwnerFilter(keys: includesRowsWithNoAccount ? [live.rawValue, nil]
+                                                               : [live.rawValue])
         }
     }
 
@@ -80,19 +77,39 @@ extension SQLiteStore {
         }
     }
 
-    /// An owner condition appended to a reader's `WHERE`, with its bound values.
+    /// An owner condition appended to a reader's `WHERE`, with its bound values: the
+    /// `account_key` values a row may carry (nil = rows that name no account), or every row.
     struct OwnerFilter {
-        let sql: String
-        let arguments: [DatabaseValueConvertible?]
+        /// Nil: every row. Empty: no row.
+        let keys: [String?]?
+
+        /// The condition, `account_key IS ?` for each key.
+        var sql: String {
+            guard let keys else { return "" }
+            guard !keys.isEmpty else { return "AND 0" }
+            return "AND (" + keys.map { _ in "account_key IS ?" }.joined(separator: " OR ") + ")"
+        }
+
+        /// The same condition written as the `history_rollups` unique index's own expression,
+        /// `IFNULL(account_key, '')`, so SQLite can use the index for tool, account and hour.
+        /// The empty string is never an account key.
+        var rollupSQL: String {
+            guard let keys else { return "" }
+            guard !keys.isEmpty else { return "AND 0" }
+            return "AND IFNULL(account_key, '') IN ("
+                + keys.map { _ in "IFNULL(?, '')" }.joined(separator: ", ") + ")"
+        }
+
+        var arguments: [DatabaseValueConvertible?] { keys ?? [] }
 
         /// Every row of the tool.
-        static var all: OwnerFilter { OwnerFilter(sql: "", arguments: []) }
+        static var all: OwnerFilter { OwnerFilter(keys: nil) }
 
         /// A reader's `owner:` parameter: left out, every row; given, exactly that account's rows
         /// (nil inside = rows that name no account).
         static func exact(_ owner: AccountKey??) -> OwnerFilter {
             guard let owner else { return .all }
-            return OwnerFilter(sql: "AND account_key IS ?", arguments: [owner?.rawValue])
+            return OwnerFilter(keys: [owner?.rawValue])
         }
     }
 }

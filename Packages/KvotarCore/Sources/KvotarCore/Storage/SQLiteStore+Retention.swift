@@ -309,13 +309,18 @@ extension SQLiteStore {
         return order.compactMap { buckets[$0] }
     }
 
+    /// One account's row for one hour, written as the unique index's own expression so the
+    /// lookup uses tool, account and hour.
+    static let rollupLookupSQL = """
+        SELECT * FROM history_rollups
+        WHERE tool = ? AND IFNULL(account_key, '') = IFNULL(?, '') AND hour_start = ?
+        """
+
     private static func fetchRollup(
         _ db: Database, tool: String, accountKey: String?, hourStart: Int
     ) throws -> HistoryRollup? {
-        try Row.fetchOne(db, sql: """
-            SELECT * FROM history_rollups
-            WHERE tool = ? AND account_key IS ? AND hour_start = ?
-            """, arguments: [tool, accountKey, hourStart]).map(HistoryRollup.init(row:))
+        try Row.fetchOne(db, sql: rollupLookupSQL, arguments: [tool, accountKey, hourStart])
+            .map(HistoryRollup.init(row:))
     }
 
     /// The hourly rollups for `tool` with `hour_start` in `[since, until)`, oldest first — the
@@ -343,14 +348,21 @@ extension SQLiteStore {
         let arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT * FROM history_rollups
-                    WHERE tool = ? AND hour_start >= ? AND hour_start < ? \(filter.sql)
-                    ORDER BY hour_start ASC, last_polled_at ASC
-                    """, arguments: StatementArguments(arguments))
+                try Row.fetchAll(db, sql: Self.rollupRangeSQL(filter),
+                                 arguments: StatementArguments(arguments))
                 .map(HistoryRollup.init(row:))
             }
         }
+    }
+
+    /// The bounded read: tool, then an hour range, then the owner condition in the index's
+    /// own expression.
+    static func rollupRangeSQL(_ filter: OwnerFilter) -> String {
+        """
+        SELECT * FROM history_rollups
+        WHERE tool = ? AND hour_start >= ? AND hour_start < ? \(filter.rollupSQL)
+        ORDER BY hour_start ASC, last_polled_at ASC
+        """
     }
 
     private static func upsertRollup(_ db: Database, _ r: HistoryRollup) throws {
