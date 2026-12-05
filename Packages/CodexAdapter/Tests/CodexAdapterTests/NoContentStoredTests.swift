@@ -11,6 +11,10 @@ import KvotarCore
 final class NoContentStoredTests: XCTestCase {
 
     private let marker = "R1-MARKER-c0ffee"
+    /// Made-up creator ids: the session names its account, so its owner is stored as a digest;
+    /// neither raw id may be stored or logged.
+    private let creatorUserId = "user-synthetic-r1-0001"
+    private let creatorWorkspaceId = "workspace-synthetic-r1-a"
     private var root: URL!
     private var dbPath: String!
     private var logBasename: String!
@@ -85,6 +89,19 @@ final class NoContentStoredTests: XCTestCase {
         let log = try String(contentsOf: logURL, encoding: .utf8)
         XCTAssertFalse(log.contains(marker), "R1: content written to the log")
 
+        // The owner is stored, as its digest only.
+        let owner = AccountKey.identified(tool: .codex, userId: creatorUserId,
+                                          workspaceId: creatorWorkspaceId)
+        let stored = try withDatabase { rows($0, "SELECT account_key FROM local_sessions") }
+        XCTAssertEqual(stored.map { $0.first ?? nil }, [owner.rawValue],
+                       "the scan runs with a populated owner")
+        for id in [creatorUserId, creatorWorkspaceId] {
+            for (table, column) in try cellsContaining(id) {
+                XCTFail("a raw creator id is stored in \(table).\(column)")
+            }
+            XCTAssertFalse(log.contains(id), "a raw creator id is in the log")
+        }
+
         DiagnosticsCapture.setEnabled(false)
         let bundleDirectory = root.appendingPathComponent("bundle", isDirectory: true)
         try FileManager.default.createDirectory(at: bundleDirectory, withIntermediateDirectories: true)
@@ -103,7 +120,7 @@ final class NoContentStoredTests: XCTestCase {
     // MARK: - Fixture
 
     private var sessionMeta: String {
-        #"{"timestamp":"2026-01-01T00:00:00.000Z","type":"session_meta","payload":{"id":"01900000-0000-7000-8000-0000000000aa","cwd":"/tmp/proj","originator":"codex_cli_rs","source":"cli","thread_source":"user","cli_version":"0.150.0","instructions":"\#(marker) instructions"}}"# + "\n"
+        #"{"timestamp":"2026-01-01T00:00:00.000Z","type":"session_meta","payload":{"id":"01900000-0000-7000-8000-0000000000aa","cwd":"/tmp/proj","originator":"codex_cli_rs","source":"cli","thread_source":"user","cli_version":"0.150.0","creator_user_id":"\#(creatorUserId)","creator_account_id":"\#(creatorWorkspaceId)","instructions":"\#(marker) instructions"}}"# + "\n"
     }
 
     /// One turn: the prompt, reasoning, a tool call and its output, the answer, the token count,
