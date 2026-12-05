@@ -146,8 +146,9 @@ final class PollCoordinator {
     private(set) var activation: [Tool: Int] = [:]
     /// Tools whose switch is between raising the generation and the last engine reset.
     private var publishing: Set<Tool> = []
-    /// Called on the main actor after a verified switch, so an open History window reloads.
-    var onAccountSwitched: (() -> Void)?
+    /// Called on the main actor after an account is first proven or a verified switch, so an
+    /// open History window reloads: what it reads and marks depends on the live account.
+    var onAccountActivated: (() -> Void)?
 
     /// The switch could not be written, so it did not happen: the previous account stays live
     /// and the poll counts as failed. The next poll tries again.
@@ -960,8 +961,8 @@ final class PollCoordinator {
         if change == .switched {
             viewModel.noteAccountChanged(tool: tool, email: snapshot.email,
                                          planType: snapshot.planType)
-            onAccountSwitched?()
         }
+        if change != .none { onAccountActivated?() }
         // No ids, no email: the log says only that it happened.
         Logger.info("Account activated", component: .pollEngine,
                     metadata: ["tool": tool.rawValue, "change": "\(change)",

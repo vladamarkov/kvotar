@@ -593,7 +593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await coordinator?.historyReport()
         })
         self.historyWindow = historyWindow
-        coordinator.onAccountSwitched = { [weak historyWindow] in historyWindow?.refreshIfOpen() }
+        coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.refreshIfOpen() }
         // The status-item menu item keeps the ordinary opening — Summary · All.
         menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }
         // The popover's footer passes nil (ordinary opening); `N more projects ›` passes a

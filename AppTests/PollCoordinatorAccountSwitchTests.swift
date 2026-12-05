@@ -643,20 +643,27 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                                                     startedUnder: coordinator.activation[.codex]))
     }
 
-    /// A switch asks an open History window to load again. A first proof and an unchanged poll
-    /// do not.
-    func testOpenHistoryRefreshesAtSwitch() async throws {
+    /// A first proof and a switch ask an open History window to load again: the adoption mark
+    /// appears without a refocus. An unchanged poll does not. Only the switch writes an event
+    /// and a popover line.
+    func testOpenHistoryRefreshesAtFirstProofAndSwitch() async throws {
         var refreshes = 0
-        coordinator.onAccountSwitched = { refreshes += 1 }
+        coordinator.onAccountActivated = { refreshes += 1 }
 
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        XCTAssertEqual(refreshes, 1, "first proof")
+        XCTAssertNil(viewModel.deltaLines[.codex])
+        var rows = try await events()
+        XCTAssertTrue(rows.isEmpty)
         await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com"))
-        XCTAssertEqual(refreshes, 0)
+        XCTAssertEqual(refreshes, 1)
 
         await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
-        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(refreshes, 2)
+        rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched"])
         await poll(reading(business, used: 41, plan: "team", email: "work@example.com"))
-        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(refreshes, 2)
     }
 
     // MARK: Second review
