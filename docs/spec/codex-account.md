@@ -230,8 +230,9 @@ Codex desktop app left Kvotar reading the old account, and both accounts' readin
 hold (`CodexAccountAdapter.readChild`):
 
 1. `account/read` names a user id and a workspace id, and `account/rateLimits/read` names a
-   workspace id (blank counts as missing);
-2. the workspace ids present in the two replies and in the sign-in file are all the same.
+   workspace id (blank counts as missing), so both replies always name a workspace;
+2. those two workspace ids are the same, and so is the sign-in file's when the file names one (a
+   file with no `tokens.account_id` is not compared).
 
 The owner is then `AccountKey.identified(tool: .codex, userId:, workspaceId:)`. Reason: in the live
 checks a child that started before a switch answered for its old account 30 times out of 30, and
@@ -261,7 +262,8 @@ owner. No restart. (Tests `testMissingIdsAreNotAccepted`, `testMissingWorkspaceR
 
 A conflict or a dropped result never falls through to the web path; neither does a cancelled poll.
 After three polls in a row with a persisting conflict the child is no longer restarted for it,
-and the poll fails until the file changes (`maxMismatchPolls`). The three-start lockout of 300 s
+and each poll fails until the file changes or a poll's replies agree again; either resets the
+count (`maxMismatchPolls`). The three-start lockout of 300 s
 stays. Each restart is logged without ids. (Tests `testFileChangeRestartsChildOnce`,
 `testTokenRotationOnSameAccountKeepsKey`, `testChildWorkspaceDifferentFromFileRestartsAndStoresNothing`,
 `testStaleFileForOneAccountWhileAnotherIsActive`, `testFileChangedDuringPollDropsTheResult`,
@@ -276,11 +278,12 @@ the old behaviour where, after a sign-out and sign-in, Kvotar stayed on the web 
 was relaunched, because the old child never recovers its sign-in (test
 `testSignOutThenSignInReturnsToTheChild`).
 
-**The web reply names its own owner.** It must carry `user_id` and `account_id`, and `account_id`
-must equal the workspace id the request was sent with; otherwise the owner is not established. The
-sign-in file is read again when the call ends, also when it fails: a reply or a failure from a
-request sent under the previous sign-in never reaches the current account, never marks it signed
-out and never sets its health. (`webOwner`, `fetchViaWham`; tests
+**The web reply names its own owner.** It must carry `user_id` and `account_id`, and when the
+request was sent with a workspace id, `account_id` must equal it; otherwise the owner is not
+established. The sign-in file is read again when the call ends, also when it fails: a reply from a
+request sent under the previous sign-in never reaches the current account, and a failure from one
+never marks it signed out. Such a failure becomes an unproven poll (`ownerNotEstablished`), which
+sets health to unknown. (`webOwner`, `fetchViaWham`; tests
 `testWebReplyGivesKeyAndMustMatchSentWorkspace`, `testLateFailureFromPreviousSignInDoesNotTouchLiveAccount`,
 `testWebFailureAfterAnOwnerlessChildIsAnUnprovenPoll`)
 
