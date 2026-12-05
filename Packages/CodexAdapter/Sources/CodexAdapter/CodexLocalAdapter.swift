@@ -232,6 +232,7 @@ public actor CodexLocalAdapter: LocalAdapter {
             case .line(let line): await take(line, path: path)
             case .noLine: summary.filesWithoutFirstLine += 1
             case .notOpened: notOpened.append(path)
+            case .readFailed: summary.filesUnreadable += 1
             }
         }
         if !notOpened.isEmpty {
@@ -251,6 +252,7 @@ public actor CodexLocalAdapter: LocalAdapter {
                 switch outcome {
                 case .line(let line): await take(line, path: readFrom)
                 case .noLine: summary.filesWithoutFirstLine += 1
+                case .readFailed: summary.filesUnreadable += 1
                 case .notOpened:
                     let stillThere = candidates.contains {
                         FileManager.default.fileExists(atPath: $0)
@@ -264,16 +266,21 @@ public actor CodexLocalAdapter: LocalAdapter {
     }
 
     /// Every `.jsonl` path under the roots, whatever its modification time. A root that does not
-    /// exist contributes nothing; one that exists and cannot be listed in full sets `failed`.
+    /// exist contributes nothing. Any other answer that leaves the root unlisted — it cannot be
+    /// looked up (a parent that cannot be entered), it is not a folder, or it cannot be listed in
+    /// full — sets `failed`.
     private static func sessionFiles(under roots: [URL]) -> (paths: [String], failed: Bool) {
         final class Failure: @unchecked Sendable { var seen = false }
         let failure = Failure()
         var paths: [String] = []
         for root in roots {
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory)
-            else { continue }
-            guard isDirectory.boolValue,
+            var info = stat()
+            guard stat(root.path, &info) == 0 else {
+                // Only "no such file" (or a path component that is not a folder) means absent.
+                if errno != ENOENT && errno != ENOTDIR { failure.seen = true }
+                continue
+            }
+            guard (info.st_mode & S_IFMT) == S_IFDIR,
                   let enumerator = FileManager.default.enumerator(
                     at: root, includingPropertiesForKeys: [.isDirectoryKey],
                     options: [.skipsHiddenFiles],

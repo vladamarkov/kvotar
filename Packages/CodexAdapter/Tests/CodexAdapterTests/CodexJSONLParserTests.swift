@@ -682,6 +682,21 @@ final class CodexJSONLParserTests: XCTestCase {
 
     /// No tag, half a tag or a tag of the wrong shape: the file has no owner, and nothing else
     /// about it is lost.
+    /// A read that fails after the file opened is not "no first line": the owner pass counts
+    /// it as unreadable and stays open, where "no line" would let it finish.
+    func testReadFailingAfterTheOpenIsNotNoLine() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("first-line-\(UUID().uuidString).jsonl")
+        try Data(#"{"type":"session_meta","payload":{}}"#.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct ReadFailed: Error {}
+        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path,
+                                                      read: { _, _ in throw ReadFailed() }),
+                       .readFailed)
+        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path), .noLine,
+                       "the same file read normally has no complete first line")
+    }
+
     func testUntaggedFileHasNoKey() throws {
         for payload in [
             #"{"originator":"codex_cli_rs"}"#,

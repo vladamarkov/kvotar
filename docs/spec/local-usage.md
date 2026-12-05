@@ -473,9 +473,12 @@ before the backfill, one pass walks every Codex session file under the roots, wh
 modification time and the backfill watermark, reads only its first line, and sets
 `account_key` by session id where it is NULL. It touches no token count, needs no live account and
 no poll, and can be interrupted and run again. A file that cannot be opened is looked for again
-under both roots (a rollout archived meanwhile). The setting `jsonl_account_tag_done_codex` is
-written only when every file was read or is gone, every root was listed and every owner stored;
-otherwise the pass runs again at the next launch. When it finishes, the day's report is read
+under both roots (a rollout archived meanwhile); a file that opened and then failed to read is
+unreadable, not a file with no first line. A root counts as absent only when the lookup says it
+does not exist; any other answer (a parent folder that cannot be entered, a root that is not a
+folder or cannot be listed in full) is a failed listing. The setting
+`jsonl_account_tag_done_codex` is written only when every file was read or is gone, every root was
+listed and every owner stored; otherwise the pass runs again at the next launch. When it finishes, the day's report is read
 again, the popover's local figures are recomputed from the reading on screen, and an open History
 window loads again. Session ids follow the file name (`sessionId(forFilePath:)`); a row stored
 under another session-id convention does not match and stays unassigned. (tests
@@ -483,6 +486,8 @@ under another session-id convention does not match and stays unassigned. (tests
 `testFullyStoredSessionGetsOwnerFromMetadataPass`, `testPassStampsOnlyAfterAllReadableFiles`,
 `testFileArchivedMidPassIsReadWhereItNowIs`, `testFileGoneFromBothRootsLetsThePassFinish`,
 `testFileThatCannotBeOpenedKeepsThePassOpen`, `testMissingRootIsFineUnlistableRootIsNot`,
+`testRootBehindAParentThatCannotBeEnteredIsAFailedListing`,
+`CodexJSONLParserTests.testReadFailingAfterTheOpenIsNotNoLine`,
 `SQLiteStoreTokenEventsTests.testSweepIsRestartableAndCountsOnce`,
 `PollCoordinatorAccountSwitchTests.testPassRunsWithNoLiveAccount`,
 `testPassWithAFailedWriteRunsAgain`, `testPassWithAnUnreadableFileRunsAgain`,

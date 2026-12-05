@@ -219,6 +219,24 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         XCTAssertFalse(summary.complete)
     }
 
+    /// A root whose parent cannot be entered is not "absent": it could not be looked up, so
+    /// the listing failed and the pass stays open.
+    func testRootBehindAParentThatCannotBeEnteredIsAFailedListing() async throws {
+        try place("codex_local_tagged_personal", as: "rollout-p")
+        let parent = root.appendingPathComponent("closed-parent")
+        let behind = parent.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: behind, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: parent.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                   ofItemAtPath: parent.path)
+        }
+        let adapter = CodexLocalAdapter(roots: [sessions, behind], metadataReader: .isolated())
+        let summary = await adapter.sessionOwners { _ in true }
+        XCTAssertTrue(summary.listingFailed)
+        XCTAssertFalse(summary.complete)
+    }
+
     /// One failed batch marks the pass incomplete, so its completion is not recorded.
     func testPassStampsOnlyAfterAllReadableFiles() async throws {
         try place("codex_local_tagged_personal", as: "rollout-p")

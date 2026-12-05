@@ -87,16 +87,24 @@ struct CodexJSONLParser {
         case noLine
         /// The file could not be opened: gone, or not readable.
         case notOpened
+        /// The file was opened and a read failed: what it holds is not known.
+        case readFailed
     }
 
-    static func readFirstLine(ofFileAtPath path: String) -> FirstLine {
+    /// `read` is the one read call, replaceable by tests to make a read fail after the open.
+    static func readFirstLine(
+        ofFileAtPath path: String,
+        read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
+    ) -> FirstLine {
         guard let handle = FileHandle(forReadingAtPath: path) else { return .notOpened }
         defer { try? handle.close() }
         var buffer = Data()
         let chunkSize = 64 * 1024
         let scanLimit = 1 << 20   // 1 MiB — far beyond any real session_meta line
         while buffer.count < scanLimit {
-            guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
+            let chunk: Data?
+            do { chunk = try read(handle, chunkSize) } catch { return .readFailed }
+            guard let chunk, !chunk.isEmpty else { break }
             buffer.append(chunk)
             guard let newlineIndex = buffer.firstIndex(of: 0x0A) else { continue }
             return .line(Data(buffer[buffer.startIndex..<newlineIndex]))
