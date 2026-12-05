@@ -67,10 +67,14 @@ extension SQLiteStore {
     /// `sessionId` (STEP_109) narrows the same query to one session, so the History window can
     /// price a session per event model rather than at the session-level model — the mis-attribution
     /// STEP_93 removed. Nil (every existing caller) is the whole tool.
+    ///
+    /// `owner` given: only the sessions of exactly that account (decision record 0006).
     public func tokenTotalsByModel(tool: Tool, since windowStart: Date,
                                    until windowEnd: Date? = nil,
-                                   sessionId: String? = nil) throws -> [ModelTokenTotals] {
+                                   sessionId: String? = nil,
+                                   owner: AccountKey?? = nil) throws -> [ModelTokenTotals] {
         let start = Int(windowStart.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         // NULL upper bound disables the `<` predicate — one statement covers both call shapes.
         let end = windowEnd.map { Int($0.timeIntervalSince1970) }
         return try withPool { pool in
@@ -90,8 +94,10 @@ extension SQLiteStore {
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
                       AND (? IS NULL OR local_usage_events.recorded_at < ?)
                       AND (? IS NULL OR local_usage_events.session_id = ?)
+                      \(filter.sessions())
                     GROUP BY COALESCE(local_usage_events.model, local_sessions.model)
-                    """, arguments: [tool.rawValue, start, end, end, sessionId, sessionId])
+                    """, arguments: StatementArguments(
+                        [tool.rawValue, start, end, end, sessionId, sessionId] + filter.arguments))
                 .map { row in
                     ModelTokenTotals(
                         model: row["model"],
@@ -110,14 +116,18 @@ extension SQLiteStore {
     /// `last_seen_at >= windowStart` (active-in-window, **not** started-in-window; REV-44 §2.5a).
     /// Subagents fold in rather than counting separately: their JSONL lines carry the parent's
     /// `sessionId`, so they share a `local_sessions` row. Read-only.
-    public func sessionCount(tool: Tool, since windowStart: Date) throws -> Int {
+    /// `owner` given: only the sessions of exactly that account.
+    public func sessionCount(tool: Tool, since windowStart: Date,
+                             owner: AccountKey?? = nil) throws -> Int {
         let start = Int(windowStart.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         return try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
                     SELECT COUNT(DISTINCT session_id) FROM local_sessions
-                    WHERE tool = ? AND last_seen_at >= ?
-                    """, arguments: [tool.rawValue, start]) ?? 0
+                    WHERE tool = ? AND last_seen_at >= ? \(filter.sessions())
+                    """, arguments: StatementArguments([tool.rawValue, start] + filter.arguments))
+                    ?? 0
             }
         }
     }

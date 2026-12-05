@@ -1008,4 +1008,146 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         let filled = try await storedOwner(store, session: "rollout-n")
         XCTAssertEqual(filled, accountB.rawValue)
     }
+
+    /// Three Codex sessions: A's, B's and one with no tag, each one event at `at`.
+    private func seedThreeOwners(_ store: SQLiteStore, at: Date) async throws {
+        var a = makeEvent(tool: .codex, sessionId: "rollout-a", dedupKey: "rollout-a_1",
+                          project: "/work/a", model: "gpt-synthetic", surfaceBucket: "CLI",
+                          startedAt: at, recordedAt: at, input: 100, output: 10,
+                          cacheCreation: 0, cacheRead: 0)
+        a.accountKey = accountA
+        var b = makeEvent(tool: .codex, sessionId: "rollout-b", dedupKey: "rollout-b_1",
+                          project: "/work/b", model: "gpt-synthetic", surfaceBucket: "Desktop",
+                          startedAt: at, recordedAt: at.addingTimeInterval(60),
+                          input: 1000, output: 100, cacheCreation: 0, cacheRead: 0)
+        b.accountKey = accountB
+        let untagged = makeEvent(tool: .codex, sessionId: "rollout-u", dedupKey: "rollout-u_1",
+                                 project: "/work/u", model: "gpt-synthetic",
+                                 surfaceBucket: "IDE extension", startedAt: at,
+                                 recordedAt: at.addingTimeInterval(120),
+                                 input: 7, output: 3, cacheCreation: 0, cacheRead: 0)
+        try await store.writeTokenEvents([a, b, untagged])
+    }
+
+    /// Every local reader given an account returns only that account's sessions; left out, it
+    /// returns every session of the tool, as before.
+    func testTokensCountUnderTheSessionsAccount() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        try await seedThreeOwners(store, at: at)
+        let since = at.addingTimeInterval(-3600)
+        let until = at.addingTimeInterval(3600)
+        let ownerA: AccountKey?? = .some(accountA)
+
+        func tokens(_ totals: [SQLiteStore.ModelTokenTotals]) -> Int {
+            totals.reduce(0) { $0 + $1.inputTokens + $1.outputTokens }
+        }
+        let modelsA = try await store.tokenTotalsByModel(tool: .codex, since: since, owner: ownerA)
+        let modelsAll = try await store.tokenTotalsByModel(tool: .codex, since: since)
+        XCTAssertEqual(tokens(modelsA), 110)
+        XCTAssertEqual(tokens(modelsAll), 1220)
+        let sessionsA = try await store.sessionCount(tool: .codex, since: since, owner: ownerA)
+        let sessionsAll = try await store.sessionCount(tool: .codex, since: since)
+        XCTAssertEqual(sessionsA, 1)
+        XCTAssertEqual(sessionsAll, 3)
+        let surfaces = try await store.tokenTotalsBySurface(tool: .codex, since: since,
+                                                            owner: ownerA)
+        XCTAssertEqual(surfaces.map(\.surfaceBucket), ["CLI"])
+        let latestA = try await store.mostRecentEventAt(tool: .codex, owner: ownerA)
+        XCTAssertEqual(latestA, at)
+        let startA = try await store.mostRecentSessionStart(tool: .codex, owner: ownerA)
+        XCTAssertEqual(startA, at)
+        let current = try await store.currentSession(tool: .codex, since: since, owner: ownerA)
+        XCTAssertEqual(current?.project, "/work/a")
+        let stamps = try await store.tokenEventTimestamps(tool: .codex, since: since,
+                                                          until: until, owner: ownerA)
+        XCTAssertEqual(stamps, [at])
+        let daily = try await store.dailyLocalRead(tool: .codex, since: since, until: until,
+                                                   owner: ownerA)
+        XCTAssertEqual(daily.rows.map(\.project), ["/work/a"])
+        XCTAssertEqual(daily.surfaces.map(\.bucket), ["CLI"])
+        XCTAssertEqual(daily.sessionCount, 1)
+        let projects = try await store.projectTotals(tool: .codex, since: since, owner: ownerA)
+        XCTAssertEqual(projects.map(\.project), ["/work/a"])
+        let hourlyProjects = try await store.hourlyProjectTotals(tool: .codex, since: since,
+                                                                 until: until, owner: ownerA)
+        XCTAssertEqual(hourlyProjects.map(\.project), ["/work/a"])
+        let sessions = try await store.sessionTotals(tool: .codex, since: since, owner: ownerA)
+        XCTAssertEqual(sessions.map(\.sessionId), ["rollout-a"])
+        let hours = try await store.sessionActivityHours(tool: .codex, since: since,
+                                                         until: until, owner: ownerA)
+        XCTAssertEqual(hours.map(\.sessionId), ["rollout-a"])
+        let hourlyModels = try await store.hourlyTokenTotalsByModel(tool: .codex, since: since,
+                                                                    until: until, owner: ownerA)
+        XCTAssertEqual(hourlyModels.reduce(0) { $0 + $1.totals.inputTokens }, 100)
+        let oldestB = try await store.oldestEventDate(tool: .codex, owner: .some(accountB))
+        XCTAssertEqual(oldestB, at.addingTimeInterval(60))
+    }
+
+    /// A session with no tag is returned to no account; asked for by its missing account, it is
+    /// the only one.
+    func testUntaggedSessionIsShownUnderNoAccount() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        try await seedThreeOwners(store, at: at)
+        let since = at.addingTimeInterval(-3600)
+        for owner in [accountA, accountB] {
+            let sessions = try await store.sessionTotals(tool: .codex, since: since,
+                                                         owner: .some(owner))
+            XCTAssertFalse(sessions.contains { $0.sessionId == "rollout-u" })
+        }
+        let unowned = try await store.sessionTotals(tool: .codex, since: since,
+                                                    owner: .some(nil))
+        XCTAssertEqual(unowned.map(\.sessionId), ["rollout-u"])
+    }
+
+    /// The pass over past sessions stopped halfway and run again gives the same owners and
+    /// totals as one clean run, and moves no token count.
+    func testSweepIsRestartableAndCountsOnce() async throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let since = at.addingTimeInterval(-3600)
+        let owners = ["rollout-a": accountA, "rollout-b": accountB]
+
+        func seededWithoutOwners() async throws -> SQLiteStore {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: dbPath + suffix)
+            }
+            let store = try SQLiteStore(path: dbPath)
+            try await seedThreeOwners(store, at: at)
+            try await store.withPool { pool in
+                try pool.write { db in
+                    try db.execute(sql: "UPDATE local_sessions SET account_key = NULL")
+                }
+            }
+            return store
+        }
+        func totals(_ store: SQLiteStore) async throws -> [Int] {
+            var result: [Int] = []
+            for owner in [accountA, accountB] {
+                let models = try await store.tokenTotalsByModel(tool: .codex, since: since,
+                                                                owner: .some(owner))
+                result.append(models.reduce(0) { $0 + $1.inputTokens + $1.outputTokens })
+            }
+            let all = try await store.tokenTotalsByModel(tool: .codex, since: since)
+            result.append(all.reduce(0) { $0 + $1.inputTokens + $1.outputTokens })
+            return result
+        }
+
+        var store = try await seededWithoutOwners()
+        let clean = try await store.setSessionOwners(tool: .codex, owners: owners)
+        XCTAssertEqual(clean, 2)
+        let cleanTotals = try await totals(store)
+        XCTAssertEqual(cleanTotals, [110, 1100, 1220])
+
+        store = try await seededWithoutOwners()
+        let half = try await store.setSessionOwners(tool: .codex,
+                                                    owners: ["rollout-a": accountA])
+        XCTAssertEqual(half, 1)
+        let rest = try await store.setSessionOwners(tool: .codex, owners: owners)
+        XCTAssertEqual(rest, 1, "a session already owned is not touched again")
+        let again = try await store.setSessionOwners(tool: .codex, owners: owners)
+        XCTAssertEqual(again, 0)
+        let restartedTotals = try await totals(store)
+        XCTAssertEqual(restartedTotals, cleanTotals)
+    }
 }

@@ -82,8 +82,11 @@ public actor EstimatedValueEngine {
     /// Est. token value ($) for `tool` over exactly `[start, end)` — the off-machine estimator's
     /// pricing-weighted local burn numerator (REV-18). Same per-model valuation as the display
     /// windows, just bounded on both sides.
-    public func value(for tool: Tool, from start: Date, until end: Date) async throws -> Double {
-        try await value(for: tool, since: start, until: end)
+    ///
+    /// `owner` given: only the sessions of exactly that account (decision record 0006).
+    public func value(for tool: Tool, from start: Date, until end: Date,
+                      owner: AccountKey?? = nil) async throws -> Double {
+        try await value(for: tool, since: start, until: end, owner: owner)
     }
 
     /// Prices an already-fetched set of per-model totals with the loaded table (STEP_109) — the
@@ -106,8 +109,10 @@ public actor EstimatedValueEngine {
         return row.provider.map { $0 != tool.rawValue } ?? false
     }
 
-    private func value(for tool: Tool, since start: Date, until end: Date? = nil) async throws -> Double {
-        let totals = try await store.tokenTotalsByModel(tool: tool, since: start, until: end)
+    private func value(for tool: Tool, since start: Date, until end: Date? = nil,
+                       owner: AccountKey?? = nil) async throws -> Double {
+        let totals = try await store.tokenTotalsByModel(tool: tool, since: start, until: end,
+                                                        owner: owner)
         return totals.reduce(0.0) { partial, totals in
             partial + Self.value(for: totals, provider: tool.rawValue, table: cachedTable)
         }

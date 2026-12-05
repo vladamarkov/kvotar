@@ -68,9 +68,12 @@ extension SQLiteStore {
 
     /// Token totals grouped by project for `tool`, over `[since, until)`. Same event population as
     /// `tokenTotalsByModel`. Unordered — the reader sorts.
-    public func projectTotals(tool: Tool, since: Date,
-                              until: Date? = nil) throws -> [ProjectTokenTotals] {
+    /// `owner` given: only the sessions of exactly that account (decision record 0006); the same
+    /// parameter on every local read in this file.
+    public func projectTotals(tool: Tool, since: Date, until: Date? = nil,
+                              owner: AccountKey?? = nil) throws -> [ProjectTokenTotals] {
         let start = Int(since.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         let end = until.map { Int($0.timeIntervalSince1970) }
         return try withPool { pool in
             try pool.read { db in
@@ -84,8 +87,10 @@ extension SQLiteStore {
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
                       AND (? IS NULL OR local_usage_events.recorded_at < ?)
+                      \(filter.sessions())
                     GROUP BY local_sessions.project
-                    """, arguments: [tool.rawValue, start, end, end])
+                    """, arguments: StatementArguments([tool.rawValue, start, end, end]
+                                                       + filter.arguments))
                 .map { row in
                     ProjectTokenTotals(project: row["project"],
                                        sessionCount: row["session_count"],
@@ -116,9 +121,10 @@ extension SQLiteStore {
     /// Per-hour, per-project token totals for `tool` over `[since, until)`, oldest hour first.
     /// Same population and join as `projectTotals`, so the hours sum to the period total.
     /// One bounded read per report — never one query per day. Read-only.
-    public func hourlyProjectTotals(tool: Tool, since: Date,
-                                    until: Date) throws -> [HourlyProjectTokenTotals] {
+    public func hourlyProjectTotals(tool: Tool, since: Date, until: Date,
+                                    owner: AccountKey?? = nil) throws -> [HourlyProjectTokenTotals] {
         let start = Int(since.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         let end = Int(until.timeIntervalSince1970)
         return try withPool { pool in
             try pool.read { db in
@@ -132,10 +138,10 @@ extension SQLiteStore {
                         ON local_usage_events.session_id = local_sessions.session_id
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
-                      AND local_usage_events.recorded_at < ?
+                      AND local_usage_events.recorded_at < ? \(filter.sessions())
                     GROUP BY hour_start, local_sessions.project
                     ORDER BY hour_start ASC
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: StatementArguments([tool.rawValue, start, end] + filter.arguments))
                 .map { row in
                     let hour: Int = row["hour_start"]
                     return HourlyProjectTokenTotals(
@@ -149,9 +155,10 @@ extension SQLiteStore {
 
     /// Token totals grouped by session for `tool`, over `[since, until)`. `lastSeenAt` is the
     /// newest event **inside the period**, not the session's own `last_seen_at`. Unordered.
-    public func sessionTotals(tool: Tool, since: Date,
-                              until: Date? = nil) throws -> [SessionTokenTotals] {
+    public func sessionTotals(tool: Tool, since: Date, until: Date? = nil,
+                              owner: AccountKey?? = nil) throws -> [SessionTokenTotals] {
         let start = Int(since.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         let end = until.map { Int($0.timeIntervalSince1970) }
         return try withPool { pool in
             try pool.read { db in
@@ -167,8 +174,10 @@ extension SQLiteStore {
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
                       AND (? IS NULL OR local_usage_events.recorded_at < ?)
+                      \(filter.sessions())
                     GROUP BY local_usage_events.session_id
-                    """, arguments: [tool.rawValue, start, end, end])
+                    """, arguments: StatementArguments([tool.rawValue, start, end, end]
+                                                       + filter.arguments))
                 .map { row in
                     let lastSeen: Int = row["last_seen_at"]
                     return SessionTokenTotals(
@@ -303,9 +312,10 @@ extension SQLiteStore {
     /// Distinct `(session, UTC hour)` pairs for `tool` over `[since, until)`, oldest first. Same
     /// population and the same integer hour floor as `hourlyTokenTotalsByModel`, so the two reads
     /// agree about which events are in the period. Read-only.
-    public func sessionActivityHours(tool: Tool, since: Date,
-                                     until: Date) throws -> [SessionHour] {
+    public func sessionActivityHours(tool: Tool, since: Date, until: Date,
+                                     owner: AccountKey?? = nil) throws -> [SessionHour] {
         let start = Int(since.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         let end = Int(until.timeIntervalSince1970)
         return try withPool { pool in
             try pool.read { db in
@@ -313,9 +323,9 @@ extension SQLiteStore {
                     SELECT DISTINCT session_id,
                            (recorded_at - recorded_at % 3600) AS hour_start
                     FROM local_usage_events
-                    WHERE tool = ? AND recorded_at >= ? AND recorded_at < ?
+                    WHERE tool = ? AND recorded_at >= ? AND recorded_at < ? \(filter.events())
                     ORDER BY hour_start ASC
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: StatementArguments([tool.rawValue, start, end] + filter.arguments))
                 .map { row in
                     let hour: Int = row["hour_start"]
                     return SessionHour(sessionId: row["session_id"],
@@ -342,9 +352,10 @@ extension SQLiteStore {
     /// Per-hour, per-model token totals for `tool` over `[since, until)`, oldest hour first.
     /// Same population, join and `cache_creation_1h` COALESCE rule as `tokenTotalsByModel`, so
     /// the hours sum to the period total. Read-only.
-    public func hourlyTokenTotalsByModel(tool: Tool, since: Date,
-                                         until: Date) throws -> [HourlyModelTokenTotals] {
+    public func hourlyTokenTotalsByModel(tool: Tool, since: Date, until: Date,
+                                         owner: AccountKey?? = nil) throws -> [HourlyModelTokenTotals] {
         let start = Int(since.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
         let end = Int(until.timeIntervalSince1970)
         return try withPool { pool in
             try pool.read { db in
@@ -363,10 +374,10 @@ extension SQLiteStore {
                         ON local_usage_events.session_id = local_sessions.session_id
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
-                      AND local_usage_events.recorded_at < ?
+                      AND local_usage_events.recorded_at < ? \(filter.sessions())
                     GROUP BY hour_start, COALESCE(local_usage_events.model, local_sessions.model)
                     ORDER BY hour_start ASC
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: StatementArguments([tool.rawValue, start, end] + filter.arguments))
                 .map { row in
                     let hour: Int = row["hour_start"]
                     return HourlyModelTokenTotals(
@@ -414,12 +425,13 @@ extension SQLiteStore {
     /// Timestamp of the oldest local usage event for `tool`, or nil when the corpus is empty. The
     /// History window uses it to say how far back its evidence actually reaches, rather than
     /// implying a full period the backfill horizon may not have covered.
-    public func oldestEventDate(tool: Tool) throws -> Date? {
-        try withPool { pool in
+    public func oldestEventDate(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
+        let filter = LocalOwnerFilter(owner)
+        return try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
-                    SELECT MIN(recorded_at) FROM local_usage_events WHERE tool = ?
-                    """, arguments: [tool.rawValue])
+                    SELECT MIN(recorded_at) FROM local_usage_events WHERE tool = ? \(filter.events())
+                    """, arguments: StatementArguments([tool.rawValue] + filter.arguments))
                     .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }
         }
