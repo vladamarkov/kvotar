@@ -825,4 +825,86 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(PollCoordinator.dismissal(tool: .codex, window: nil), .none)
         XCTAssertEqual(PollCoordinator.dismissal(tool: .claude, window: nil), .currentWindow)
     }
+
+    // MARK: Past sessions get their account
+
+    /// Writes a session file whose first line names `account` (nil: no tag), and stores one
+    /// event of it with no account, as a build from before accounts were stored left it.
+    private func pastSession(_ name: String, workspace: String?) async throws {
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let tag = workspace.map {
+            #","creator_user_id":"\#(user)","creator_account_id":"\#($0)""#
+        } ?? ""
+        try Data((#"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli"\#(tag)}}"#
+                  + "\n").utf8)
+            .write(to: sessions.appendingPathComponent("\(name).jsonl"))
+        try await store.writeTokenEvents([TokenEvent(
+            tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            inputTokens: 10, outputTokens: 5, cacheCreationTokens: 0, cacheReadTokens: 0,
+            recordedAt: Date(timeIntervalSince1970: 1_800_000_000), dedupKey: "\(name)_1",
+            legacyDedupKey: nil, originator: "codex_cli_rs")])
+    }
+
+    private func owner(_ session: String) async throws -> String? {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT account_key FROM local_sessions WHERE session_id = ? AND tool = 'codex'
+                    """, arguments: [session])
+            }
+        }
+    }
+
+    /// The pass runs before any poll, with no live account, and records its completion; an
+    /// untagged session stays unassigned. An open History window loads again.
+    func testPassRunsWithNoLiveAccount() async throws {
+        try await pastSession("rollout-personal", workspace: personalWorkspace)
+        try await pastSession("rollout-business", workspace: businessWorkspace)
+        try await pastSession("rollout-untagged", workspace: nil)
+        var refreshes = 0
+        coordinator.onAccountActivated = { refreshes += 1 }
+        XCTAssertNil(coordinator.liveAccount[.codex])
+
+        await coordinator.runCodexSessionOwnerPass()
+
+        let ownerOfPersonal = try await owner("rollout-personal")
+        let ownerOfBusiness = try await owner("rollout-business")
+        let ownerOfUntagged = try await owner("rollout-untagged")
+        XCTAssertEqual(ownerOfPersonal, personal.rawValue)
+        XCTAssertEqual(ownerOfBusiness, business.rawValue)
+        XCTAssertNil(ownerOfUntagged)
+        let stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(stamp)
+        XCTAssertEqual(refreshes, 1)
+    }
+
+    /// A pass whose write fails records no completion, so the next launch runs it again; the
+    /// second run finishes the job and records it.
+    func testPassWithAFailedWriteRunsAgain() async throws {
+        try await pastSession("rollout-personal", workspace: personalWorkspace)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER refuse_owner BEFORE UPDATE OF account_key ON local_sessions
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """)
+            }
+        }
+        await coordinator.runCodexSessionOwnerPass()
+        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNil(stamp)
+        var ownerOfPersonal = try await owner("rollout-personal")
+        XCTAssertNil(ownerOfPersonal)
+
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TRIGGER refuse_owner") }
+        }
+        await coordinator.runCodexSessionOwnerPass()
+        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(stamp)
+        ownerOfPersonal = try await owner("rollout-personal")
+        XCTAssertEqual(ownerOfPersonal, personal.rawValue)
+    }
 }

@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 import KvotarCore
 @testable import CodexAdapter
 
@@ -73,5 +74,146 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         XCTAssertEqual(Set(events.map(\.dedupKey)).count, 2,
                        "dedup keys keep the basename_timestamp_total format")
         XCTAssertTrue(events.allSatisfy { $0.dedupKey.hasPrefix("rollout-2026-06-01_") })
+    }
+
+    // MARK: - Session owners (decision record 0006)
+
+    private let personal = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001",
+        workspaceId: "00000000-0000-4000-8000-0000000000a1")
+    private let business = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001",
+        workspaceId: "00000000-0000-4000-8000-0000000000b2")
+
+    /// Copies a fixture into the sessions tree as `name.jsonl`, optionally dated long ago.
+    @discardableResult
+    private func place(_ fixture: String, as name: String, modified: Date? = nil) throws -> URL {
+        let source = try XCTUnwrap(Bundle.module.url(forResource: fixture, withExtension: "jsonl"))
+        let target = root.appendingPathComponent("sessions/\(name).jsonl")
+        try FileManager.default.copyItem(at: source, to: target)
+        if let modified {
+            try FileManager.default.setAttributes([.modificationDate: modified],
+                                                  ofItemAtPath: target.path)
+        }
+        return target
+    }
+
+    private actor OwnerCollector {
+        private(set) var owners: [String: AccountKey] = [:]
+        private(set) var calls = 0
+        var failCall: Int?
+        init(failCall: Int? = nil) { self.failCall = failCall }
+        func add(_ batch: [String: AccountKey]) -> Bool {
+            calls += 1
+            if calls == failCall { return false }
+            owners.merge(batch) { first, _ in first }
+            return true
+        }
+    }
+
+    /// Every file is visited whatever its age; a tagged file gives its session's account, an
+    /// untagged one gives nothing, and a file with no complete first line is counted as
+    /// unreadable without failing the pass.
+    func testPassReadsEveryFileAndSkipsUntaggedOnes() async throws {
+        try place("codex_local_tagged_personal", as: "rollout-p",
+                  modified: Date(timeIntervalSince1970: 1_000_000))
+        try place("codex_local_tagged_business", as: "rollout-b")
+        try place("codex_local_untagged", as: "rollout-u")
+        try Data(#"{"type":"session_meta""#.utf8)
+            .write(to: root.appendingPathComponent("sessions/rollout-partial.jsonl"))
+
+        let collector = OwnerCollector()
+        let adapter = CodexLocalAdapter(roots: [root])
+        let summary = await adapter.sessionOwners(batchSize: 1) { await collector.add($0) }
+
+        XCTAssertEqual(summary.filesScanned, 4)
+        XCTAssertEqual(summary.filesUnreadable, 1)
+        XCTAssertEqual(summary.filesTagged, 2)
+        XCTAssertTrue(summary.allWritten)
+        let owners = await collector.owners
+        XCTAssertEqual(owners, ["rollout-p": personal, "rollout-b": business])
+    }
+
+    /// One failed batch marks the pass incomplete, so its completion is not recorded.
+    func testPassStampsOnlyAfterAllReadableFiles() async throws {
+        try place("codex_local_tagged_personal", as: "rollout-p")
+        try place("codex_local_tagged_business", as: "rollout-b")
+        let adapter = CodexLocalAdapter(roots: [root])
+
+        let failing = OwnerCollector(failCall: 1)
+        let failed = await adapter.sessionOwners(batchSize: 1) { await failing.add($0) }
+        XCTAssertFalse(failed.allWritten)
+
+        let clean = OwnerCollector()
+        let complete = await adapter.sessionOwners(batchSize: 1) { await clean.add($0) }
+        XCTAssertTrue(complete.allWritten)
+        let owners = await clean.owners
+        XCTAssertEqual(owners.count, 2)
+    }
+
+    /// A session whose events are all stored never reaches the session upsert again (its
+    /// duplicates are skipped first), so only the pass can give it an owner.
+    func testFullyStoredSessionGetsOwnerFromMetadataPass() async throws {
+        try place("codex_local_tagged_personal", as: "rollout-p")
+        try place("codex_local_untagged", as: "rollout-u")
+        let dbPath = root.appendingPathComponent("kvotar.sqlite").path
+        let store = try SQLiteStore(path: dbPath)
+        let adapter = CodexLocalAdapter(roots: [root])
+
+        // As a build from before accounts were stored left it: events without their account.
+        _ = await adapter.backfillEvents(since: .distantPast) { events in
+            let untagged = events.map { var event = $0; event.accountKey = nil; return event }
+            return try? await store.backfillTokenEvents(untagged)
+        }
+        // The ordinary backfill sees only duplicates and leaves the session as it is.
+        _ = await adapter.backfillEvents(since: .distantPast) { events in
+            try? await store.backfillTokenEvents(events)
+        }
+        let before = try owners(dbPath)
+        XCTAssertEqual(before, ["rollout-p": nil, "rollout-u": nil])
+
+        let summary = await adapter.sessionOwners { owners in
+            (try? await store.setSessionOwners(tool: .codex, owners: owners)) != nil
+        }
+        XCTAssertTrue(summary.allWritten)
+        let after = try owners(dbPath)
+        XCTAssertEqual(after, ["rollout-p": personal.rawValue, "rollout-u": nil],
+                       "the untagged session stays unassigned")
+        let tokens = try query(dbPath, """
+            SELECT SUM(input_tokens + output_tokens) FROM local_usage_events
+            """).first?[0].flatMap { Int($0) }
+        XCTAssertEqual(tokens, 75, "no token count moves")
+    }
+
+    private func owners(_ dbPath: String) throws -> [String: String?] {
+        var result: [String: String?] = [:]
+        for row in try query(dbPath, """
+            SELECT session_id, account_key FROM local_sessions WHERE tool = 'codex'
+            """) {
+            result[row[0] ?? ""] = .some(row[1])
+        }
+        return result
+    }
+
+    /// Rows of a read-only query, every value as text (test targets cannot share the
+    /// store's own database library).
+    private func query(_ dbPath: String, _ sql: String) throws -> [[String?]] {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            throw NSError(domain: "sqlite", code: 1)
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw NSError(domain: "sqlite", code: 2)
+        }
+        defer { sqlite3_finalize(statement) }
+        var rows: [[String?]] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows.append((0..<sqlite3_column_count(statement)).map { i in
+                sqlite3_column_text(statement, i).map { String(cString: $0) }
+            })
+        }
+        return rows
     }
 }

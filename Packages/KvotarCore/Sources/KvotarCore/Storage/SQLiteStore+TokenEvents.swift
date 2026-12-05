@@ -73,6 +73,35 @@ extension SQLiteStore {
         }
     }
 
+    /// Gives stored sessions their account, from the one-time pass over past session files
+    /// (decision record 0006): an update by session id that sets `account_key` only where it is
+    /// NULL and touches nothing else, so a stored owner is never replaced, no token count moves,
+    /// and running it again changes nothing. A session id with no stored row is ignored.
+    ///
+    /// Returns the number of sessions that got an owner.
+    public func setSessionOwners(tool: Tool, owners: [String: AccountKey]) throws -> Int {
+        guard !owners.isEmpty else { return 0 }
+        do {
+            return try withPool { pool in
+                try pool.write { db in
+                    var updated = 0
+                    for (sessionId, account) in owners {
+                        try db.execute(sql: """
+                            UPDATE local_sessions SET account_key = ?
+                            WHERE session_id = ? AND tool = ? AND account_key IS NULL
+                            """, arguments: [account.rawValue, sessionId, tool.rawValue])
+                        updated += db.changesCount
+                    }
+                    return updated
+                }
+            }
+        } catch {
+            Logger.error("Session owner write failed", component: .sqliteStore,
+                         metadata: ["count": "\(owners.count)", "error": "\(error)"])
+            throw error
+        }
+    }
+
     /// Bare `recorded_at` timestamps of every local usage event in `[since, until)`, oldest
     /// first — the token-presence input the off-machine recompute buckets per poll interval
     /// (REV-53 §3). Timestamps only, no token counts: the recompute classifies intervals by

@@ -159,6 +159,68 @@ public actor CodexLocalAdapter: LocalAdapter {
         )
     }
 
+    // MARK: - Session owners (decision record 0006)
+
+    /// What one pass over the session files found.
+    public struct SessionOwnerSummary: Sendable {
+        /// Session files found under the roots.
+        public var filesScanned = 0
+        /// Files that could not be opened, or had no complete first line: skipped.
+        public var filesUnreadable = 0
+        /// Readable files whose first line names an account.
+        public var filesTagged = 0
+        /// False when any `write` call failed; the pass is then not complete.
+        public var allWritten = true
+        public init() {}
+    }
+
+    /// The account of every session file under the roots, for the one-time pass that gives past
+    /// sessions their owner. Every file is visited, whatever its modification time and whatever
+    /// the backfill watermark says, and only its first line (`session_meta`) is read. Owners are
+    /// handed to `write` in batches of up to `batchSize`, keyed by session id
+    /// (`sessionId(forFilePath:)`); `write` returns false when it could not store a batch. A file
+    /// with no tag yields nothing: its session stays unassigned. Touches no adapter state, so it
+    /// can run beside the live watcher, and it can be stopped and run again.
+    public nonisolated func sessionOwners(
+        batchSize: Int = 500,
+        write: @Sendable ([String: AccountKey]) async -> Bool
+    ) async -> SessionOwnerSummary {
+        let parser = CodexJSONLParser()
+        var summary = SessionOwnerSummary()
+        var pending: [String: AccountKey] = [:]
+        for path in Self.sessionFiles(under: jsonlRoots) {
+            summary.filesScanned += 1
+            guard let line = CodexJSONLParser.firstLine(ofFileAtPath: path) else {
+                summary.filesUnreadable += 1
+                continue
+            }
+            guard let account = parser.parseSessionMeta(line)?.account else { continue }
+            summary.filesTagged += 1
+            pending[Self.sessionId(forFilePath: path)] = account
+            if pending.count >= batchSize {
+                if !(await write(pending)) { summary.allWritten = false }
+                pending.removeAll()
+            }
+        }
+        if !pending.isEmpty, !(await write(pending)) { summary.allWritten = false }
+        return summary
+    }
+
+    /// Every `.jsonl` path under the roots, whatever its modification time. A root that does not
+    /// exist contributes nothing.
+    private static func sessionFiles(under roots: [URL]) -> [String] {
+        var paths: [String] = []
+        for root in roots {
+            guard let enumerator = FileManager.default.enumerator(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]) else { continue }
+            for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+                paths.append(url.path)
+            }
+        }
+        return paths
+    }
+
     /// Session ids (rollout-file basenames) of every file whose `session_meta` carries a fork
     /// marker with a usable timestamp (STEP_103). Read by the one-shot forked-history cleanup
     /// **after** a `backfillEvents` run has visited every file (each visit runs

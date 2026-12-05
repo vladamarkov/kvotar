@@ -146,8 +146,9 @@ final class PollCoordinator {
     private(set) var activation: [Tool: Int] = [:]
     /// Tools whose switch is between raising the generation and the last engine reset.
     private var publishing: Set<Tool> = []
-    /// Called on the main actor after an account is first proven or a verified switch, so an
-    /// open History window reloads: what it reads and marks depends on the live account.
+    /// Called on the main actor after an account is first proven or a verified switch, and after
+    /// past sessions got their accounts, so an open History window reloads: what it reads and
+    /// marks depends on the live account and on which sessions it owns.
     var onAccountActivated: (() -> Void)?
 
     /// The switch could not be written, so it did not happen: the previous account stays live
@@ -1419,6 +1420,9 @@ final class PollCoordinator {
     private func startJSONLBackfill() {
         guard store != nil else { return }
         tasks.append(Task(priority: .utility) { [weak self] in
+            // Past Codex sessions get their account first: it reads one line per file, needs no
+            // live account and no poll, and the local totals of an account depend on it.
+            await self?.runCodexSessionOwnerPass()
             await self?.runBackfill(tool: .claude)
             await self?.refreshDailyReport(.claude, reason: "backfill")
             await self?.runBackfill(tool: .codex)
@@ -1664,6 +1668,41 @@ final class PollCoordinator {
                                "duration_s": "\(Int(Date().timeIntervalSince(sweepStart)))"])
         try? await store.writeSetting(
             key: key, value: String(Int(sweepStart.timeIntervalSince1970)))
+    }
+
+    /// The one-time pass that gives past Codex sessions their account (decision record 0006).
+    /// Sessions stored before the account was recorded have none, and a session whose events are
+    /// all stored never passes through the token write again (its duplicates are skipped before
+    /// the session row is touched), so the owner comes from this pass over every session file's
+    /// first line instead. It ignores the backfill watermark, touches no token count, and sets an
+    /// owner only where none is stored, so an interrupted pass simply runs again at the next
+    /// launch. The completion setting is written only after every readable file was handled; a
+    /// file with no tag, or one gone from disk, leaves its session unassigned. When it finishes,
+    /// the popover's local section and an open History window load again.
+    func runCodexSessionOwnerPass() async {
+        guard let store else { return }
+        let key = "jsonl_account_tag_done_codex"
+        guard ((try? await store.readSetting(key: key)) ?? nil) == nil else { return }
+        let passStart = Date()
+        let assigned = OSAllocatedUnfairLock(initialState: 0)
+        let summary = await codexLocal.sessionOwners { owners in
+            guard let updated = try? await store.setSessionOwners(tool: .codex, owners: owners)
+            else { return false }
+            assigned.withLock { $0 += updated }
+            return true
+        }
+        Logger.info("Session owner pass finished", component: .codexLocalAdapter,
+                    metadata: ["files": "\(summary.filesScanned)",
+                               "unreadable": "\(summary.filesUnreadable)",
+                               "tagged": "\(summary.filesTagged)",
+                               "sessions_assigned": "\(assigned.withLock { $0 })",
+                               "complete": summary.allWritten ? "true" : "false",
+                               "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
+        guard summary.allWritten else { return }
+        try? await store.writeSetting(
+            key: key, value: String(Int(passStart.timeIntervalSince1970)))
+        refreshDailyReport(.codex, reason: "session-owners")
+        onAccountActivated?()
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {
