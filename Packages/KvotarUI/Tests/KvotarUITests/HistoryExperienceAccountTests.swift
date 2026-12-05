@@ -68,23 +68,55 @@ final class HistoryExperienceAccountTests: XCTestCase {
     }
 
     func testRecapOfAWeekBeforeAdoptionShowsOldRowsMarked() throws {
-        // Adopted on Aug 5: the week of Aug 3 holds rows from before, and so does every older
-        // week. A week that starts after the moment holds none.
+        // Adopted on Aug 5. A Codex block on Aug 4 is from before; the week holding it is marked.
+        // Earlier weeks with only Claude activity show no adopted evidence and are not.
         let adopted = HXFix.utcMidnight.addingTimeInterval(-11 * 86_400)
+        let blockAt = adopted.addingTimeInterval(-86_400 + 3_600)
         let experience = HXFix.experience([
             HXFix.tool(.claude, days: HXFix.days(Array(repeating: 1_000, count: 31))),
-            HXFix.tool(.codex, assumedBefore: adopted),
+            HXFix.tool(.codex, limitBlocks: [HXFix.block(at: blockAt)], assumedBefore: adopted),
         ])
         let weeks = experience.recap.weeks
         XCTAssertGreaterThan(weeks.count, 1)
         for week in weeks {
-            let expected = week.id < adopted ? "Recorded before Kvotar tracked accounts" : nil
-            XCTAssertEqual(week.assumedNote, expected, "week of \(week.span)")
+            let holdsBlock = week.id <= blockAt && blockAt < week.end
+            XCTAssertEqual(week.assumedNote,
+                           holdsBlock ? "Recorded before Kvotar tracked accounts" : nil,
+                           "week of \(week.span)")
         }
         XCTAssertTrue(weeks.contains { $0.assumedNote != nil })
 
-        let plain = HXFix.experience([HXFix.tool(.codex)])
-        XCTAssertTrue(plain.recap.weeks.allSatisfy { $0.assumedNote == nil })
+        // Activity alone, even in a week before the moment, is not adopted evidence.
+        let activityOnly = HXFix.experience([
+            HXFix.tool(.claude, days: HXFix.days(Array(repeating: 1_000, count: 31))),
+            HXFix.tool(.codex, assumedBefore: adopted),
+        ])
+        XCTAssertTrue(activityOnly.recap.weeks.allSatisfy { $0.assumedNote == nil })
+    }
+
+    func testDayDetailAndHardBlocksMarkEventsFromBeforeTracking() throws {
+        let days = HXFix.days([0, 900_000, 400_000])
+        let adopted = days[2].start
+        let old = HXFix.block(at: days[1].start.addingTimeInterval(3_600))
+        let own = HXFix.block(at: days[2].start.addingTimeInterval(3_600))
+        let codex = HXFix.tool(.codex, limitBlocks: [old, own], days: days,
+                               assumedBefore: adopted)
+        let heading = "Recorded before Kvotar tracked accounts"
+
+        let before = HistoryDisplay.dayDetail(column: 1, axis: days, scope: [codex],
+                                              tagged: false, periodEnd: HXFix.now)
+        XCTAssertEqual(before.blocks.count, 1)
+        XCTAssertEqual(before.assumedNote, heading)
+        let after = HistoryDisplay.dayDetail(column: 2, axis: days, scope: [codex],
+                                             tagged: false, periodEnd: HXFix.now)
+        XCTAssertEqual(after.blocks.count, 1)
+        XCTAssertNil(after.assumedNote)
+
+        XCTAssertEqual(HXFix.pages([codex], .tool(.codex)).hardBlocks.assumedNote, heading)
+        let ownOnly = HXFix.tool(.codex, limitBlocks: [own], days: days, assumedBefore: adopted)
+        XCTAssertNil(HXFix.pages([ownOnly], .tool(.codex)).hardBlocks.assumedNote)
+        let plain = HXFix.tool(.codex, limitBlocks: [old, own], days: days)
+        XCTAssertNil(HXFix.pages([plain], .tool(.codex)).hardBlocks.assumedNote)
     }
 
     func testUnidentifiedModeIsCaptioned() throws {

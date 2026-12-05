@@ -333,8 +333,14 @@ extension HistoryDisplay {
         var blocks: [(Date, HistoryScreen.RankedRow)] = []
         var observations: [(Date, HistoryScreen.RankedRow)] = []
         var changes: [(Date, HistoryScreen.RankedRow)] = []
+        var assumed = false
         for t in scope {
             let tag = tagged ? t.tool.tabLabel : nil
+            let inDay = { (at: Date) in at >= dayStart && at < dayEnd }
+            assumed = assumed
+                || t.limitBlocks.contains { inDay($0.firedAt) && isAssumed($0.firedAt, in: t) }
+                || t.criticalObservations.contains { inDay($0.at) && isAssumed($0.at, in: t) }
+                || changeEntries(t.accountChanges).contains { inDay($0.at) && isAssumed($0.at, in: t) }
             blocks += t.limitBlocks
                 .filter { $0.firedAt >= dayStart && $0.firedAt < dayEnd }
                 // An unrecovered reset keeps the `—` §6.1 owns and takes the warn hue
@@ -362,7 +368,14 @@ extension HistoryDisplay {
             blocks: blocks.sorted { $0.0 < $1.0 }.map(\.1),
             observations: observations.sorted { $0.0 < $1.0 }.map(\.1),
             changes: changes.sorted { $0.0 < $1.0 }.map(\.1),
-            evidenceNote: evidenceNoteSentence)
+            evidenceNote: evidenceNoteSentence,
+            assumedNote: assumed ? assumedHistoryHeading : nil)
+    }
+
+    /// An event at `at` is from the history recorded before Kvotar tracked accounts, shown
+    /// under the account that adopted it.
+    static func isAssumed(_ at: Date, in t: HistoryReport.ToolReport) -> Bool {
+        t.assumedBefore.map { at < $0 } ?? false
     }
 
     /// One recorded block as its row (REV-73 grammar, unchanged): `Aug 12 · 5-hour · 3:34 pm`
@@ -559,7 +572,10 @@ extension HistoryDisplay {
             chart: experienceHourChart(scope, calendar: calendar),
             patternNote: patternNote(scope, named: tagged, calendar: calendar),
             coverageNote: coverageNote(scope),
-            allowance: allowancePanel(scope, named: tagged, title: allowanceHistoryTitle))
+            allowance: allowancePanel(scope, named: tagged, title: allowanceHistoryTitle),
+            assumedNote: scope.contains { t in
+                t.limitBlocks.contains { isAssumed($0.firedAt, in: t) }
+            } ? assumedHistoryHeading : nil)
     }
 
     /// The conclusion lead: counts per provider and the last block. The lockout aggregate is

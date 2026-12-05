@@ -109,20 +109,12 @@ extension HistoryDisplay {
             span: span,
             isLatest: isLatest,
             coverageNote: lead.kind == .partialWeek ? nil : recapCoverage(evidence),
-            assumedNote: recapAssumedNote(week, report: report),
+            assumedNote: evidence.showsAssumed ? assumedHistoryHeading : nil,
             lead: lead,
             table: recapTable(evidence),
             weeklyLimits: recapWeeklyLimits(evidence, lines: limits),
             observations: [unled].compactMap { $0 } + recapObservations(evidence, limits: limits),
             action: recapAction(evidence))
-    }
-
-    /// The heading for history recorded before Kvotar tracked accounts, when some of the week's
-    /// quota history was (decision record 0006): the week starts before the moment a tool's
-    /// shown account adopted the older rows.
-    static func recapAssumedNote(_ week: HistoryWeeks.Week, report: HistoryReport) -> String? {
-        report.tools.contains { $0.assumedBefore.map { week.start < $0 } ?? false }
-            ? assumedHistoryHeading : nil
     }
 
     /// Which rungs may take the lead, strongest first (§6.2 *Lead priority*).
@@ -204,6 +196,21 @@ extension HistoryDisplay {
         var watchingSince: Date? { report.tools.compactMap(\.watchingSince).min() }
 
         func inWeek(_ date: Date) -> Bool { date >= week.start && date < week.end }
+
+        /// The week shows quota evidence recorded before Kvotar tracked accounts: a block or a
+        /// change from then, or a weekly limit observed from then. Activity alone never does.
+        var showsAssumed: Bool {
+            report.tools.contains { t in
+                guard let moment = t.assumedBefore else { return false }
+                return t.limitBlocks.contains { inWeek($0.firedAt) && $0.firedAt < moment }
+                    || HistoryDisplay.changeEntries(t.accountChanges)
+                        .contains { inWeek($0.at) && $0.at < moment }
+                    || t.weeklyLimits.contains {
+                        inWeek($0.outcome.endedAt) && $0.outcome.completion != .current
+                            && $0.outcome.firstObservedAt < moment
+                    }
+            }
+        }
     }
 
     /// One provider's active days over a week, and the three figures the table reads off them.

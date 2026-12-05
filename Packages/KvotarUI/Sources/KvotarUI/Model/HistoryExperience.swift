@@ -983,11 +983,16 @@ public struct HistoryExperience: Sendable {
         public let changes: [HistoryScreen.RankedRow]
         /// The once-per-detail honesty sentence (REV-84 §5.1) — always present.
         public let evidenceNote: String
+        /// The heading for history recorded before Kvotar tracked accounts, when an event shown
+        /// here is from then. Nil otherwise.
+        public let assumedNote: String?
 
         public init(title: String, status: String? = nil, sections: [DaySection] = [],
                     combinedValue: String? = nil, blocks: [HistoryScreen.RankedRow] = [],
                     observations: [HistoryScreen.RankedRow] = [],
-                    changes: [HistoryScreen.RankedRow] = [], evidenceNote: String) {
+                    changes: [HistoryScreen.RankedRow] = [], evidenceNote: String,
+                    assumedNote: String? = nil) {
+            self.assumedNote = assumedNote
             self.title = title
             self.status = status
             self.sections = sections
@@ -1207,12 +1212,16 @@ public struct HistoryExperience: Sendable {
         public let allowance: AllowancePanel?
         /// Replaces the page body when this provider has neither work nor watching history.
         public let emptyMessage: String?
+        /// The heading for history recorded before Kvotar tracked accounts, when a listed block
+        /// is from then. Nil otherwise.
+        public let assumedNote: String?
 
         public init(eyebrow: String = "", conclusion: String, consequence: Stat? = nil,
                     rows: [HistoryScreen.RankedRow] = [],
                     chart: HistoryScreen.HourChart? = nil, patternNote: PatternNote? = nil,
                     coverageNote: String, allowance: AllowancePanel? = nil,
-                    emptyMessage: String? = nil) {
+                    emptyMessage: String? = nil, assumedNote: String? = nil) {
+            self.assumedNote = assumedNote
             self.eyebrow = eyebrow
             self.conclusion = conclusion
             self.consequence = consequence
