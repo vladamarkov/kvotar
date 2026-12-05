@@ -643,8 +643,8 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                                                     startedUnder: coordinator.activation[.codex]))
     }
 
-    /// A first proof and a switch ask an open History window to load again: the adoption mark
-    /// appears without a refocus. An unchanged poll does not. Only the switch writes an event
+    /// A first proof and a switch ask an open History window to load again: the adopted rows
+    /// appear without a refocus. An unchanged poll does not. Only the switch writes an event
     /// and a popover line.
     func testOpenHistoryRefreshesAtFirstProofAndSwitch() async throws {
         var refreshes = 0

@@ -44,9 +44,8 @@ and that Codex session files are tagged with the account that started them.
   state. The first poll after a switch sends nothing and records what it shows as already seen.
 - **Old rows.** Quota rows recorded before accounts were tracked keep an empty account column and
   are never rewritten. The first identified account of a tool carries the time of adoption, and the
-  whole History window shows those older rows under it, marked "Recorded before Kvotar tracked
-  accounts", with a break in the charts. They are never used for the forecast, notifications,
-  the popover or the first comparison. Past local sessions are not adopted: a tagged one goes to
+  whole History window shows those older rows under it as its own, with no mark. They are never
+  used for the forecast, notifications, the popover or the first comparison. Past local sessions are not adopted: a tagged one goes to
   the account that started it, which can be a later account, and an untagged one is counted only
   where no account is identified.
 

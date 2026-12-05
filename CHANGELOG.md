@@ -12,9 +12,8 @@ the line of their change.
   picks them up again when you switch back. Local activity is counted under the account that
   started each session, also for past sessions; a past session that names no account is shown
   only while no account is identified. Quota history recorded before this version is shown under
-  the first account Kvotar identifies, marked "Recorded before Kvotar tracked accounts".
-  Switching between two different email logins is supported but has been checked only with test
-  data.
+  the first account Kvotar identifies. Switching between two different email logins is supported
+  but has been checked only with test data.
 - Codex's `team` plan is shown as Business.
 - After you sign out of Codex and sign in again, Kvotar reads the new sign-in on its next reading
   instead of falling back to a slower one until it is restarted.
