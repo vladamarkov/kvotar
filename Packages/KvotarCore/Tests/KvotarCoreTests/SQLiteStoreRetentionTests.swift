@@ -335,4 +335,299 @@ final class SQLiteStoreRetentionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.secondaryUsedPctMax), [3, 4])
         XCTAssertEqual(rows[0].tool, "claude")
     }
+
+    // MARK: - Hourly summaries per account (migration v27_rollups_per_account)
+
+    private let accountA = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001", workspaceId: "workspace-synthetic-personal")
+    private let accountB = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001", workspaceId: "workspace-synthetic-business")
+
+    private func insertCodexSnapshot(
+        _ store: SQLiteStore, account: AccountKey?, polledAt: Int, primaryPct: Double,
+        plan: String? = nil
+    ) async throws {
+        let key = account?.rawValue
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO poll_snapshots
+                        (tool, polled_at, primary_used_pct, account_key, plan_type)
+                    VALUES ('codex', ?, ?, ?, ?)
+                    """, arguments: [polledAt, primaryPct, key, plan])
+            }
+        }
+    }
+
+    /// Makes `account` the live Codex account, with `plan` as the pointer's plan.
+    private func setLive(_ store: SQLiteStore, _ account: AccountKey?, plan: String? = nil)
+        async throws
+    {
+        let key = account?.rawValue
+        let now: Int = now
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO accounts (tool, email, plan_type, updated_at, account_key)
+                    VALUES ('codex', NULL, ?, ?, ?)
+                    ON CONFLICT(tool) DO UPDATE SET plan_type = excluded.plan_type,
+                        account_key = excluded.account_key
+                    """, arguments: [plan, now, key])
+            }
+        }
+    }
+
+    private func codexRollups(_ store: SQLiteStore)
+        async throws -> [(account: String?, count: Int, last: Double?, plan: String?)]
+    {
+        let hourStart: Int = hourStart
+        return try await store.withPool { pool in
+            try pool.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT account_key, snapshot_count, primary_used_pct_last, plan_type
+                    FROM history_rollups WHERE tool = 'codex' AND hour_start = ?
+                    ORDER BY IFNULL(account_key, ''), last_polled_at
+                    """, arguments: [hourStart]).map {
+                    (account: $0["account_key"], count: $0["snapshot_count"],
+                     last: $0["primary_used_pct_last"], plan: $0["plan_type"])
+                }
+            }
+        }
+    }
+
+    func testTwoAccountsInOneHourGiveTwoRollups() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountB)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart, primaryPct: 10)
+        try await insertCodexSnapshot(store, account: accountB, polledAt: hourStart + 60,
+                                      primaryPct: 70)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart + 120,
+                                      primaryPct: 12)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now, primaryPct: 13)
+        try await insertCodexSnapshot(store, account: accountB, polledAt: now + 1, primaryPct: 71)
+        try await store.runRetentionCleanup()
+
+        let rows = try await codexRollups(store)
+        let expected = [accountA.rawValue, accountB.rawValue].sorted()
+        XCTAssertEqual(rows.map(\.account), expected)
+        let a = try XCTUnwrap(rows.first { $0.account == accountA.rawValue })
+        let b = try XCTUnwrap(rows.first { $0.account == accountB.rawValue })
+        XCTAssertEqual(a.count, 2)
+        XCTAssertEqual(a.last, 12)
+        XCTAssertEqual(b.count, 1)
+        XCTAssertEqual(b.last, 70)
+    }
+
+    /// The hour of the first verified poll holds rows from before accounts were tracked and the
+    /// account's first rows. They never merge, also across later passes.
+    func testAssumedRowsStayApartWhenFirstVerifiedPollSharesTheHour() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountA)
+        try await insertCodexSnapshot(store, account: nil, polledAt: hourStart, primaryPct: 30)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart + 60,
+                                      primaryPct: 31)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now, primaryPct: 33)
+        try await store.runRetentionCleanup()
+        try await insertCodexSnapshot(store, account: nil, polledAt: hourStart + 120,
+                                      primaryPct: 32)
+        try await store.runRetentionCleanup()
+
+        let rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.account), [nil, accountA.rawValue])
+        XCTAssertEqual(rows[0].count, 2)
+        XCTAssertEqual(rows[0].last, 32)
+        XCTAssertEqual(rows[1].count, 1)
+        XCTAssertEqual(rows[1].last, 31)
+    }
+
+    /// The hour's plan is the plan its last poll was recorded under, not the live account's.
+    func testHourKeepsPlanOfItsLastPoll() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountB, plan: "team")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart,
+                                      primaryPct: 10, plan: "plus")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart + 60,
+                                      primaryPct: 11, plan: "pro")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now, primaryPct: 12,
+                                      plan: "pro")
+        try await insertCodexSnapshot(store, account: accountB, polledAt: now + 1, primaryPct: 1,
+                                      plan: "team")
+        try await store.runRetentionCleanup()
+
+        let rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.plan), ["pro"])
+    }
+
+    /// A plan change inside one account's hour, rolled up over two passes: the hour takes the
+    /// plan of its newest poll.
+    func testPlanChangeInsideOneAccountHour() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountA, plan: "pro")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart,
+                                      primaryPct: 10, plan: "plus")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now, primaryPct: 12,
+                                      plan: "pro")
+        try await store.runRetentionCleanup()
+        var rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.plan), ["plus"])
+
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart + 60,
+                                      primaryPct: 11, plan: "pro")
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now + 1,
+                                      primaryPct: 13, plan: "pro")
+        try await store.runRetentionCleanup()
+        rows = try await codexRollups(store)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].plan, "pro")
+        XCTAssertEqual(rows[0].count, 2)
+    }
+
+    /// Rows from before `v26` carry neither a plan nor an account: they keep the pointer's plan.
+    func testRowWithNeitherPlanNorAccountTakesThePointersPlan() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, nil, plan: "pro")
+        try await insertCodexSnapshot(store, account: nil, polledAt: hourStart, primaryPct: 10)
+        try await insertCodexSnapshot(store, account: nil, polledAt: now, primaryPct: 12)
+        try await store.runRetentionCleanup()
+        let rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.plan), ["pro"])
+    }
+
+    func testNewestRowOfEachAccountIsKept() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountB)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart, primaryPct: 10)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: hourStart + 60,
+                                      primaryPct: 11)
+        try await insertCodexSnapshot(store, account: accountB, polledAt: hourStart + 120,
+                                      primaryPct: 70)
+        try await store.runRetentionCleanup()
+
+        let kept = try await count(store, """
+            SELECT COUNT(*) FROM poll_snapshots WHERE tool = 'codex'
+            """)
+        XCTAssertEqual(kept, 2, "one newest row per account survives")
+        let keptA = try await count(store, """
+            SELECT COUNT(*) FROM poll_snapshots WHERE account_key = ? AND primary_used_pct = 11
+            """, [accountA.rawValue])
+        XCTAssertEqual(keptA, 1)
+        let rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.account), [accountA.rawValue])
+        XCTAssertEqual(rows.first?.last, 10)
+    }
+
+    func testThreeCleanupPassesMergeOneAccountHour() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await setLive(store, accountA)
+        for (index, pct) in [10.0, 20.0, 5.0].enumerated() {
+            try await insertCodexSnapshot(store, account: accountA,
+                                          polledAt: hourStart + index * 60, primaryPct: pct)
+            try await insertCodexSnapshot(store, account: accountA, polledAt: now + index,
+                                          primaryPct: 50)
+            try await store.runRetentionCleanup()
+        }
+        let rows = try await codexRollups(store)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].count, 3)
+        XCTAssertEqual(rows[0].last, 5)
+    }
+
+    /// The last reading from before the update has no account. While the tool has no live
+    /// account it is the exempt newest row; once an account is live it reaches its hourly
+    /// summary as an old row.
+    func testLastReadingBeforeUpdateIsRolledUpOnceAnAccountIsLive() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await insertCodexSnapshot(store, account: nil, polledAt: hourStart, primaryPct: 42)
+        try await store.runRetentionCleanup()
+        var rows = try await codexRollups(store)
+        XCTAssertTrue(rows.isEmpty, "still the newest reading while no account is live")
+
+        try await setLive(store, accountA)
+        try await insertCodexSnapshot(store, account: accountA, polledAt: now, primaryPct: 7)
+        try await store.runRetentionCleanup()
+        rows = try await codexRollups(store)
+        XCTAssertEqual(rows.map(\.account), [nil])
+        XCTAssertEqual(rows.first?.last, 42)
+        let left = try await count(store, "SELECT COUNT(*) FROM poll_snapshots WHERE tool = 'codex'")
+        XCTAssertEqual(left, 1)
+    }
+
+    // MARK: - The rebuild
+
+    private func rollupRows(_ pool: DatabasePool) throws -> [[String: String]] {
+        try pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT * FROM history_rollups ORDER BY tool, hour_start
+                """).map { row in
+                var values: [String: String] = [:]
+                for column in row.columnNames where column != "account_key" {
+                    values[column] = row[column].map { "\($0)" } ?? "NULL"
+                }
+                return values
+            }
+        }
+    }
+
+    private func seedRollups(_ db: Database) throws {
+        try db.execute(sql: """
+            INSERT INTO history_rollups
+                (tool, hour_start, snapshot_count, primary_used_pct_min, primary_used_pct_max,
+                 primary_used_pct_last, monthly_currency_last, plan_type, last_polled_at)
+            VALUES ('codex', 1700000000, 3, 1.5, 9.0, 4.0, 'USD', 'pro', 1700003000),
+                   ('claude', 1700003600, 1, NULL, NULL, NULL, NULL, 'max', 1700003700)
+            """)
+    }
+
+    func testV27CopiesRollupsUnchanged() throws {
+        try SQLiteStore.createDatabaseForTesting(path: dbPath, through: "v26_account_boundary",
+                                                 seed: seedRollups)
+        let before = try DatabasePool(path: dbPath)
+        let original = try rollupRows(before)
+        try before.close()
+        XCTAssertEqual(original.count, 2)
+
+        _ = try SQLiteStore(path: dbPath)
+        let after = try DatabasePool(path: dbPath)
+        defer { try? after.close() }
+        XCTAssertEqual(try rollupRows(after), original)
+        let unowned = try after.read { db in
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM history_rollups WHERE account_key IS NULL
+                """)
+        }
+        XCTAssertEqual(unowned, 2)
+        let version = try after.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
+        }
+        XCTAssertEqual(version, "27")
+    }
+
+    /// A rebuild that fails leaves the old table and its rows as they were; the next launch
+    /// tries again.
+    func testFailedRollupRebuildKeepsOldRowsAndRetries() throws {
+        try SQLiteStore.createDatabaseForTesting(path: dbPath, through: "v26_account_boundary") {
+            try self.seedRollups($0)
+            // A leftover with the rebuild's working name makes the rebuild fail.
+            try $0.execute(sql: "CREATE TABLE history_rollups_new (x INTEGER)")
+        }
+        let pool = try DatabasePool(path: dbPath)
+        let original = try rollupRows(pool)
+        try pool.close()
+
+        XCTAssertThrowsError(try SQLiteStore(path: dbPath))
+
+        let failed = try DatabasePool(path: dbPath)
+        XCTAssertEqual(try rollupRows(failed), original)
+        let hasAccountColumn = try failed.read { db in
+            try db.columns(in: "history_rollups").contains { $0.name == "account_key" }
+        }
+        XCTAssertFalse(hasAccountColumn)
+        try failed.write { db in try db.execute(sql: "DROP TABLE history_rollups_new") }
+        try failed.close()
+
+        _ = try SQLiteStore(path: dbPath)
+        let retried = try DatabasePool(path: dbPath)
+        defer { try? retried.close() }
+        XCTAssertEqual(try rollupRows(retried), original)
+    }
 }

@@ -80,7 +80,7 @@ final class SQLiteStoreAccountsTests: XCTestCase {
 
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "26")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "27")
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM known_accounts"), 0)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_snapshots"), 1)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM quota_series"), 1)
@@ -326,14 +326,16 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         XCTAssertNil(known.first?.adoptedHistoryBefore)
     }
 
-    private func insertHourlySummary() async throws {
+    private func insertHourlySummary(account: AccountKey? = nil) async throws {
         let hour = Int(base.timeIntervalSince1970) - 7_200
+        let key = account?.rawValue
         try await store.withPool { pool in
             try pool.write { db in
                 try db.execute(sql: """
-                    INSERT INTO history_rollups (tool, hour_start, snapshot_count, last_polled_at)
-                    VALUES ('codex', ?, 1, ?)
-                    """, arguments: [hour, hour])
+                    INSERT INTO history_rollups
+                        (tool, hour_start, snapshot_count, last_polled_at, account_key)
+                    VALUES ('codex', ?, 1, ?, ?)
+                    """, arguments: [hour, hour, key])
             }
         }
     }
@@ -346,11 +348,11 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         XCTAssertNotNil(known.first?.adoptedHistoryBefore)
     }
 
-    /// Once the tool has run with no sign-in file, its hourly summaries may be that mode's.
-    /// That history is never merged into a named account, so they are not adopted.
+    /// The hourly summaries of the "no sign-in file" mode carry that mode's key. That history is
+    /// never merged into a named account, so they are not adopted.
     func testSummariesOfTheNoSignInFileModeAreNotAdopted() async throws {
         try await store.writePoll(snapshot: snapshot(.unidentified), now: base)
-        try await insertHourlySummary()
+        try await insertHourlySummary(account: .unidentified)
         try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(60))
 
         let known = try await store.knownAccounts(tool: .codex)

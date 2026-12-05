@@ -1234,6 +1234,69 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "26", Int(Date().timeIntervalSince1970)])
         }
+
+        // v27: hourly summaries per account. The primary key `(tool, hour_start)` let two accounts
+        // share no hour, and SQLite cannot change a primary key in place, so the table is rebuilt
+        // (the second rebuild after `v8`) with a nullable `account_key` and a unique index on
+        // `(tool, IFNULL(account_key, ''), hour_start)`. The empty string is reserved and is never
+        // an account key, so rows with no account, account A and account B each keep their own
+        // row in one tool-hour. Every row is copied unchanged and keeps NULL: rows from before
+        // accounts were tracked are never rewritten. A failure rolls the whole step back and the
+        // next launch tries again.
+        migrator.registerMigration("v27_rollups_per_account") { db in
+            try db.create(table: "history_rollups_new") { t in
+                t.column("tool", .text).notNull()
+                t.column("hour_start", .integer).notNull()
+                t.column("snapshot_count", .integer).notNull()
+                t.column("primary_used_pct_min", .real)
+                t.column("primary_used_pct_max", .real)
+                t.column("primary_used_pct_last", .real)
+                t.column("secondary_used_pct_min", .real)
+                t.column("secondary_used_pct_max", .real)
+                t.column("secondary_used_pct_last", .real)
+                t.column("primary_resets_at_last", .integer)
+                t.column("secondary_resets_at_last", .integer)
+                t.column("primary_window_limit_last", .real)
+                t.column("secondary_window_limit_last", .real)
+                t.column("rate_limit_reached_max", .integer)
+                t.column("extra_usage_is_enabled_last", .integer)
+                t.column("spend_control_reached_last", .integer)
+                t.column("rate_limit_reset_credits_count_last", .integer)
+                t.column("monthly_limit_last", .real)
+                t.column("monthly_used_last", .real)
+                t.column("monthly_resets_at_last", .integer)
+                t.column("monthly_currency_last", .text)
+                t.column("monthly_exponent_last", .integer)
+                t.column("plan_type", .text)           // the plan of the hour's last poll
+                t.column("last_polled_at", .integer).notNull()
+                t.column("account_key", .text)
+            }
+            let columns = """
+                tool, hour_start, snapshot_count,
+                primary_used_pct_min, primary_used_pct_max, primary_used_pct_last,
+                secondary_used_pct_min, secondary_used_pct_max, secondary_used_pct_last,
+                primary_resets_at_last, secondary_resets_at_last,
+                primary_window_limit_last, secondary_window_limit_last,
+                rate_limit_reached_max, extra_usage_is_enabled_last,
+                spend_control_reached_last, rate_limit_reset_credits_count_last,
+                monthly_limit_last, monthly_used_last, monthly_resets_at_last,
+                monthly_currency_last, monthly_exponent_last,
+                plan_type, last_polled_at
+                """
+            try db.execute(sql: """
+                INSERT INTO history_rollups_new (\(columns))
+                SELECT \(columns) FROM history_rollups
+                """)
+            try db.execute(sql: "DROP TABLE history_rollups")
+            try db.execute(sql: "ALTER TABLE history_rollups_new RENAME TO history_rollups")
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX history_rollups_tool_account_hour
+                ON history_rollups (tool, IFNULL(account_key, ''), hour_start)
+                """)
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "27", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

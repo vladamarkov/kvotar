@@ -239,21 +239,11 @@ extension SQLiteStore {
     /// Whether the tool has quota history that names no account: anything recorded before
     /// accounts were tracked.
     private static func hasRowsWithNoAccount(_ db: Database, tool: String) throws -> Bool {
-        for table in ["quota_series", "poll_snapshots"] {
+        for table in ["quota_series", "poll_snapshots", "history_rollups"] {
             if try Bool.fetchOne(db, sql: """
                 SELECT EXISTS(SELECT 1 FROM \(table) WHERE tool = ? AND account_key IS NULL)
                 """, arguments: [tool]) == true { return true }
         }
-        // The hourly summaries carry no account column yet. They count as history from before
-        // accounts were tracked only while the tool has never run with no sign-in file: that
-        // mode's history is its own and is never merged into a named account, and its summaries
-        // cannot be told from the older ones here.
-        let ranUnidentified = try Bool.fetchOne(db, sql: """
-            SELECT EXISTS(SELECT 1 FROM known_accounts WHERE tool = ? AND kind = 'unidentified')
-            """, arguments: [tool]) == true
-        if ranUnidentified { return false }
-        return try Bool.fetchOne(db, sql: """
-            SELECT EXISTS(SELECT 1 FROM history_rollups WHERE tool = ?)
-            """, arguments: [tool]) == true
+        return false
     }
 }
