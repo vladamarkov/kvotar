@@ -929,6 +929,34 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(ownerOfPersonal, personal.rawValue)
     }
 
+    /// The popover's local figures are computed again when the pass completes, from the reading
+    /// on screen: a past session of the live account counts for it at once, not at the next poll.
+    func testPassRecomputesTheLocalFiguresFromTheReadingOnScreen() async throws {
+        let at = Date().addingTimeInterval(-3_600)
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try Data((#"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli","creator_user_id":"\#(user)","creator_account_id":"\#(personalWorkspace)"}}"#
+                  + "\n").utf8)
+            .write(to: sessions.appendingPathComponent("rollout-past.jsonl"))
+        // Stored by a build from before accounts were recorded: no owner.
+        try await store.writeTokenEvents([TokenEvent(
+            tool: .codex, sessionId: "rollout-past", project: "/synthetic", model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: at, inputTokens: 10, outputTokens: 5,
+            cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at,
+            dedupKey: "rollout-past_1", legacyDedupKey: nil, originator: "codex_cli_rs")])
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+
+        var redrawn: [LocalAttribution?] = []
+        coordinator.onCachedRedrawForTesting = { _, local in redrawn.append(local) }
+        await coordinator.runCodexSessionOwnerPass()
+
+        XCTAssertEqual(redrawn.count, 1, "one redraw from the reading on screen")
+        let local = try XCTUnwrap(redrawn.first ?? nil)
+        XCTAssertEqual(local.lastActivityAt?.timeIntervalSince1970 ?? 0,
+                       at.timeIntervalSince1970, accuracy: 1,
+                       "the past session now counts for the live account")
+    }
+
     // MARK: The popover's day report across a switch
 
     /// Stores one of today's events of a session that `account` started.

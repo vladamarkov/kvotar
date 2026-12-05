@@ -270,6 +270,8 @@ final class PollCoordinator {
     /// Tests only: runs inside a switch, after the account has changed in memory and before
     /// every engine holds the new one.
     var duringPublishForTesting: (() async -> Void)?
+    /// Tests only: called with the local attribution of every redraw from the cached reading.
+    var onCachedRedrawForTesting: ((Tool, LocalAttribution?) -> Void)?
     /// Tests only: called with every daily report a finished read hands to the view model.
     var onDailyReportAppliedForTesting: ((Tool, DailyLocalReportState) -> Void)?
     /// Tests only: runs in a table rebuild after the tables are built and before they are
@@ -1732,6 +1734,12 @@ final class PollCoordinator {
         try? await store.writeSetting(
             key: key, value: String(Int(passStart.timeIntervalSince1970)))
         refreshDailyReport(.codex, reason: "session-owners")
+        // The popover's local figures (the 7- and 30-day values among them) were computed
+        // before these sessions had owners: computed again now from the reading on screen,
+        // not at the next poll, which may be far off while polling is on hold.
+        if lastSnapshot[.codex] ?? restoredSnapshot[.codex] != nil {
+            await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
+        }
         onSessionOwnersAssigned?()
     }
 
@@ -1790,9 +1798,26 @@ final class PollCoordinator {
             sleepers[tool]?.cancel()
         }
         await writeQuota429Events(signal)
+        guard let state = await reevaluateFromCache(tool: tool, startedUnder: startedUnder)
+        else { return }
+        Logger.debug("JSONL delta evaluated", component: .pollEngine,
+                     metadata: ["tool": tool.rawValue, "state": state.rawValue,
+                                "surface": "\(signal.surfaceBucketChanged)",
+                                "subagent": "\(signal.subagentCountChanged)",
+                                "burn_tier": "\(signal.burnTierCrossed)",
+                                "quota_429s": "\(signal.quota429Observations.count)"])
+        // STEP_177: local ingestion landed — refresh the day's report (coalesced).
+        refreshDailyReport(tool, reason: "jsonl")
+    }
+
+    /// Evaluates `tool` again against the cached reading with fresh local figures, and redraws
+    /// it. Used by a meaningful JSONL delta and after past sessions got their owners. Returns
+    /// the evaluated state, or nil when the account moved and nothing was drawn.
+    @discardableResult
+    private func reevaluateFromCache(tool: Tool, startedUnder: Int?) async -> AppState? {
         // A switch is being published: the engines are part old account, part new. The poll that
         // is switching draws the new account itself, so this evaluation is skipped.
-        guard !publishing.contains(tool), activation[tool] == startedUnder else { return }
+        guard !publishing.contains(tool), activation[tool] == startedUnder else { return nil }
 
         // Before any live success the launch-restored snapshot backs delta evaluations (R33-4) —
         // without it a JSONL delta would classify from a nil snapshot and wipe a restored block.
@@ -1855,7 +1880,7 @@ final class PollCoordinator {
                                  activeSurfaceBucketCount: activeSurfaces.count,
                                  subagentCount: local?.subagentCount ?? 0,
                                  lastLocalActivityAt: await localActivityAt(tool, local))
-        guard activation[tool] == startedUnder else { return }
+        guard activation[tool] == startedUnder else { return nil }
         let evaluation = await stateEngine.evaluate(inputs)
         let state = evaluation.state
         // §11.5 shadow (STEP_190). No table refresh here — a JSONL delta is not a window boundary,
@@ -1867,17 +1892,17 @@ final class PollCoordinator {
         }
         // Before the recorder is advanced and a row is written: not for an account that is no
         // longer the live one.
-        guard activation[tool] == startedUnder else { return }
+        guard activation[tool] == startedUnder else { return nil }
         await logForecast(tool: tool, snapshot: cached, forecast: forecastResult,
                           evaluation: evaluation, shadow: shadow, now: now)
         // Path-1 notification for a delta-driven transition (e.g. JSONL-observed over-quota)
         // fires immediately through the same arbitration entry point — no poll signal here, so
         // the transition is the only candidate (STEP_28).
-        guard activation[tool] == startedUnder else { return }
+        guard activation[tool] == startedUnder else { return nil }
         await notificationEngine.evaluateCycle(change: evaluation.change, signal: nil, now: now)
         // Checked again at the display write: nothing computed for one account is drawn for
         // another.
-        guard activation[tool] == startedUnder else { return }
+        guard activation[tool] == startedUnder else { return nil }
         // Refresh the popover with the delta-driven result. `recordsPoll: false` — this is
         // cached account data; the footer's staleness clock must reflect real polls only.
         // A tool already showing the stale (past-TTL) render stays on the stale path so the
@@ -1909,7 +1934,7 @@ final class PollCoordinator {
                     monthlyRate = MonthlySpendRate.compute(samples: samples)
                 }
                 // The reads above suspended: the account may have changed under them.
-                guard activation[tool] == startedUnder else { return }
+                guard activation[tool] == startedUnder else { return nil }
                 viewModel.apply(tool: tool, snapshot: cached, forecast: forecastResult,
                                 state: state, localAttribution: local,
                                 offMachine: windowAttribution,
@@ -1920,15 +1945,9 @@ final class PollCoordinator {
                                 monthlyRatePerHour: monthlyRate,
                                 localDay: localDay, recordsPoll: false)
             }
+            onCachedRedrawForTesting?(tool, local)
         }
-        Logger.debug("JSONL delta evaluated", component: .pollEngine,
-                     metadata: ["tool": tool.rawValue, "state": state.rawValue,
-                                "surface": "\(signal.surfaceBucketChanged)",
-                                "subagent": "\(signal.subagentCountChanged)",
-                                "burn_tier": "\(signal.burnTierCrossed)",
-                                "quota_429s": "\(signal.quota429Observations.count)"])
-        // STEP_177: local ingestion landed — refresh the day's report (coalesced).
-        refreshDailyReport(tool, reason: "jsonl")
+        return state
     }
 
     /// The local sections' day grain and their attribution anchor. `(nil, nil)` means "keep the
