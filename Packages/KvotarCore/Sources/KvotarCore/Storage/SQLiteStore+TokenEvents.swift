@@ -34,40 +34,10 @@ extension SQLiteStore {
                     for event in events {
                         let tool = event.tool.rawValue
                         let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
-                        let startedAt = event.startedAt.map { Int($0.timeIntervalSince1970) }
                         if try Self.duplicateExists(db, event: event) { continue }
 
-                        // local_sessions — upsert; keep earliest started_at, advance last_seen_at,
-                        // take the project from the earliest request, adopt newest non-null
-                        // metadata otherwise. A zero-usage event's model is withheld
-                        // (STEP_93 task 3): `<synthetic>` — Claude Code's zero-token placeholder
-                        // for a turn that died before the API — must never rename the session it
-                        // happens to land last in (REV-62 §4.3: one such line relabelled 196
-                        // genuine turns).
-                        try db.execute(sql: """
-                            INSERT INTO local_sessions (
-                                session_id, tool, project, model, originator, surface_bucket,
-                                started_at, last_seen_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(session_id, tool) DO UPDATE SET
-                                project = CASE
-                                    WHEN excluded.project IS NULL THEN local_sessions.project
-                                    WHEN local_sessions.project IS NULL THEN excluded.project
-                                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
-                                    ELSE local_sessions.project
-                                END,
-                                model = COALESCE(excluded.model, local_sessions.model),
-                                originator = COALESCE(excluded.originator, local_sessions.originator),
-                                surface_bucket = COALESCE(excluded.surface_bucket, local_sessions.surface_bucket),
-                                started_at = MIN(
-                                    COALESCE(excluded.started_at, local_sessions.started_at),
-                                    COALESCE(local_sessions.started_at, excluded.started_at)
-                                ),
-                                last_seen_at = MAX(excluded.last_seen_at, local_sessions.last_seen_at)
-                            """, arguments: [
-                                event.sessionId, tool, event.project, event.attributableModel,
-                                event.originator, event.surfaceBucket, startedAt, recordedAt,
-                            ])
+                        // local_sessions — upsert (rules on `upsertSession`).
+                        try Self.upsertSession(db, event: event)
 
                         // local_usage_events — dedup at PK level; replays are ignored. `model` and
                         // `surface_bucket` are per-event (STEP_93): pricing and the surface split
@@ -103,22 +73,54 @@ extension SQLiteStore {
         }
     }
 
+    /// Gives stored sessions their account, from the one-time pass over past session files
+    /// (decision record 0006): an update by session id that sets `account_key` only where it is
+    /// NULL and touches nothing else, so a stored owner is never replaced, no token count moves,
+    /// and running it again changes nothing. A session id with no stored row is ignored.
+    ///
+    /// Returns the number of sessions that got an owner.
+    public func setSessionOwners(tool: Tool, owners: [String: AccountKey]) throws -> Int {
+        guard !owners.isEmpty else { return 0 }
+        do {
+            return try withPool { pool in
+                try pool.write { db in
+                    var updated = 0
+                    for (sessionId, account) in owners {
+                        try db.execute(sql: """
+                            UPDATE local_sessions SET account_key = ?
+                            WHERE session_id = ? AND tool = ? AND account_key IS NULL
+                            """, arguments: [account.rawValue, sessionId, tool.rawValue])
+                        updated += db.changesCount
+                    }
+                    return updated
+                }
+            }
+        } catch {
+            Logger.error("Session owner write failed", component: .sqliteStore,
+                         metadata: ["count": "\(owners.count)", "error": "\(error)"])
+            throw error
+        }
+    }
+
     /// Bare `recorded_at` timestamps of every local usage event in `[since, until)`, oldest
     /// first — the token-presence input the off-machine recompute buckets per poll interval
     /// (REV-53 §3). Timestamps only, no token counts: the recompute classifies intervals by
     /// presence, and the caller buckets against irregular series boundaries in Swift.
-    public func tokenEventTimestamps(tool: Tool, since: Date, until: Date) throws -> [Date] {
-        try withPool { pool in
+    /// `owner` given: only the events of exactly that account's sessions.
+    public func tokenEventTimestamps(tool: Tool, since: Date, until: Date,
+                                     owner: AccountKey?? = nil) throws -> [Date] {
+        let filter = LocalOwnerFilter(owner)
+        return try withPool { pool in
             try pool.read { db in
                 try Int.fetchAll(db, sql: """
                     SELECT recorded_at FROM local_usage_events
-                    WHERE tool = ? AND recorded_at >= ? AND recorded_at < ?
+                    WHERE tool = ? AND recorded_at >= ? AND recorded_at < ? \(filter.events())
                     ORDER BY recorded_at ASC
-                    """, arguments: [
+                    """, arguments: StatementArguments([
                         tool.rawValue,
                         Int(since.timeIntervalSince1970),
                         Int(until.timeIntervalSince1970),
-                    ])
+                    ] + filter.arguments))
                 .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }
         }
@@ -162,31 +164,7 @@ extension SQLiteStore {
                         if try Self.duplicateExists(db, event: event) { continue }
 
                         let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
-                        let startedAt = event.startedAt.map { Int($0.timeIntervalSince1970) }
-                        try db.execute(sql: """
-                            INSERT INTO local_sessions (
-                                session_id, tool, project, model, originator, surface_bucket,
-                                started_at, last_seen_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(session_id, tool) DO UPDATE SET
-                                project = CASE
-                                    WHEN excluded.project IS NULL THEN local_sessions.project
-                                    WHEN local_sessions.project IS NULL THEN excluded.project
-                                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
-                                    ELSE local_sessions.project
-                                END,
-                                model = COALESCE(excluded.model, local_sessions.model),
-                                originator = COALESCE(excluded.originator, local_sessions.originator),
-                                surface_bucket = COALESCE(excluded.surface_bucket, local_sessions.surface_bucket),
-                                started_at = MIN(
-                                    COALESCE(excluded.started_at, local_sessions.started_at),
-                                    COALESCE(local_sessions.started_at, excluded.started_at)
-                                ),
-                                last_seen_at = MAX(excluded.last_seen_at, local_sessions.last_seen_at)
-                            """, arguments: [
-                                event.sessionId, tool, event.project, event.attributableModel,
-                                event.originator, event.surfaceBucket, startedAt, recordedAt,
-                            ])
+                        try Self.upsertSession(db, event: event)
                         try db.execute(sql: """
                             INSERT OR IGNORE INTO local_usage_events (
                                 session_id, tool, dedup_key, recorded_at,
@@ -471,6 +449,57 @@ extension SQLiteStore {
                   AND (local_sessions.surface_bucket IS NULL
                        OR e.surface_bucket <> local_sessions.surface_bucket))
             """, arguments: [tool.rawValue])
+    }
+
+    /// Upserts the `local_sessions` row of one event: keep the earliest `started_at`, advance
+    /// `last_seen_at`, take the project from the earliest request, adopt the newest non-null
+    /// metadata otherwise. A zero-usage event's model is withheld (STEP_93 task 3):
+    /// `<synthetic>` — Claude Code's zero-token placeholder for a turn that died before the API
+    /// — must never rename the session it happens to land last in (REV-62 §4.3: one such line
+    /// relabelled 196 genuine turns).
+    ///
+    /// The session's account (decision record 0006) is written when the row is first stored and
+    /// fills a NULL later; a stored account is never replaced. A file rewritten under the same
+    /// path by another account keeps the first account in storage, and the case is logged.
+    static func upsertSession(_ db: Database, event: TokenEvent) throws {
+        let tool = event.tool.rawValue
+        let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
+        let startedAt = event.startedAt.map { Int($0.timeIntervalSince1970) }
+        if let incoming = event.accountKey,
+           let stored = try String.fetchOne(db, sql: """
+               SELECT account_key FROM local_sessions WHERE session_id = ? AND tool = ?
+               """, arguments: [event.sessionId, tool]),
+           stored != incoming.rawValue {
+            Logger.warning("Session file names another account than its stored session; "
+                           + "the stored account is kept",
+                           component: .sqliteStore, metadata: ["session": event.sessionId])
+        }
+        try db.execute(sql: """
+            INSERT INTO local_sessions (
+                session_id, tool, project, model, originator, surface_bucket,
+                started_at, last_seen_at, account_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id, tool) DO UPDATE SET
+                project = CASE
+                    WHEN excluded.project IS NULL THEN local_sessions.project
+                    WHEN local_sessions.project IS NULL THEN excluded.project
+                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
+                    ELSE local_sessions.project
+                END,
+                model = COALESCE(excluded.model, local_sessions.model),
+                originator = COALESCE(excluded.originator, local_sessions.originator),
+                surface_bucket = COALESCE(excluded.surface_bucket, local_sessions.surface_bucket),
+                started_at = MIN(
+                    COALESCE(excluded.started_at, local_sessions.started_at),
+                    COALESCE(local_sessions.started_at, excluded.started_at)
+                ),
+                last_seen_at = MAX(excluded.last_seen_at, local_sessions.last_seen_at),
+                account_key = COALESCE(local_sessions.account_key, excluded.account_key)
+            """, arguments: [
+                event.sessionId, tool, event.project, event.attributableModel,
+                event.originator, event.surfaceBucket, startedAt, recordedAt,
+                event.accountKey?.rawValue,
+            ])
     }
 
     /// True when this event's key already exists under **any** session id — the duplicate

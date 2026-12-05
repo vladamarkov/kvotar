@@ -273,16 +273,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // `writeSetting` skips no-op writes) and the `quota_series` boundary read.
             Task { [weak viewModel] in
                 for tool in Tool.allCases {
-                    let key = LastOpenSnapshot.settingsKey(tool)
+                    // One account's last look is not another's: the key carries the live account
+                    // for a tool that names one (decision record 0006).
+                    let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
+                    viewModel?.setAccount(tool: tool, account: account)
+                    let key = AccountKey.settingsKey(LastOpenSnapshot.settingsKey(tool),
+                                                     account: account)
                     if let json = (try? await store.readSetting(key: key)) ?? nil {
                         viewModel?.seedLastOpenSnapshot(tool: tool, json: json)
                     }
                 }
             }
-            viewModel.onPersistLastOpenSnapshot = { tool, json in
-                Task {
-                    try? await store.writeSetting(key: LastOpenSnapshot.settingsKey(tool), value: json)
-                }
+            viewModel.onPersistLastOpenSnapshot = { [weak viewModel] tool, json in
+                let key = AccountKey.settingsKey(LastOpenSnapshot.settingsKey(tool),
+                                                 account: viewModel?.accountKeys[tool])
+                Task { try? await store.writeSetting(key: key, value: json) }
             }
             // The long-limit warning episode (REV-98 §2.3 — STEP_202). Without these two rows a
             // relaunch and a re-entry are the same event, and a warning that has been true for
@@ -290,16 +295,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // limits are read: `.primary` is the five-hour window, which never keys an episode.
             // The write seam is wired **before** the read, so a seed that drops a recovered or
             // malformed row can actually clear it.
-            viewModel.onPersistReminderEpisode = { tool, limit, value in
-                Task {
-                    try? await store.writeSetting(
-                        key: ReminderEpisode.settingsKey(tool: tool, limit: limit), value: value)
-                }
+            viewModel.onPersistReminderEpisode = { [weak viewModel] tool, limit, value in
+                let key = AccountKey.settingsKey(
+                    ReminderEpisode.settingsKey(tool: tool, limit: limit),
+                    account: viewModel?.accountKeys[tool])
+                Task { try? await store.writeSetting(key: key, value: value) }
             }
             Task { [weak viewModel] in
                 for tool in Tool.allCases {
+                    let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
                     for limit in [BlockEpisode.Limit.secondary, .monthly] {
-                        let key = ReminderEpisode.settingsKey(tool: tool, limit: limit)
+                        let key = AccountKey.settingsKey(
+                            ReminderEpisode.settingsKey(tool: tool, limit: limit), account: account)
                         if let raw = (try? await store.readSetting(key: key)) ?? nil {
                             viewModel?.seedReminderEpisode(tool: tool, limit: limit,
                                                            storedValue: raw)
@@ -307,17 +314,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
-            viewModel.loadWindowOutcome = { tool, before in
-                (try? await store.previousWindowOutcome(tool: tool, before: before)) ?? nil
+            // The live account's own previous window only (exact owner): another account's
+            // window is not what this tab last showed.
+            viewModel.loadWindowOutcome = { [weak viewModel] tool, before in
+                (try? await store.previousWindowOutcome(
+                    tool: tool, before: before,
+                    owner: .some(viewModel?.accountKeys[tool]))) ?? nil
             }
             // §2.8 trigger 6 (STEP_146): the window facts since the last look. Plan changes are
             // not read here — they are not window facts and the line does not carry them.
-            viewModel.loadWindowFacts = { tool, since in
+            viewModel.loadWindowFacts = { [weak viewModel] tool, since in
                 let kinds: [HistoryReport.AccountChange.Kind] =
                     [.windowAdded, .windowRemoved, .windowWidthChanged, .earlyReset]
+                // The live account's own facts only: another account's window is not news here.
                 let rows = (try? await store.discontinuityEvents(
                     tool: tool, since: since, until: Date(),
-                    types: kinds.map(\.rawValue))) ?? []
+                    types: kinds.map(\.rawValue),
+                    owner: .some(viewModel?.accountKeys[tool]))) ?? []
                 return rows.compactMap { row in
                     HistoryReport.AccountChange.Kind(rawValue: row.eventType).map {
                         HistoryReport.AccountChange(at: row.at, kind: $0, windowType: row.windowType,
@@ -546,7 +559,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let coordinator = PollCoordinator(
             viewModel: viewModel, store: store, presenter: presenter,
             claude: claudeAdapter,
-            codex: CodexAccountAdapter(rpc: codexRPC, wham: CodexWhamHTTPClient(fetcher: codexWham)),
+            codex: CodexAccountAdapter(rpc: codexRPC, wham: CodexWhamHTTPClient(fetcher: codexWham),
+                                       auth: CodexAuthFileReader()),
             codexRPC: codexRPC,
             diagnostics: diagnostics)
         self.coordinator = coordinator
@@ -579,6 +593,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await coordinator?.historyReport()
         })
         self.historyWindow = historyWindow
+        coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
+        coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
+            historyWindow?.refreshIfOpen()
+        }
         // The status-item menu item keeps the ordinary opening — Summary · All.
         menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }
         // The popover's footer passes nil (ordinary opening); `N more projects ›` passes a

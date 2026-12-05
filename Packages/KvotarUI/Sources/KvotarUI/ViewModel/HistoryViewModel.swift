@@ -310,6 +310,11 @@ public final class HistoryViewModel: ObservableObject {
 
     private let load: () async -> HistoryReport?
     private var inFlight: Task<Void, Never>?
+    /// The rows changed under a running load: load once more when it ends.
+    private var reloadWhenDone = false
+    /// Raised at every account change. A load that began under another value read the previous
+    /// account and its result is dropped.
+    private var accountChanges = 0
 
     public init(load: @escaping () async -> HistoryReport?) {
         self.load = load
@@ -326,11 +331,14 @@ public final class HistoryViewModel: ObservableObject {
     public func reload(now: Date = Date()) {
         guard inFlight == nil else { return }
         isLoading = true
+        let startedUnder = accountChanges
         inFlight = Task { [weak self] in
             let report = await self?.load()
             guard let self else { return }
-            // A nil report keeps the previous experience — loading never blanks the window.
-            if let report {
+            // A nil report keeps the previous experience — loading never blanks the window. A
+            // report read before an account change is the previous account's and is dropped;
+            // the change has asked for the load that follows.
+            if let report, self.accountChanges == startedUnder {
                 self.experience = HistoryDisplay.experience(report, now: now,
                                                             calendar: self.calendar)
                 // A reload can return fewer completed weeks than the reader had walked back to.
@@ -339,7 +347,27 @@ public final class HistoryViewModel: ObservableObject {
             }
             self.isLoading = false
             self.inFlight = nil
+            if self.reloadWhenDone {
+                self.reloadWhenDone = false
+                self.reload()
+            }
         }
+    }
+
+    /// For a change the running load may have missed, such as the tool's account changing: a
+    /// load in flight is followed by one more, never dropped.
+    public func reloadAfterChange() {
+        if inFlight != nil { reloadWhenDone = true } else { reload() }
+    }
+
+    /// A tool's account changed: what is shown was read for the previous account, so it goes now
+    /// instead of staying up while the next load runs, and nothing of it comes back if that load
+    /// returns nothing. Mode, provider and selections are the reader's place and stay. `reload`
+    /// is false for a closed window, which loads at its next open.
+    public func accountChanged(reload: Bool = true) {
+        accountChanges += 1
+        experience = nil
+        if reload { reloadAfterChange() }
     }
 
     /// Pointer entered (`hovering == true`) or left a day column.

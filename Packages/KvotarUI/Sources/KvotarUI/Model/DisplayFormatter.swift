@@ -757,7 +757,7 @@ public enum DisplayFormatter {
         // informed. Freshness and credits keep their tells in the pill *styling* below.
         let onCredits = tool == .claude && snapshot?.extraUsage?.isEnabled == true
         let stale = staleAsOf != nil
-        let planBadge = snapshot?.planType.map(planDisplayName) ?? "—"
+        let planBadge = snapshot?.planType.map { planDisplayName($0, tool: tool) } ?? "—"
         return HeaderSection(
             heroText: heroText,
             progress: progress,
@@ -1730,12 +1730,14 @@ public enum DisplayFormatter {
             missing: .noReset)
     }
 
-    static func planDisplayName(_ raw: String) -> String {
+    /// The plan's display name. Codex's `team` is its Business plan and reads "Business"; Claude's
+    /// `team` stays "Team". The stored value is never changed.
+    static func planDisplayName(_ raw: String, tool: Tool) -> String {
         switch raw.lowercased() {
         case "plus":                                        return "Plus"
         case "pro", "prolite":                              return "Pro"
         case "max":                                         return "Max"
-        case "team":                                        return "Team"
+        case "team":                                        return tool == .codex ? "Business" : "Team"
         case "business", "self_serve_business_usage_based": return "Business"
         case "enterprise", "enterprise_cbp_usage_based":    return "Enterprise"
         case "education", "edu", "k12":                     return "Education"
@@ -1745,6 +1747,13 @@ public enum DisplayFormatter {
         case "go":                                          return "Go"
         default:                                            return raw
         }
+    }
+
+    /// A plan as History's "Plan changed" row writes it: the provider's own value, unless the
+    /// badge's rule renames it for Codex (Codex `team` is `Business`), then that name.
+    static func planChangeName(_ raw: String, tool: Tool) -> String {
+        let named = planDisplayName(raw, tool: tool)
+        return named == planDisplayName(raw, tool: .claude) ? raw : named
     }
 
     /// The account-quota rows (used % + reset for each window the provider sent). Threshold dots:
@@ -2049,7 +2058,8 @@ public enum DisplayFormatter {
     static func codexCreditsSpend(snapshot: QuotaSnapshot?, attribution: LocalAttribution?,
                                   slimmed: Bool = false) -> CreditsSpendSection? {
         guard let snapshot, let plan = snapshot.planType, plan.lowercased() == "enterprise" else { return nil }
-        var rows: [LabeledRow] = [LabeledRow(label: "Plan", value: planDisplayName(plan))]
+        var rows: [LabeledRow] = [LabeledRow(label: "Plan",
+                                             value: planDisplayName(plan, tool: .codex))]
         if slimmed {
             if let reached = snapshot.spendControlReached {
                 let recovery = snapshot.monthlyLimit

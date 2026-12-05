@@ -38,6 +38,9 @@ struct HistoryRollup {
     var monthlyExponentLast: Int?
     var planType: String?
     var lastPolledAt: Int
+    /// Whose hour this is; nil for rows recorded before accounts were tracked, and for Claude.
+    /// Rows of different accounts, or with and without one, never merge.
+    var accountKey: String? = nil
 
     /// §17.1 merge semantics: `_min` = null-ignoring MIN(stored, incoming), `_max` = MAX,
     /// `snapshot_count` adds, and every `_last` column (plus `last_polled_at` and `plan_type`)
@@ -74,6 +77,37 @@ struct HistoryRollup {
             result.monthlyExponentLast = incoming.monthlyExponentLast
             result.planType = incoming.planType
             result.lastPolledAt = incoming.lastPolledAt
+        }
+        return result
+    }
+
+    /// One row per hour, for readers that key by hour. The History window's legacy read returns
+    /// two rows for the hour of the first verified poll (the one with no account and the
+    /// account's). Neither may silently replace the other: they are folded with the merge rules
+    /// above, in `last_polled_at` order, so the hour's `_last` values are its newest poll's and
+    /// its minimum, maximum and count cover both. One exception: a window slot the newer row did
+    /// not observe at all keeps the older row's last value and reset, because the two rows are
+    /// two sources, not one series, and a null in one is not an observation of the other.
+    /// `rows` must be ordered by hour, then `last_polled_at`, as `historyRollups` returns them.
+    static func oneRowPerHour(_ rows: [HistoryRollup]) -> [HistoryRollup] {
+        var result: [HistoryRollup] = []
+        for row in rows {
+            if let last = result.last, last.tool == row.tool, last.hourStart == row.hourStart {
+                var folded = merged(stored: last, incoming: row, lastWinsOnTie: true)
+                if row.primaryUsedPctLast == nil, row.primaryResetsAtLast == nil {
+                    folded.primaryUsedPctLast = last.primaryUsedPctLast
+                    folded.primaryResetsAtLast = last.primaryResetsAtLast
+                    folded.primaryWindowLimitLast = last.primaryWindowLimitLast
+                }
+                if row.secondaryUsedPctLast == nil, row.secondaryResetsAtLast == nil {
+                    folded.secondaryUsedPctLast = last.secondaryUsedPctLast
+                    folded.secondaryResetsAtLast = last.secondaryResetsAtLast
+                    folded.secondaryWindowLimitLast = last.secondaryWindowLimitLast
+                }
+                result[result.count - 1] = folded
+            } else {
+                result.append(row)
+            }
         }
         return result
     }
@@ -115,12 +149,25 @@ extension SQLiteStore {
             try withPool { pool in
                 try pool.write { db in
                     // The DELETE predicate, shared verbatim by steps 1 and 2 so the rollup
-                    // covers exactly the rows being purged — including the latest-row-per-tool
-                    // exemption (that row is rolled up later, once superseded).
+                    // covers exactly the rows being purged — including the latest-row exemption
+                    // (that row is rolled up later, once superseded). The newest row of each
+                    // account is exempt. The rows that name no account are exempt as a group only
+                    // while the tool has no live account: then the last reading from before the
+                    // update is still the tool's newest, and once an account is live it reaches
+                    // its hourly summary like any other old row.
                     let doomedPredicate = """
                         polled_at < ?
                         AND id NOT IN (
-                            SELECT MAX(id) FROM poll_snapshots GROUP BY tool
+                            SELECT MAX(id) FROM poll_snapshots
+                            WHERE account_key IS NOT NULL
+                            GROUP BY tool, account_key
+                            UNION ALL
+                            SELECT MAX(p.id) FROM poll_snapshots p
+                            WHERE p.account_key IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM accounts a
+                                  WHERE a.tool = p.tool AND a.account_key IS NOT NULL)
+                            GROUP BY p.tool
                         )
                         """
                     let snapshotCutoff = now - 7200
@@ -134,9 +181,14 @@ extension SQLiteStore {
                         """, arguments: [snapshotCutoff])
                     for incoming in Self.rollups(from: doomed, planTypes: planTypes) {
                         let stored = try Self.fetchRollup(
-                            db, tool: incoming.tool, hourStart: incoming.hourStart)
+                            db, tool: incoming.tool, accountKey: incoming.accountKey,
+                            hourStart: incoming.hourStart)
+                        // A row folded in this pass was written after every row folded into
+                        // the stored hour before it (a higher id), so on a tie of the same
+                        // second it is the hour's last poll.
                         try Self.upsertRollup(
-                            db, HistoryRollup.merged(stored: stored, incoming: incoming))
+                            db, HistoryRollup.merged(stored: stored, incoming: incoming,
+                                                     lastWinsOnTie: true))
                     }
 
                     // 2. poll_snapshots — 2-hour window; most recent row per tool exempt.
@@ -197,7 +249,9 @@ extension SQLiteStore {
 
     // MARK: - history_rollups helpers
 
-    /// `accounts.plan_type` per tool, read once per pass and stamped on each bucket (§17.1).
+    /// `accounts.plan_type` per tool, read once per pass. Only the fallback for a row that
+    /// carries neither its own plan nor an account (rows from before `v26`): every newer row
+    /// keeps the plan it was polled under, so an hour never takes another account's plan.
     private static func accountPlanTypes(_ db: Database) throws -> [String: String] {
         var result: [String: String] = [:]
         for row in try Row.fetchAll(db, sql: "SELECT tool, plan_type FROM accounts") {
@@ -206,7 +260,7 @@ extension SQLiteStore {
         return result
     }
 
-    /// Groups doomed snapshot rows into per-(tool, hour) incoming buckets. `rows` must be
+    /// Groups doomed snapshot rows into per-(tool, account, hour) incoming buckets. `rows` must be
     /// ordered by `(polled_at, id)` so the final row seen per bucket is its `_last` source
     /// (id breaks polled_at ties).
     static func rollups(from rows: [Row], planTypes: [String: String]) -> [HistoryRollup] {
@@ -216,6 +270,8 @@ extension SQLiteStore {
             let tool: String = row["tool"]
             let polledAt: Int = row["polled_at"]
             let hourStart = polledAt - polledAt % 3600
+            let accountKey: String? = row["account_key"]
+            let ownPlan: String? = row["plan_type"]
             let incoming = HistoryRollup(
                 tool: tool,
                 hourStart: hourStart,
@@ -239,9 +295,11 @@ extension SQLiteStore {
                 monthlyResetsAtLast: row["monthly_resets_at"],
                 monthlyCurrencyLast: row["monthly_currency"],
                 monthlyExponentLast: row["monthly_exponent"],
-                planType: planTypes[tool],
-                lastPolledAt: polledAt)
-            let key = "\(tool)#\(hourStart)"
+                planType: ownPlan ?? (accountKey == nil ? planTypes[tool] : nil),
+                lastPolledAt: polledAt,
+                accountKey: accountKey)
+            // The empty string is never an account key, so it stands for "no account".
+            let key = "\(tool)#\(accountKey ?? "")#\(hourStart)"
             if let existing = buckets[key] {
                 // Rows arrive (polled_at, id)-ordered, so `incoming` is the bucket's newest
                 // sample; lastWinsOnTie applies the id tie-break for same-second polls.
@@ -255,30 +313,60 @@ extension SQLiteStore {
         return order.compactMap { buckets[$0] }
     }
 
+    /// One account's row for one hour, written as the unique index's own expression so the
+    /// lookup uses tool, account and hour.
+    static let rollupLookupSQL = """
+        SELECT * FROM history_rollups
+        WHERE tool = ? AND IFNULL(account_key, '') = IFNULL(?, '') AND hour_start = ?
+        """
+
     private static func fetchRollup(
-        _ db: Database, tool: String, hourStart: Int
+        _ db: Database, tool: String, accountKey: String?, hourStart: Int
     ) throws -> HistoryRollup? {
-        try Row.fetchOne(db, sql: """
-            SELECT * FROM history_rollups WHERE tool = ? AND hour_start = ?
-            """, arguments: [tool, hourStart]).map(HistoryRollup.init(row:))
+        try Row.fetchOne(db, sql: rollupLookupSQL, arguments: [tool, accountKey, hourStart])
+            .map(HistoryRollup.init(row:))
     }
 
     /// The hourly rollups for `tool` with `hour_start` in `[since, until)`, oldest first — the
     /// permanent poll-side series (REV-69 / STEP_114 reads it for the work-per-1 % computation).
     /// Internal, like `HistoryRollup` itself: Core readers only. Read-only.
-    func historyRollups(tool: Tool, since: Date, until: Date) throws -> [HistoryRollup] {
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none). Within one
+    /// hour, rows come in `last_polled_at` order.
+    func historyRollups(tool: Tool, since: Date, until: Date,
+                        owner: AccountKey?? = nil) throws -> [HistoryRollup] {
+        try historyRollups(tool: tool, since: since, until: until, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says. The hour of the
+    /// first verified poll can return two rows, the one with no account and the account's.
+    func historyRollups(tool: Tool, since: Date, until: Date,
+                        history: HistoryOwner) throws -> [HistoryRollup] {
+        try historyRollups(tool: tool, since: since, until: until, filter: history.filter)
+    }
+
+    private func historyRollups(tool: Tool, since: Date, until: Date,
+                                filter: OwnerFilter) throws -> [HistoryRollup] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
+        let arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT * FROM history_rollups
-                    WHERE tool = ? AND hour_start >= ? AND hour_start < ?
-                    ORDER BY hour_start ASC
-                    """, arguments: [tool.rawValue, start, end])
+                try Row.fetchAll(db, sql: Self.rollupRangeSQL(filter),
+                                 arguments: StatementArguments(arguments))
                 .map(HistoryRollup.init(row:))
             }
         }
+    }
+
+    /// The bounded read: tool, then an hour range, then the owner condition in the index's
+    /// own expression.
+    static func rollupRangeSQL(_ filter: OwnerFilter) -> String {
+        """
+        SELECT * FROM history_rollups
+        WHERE tool = ? AND hour_start >= ? AND hour_start < ? \(filter.rollupSQL)
+        ORDER BY hour_start ASC, last_polled_at ASC
+        """
     }
 
     private static func upsertRollup(_ db: Database, _ r: HistoryRollup) throws {
@@ -293,8 +381,8 @@ extension SQLiteStore {
                  spend_control_reached_last, rate_limit_reset_credits_count_last,
                  monthly_limit_last, monthly_used_last, monthly_resets_at_last,
                  monthly_currency_last, monthly_exponent_last,
-                 plan_type, last_polled_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 plan_type, last_polled_at, account_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [
                 r.tool, r.hourStart, r.snapshotCount,
                 r.primaryUsedPctMin, r.primaryUsedPctMax, r.primaryUsedPctLast,
@@ -305,7 +393,7 @@ extension SQLiteStore {
                 r.spendControlReachedLast, r.rateLimitResetCreditsCountLast,
                 r.monthlyLimitLast, r.monthlyUsedLast, r.monthlyResetsAtLast,
                 r.monthlyCurrencyLast, r.monthlyExponentLast,
-                r.planType, r.lastPolledAt,
+                r.planType, r.lastPolledAt, r.accountKey,
             ])
     }
 }
@@ -340,6 +428,7 @@ extension HistoryRollup {
             monthlyCurrencyLast: row["monthly_currency_last"],
             monthlyExponentLast: row["monthly_exponent_last"],
             planType: row["plan_type"],
-            lastPolledAt: row["last_polled_at"])
+            lastPolledAt: row["last_polled_at"],
+            accountKey: row.hasColumn("account_key") ? row["account_key"] : nil)
     }
 }

@@ -150,6 +150,7 @@ struct FakeCodexRPC: CodexRPCPolling, @unchecked Sendable {
         try result.get()
     }
     func shutdown() {}
+    func restart() async throws {}
 
     /// Builds a success result by decoding the confirmed RPC fixtures.
     static func healthy() throws -> FakeCodexRPC {
@@ -175,6 +176,7 @@ struct SlowCodexRPC: CodexRPCPolling, @unchecked Sendable {
         throw CodexRPCClient.ClientError.unavailable
     }
     func shutdown() {}
+    func restart() async throws {}
 }
 
 /// Wham fake that sleeps before throwing — the slow fallback leg for the overall-budget test.
@@ -222,10 +224,159 @@ struct FakeCodexHTTPFetcher: CodexHTTPFetcher, @unchecked Sendable {
     }
 }
 
-/// Fixed-credential `CodexTokenProvider` fake. `fixedCredential == nil` simulates a
-/// missing/unreadable `auth.json` (setup-required path).
+/// Fixed-credential `CodexTokenProvider` fake. `fixedCredential == nil` simulates a missing
+/// `auth.json` (setup-required path); the sign-in file then reads as absent.
 struct FakeCodexAuth: CodexTokenProvider {
     var fixedCredential: CodexCredential?
 
     func credential() throws -> CodexCredential? { fixedCredential }
+
+    func signInFile() -> CodexSignInFile {
+        guard let fixedCredential else { return .absent }
+        return CodexSignInFile(
+            status: .present(workspaceId: fixedCredential.accountId),
+            fingerprint: .contents(Data(fixedCredential.accessToken.utf8)))
+    }
+}
+
+extension CodexAccountAdapter {
+    /// The adapter as the tests written before the account boundary build it: no sign-in file, so
+    /// a child reading is accepted as "account not identified" and needs no ids.
+    init(rpc: CodexRPCPolling, wham: CodexWhamClient,
+         metadataReader: CodexSQLiteMetadataReader = CodexSQLiteMetadataReader(),
+         overallBudget: Duration = .seconds(18)) {
+        self.init(rpc: rpc, wham: wham, auth: FakeCodexAuth(fixedCredential: nil),
+                  metadataReader: metadataReader, overallBudget: overallBudget)
+    }
+}
+
+// MARK: - Scripted fakes for the account boundary (decision record 0006)
+
+/// The synthetic ids the account fixtures carry. Made-up strings.
+enum SyntheticAccount {
+    static let user = "user-synthetic-0001"
+    static let otherUser = "user-synthetic-0002"
+    static let personal = "00000000-0000-4000-8000-0000000000a1"
+    static let business = "00000000-0000-4000-8000-0000000000b2"
+
+    static let personalKey = AccountKey.identified(tool: .codex, userId: user, workspaceId: personal)
+    static let businessKey = AccountKey.identified(tool: .codex, userId: user, workspaceId: business)
+}
+
+typealias CodexRPCReply = (account: CodexAccountRead, rateLimits: CodexRateLimits)
+
+/// Decodes a pair of RPC fixtures. `edit` rewrites the raw JSON first, for a variant with another
+/// id or without a field.
+func rpcReply(_ account: String, _ rateLimits: String,
+              edit: (String) -> String = { $0 }) throws -> CodexRPCReply {
+    (try JSONDecoder().decode(CodexAccountRead.self, from: Data(edit(try fixtureString(account)).utf8)),
+     try JSONDecoder().decode(CodexRateLimits.self, from: Data(edit(try fixtureString(rateLimits)).utf8)))
+}
+
+func whamReply(_ name: String, sent: String? = nil,
+               edit: (String) -> String = { $0 }) throws -> CodexWhamResult {
+    CodexWhamResult(usage: try CodexWhamUsage.decode(from: Data(edit(try fixtureString(name)).utf8)),
+                    sentWorkspaceId: sent)
+}
+
+/// A sign-in file a test can change between and during polls.
+final class ScriptedCodexAuth: CodexTokenProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: CodexSignInFile
+
+    init(_ file: CodexSignInFile) { self.file = file }
+
+    /// A readable file naming `workspace`. `revision` stands for the bytes: another revision is
+    /// another fingerprint, as after a token rotation.
+    static func present(workspace: String?, revision: String = "r1") -> CodexSignInFile {
+        CodexSignInFile(status: .present(workspaceId: workspace),
+                        fingerprint: .contents(Data("\(workspace ?? "none")|\(revision)".utf8)))
+    }
+
+    func set(_ file: CodexSignInFile) { lock.withLock { self.file = file } }
+
+    func credential() throws -> CodexCredential? {
+        switch lock.withLock({ file.status }) {
+        case .absent: return nil
+        case .unreadable: throw AccountAdapterError.credentialUnreadable("auth.json unreadable")
+        case .malformed: throw AccountAdapterError.credentialUnreadable("auth.json malformed")
+        case .present(let workspace): return CodexCredential(accessToken: "tok", accountId: workspace)
+        }
+    }
+
+    func signInFile() -> CodexSignInFile { lock.withLock { file } }
+}
+
+/// An app-server child with ordered replies. The last reply repeats. A restart moves to
+/// `afterRestart` when it is set, which is how a fresh child answers for the new sign-in.
+final class ScriptedCodexRPC: CodexRPCPolling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [Result<CodexRPCReply, Error>]
+    private var afterRestart: [[Result<CodexRPCReply, Error>]]
+    private var polls = 0
+    private var restarts = 0
+    /// Runs inside `poll()`, after the reply is chosen and before it is returned: the suspend
+    /// point for "something changed while the calls ran". Receives the poll's number, from 1.
+    var duringPoll: (@Sendable (Int) async -> Void)?
+    var restartError: Error?
+
+    init(_ replies: [Result<CodexRPCReply, Error>],
+         afterRestart: [[Result<CodexRPCReply, Error>]] = []) {
+        self.replies = replies
+        self.afterRestart = afterRestart
+    }
+
+    convenience init(_ reply: CodexRPCReply, afterRestart: [CodexRPCReply] = []) {
+        self.init([.success(reply)], afterRestart: afterRestart.map { [.success($0)] })
+    }
+
+    var pollCount: Int { lock.withLock { polls } }
+    var restartCount: Int { lock.withLock { restarts } }
+
+    func start() async throws {}
+    func shutdown() {}
+
+    func restart() async throws {
+        if let restartError { throw restartError }
+        lock.withLock {
+            restarts += 1
+            if !afterRestart.isEmpty { replies = afterRestart.removeFirst() }
+        }
+    }
+
+    func poll() async throws -> CodexRPCReply {
+        let (number, reply) = lock.withLock { () -> (Int, Result<CodexRPCReply, Error>) in
+            polls += 1
+            let next = replies.count > 1 ? replies.removeFirst() : replies[0]
+            return (polls, next)
+        }
+        await duringPoll?(number)
+        // As the real child does: a poll whose task was cancelled ends in cancellation, not in
+        // a reply.
+        try Task.checkCancellation()
+        return try reply.get()
+    }
+}
+
+/// A web client with ordered replies; the last one repeats.
+final class ScriptedWham: CodexWhamClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [Result<CodexWhamResult, Error>]
+    private var fetches = 0
+    /// Runs inside `fetchUsage()` before the reply is returned or thrown.
+    var duringFetch: (@Sendable (Int) async -> Void)?
+
+    init(_ replies: [Result<CodexWhamResult, Error>]) { self.replies = replies }
+
+    var fetchCount: Int { lock.withLock { fetches } }
+
+    func fetchUsage() async throws -> CodexWhamResult {
+        let (number, reply) = lock.withLock { () -> (Int, Result<CodexWhamResult, Error>) in
+            fetches += 1
+            let next = replies.count > 1 ? replies.removeFirst() : replies[0]
+            return (fetches, next)
+        }
+        await duringFetch?(number)
+        return try reply.get()
+    }
 }

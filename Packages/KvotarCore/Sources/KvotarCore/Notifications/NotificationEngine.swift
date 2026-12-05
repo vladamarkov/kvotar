@@ -74,6 +74,31 @@ public actor NotificationEngine {
     private var wasInWarningThisWindow: [Tool: Bool] = [:]
     private var hadOpenWindowLastPoll: [Tool: Bool] = [:]
 
+    /// The account each tool's notification state belongs to (decision record 0006). Nil for a
+    /// tool that names none: its `settings` keys are the plain per-tool ones, as always.
+    private var accounts: [Tool: AccountKey] = [:]
+    /// Whether the tool's account still owes its silent baseline; nil until read from the store.
+    private var baselinePending: [Tool: Bool] = [:]
+    /// Raised each time the tool is pointed at an account. A cycle that was suspended while the
+    /// account changed finds another value when it resumes and sends nothing: what it decided
+    /// was about the account before.
+    private var accountGeneration: [Tool: Int] = [:]
+    /// Tests only: runs once a cycle has chosen what to send and before it is sent, the point
+    /// where a cycle can be suspended while the tool's account changes.
+    private var beforeDelivery: (@Sendable () async -> Void)?
+    func setBeforeDeliveryForTesting(_ hook: (@Sendable () async -> Void)?) {
+        beforeDelivery = hook
+    }
+    /// Tests only: runs inside `fire`, after the fired row is written and before anything else,
+    /// the point where a notice can be in flight while the tool's account changes.
+    private var duringFire: (@Sendable () async -> Void)?
+    func setDuringFireForTesting(_ hook: (@Sendable () async -> Void)?) {
+        duringFire = hook
+    }
+    /// Mirror of the stored pre-reset mark. No entry: not read yet. An entry of nil: read, and
+    /// there is none.
+    private var preResetSeen: [Tool: PreResetMark?] = [:]
+
     private var observationTasks: [Task<Void, Never>] = []
 
     public init(store: SQLiteStore?, presenter: NotificationPresenter,
@@ -91,10 +116,167 @@ public actor NotificationEngine {
     /// for the ended window. Path 1 and Path 2 arrive together via `evaluateCycle`, called by the
     /// poll driver on every evaluation (STEP_28 — a separate transition bus raced the same
     /// cycle's poll signal, defeating the §16 no-stacking arbitration).
-    public func start(windowResets: AsyncStream<Tool>) {
+    public func start(windowResets: AsyncStream<WindowReset>) {
         observationTasks.append(Task { [weak self] in
-            for await tool in windowResets { await self?.handleWindowReset(tool) }
+            for await reset in windowResets { await self?.handleWindowReset(reset) }
         })
+    }
+
+    // MARK: Account boundary (decision record 0006)
+
+    /// A `settings` key that holds one account's state gets the account key as a suffix, for
+    /// every account of a tool that names one, the unidentified one included. So an account
+    /// resumes its own episodes when it returns, and none starts from state recorded for another
+    /// account or before accounts were tracked.
+    private func scoped(_ key: String, _ tool: Tool) -> String {
+        AccountKey.settingsKey(key, account: accounts[tool])
+    }
+
+    /// Points the tool's notification state at `account` and forgets what was held in memory for
+    /// the previous one. Called at launch with the live account and at every switch. Nothing is
+    /// deleted: the previous account's stored episodes wait under its own keys.
+    public func resetAccount(tool: Tool, account: AccountKey?) {
+        accounts[tool] = account
+        accountGeneration[tool, default: 0] += 1
+        windowStartByTool[tool] = nil
+        lastResetsAt[tool] = nil
+        lastWindowSeconds[tool] = nil
+        offMachineSustained[tool] = nil
+        wasInWarningThisWindow[tool] = nil
+        hadOpenWindowLastPoll[tool] = nil
+        blockEpisodeKeys[tool] = nil
+        baselinePending[tool] = nil
+        preResetSeen.removeValue(forKey: tool)
+    }
+
+    /// Whether the tool's account still owes its silent baseline. When the mark cannot be read
+    /// the answer is yes, and it is asked again next time: an unreadable mark must never let an
+    /// arrival's notification through.
+    private func isBaselinePending(_ tool: Tool) async -> Bool {
+        if let known = baselinePending[tool] { return known }
+        guard let account = accounts[tool], let store else {
+            baselinePending[tool] = false
+            return false
+        }
+        guard let pending = try? await store.isBaselinePending(tool: tool, account: account) else {
+            return true
+        }
+        baselinePending[tool] = pending
+        return pending
+    }
+
+    /// `settings` key for "the pre-reset notice of this window counts as sent": the reset and
+    /// the width of the window it was true in on arrival.
+    private static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
+
+    /// The window a pre-reset mark stands for. The reset is compared within the provider's
+    /// jitter, since it wobbles by a second inside one window, and the width must be the same:
+    /// a replacement window of another width is another window.
+    struct PreResetMark: Equatable {
+        let resetsAt: Int
+        let windowSeconds: Int
+
+        var stored: String { "\(resetsAt)|\(windowSeconds)" }
+
+        init(resetsAt: Date, windowSeconds: Int?) {
+            self.resetsAt = Int(resetsAt.timeIntervalSince1970)
+            self.windowSeconds = windowSeconds ?? NotificationEngine.fallbackWindowLength
+        }
+
+        init?(stored: String?) {
+            let parts = (stored ?? "").split(separator: "|")
+            guard parts.count == 2, let reset = Int(parts[0]), let width = Int(parts[1])
+            else { return nil }
+            resetsAt = reset
+            windowSeconds = width
+        }
+
+        func covers(_ other: PreResetMark) -> Bool {
+            windowSeconds == other.windowSeconds
+                && abs(resetsAt - other.resetsAt) <= Int(QuotaSnapshot.resetJitterTolerance)
+        }
+    }
+
+    /// The first poll after a switch sends nothing, also when the account arrived at is already
+    /// blocked, nearly spent or past a weekly step. This records what that poll shows as already
+    /// seen, so the next unchanged poll sends nothing either, while a later change on the account
+    /// notifies as usual. It writes no `notification_events` row and presents nothing.
+    ///
+    /// Skipping `evaluateCycle` alone would not do: the block and the weekly steps are compared
+    /// against what was announced, so an unannounced one would be sent on the next poll.
+    ///
+    /// Everything is written in one transaction together with the end of the "baseline owed"
+    /// mark. When that write fails nothing here changes, the mark stays, and the next
+    /// evaluation tries again, silently.
+    public func establishBaseline(signal: NotificationSignal) async {
+        let tool = signal.tool
+        // The observation memory a poll always advances: the window key, the reset, the width.
+        _ = await signalCandidates(signal)
+
+        var settings: [(key: String, value: String?)] = []
+        let episode = signal.blockEpisode?.key
+        let episodeChanged = await storedEpisodeKey(tool) != episode
+        if episodeChanged {
+            settings.append((scoped(BlockEpisode.settingsKey(for: tool), tool), episode))
+        }
+        var nearlySpent: [(key: String, value: String?)] = []
+        for limit in [signal.longLimit, signal.weekly].compactMap({ $0 })
+        where limit.tier >= .nearlySpent {
+            let value: String? = limit.nearlySpentStoredValue
+            guard await storedNearlySpentValue(tool, limit.limit) != value else { continue }
+            nearlySpent.append((scoped(LongLimitAssessment.nearlySpentSettingsKey(
+                tool: tool, limit: limit.limit), tool), value))
+        }
+        var ladder: [(key: String, value: String?)] = []
+        if let weekly = signal.weekly, let step = WeeklyLadder.step(for: weekly) {
+            let announced = WeeklyLadder.announcedStep(
+                storedValue: await storedLadderValue(tool, weekly.limit), for: weekly)?.depth ?? 0
+            if step.depth > announced {
+                ladder.append((scoped(WeeklyLadder.settingsKey(tool: tool, limit: weekly.limit),
+                                      tool),
+                               WeeklyLadder.storedValue(for: weekly, step: step)))
+            }
+        }
+        // "Your window resets soon" is level-driven as well: when it already holds on arrival it
+        // counts as sent for this window, so the next unchanged poll does not send it. A window
+        // that enters the condition later still gets its notice.
+        var preReset: PreResetMark?
+        if let resetsAt = signal.resetsAt, wasInWarningThisWindow[tool] == true {
+            let minsToReset = resetsAt.timeIntervalSince(signal.now) / 60
+            if minsToReset > 0, minsToReset < Self.preResetWindowMin {
+                let mark = PreResetMark(resetsAt: resetsAt,
+                                        windowSeconds: signal.primaryWindowSeconds)
+                preReset = mark
+                settings.append((scoped(Self.preResetSeenKey(tool), tool), mark.stored))
+            }
+        }
+        settings += nearlySpent + ladder
+
+        if let store {
+            do {
+                try await store.commitBaseline(tool: tool, account: accounts[tool],
+                                               settings: settings)
+            } catch {
+                baselinePending[tool] = true
+                return
+            }
+        }
+        if episodeChanged { blockEpisodeKeys[tool] = episode }
+        for entry in nearlySpent { nearlySpentValues[entry.key] = entry.value }
+        for entry in ladder { ladderValues[entry.key] = entry.value }
+        if let preReset { preResetSeen[tool] = .some(preReset) }
+        baselinePending[tool] = false
+        Logger.info("Notification baseline established for the account",
+                    component: .notificationEngine, metadata: ["tool": tool.rawValue])
+    }
+
+    /// At launch: an account that arrived by a switch and whose baseline was never recorded
+    /// (the process ended in between) gets it now, from `signal`, built from its stored arrival
+    /// reading. A reading that comes later is then compared with what the arrival showed, so a
+    /// block that began after the arrival is still told. Does nothing when no baseline is owed.
+    public func recoverBaseline(signal: NotificationSignal) async {
+        guard await isBaselinePending(signal.tool) else { return }
+        await establishBaseline(signal: signal)
     }
 
     // MARK: Per-cycle arbitration (Baseline §16, UI Spec §4.2 / D-11 — STEP_28)
@@ -112,6 +294,15 @@ public actor NotificationEngine {
         // or the blocking limit's reset passing, which the R33-7 degradation already turned into
         // "no episode". Only a poll signal can say so — a JSONL delta or a staleness evaluation
         // carries no account reading, and must never end a block by silence.
+        // An account that arrived by a switch and has no baseline yet (the process ended between
+        // the switch and its first evaluation) gets it from the first reading, and until then
+        // nothing is sent: not from a restore, not from a local delta.
+        let cycleTool = signal?.tool ?? change?.tool
+        let startedUnder = cycleTool.flatMap { accountGeneration[$0] }
+        if let tool = cycleTool, await isBaselinePending(tool) {
+            if let signal { await establishBaseline(signal: signal) }
+            return
+        }
         if let signal, signal.blockEpisode == nil { await setEpisodeKey(signal.tool, nil) }
         // Same idea, one period longer: retire a nearly-spent instance whose reset has passed
         // (§3.5). Only a poll carries an account reading, so only a poll does this housekeeping.
@@ -135,6 +326,13 @@ public actor NotificationEngine {
         }) else { return }
         for (index, loser) in candidates.enumerated() where index != winnerIndex {
             logSuppressed(loser.tool, loser.eventType, reason: "arbitration")
+        }
+        await beforeDelivery?()
+        // Checked with no suspension before `fire` reads the account: a decision made for one
+        // account is never stored or shown as another's.
+        if let tool = cycleTool, accountGeneration[tool] != startedUnder {
+            logSuppressed(tool, candidates[winnerIndex].eventType, reason: "account_changed")
+            return
         }
         await fire(candidates[winnerIndex], now: now)
     }
@@ -246,7 +444,8 @@ public actor NotificationEngine {
 
     private func storedEpisodeKey(_ tool: Tool) async -> String? {
         if let cached = blockEpisodeKeys[tool] { return cached }
-        let raw = (try? await store?.readSetting(key: BlockEpisode.settingsKey(for: tool))) ?? nil
+        let raw = (try? await store?.readSetting(
+            key: scoped(BlockEpisode.settingsKey(for: tool), tool))) ?? nil
         blockEpisodeKeys[tool] = raw
         return raw
     }
@@ -254,7 +453,8 @@ public actor NotificationEngine {
     private func setEpisodeKey(_ tool: Tool, _ key: String?) async {
         guard await storedEpisodeKey(tool) != key else { return }
         blockEpisodeKeys[tool] = key
-        try? await store?.writeSetting(key: BlockEpisode.settingsKey(for: tool), value: key)
+        try? await store?.writeSetting(
+            key: scoped(BlockEpisode.settingsKey(for: tool), tool), value: key)
     }
 
     /// Event 9 — **once per limit instance** (REV-96 §3.2 — STEP_194).
@@ -296,7 +496,7 @@ public actor NotificationEngine {
     private var nearlySpentValues: [String: String?] = [:]
 
     private func storedNearlySpentValue(_ tool: Tool, _ limit: BlockEpisode.Limit) async -> String? {
-        let key = LongLimitAssessment.nearlySpentSettingsKey(tool: tool, limit: limit)
+        let key = scoped(LongLimitAssessment.nearlySpentSettingsKey(tool: tool, limit: limit), tool)
         if let cached = nearlySpentValues[key] { return cached }
         let raw = (try? await store?.readSetting(key: key)) ?? nil
         nearlySpentValues[key] = raw
@@ -306,7 +506,7 @@ public actor NotificationEngine {
     private func setNearlySpentValue(_ tool: Tool, _ limit: BlockEpisode.Limit,
                                      _ value: String?) async {
         guard await storedNearlySpentValue(tool, limit) != value else { return }
-        let key = LongLimitAssessment.nearlySpentSettingsKey(tool: tool, limit: limit)
+        let key = scoped(LongLimitAssessment.nearlySpentSettingsKey(tool: tool, limit: limit), tool)
         nearlySpentValues[key] = value
         try? await store?.writeSetting(key: key, value: value)
     }
@@ -348,7 +548,7 @@ public actor NotificationEngine {
         _ s: NotificationSignal, windowStart: Int
     ) async -> [NotificationDecision] {
         guard let weekly = s.weekly else { return [] }
-        let key = WeeklyLadder.settingsKey(tool: s.tool, limit: weekly.limit)
+        let key = scoped(WeeklyLadder.settingsKey(tool: s.tool, limit: weekly.limit), s.tool)
         var candidates: [NotificationDecision] = []
 
         // The red line. On a secondary this is rank 5b's transition (Path 1), unchanged. On a
@@ -406,7 +606,7 @@ public actor NotificationEngine {
     private var ladderValues: [String: String?] = [:]
 
     private func storedLadderValue(_ tool: Tool, _ limit: BlockEpisode.Limit) async -> String? {
-        let key = WeeklyLadder.settingsKey(tool: tool, limit: limit)
+        let key = scoped(WeeklyLadder.settingsKey(tool: tool, limit: limit), tool)
         if let cached = ladderValues[key] { return cached }
         let raw = (try? await store?.readSetting(key: key)) ?? nil
         ladderValues[key] = raw
@@ -416,7 +616,7 @@ public actor NotificationEngine {
     private func setLadderValue(_ tool: Tool, _ limit: BlockEpisode.Limit,
                                 _ value: String?) async {
         guard await storedLadderValue(tool, limit) != value else { return }
-        let key = WeeklyLadder.settingsKey(tool: tool, limit: limit)
+        let key = scoped(WeeklyLadder.settingsKey(tool: tool, limit: limit), tool)
         ladderValues[key] = value
         try? await store?.writeSetting(key: key, value: value)
     }
@@ -584,7 +784,8 @@ public actor NotificationEngine {
               let runway = s.runwayMinutes, runway < Self.atRiskRearmRunwayMin,
               let store else { return nil }
         guard let last = try? await store.lastNotificationEvent(
-            tool: s.tool, eventType: .atRisk, windowStart: windowStart),
+            tool: s.tool, eventType: .atRisk, windowStart: windowStart,
+            account: accounts[s.tool]),
               last.dismissedAt != nil else { return nil }
         guard await underCap(s.tool, .atRisk, windowStart, max: Self.atRiskMaxPerWindow) else {
             return nil
@@ -668,6 +869,10 @@ public actor NotificationEngine {
         let minsToReset = resetsAt.timeIntervalSince(s.now) / 60
         guard minsToReset > 0, minsToReset < Self.preResetWindowMin,
               wasInWarningThisWindow[s.tool] == true else { return nil }
+        if let resetsAt = s.resetsAt, let seen = await preResetSeenMark(s.tool),
+           seen.covers(PreResetMark(resetsAt: resetsAt, windowSeconds: s.primaryWindowSeconds)) {
+            return nil
+        }
         guard await underCap(s.tool, .windowResetPre, windowStart,
                              max: Self.windowResetPreMaxPerWindow) else { return nil }
         return NotificationDecision(
@@ -690,6 +895,15 @@ public actor NotificationEngine {
             resetsAt: resetsAt, primaryWindowSeconds: s.primaryWindowSeconds)
     }
 
+    /// The window an arrival baseline marked as already past its pre-reset notice.
+    private func preResetSeenMark(_ tool: Tool) async -> PreResetMark? {
+        if let known = preResetSeen[tool] { return known }
+        let raw = (try? await store?.readSetting(key: scoped(Self.preResetSeenKey(tool), tool))) ?? nil
+        let mark = PreResetMark(stored: raw)
+        preResetSeen[tool] = .some(mark)
+        return mark
+    }
+
     // MARK: Window reset (Baseline §13.2)
 
     /// `windowReset(tool)` from `StateEngine` — resets per-window in-memory state only.
@@ -697,6 +911,18 @@ public actor NotificationEngine {
     /// 90 days via the shared cleanup job); prior-window rows are invisible to enforcement
     /// because every enforcement query scopes window_start = current.
     func handleWindowReset(_ tool: Tool) async {
+        await handleWindowReset(WindowReset(tool: tool, account: accounts[tool]))
+    }
+
+    /// A reset seen on a reading of another account than the one now live was queued across a
+    /// switch. It says nothing about this account's window and is dropped.
+    func handleWindowReset(_ reset: WindowReset) async {
+        let tool = reset.tool
+        guard reset.account == accounts[tool] else {
+            Logger.debug("Window reset of a previous account — dropped",
+                         component: .notificationEngine, metadata: ["tool": tool.rawValue])
+            return
+        }
         offMachineSustained[tool] = 0
         wasInWarningThisWindow[tool] = false
         // **The block episode is deliberately not cleared here** (STEP_193). A five-hour rollover
@@ -706,7 +932,8 @@ public actor NotificationEngine {
                      component: .notificationEngine, metadata: ["tool": tool.rawValue])
         // D-128 (STEP_226): a delivered "at risk" or "quota exceeded" about the window that just
         // ended is no longer true; the presenter decides which notices that covers.
-        await presenter.windowDidReset(tool)
+        await presenter.windowDidReset(tool, account: reset.account,
+                                       endedResetsAt: reset.endedResetsAt)
     }
 
     // MARK: User dismissal (re-arm eligibility)
@@ -719,7 +946,18 @@ public actor NotificationEngine {
                                 windowSeconds: lastWindowSeconds[tool], now: now)
         try? await store?.markNotificationDismissed(
             tool: tool, eventType: eventType, windowStart: ws,
-            dismissedAt: Int(now.timeIntervalSince1970))
+            dismissedAt: Int(now.timeIntervalSince1970), account: accounts[tool])
+    }
+
+    /// The dismissal of one delivered notice, named by what the notice itself carried: the
+    /// account and the window it fired for. The row marked is that one, whichever account is
+    /// live by now.
+    public func markDismissed(tool: Tool, eventType: NotificationEventType,
+                              account: AccountKey?, windowStart: Int,
+                              now: Date = Date()) async {
+        try? await store?.markNotificationDismissed(
+            tool: tool, eventType: eventType, windowStart: windowStart,
+            dismissedAt: Int(now.timeIntervalSince1970), account: account)
     }
 
     // MARK: Gating helpers
@@ -730,7 +968,8 @@ public actor NotificationEngine {
     ) async -> Bool {
         guard let store else { return true }
         let count = (try? await store.countNotificationEvents(
-            tool: tool, eventType: type, windowStart: windowStart)) ?? 0
+            tool: tool, eventType: type, windowStart: windowStart,
+            account: accounts[tool])) ?? 0
         return count < max
     }
 
@@ -741,7 +980,8 @@ public actor NotificationEngine {
     ) async -> Bool {
         guard let store,
               let last = try? await store.lastNotificationEvent(
-                tool: tool, eventType: type, windowStart: windowStart) else { return true }
+                tool: tool, eventType: type, windowStart: windowStart,
+                account: accounts[tool]) else { return true }
         return now.timeIntervalSince1970 - Double(last.firedAt) >= cooldown
     }
 
@@ -749,24 +989,50 @@ public actor NotificationEngine {
     /// write-then-deliver). A store write failure is logged by `SQLiteStore` and does not block
     /// delivery.
     private func fire(_ decision: NotificationDecision, now: Date) async {
+        var decision = decision
+        // The account this notice is about, taken once: every write below goes under its keys,
+        // whatever account is live by the time the write runs (decision record 0006).
+        let tool = decision.tool
+        let account = accounts[tool]
+        let generation = accountGeneration[tool]
+        func stillCurrent() -> Bool { accountGeneration[tool] == generation }
+        func accountKey(_ base: String) -> String { AccountKey.settingsKey(base, account: account) }
+        decision.accountKey = account
         try? await store?.writeNotificationEvent(
-            tool: decision.tool, eventType: decision.eventType,
+            tool: tool, eventType: decision.eventType,
             firedAt: Int(now.timeIntervalSince1970), windowStart: decision.windowStart,
-            copyVariant: decision.copyVariant)
+            copyVariant: decision.copyVariant, account: account)
+        await duringFire?()
         // Written before delivery, like the row above: a block episode that fired must stay fired
-        // across a crash, a rollover and a relaunch (STEP_193).
-        if let episode = decision.blockEpisode { await setEpisodeKey(decision.tool, episode.key) }
+        // across a crash, a rollover and a relaunch (STEP_193). The in-memory mirror is keyed by
+        // tool, so it is only updated while the account is still the live one.
+        if let episode = decision.blockEpisode {
+            try? await store?.writeSetting(key: accountKey(BlockEpisode.settingsKey(for: tool)),
+                                           value: episode.key)
+            if stillCurrent() { blockEpisodeKeys[tool] = episode.key }
+        }
         // Written before delivery for the same reason: a nearly-spent warning that fired must
         // stay fired for that week or month, across a rollover, a gap and a relaunch (STEP_194).
+        // Its mirror is keyed by the account's own key, so it is right whoever is live.
         if decision.eventType == .limitNearlySpent, let limit = decision.longLimit {
-            await setNearlySpentValue(decision.tool, limit.limit, limit.nearlySpentStoredValue)
+            let key = accountKey(LongLimitAssessment.nearlySpentSettingsKey(tool: tool,
+                                                                            limit: limit.limit))
+            try? await store?.writeSetting(key: key, value: limit.nearlySpentStoredValue)
+            nearlySpentValues[key] = limit.nearlySpentStoredValue
         }
         // And the ladder's own key, only here: a step that lost arbitration wrote nothing and
         // is a candidate again on the next poll (REV-106 §2.2 — STEP_232).
         if decision.eventType == .limitAheadOfPace, let weekly = decision.longLimit,
            let step = decision.copyVariant.flatMap(WeeklyLadder.Step.init(rawValue:)) {
-            await setLadderValue(decision.tool, weekly.limit,
-                                 WeeklyLadder.storedValue(for: weekly, step: step))
+            let key = accountKey(WeeklyLadder.settingsKey(tool: tool, limit: weekly.limit))
+            let value = WeeklyLadder.storedValue(for: weekly, step: step)
+            try? await store?.writeSetting(key: key, value: value)
+            ladderValues[key] = value
+        }
+        // A notice decided for one account is never shown once another is live.
+        guard stillCurrent() else {
+            logSuppressed(tool, decision.eventType, reason: "account_changed")
+            return
         }
         await presenter.present(decision)
         Logger.info("Notification fired", component: .notificationEngine,

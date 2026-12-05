@@ -108,6 +108,27 @@ final class CodexRPCClientTests: XCTestCase {
         client.shutdown()
     }
 
+    /// `restart()` gives a fresh, initialized child, and the old child's exit fails no call made
+    /// after it (decision record 0006: a child keeps the sign-in it started with).
+    func testRestartReplacesChildAndFailsNoNewCall() async throws {
+        let transport = try healthyTransport()
+        let client = makeClient(transport)
+        _ = try await client.poll()
+        XCTAssertEqual(transport.startCount, 1)
+
+        // The old child exits slowly: its stream ends while the new child's first call waits.
+        transport.holdStreamOnTerminate = true
+        transport.responseDelay = .milliseconds(200)
+        try await client.restart()
+
+        XCTAssertEqual(transport.startCount, 2)
+        XCTAssertEqual(Array(transport.events.suffix(2)), ["terminate", "start"])
+        let result = try await client.poll()
+        XCTAssertEqual(result.account.account.planType, "enterprise")
+        XCTAssertEqual(transport.startCount, 2, "the restarted child is reused")
+        client.shutdown()
+    }
+
     func testUnavailableAfterThreeRestartFailures() async {
         let transport = FakeCodexTransport()
         transport.startError = CocoaError(.fileNoSuchFile)  // spawn always fails

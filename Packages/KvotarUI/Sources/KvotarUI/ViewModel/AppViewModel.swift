@@ -157,6 +157,40 @@ public final class AppViewModel: ObservableObject {
         reminderEpisodes[.claude] = nil
         applyUnavailable(tool: .claude)
     }
+    /// The account each tool's display state belongs to (decision record 0006); absent for a tool
+    /// that names none. The composition root reads it to build the per-account `settings` keys.
+    public private(set) var accountKeys: [Tool: AccountKey] = [:]
+    /// A switch line waiting for the next display of the tool's tab.
+    var pendingAccountChange: [Tool: String] = [:]
+
+    /// The account found live at launch, before any stored display state is seeded.
+    public func setAccount(tool: Tool, account: AccountKey?) {
+        accountKeys[tool] = account
+    }
+
+    /// The tool is now on `account`: forget what the tab remembered of the previous one — the
+    /// last look, its line, the warning episodes, the split and day grain. The active tab is left
+    /// alone, and the render stays until the new account's first reading replaces it, which the
+    /// same poll does. The composition root then seeds this account's own stored state.
+    public func resetAccountDisplay(tool: Tool, account: AccountKey?) {
+        accountKeys[tool] = account
+        lastOpenSnapshot[tool] = nil; deltaLines[tool] = nil
+        pendingAccountChange[tool] = nil
+        deltaLineGeneration[tool, default: 0] += 1
+        lastSuccessfulPollAt[tool] = nil; lastMonthlyAttribution[tool] = nil
+        lastLocalDay[tool] = nil
+        reminderEpisodes[tool] = nil
+        // The outgoing account's day report is never shown, nor kept to stand in for a failed
+        // first read, under the incoming one.
+        lastDailyReport[tool] = .loading
+    }
+
+    /// A verified switch: the line is shown at the next display of the tab, also when this
+    /// account was never looked at before. It names the account arrived at, never the previous.
+    public func noteAccountChanged(tool: Tool, email: String?, planType: String?) {
+        pendingAccountChange[tool] = DeltaLine.accountChangedLine(email: email, planType: planType)
+    }
+
     public func applyClaudeAppConnection(_ connection: ClaudeAppConnection?) {
         claudeAppConnection = connection
         renderDisplay(tool: .claude, now: Date())
@@ -683,7 +717,7 @@ public final class AppViewModel: ObservableObject {
                     lastActiveWindow: lastActiveWindow,
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: lastDailyReport[.claude], connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: forecast,
@@ -692,7 +726,7 @@ public final class AppViewModel: ObservableObject {
                     lastActiveWindow: lastActiveWindow,
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: lastDailyReport[.codex], now: now)
+                    dailyReport: shownDailyReport(.codex), now: now)
             }
         case let .cached(snapshot, state, attribution, asOf, freezeReason):
             switch tool {
@@ -704,7 +738,7 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.claude],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.claude],
-                    dailyReport: lastDailyReport[.claude], connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: nil,
@@ -713,7 +747,7 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.codex],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.codex],
-                    dailyReport: lastDailyReport[.codex], now: now)
+                    dailyReport: shownDailyReport(.codex), now: now)
             }
         }
     }
@@ -790,7 +824,8 @@ public final class AppViewModel: ObservableObject {
     /// catch-up.
     private func syncReminderEpisodes() {
         for tool in Tool.allCases {
-            guard case let .live(statuses) = menuDisplay(tool)?.longLimits ?? .unknown else {
+            guard renderIsCurrentAccount(tool),
+                  case let .live(statuses) = menuDisplay(tool)?.longLimits ?? .unknown else {
                 continue
             }
             let now = clock()
@@ -859,7 +894,10 @@ public final class AppViewModel: ObservableObject {
             persistEpisode(tool: tool, limit: limit, value: nil)
             return
         }
-        let reading = menuDisplay(tool)?.longLimits ?? .unknown
+        // Mid-switch the bar still shows the previous account's reading: it says nothing about
+        // this account's episode, so it is held like any reading the app could not take.
+        let reading = renderIsCurrentAccount(tool) ? (menuDisplay(tool)?.longLimits ?? .unknown)
+                                                   : .unknown
         if case let .live(statuses) = reading {
             guard let status = statuses.first(where: { $0.limit == limit }),
                   restored.matches(resetsAt: status.resetsAt) else {
@@ -993,6 +1031,27 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// The slot the status item renders for `tool` — the live one, or the forced fixture.
+    /// Whether the retained render is a reading of the account the tool is on now (decision
+    /// record 0006). Between a switch and the new account's first reading the bar still draws
+    /// the previous account's; no episode of the new account is judged against it.
+    /// The day report to draw beside the retained render. A report is read for the account the
+    /// tool is on now, so while the render is still the previous account's it is not drawn: one
+    /// account's projects never sit beside another's quota.
+    private func shownDailyReport(_ tool: Tool) -> DailyLocalReportState? {
+        renderIsCurrentAccount(tool) ? lastDailyReport[tool] : .loading
+    }
+
+    private func renderIsCurrentAccount(_ tool: Tool) -> Bool {
+        switch lastRender[tool] {
+        case .live(let snapshot, _, _, _, _, _, _, _, _, _):
+            return snapshot.accountKey == accountKeys[tool]
+        case .cached(let snapshot, _, _, _, _):
+            return snapshot.accountKey == accountKeys[tool]
+        case nil:
+            return true
+        }
+    }
+
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
         if let fixture = Self.menuBarFixture, fixture.tool == tool { return fixture.menuBar }
         return tool == .claude ? claudeMenu : codexMenu

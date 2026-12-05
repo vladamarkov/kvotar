@@ -447,13 +447,15 @@ main allowance and a model's five-hour and weekly windows coexist, and neither i
   (`header`: `planBadge`; `Theme.badge`) The [first-run window](first-run-window.md) draws the
   same badge from the header.
 - **Display names** (`planDisplayName`, case-insensitive): `plus` → `Plus`; `pro`, `prolite` →
-  `Pro`; `max` → `Max`; `team` → `Team`; `business`, `self_serve_business_usage_based` →
+  `Pro`; `max` → `Max`; `team` → `Team` for Claude and `Business` for Codex (which sends `team`
+  for a Business workspace; [Codex account](codex-account.md#plan-types)); `business`, `self_serve_business_usage_based` →
   `Business`; `enterprise`, `enterprise_cbp_usage_based` → `Enterprise`; `education`, `edu`, `k12`
   → `Education`; `free`, `guest` → `Free`; `go` → `Go`. Anything else shows raw, so a new plan never
   breaks the badge. Which strings each provider sends is
   [Claude account](claude-account.md#the-plan-string) and
-  [Codex account](codex-account.md#plan-types). (test
-  `DisplayFormatterTests.testPlanDisplayNameMapping`)
+  [Codex account](codex-account.md#plan-types). (tests
+  `DisplayFormatterTests.testPlanDisplayNameMapping`,
+  `testCodexTeamPlanReadsBusinessAndClaudeTeamStaysTeam`)
 - **The email** shows under the badge, small and muted, as the reading carries it; absent when
   the provider sent none. The explanation snapshot in a diagnostics bundle leaves both out.
 

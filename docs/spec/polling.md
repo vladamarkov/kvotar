@@ -1,5 +1,5 @@
 ---
-summary: The current rules for when Kvotar asks the providers for quota — the fixed cadence, the extra one-off polls and their caps, what a refused poll (HTTP 429) does, the server-advertised hold, the expired-credential path, recovery, and why a refused poll is never the user's quota running out.
+summary: The current rules for when Kvotar asks the providers for quota — the fixed cadence, the extra one-off polls and their caps, what a refused poll (HTTP 429) does, the server-advertised hold, the expired-credential path, a poll whose account is not proven, recovery, and why a refused poll is never the user's quota running out.
 read_when: Changing PollCoordinator's loop, sleeper, wake or re-check paths; PollBackoffPolicy, ResetBoundaryPolicy, JSONLTripwirePolicy, NullWindowExpeditePolicy, TurnBoundaryPolicy, StartupRetryPolicy or FirstPollGracePolicy; Retry-After or 429 handling in ClaudeAccountAdapter or CodexWhamHTTPClient; the Claude prepaid or profile call gating; the credential-expiry gate's effect on cadence; poll_health_events or quota_limit_events writes; settings.poll_cooldown_until; or any user copy that could describe polling.
 ---
 
@@ -186,9 +186,21 @@ A success alone does not clear it. (`isElevated`, `steadyDelay`, `decay`;
 statuses keep the current rung and the consecutive count and wait the base cadence (or the startup
 retry above). (`PollBackoffPolicy.failed`; `testFailureNeverAdvancesTheLadder`)
 
-**Codex:** any failure of the `codex app-server` call, a 429 included, falls through to the web
-endpoint in the same poll. Only a refusal of the web endpoint reaches the ladder. Codex has no early
-probe during a hold. (`CodexAccountAdapter.fetchQuotaSnapshotInner`)
+**Codex:** a failure of the `codex app-server` call, a 429 included, falls through to the web
+endpoint in the same poll, except when the child's reading named another workspace than the sign-in
+file or the poll was cancelled: those never take the web path
+([Codex account](codex-account.md#whose-reading-it-is)). Only a refusal of the web endpoint reaches
+the ladder. Codex has no early probe during a hold. (`CodexAccountAdapter.fetchQuotaSnapshotInner`)
+
+**A poll whose account is not proven is a failed poll** (`AccountAdapterError.ownerNotEstablished`,
+[decision 0006](../decisions/0006-accounts.md)): the tool answered, but its reading could not be
+tied to an account. It takes the step for a failed poll (base cadence, no rung, the hold left
+alone), nothing is stored or compared, and the last proven reading stays on screen. (test
+`PollCoordinatorAccountSwitchTests.testUnprovenPollKeepsLastVerifiedReadingAndHold`)
+
+**Cadence, ladder and hold are per tool, not per account.** A refusal is the endpoint's answer to
+Kvotar's requests, whichever account they carried, so an account switch changes none of them: a
+pending hold binds the next account's polls too (same test).
 
 ### The hold
 

@@ -29,6 +29,8 @@ public struct ForecastLogEntry: Sendable, Equatable {
     }
 
     public let tool: Tool
+    /// The account the reading belongs to (decision record 0006); nil for a tool that names none.
+    public var accountKey: AccountKey? = nil
     public let computedAt: Date
     public let primaryUsedPct: Double?
     public let secondaryUsedPct: Double?
@@ -117,6 +119,13 @@ public struct ForecastLogRecorder {
 
     public init(appVersion: String) {
         self.appVersion = appVersion
+    }
+
+    /// Forgets the tool's sampling clock and warning exposure. Called when the tool's account
+    /// changes (decision record 0006): both describe the previous account's window.
+    public mutating func reset(tool: Tool) {
+        lastWritten[tool] = nil
+        exposure[tool] = nil
     }
 
     /// The row to persist for this evaluation, or `nil` when neither trigger condition holds.

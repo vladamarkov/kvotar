@@ -1,4 +1,5 @@
 import XCTest
+import GRDB
 @testable import KvotarCore
 
 final class DiagnosticsBundleTests: XCTestCase {
@@ -135,8 +136,30 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertEqual(manifest.appVersion, "0.2.0 (5)")
         XCTAssertEqual(manifest.database?.capturedPayloadsWindow, 1)
         XCTAssertEqual(manifest.database?.capturedPayloadsShapeKeeps, 0)
-        XCTAssertEqual(manifest.database?.schemaMigration, "v25_model_limit_series")
+        XCTAssertEqual(manifest.database?.schemaMigration, "v28_local_session_account")
         XCTAssertTrue(manifest.contents.contains("extended-payloads.json"))
+    }
+
+    /// A database left at `v26` by the previous version is migrated when the app opens it, and
+    /// the export carries its hourly summaries with the new account column.
+    func testAuthorizedExportOfADatabaseFromBeforeTheRollupRebuild() async throws {
+        try SQLiteStore.createDatabaseForTesting(path: dbPath, through: "v26_account_boundary") {
+            try $0.execute(sql: """
+                INSERT INTO history_rollups (tool, hour_start, snapshot_count, last_polled_at)
+                VALUES ('codex', 1700000000, 2, 1700000100)
+                """)
+        }
+        DiagnosticsCapture.setEnabled(true)
+        let root = try await unzip(try await buildBundle(capture: true))
+        let copy = try XCTUnwrap(relativePaths(under: root).first { $0.hasSuffix(".db") })
+        let store = try SQLiteStore.openReadOnly(path: root.appendingPathComponent(copy).path)
+        let rows = try await store.withPool { pool in
+            try pool.read { db in
+                try Row.fetchAll(db, sql: "SELECT tool, account_key FROM history_rollups")
+                    .map { [$0["tool"] as String?, $0["account_key"] as String?] }
+            }
+        }
+        XCTAssertEqual(rows, [["codex", nil]])
     }
 
     func testCaptureOffIsExplicitInManifest() async throws {

@@ -157,8 +157,15 @@ still reports it readable, without `schema_migration`.
 
 ## `status`
 
-Prints one line per tool from the newest saved poll. (`Status.swift`, `StatusReader.swift`,
-`CLIFormat.swift`)
+Prints one line per tool from the newest saved poll of the account the tool is on now
+(`SQLiteStore.readLiveAccountsLatestPollSnapshot`, [decision 0006](../decisions/0006-accounts.md)):
+never another account's last reading. The live account and its reading come from one database
+read, so a first proof that lands meanwhile cannot pair an unowned row with the new account. A tool that names no account (Claude), or has none proven yet, reads its
+rows that name none; a database from before accounts were tracked reads as before.
+(`Status.swift`, `StatusReader.swift`, `CLIFormat.swift`; tests
+`StatusReaderAccountTests.testStatusReadsTheLiveAccountsReading`,
+`testStatusBeforeAnyAccountIsProvenReadsTheUnownedReading`, `testStatusOnADatabaseFromBeforeAccounts`,
+`testLivePointerAndReadingComeFromOneRead`)
 
 - **The state** comes from `StatusReader.read`, which classifies the saved row with no live burn
   data. How that differs from the app's own state is on
@@ -302,10 +309,11 @@ the diagnostics commands `Debug.swift`, `Capture.swift`, `Logs.swift`, `Import.s
 `BundleReader.swift`, `AnalysisStore.swift` and `StarterQueries.swift`. Package:
 `Packages/KvotarCLI/Package.swift`. Build and link: `scripts/cli.sh`. Shared pieces in
 `KvotarCore`: `SQLiteStore.openReadOnly`, `openReadWrite`, `expectedDatabasePath`,
-`readLatestPollSnapshot`; `StateEngine.classify`, `isStale`; `MonthlyLimit.runwayDays`;
+`readLatestPollSnapshot`, `readLiveAccountsLatestPollSnapshot`; `StateEngine.classify`, `isStale`; `MonthlyLimit.runwayDays`;
 `Logger.useLogFile`.
 
 Tests in `Packages/KvotarCLI/Tests/KvotarCLITests/`: `StatusRenderTests` (percent left in text,
 used in JSON), `CLIFormatTests` (not-started, absent and reset-less limits),
 `CredentialTreesUntouchedTests`, and for the diagnostics commands `CaptureCommandTests`,
-`ImportCommandTests`, `BundleReaderTests`, `AnalysisStoreTests`, `LogLineTests`.
+`ImportCommandTests`, `BundleReaderTests`, `AnalysisStoreTests`, `StarterQueriesAccountTests`,
+`LogLineTests`; `StatusReaderAccountTests` (the live account's reading).

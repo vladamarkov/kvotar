@@ -40,6 +40,10 @@ public protocol CodexRPCPolling: Sendable {
     func poll() async throws -> (account: CodexAccountRead, rateLimits: CodexRateLimits)
     /// Terminates the process and fails any in-flight calls.
     func shutdown()
+    /// Replaces the child with a fresh one, started and initialized. A child keeps the sign-in it
+    /// started with, so this is how the adapter follows a change of the sign-in file (decision
+    /// record 0006). Throws what `start()` throws.
+    func restart() async throws
 }
 
 /// Resolves the `codex` binary path (Baseline §8.6). Injected so tests avoid disk/PATH lookups.

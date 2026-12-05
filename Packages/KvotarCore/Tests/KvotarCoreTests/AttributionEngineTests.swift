@@ -7,19 +7,21 @@ final class AttributionEngineTests: XCTestCase {
     private final class FakeLocalAdapter: LocalAdapter, @unchecked Sendable {
         let tokenEvents: AsyncStream<[TokenEvent]>
         let deltaSignals: AsyncStream<LocalDeltaSignal>
-        let localWrites: AsyncStream<Date>
+        let localWrites: AsyncStream<LocalWrite>
         private let continuation: AsyncStream<[TokenEvent]>.Continuation
-        private let writeContinuation: AsyncStream<Date>.Continuation
+        private let writeContinuation: AsyncStream<LocalWrite>.Continuation
         init() {
             (tokenEvents, continuation) = AsyncStream.makeStream(of: [TokenEvent].self)
             (deltaSignals, _) = AsyncStream.makeStream(of: LocalDeltaSignal.self)
-            (localWrites, writeContinuation) = AsyncStream.makeStream(of: Date.self)
+            (localWrites, writeContinuation) = AsyncStream.makeStream(of: LocalWrite.self)
         }
         func startWatching() async {}
         func stopWatching() async {}
         func emit(_ events: [TokenEvent]) { continuation.yield(events) }
         /// A flush that appended completed lines carrying no token accounting (STEP_170).
-        func emitWrite(at: Date) { writeContinuation.yield(at) }
+        func emitWrite(at: Date, account: AccountKey? = nil) {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: account))
+        }
     }
 
     private var dbPath: String!
@@ -517,5 +519,181 @@ final class AttributionEngineTests: XCTestCase {
         let at = Date()
         let rate = await engine.localValuePerMin(for: .claude, from: at, until: at)
         XCTAssertNil(rate, "zero-length span has no rate")
+    }
+
+    // MARK: Local signals belong to an account (decision record 0006)
+
+    /// For an identified account only its own sessions' signals are its activity. Another
+    /// account's event or write, and one with no tag, are stored but move neither liveness, the
+    /// token rate nor which surfaces are active, also when they were queued before the switch.
+    func testOtherAccountsSessionDoesNotKeepLiveAccountActive() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let codex = FakeLocalAdapter()
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(), codex: codex,
+                                       bundle: try pricingBundle())
+        await engine.start()
+        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000b2")
+
+        // A is live and works on two surfaces.
+        await engine.setLiveAccount(tool: .codex, account: accountA)
+        var cli = codexEvent(session: "a-cli", dedup: "x", surface: "Codex CLI", tokens: 500)
+        cli.accountKey = accountA
+        var desktop = codexEvent(session: "a-app", dedup: "y", surface: "Codex Desktop", tokens: 400)
+        desktop.accountKey = accountA
+        codex.emit([cli, desktop])
+        let underA = await waitForAttribution(engine, tool: .codex)
+        let activeA = SurfaceWorkSplit(underA?.surfaceShares ?? []).activeSurfaces(now: Date())
+        XCTAssertEqual(activeA.count, 2)
+        XCTAssertNotNil(underA?.lastActivityAt)
+
+        // The switch to B. A write of A's file that was queued, and one with no tag, arrive after.
+        await engine.setLiveAccount(tool: .codex, account: accountB)
+        codex.emitWrite(at: Date(), account: accountA)
+        codex.emitWrite(at: Date(), account: nil)
+        var lateA = codexEvent(session: "a-cli", dedup: "z", surface: "Codex CLI", tokens: 100)
+        lateA.accountKey = accountA
+        codex.emit([lateA])
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // A's sessions are recorded, and none of them is B's: no totals, no surfaces, no
+        // liveness.
+        let underB = await engine.attribution(for: .codex)
+        XCTAssertNil(underB, "A's sessions add nothing to B")
+        var inMemory = await engine.lastActivityAt(for: .codex)
+        XCTAssertNil(inMemory)
+        let recent = await engine.localTokensLast2Min(for: .codex)
+        XCTAssertEqual(recent, 0)
+        let signal = await engine.lastLocalSignalAt(for: .codex)
+        XCTAssertNil(signal)
+
+        // B's own write is B's liveness.
+        codex.emitWrite(at: Date(), account: accountB)
+        var live: Date?
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            live = await engine.lastLocalSignalAt(for: .codex)
+            if live != nil { break }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        XCTAssertNotNil(live)
+        inMemory = await engine.lastActivityAt(for: .codex)
+        XCTAssertNil(inMemory, "a write is liveness, not a token event")
+        await engine.stop()
+    }
+
+    /// A session of the live account that has written lines and no token count yet: there are
+    /// no rows to attribute, and the write still shows as local work. Another account's write
+    /// does not.
+    func testMatchedWriteWithNoTokenRowsIsLocalWork() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let codex = FakeLocalAdapter()
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                       codex: codex, bundle: try pricingBundle())
+        await engine.start()
+        let mine = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                         workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let theirs = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                           workspaceId: "00000000-0000-4000-8000-0000000000b2")
+        await engine.setLiveAccount(tool: .codex, account: mine)
+
+        codex.emitWrite(at: Date(), account: theirs)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        var signal = await engine.lastLocalSignalAt(for: .codex)
+        XCTAssertNil(signal, "another account's write is not this account's work")
+
+        let at = Date()
+        codex.emitWrite(at: at, account: mine)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            signal = await engine.lastLocalSignalAt(for: .codex)
+            if signal != nil { break }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        XCTAssertEqual(signal, at)
+        let attribution = await engine.attribution(for: .codex)
+        XCTAssertNil(attribution, "there is still nothing stored to attribute")
+    }
+
+    /// The popover totals and the daily report of the live account: a session of another
+    /// account, stored beside its own, adds no token, session, project, surface or dollar.
+    func testOtherAccountsSessionAddsNothingToPopoverOrDailyReport() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                       codex: FakeLocalAdapter(), bundle: try pricingBundle())
+        await engine.start()
+        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000b2")
+        await engine.setLiveAccount(tool: .codex, account: accountA)
+        var own = codexEvent(session: "a-cli", dedup: "a1", surface: "Codex CLI", tokens: 500)
+        own.accountKey = accountA
+        try await store.writeTokenEvents([own])
+        let windowStart = Date().addingTimeInterval(-3600)
+        let alone = await engine.attribution(for: .codex, windowStart: windowStart)
+        // A moment ahead, so the day's half-open read includes events of this very second.
+        let dayEnd = Date().addingTimeInterval(5)
+        let aloneDay = try await engine.dailyReport(for: .codex, now: dayEnd)
+        XCTAssertEqual(aloneDay.sessionCount, 1)
+
+        var other = codexEvent(session: "b-app", dedup: "b1", surface: "Codex Desktop",
+                               tokens: 90_000, output: 9_000)
+        other.accountKey = accountB
+        let untagged = codexEvent(session: "u-ide", dedup: "u1", surface: "IDE extension",
+                                  tokens: 7_000)
+        try await store.writeTokenEvents([other, untagged])
+        let beside = await engine.attribution(for: .codex, windowStart: windowStart)
+        let besideDay = try await engine.dailyReport(for: .codex, now: dayEnd)
+
+        XCTAssertEqual(beside?.modelTotals, alone?.modelTotals)
+        XCTAssertEqual(beside?.sessionCount, 1)
+        XCTAssertEqual(beside?.surfaceShares.map(\.label), ["Codex CLI"])
+        XCTAssertEqual(beside?.windowValue, alone?.windowValue)
+        XCTAssertEqual(beside?.estValue.thirtyDay, alone?.estValue.thirtyDay)
+        XCTAssertEqual(besideDay.totalTokens, aloneDay.totalTokens)
+        XCTAssertEqual(besideDay.sessionCount, 1)
+        XCTAssertEqual(besideDay.value, aloneDay.value)
+        XCTAssertEqual(besideDay.surfaces.map(\.bucket), aloneDay.surfaces.map(\.bucket))
+        await engine.stop()
+    }
+
+    /// After a relaunch nothing is held in memory yet. The live account's own stored event is
+    /// its liveness and makes its surface active; a newer stored event of another account is
+    /// neither.
+    func testLivenessOfLiveAccountSurvivesRelaunch() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                             workspaceId: "00000000-0000-4000-8000-0000000000b2")
+        let ownAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 120)
+        var own = TokenEvent(tool: .codex, sessionId: "a-cli", project: "/repo",
+                             model: "gpt-5.5", surfaceBucket: "Codex CLI", startedAt: ownAt,
+                             inputTokens: 500, outputTokens: 0, cacheCreationTokens: 0,
+                             cacheReadTokens: 0, recordedAt: ownAt, dedupKey: "a1")
+        own.accountKey = accountA
+        var other = TokenEvent(tool: .codex, sessionId: "b-app", project: "/repo",
+                               model: "gpt-5.5", surfaceBucket: "Codex Desktop",
+                               startedAt: ownAt.addingTimeInterval(60), inputTokens: 900,
+                               outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0,
+                               recordedAt: ownAt.addingTimeInterval(60), dedupKey: "b1")
+        other.accountKey = accountB
+        try await store.writeTokenEvents([own, other])
+
+        // The relaunched engine: no flush seen, the live account restored.
+        let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                       codex: FakeLocalAdapter(), bundle: try pricingBundle())
+        await engine.setLiveAccount(tool: .codex, account: accountA)
+        let attribution = await engine.attribution(
+            for: .codex, windowStart: ownAt.addingTimeInterval(-3600))
+        XCTAssertEqual(attribution?.lastActivityAt, ownAt)
+        XCTAssertEqual(attribution?.surfaceShares.map(\.label), ["Codex CLI"])
+        XCTAssertEqual(attribution?.surfaceShares.first?.lastEventAt, ownAt)
+        let active = SurfaceWorkSplit(attribution?.surfaceShares ?? [])
+            .activeSurfaces(now: ownAt.addingTimeInterval(60))
+        XCTAssertEqual(active.count, 1)
     }
 }

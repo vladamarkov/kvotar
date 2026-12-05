@@ -193,6 +193,11 @@ public struct CodexWhamUsage: Decodable, Sendable, Equatable {
     }
 
     public let email: String?
+    /// The login and the workspace the reply belongs to. The reply carries both together, so it
+    /// names its own owner (decision record 0006). Raw values: they never leave the adapter and
+    /// are never stored or logged.
+    public let userId: String?
+    public let accountId: String?
     /// Raw plan string — never a Swift enum (PATTERNS.md §Naming conventions).
     public let planType: String?
     /// `null` in healthy idle → §13 Null-window state (§8.3).
@@ -212,7 +217,7 @@ public struct CodexWhamUsage: Decodable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case email, planType, rateLimit, spendControl, rateLimitReachedType, rateLimitResetCredits
-        case credits, additionalRateLimits
+        case credits, additionalRateLimits, userId, accountId
     }
 
     /// Custom decode so that only `rate_limit` — the one field the app acts on — can fail a
@@ -222,6 +227,8 @@ public struct CodexWhamUsage: Decodable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         rateLimit = try container.decodeIfPresent(RateLimit.self, forKey: .rateLimit)
         email = (try? container.decodeIfPresent(String.self, forKey: .email)) ?? nil
+        userId = (try? container.decodeIfPresent(String.self, forKey: .userId)) ?? nil
+        accountId = (try? container.decodeIfPresent(String.self, forKey: .accountId)) ?? nil
         planType = (try? container.decodeIfPresent(String.self, forKey: .planType)) ?? nil
         spendControl = (try? container.decodeIfPresent(SpendControl.self, forKey: .spendControl)) ?? nil
         rateLimitReachedType = Self.decodeReachedType(from: container)

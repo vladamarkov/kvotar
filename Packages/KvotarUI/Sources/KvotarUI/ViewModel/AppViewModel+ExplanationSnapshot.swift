@@ -240,7 +240,9 @@ private struct ExplanationWalk {
         guard let section else { return }
         let site = "local activity"
         if let summary = section.summary {
-            add(.localActivity, site: site, label: summary.label, value: summary.value, live: nil)
+            add(.localActivity, site: site, label: summary.label, value: summary.value, live: nil,
+                card: ExplanationRegistry.card(.localActivity, tool: tool, grain: grain,
+                                               groupedByAccount: section.groupedByAccount))
         }
         add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
             value: section.cacheHit, live: nil)

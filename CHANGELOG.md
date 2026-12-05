@@ -5,6 +5,19 @@ the line of their change.
 
 ## Unreleased
 
+- Kvotar follows a Codex account switch, such as moving between a personal and a Business
+  workspace in the Codex app, without a restart. The popover says `Codex account changed` with the
+  new account's email and plan, History marks the switch, and no notification is sent for it.
+- Each Codex account keeps its own quota history, forecast, notifications and local activity, and
+  picks them up again when you switch back. Local activity is counted under the account that
+  started each session, also for past sessions; a past session that names no account is shown
+  only while no account is identified. Quota history recorded before this version is shown under
+  the first account Kvotar identifies. Switching between two different email logins is supported
+  but has been checked only with test data.
+- Codex's `team` plan is shown as Business.
+- After you sign out of Codex and sign in again, Kvotar reads the new sign-in on its next reading
+  instead of falling back to a slower one until it is restarted.
+
 ## [0.3.0 beta.12 (21)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.12) — 2026-12-02
 
 - Connect the Claude app to read account quota when no Claude Code credential exists. Only the

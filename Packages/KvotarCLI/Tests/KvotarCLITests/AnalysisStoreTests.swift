@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 @testable import KvotarCLI
+@testable import KvotarCore
 
 /// The corpus half of `kvotar import` (STEP_74): provenance, row identity, and the two shapes
 /// it refuses outright.
@@ -269,5 +270,49 @@ final class AnalysisStoreTests: XCTestCase {
         XCTAssertEqual(before[.size] as? Int, after[.size] as? Int)
         XCTAssertFalse(FileManager.default.fileExists(atPath: databasePath + "-wal"),
                        "a read-only open must not leave a write-ahead log behind")
+    }
+
+    /// A real app database, written at `migration`, as a bundle's database.
+    private func appDatabaseBundle(named name: String, through migration: String,
+                                   seed: @escaping (Database) throws -> Void) throws -> URL {
+        let root = try BundleFixture.make(in: work, named: name, sql: nil)
+        let path = root.appendingPathComponent("kvotar.db").path
+        try SQLiteStore.createDatabaseForTesting(path: path, through: migration, seed: seed)
+        // A real bundle's copy is written with `VACUUM INTO` and is not in WAL mode; the importer
+        // opens it read-only, which needs that.
+        let queue = try DatabaseQueue(path: path)
+        try queue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA journal_mode = DELETE") }
+        try queue.close()
+        return root
+    }
+
+    /// A database from before the hourly summaries had an account (`v26`) and one after (`v27`)
+    /// both import. The summary the rebuild copied unchanged stays one row; the account's own
+    /// summary is new.
+    func testAppDatabasesBeforeAndAfterTheRollupRebuildImport() throws {
+        let oldRow = """
+            INSERT INTO history_rollups (tool, hour_start, snapshot_count, last_polled_at)
+            VALUES ('codex', 1700000000, 2, 1700000100)
+            """
+        let old = try appDatabaseBundle(named: "alice-v26", through: "v26_account_boundary") {
+            try $0.execute(sql: oldRow)
+        }
+        let new = try appDatabaseBundle(named: "alice-v27", through: "v27_rollups_per_account") {
+            try $0.execute(sql: oldRow)
+            try $0.execute(sql: """
+                INSERT INTO history_rollups
+                    (tool, hour_start, snapshot_count, last_polled_at, account_key)
+                VALUES ('codex', 1700000000, 1, 1700000200, 'digest-synthetic-a')
+                """)
+        }
+
+        let store = try AnalysisStore(path: corpusPath)
+        try store.importBundle(try bundle(at: old), tester: "alice")
+        let second = try store.importBundle(try bundle(at: new), tester: "alice")
+
+        XCTAssertTrue(try BundleFixture.columns(corpusPath, table: "history_rollups")
+            .contains("account_key"))
+        XCTAssertEqual(second.tables.first { $0.table == "history_rollups" }?.inserted, 1)
+        XCTAssertEqual(try BundleFixture.count(corpusPath, table: "history_rollups"), 2)
     }
 }

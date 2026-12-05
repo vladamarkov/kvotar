@@ -31,7 +31,8 @@ extension SQLiteStore {
         utilizationPct: Double,
         windowType: WindowType,
         sourceFile: String,
-        planType: String
+        planType: String,
+        account: AccountKey? = nil
     ) throws -> Bool {
         guard utilizationPct >= LimitsDatabaseAdapter.quotaCeilingObservationFloorPct else {
             Logger.info("Quota 429 below ceiling floor — not recorded", component: .sqliteStore,
@@ -46,10 +47,12 @@ extension SQLiteStore {
                 try pool.write { db in
                     try db.execute(sql: """
                         INSERT OR IGNORE INTO quota_limit_events
-                            (tool, timestamp, utilization_pct, window_type, source_file, plan_type)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                            (tool, timestamp, utilization_pct, window_type, source_file, plan_type,
+                             account_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """, arguments: [tool.rawValue, Int(timestamp.timeIntervalSince1970),
-                                         utilizationPct, windowType.rawValue, sourceFile, planType])
+                                         utilizationPct, windowType.rawValue, sourceFile, planType,
+                                         account?.rawValue])
                 }
             }
         } catch {
@@ -63,18 +66,28 @@ extension SQLiteStore {
     /// Utilization percentages at which a quota 429 was observed for this tool/window, on the
     /// *current* plan only — filtering by `plan_type` is how a plan change resets the personal
     /// ceiling without deleting history (§9.4 rule 4, §17.1).
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none). Two accounts
+    /// on the same plan do not share a ceiling.
     public func readQuotaLimitUtilizations(
         tool: Tool,
         windowType: WindowType,
-        planType: String
+        planType: String,
+        owner: AccountKey?? = nil
     ) throws -> [Double] {
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, windowType.rawValue, planType]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         do {
             return try withPool { pool in
                 try pool.read { db in
                     try Double.fetchAll(db, sql: """
                         SELECT utilization_pct FROM quota_limit_events
-                        WHERE tool = ? AND window_type = ? AND plan_type = ?
-                        """, arguments: [tool.rawValue, windowType.rawValue, planType])
+                        WHERE tool = ? AND window_type = ? AND plan_type = ? \(filter)
+                        """, arguments: arguments)
                 }
             }
         } catch {

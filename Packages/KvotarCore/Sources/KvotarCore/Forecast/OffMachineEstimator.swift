@@ -155,6 +155,19 @@ public actor OffMachineEstimator {
 
     private let store: SQLiteStore?
     private var lastAttribution: [Tool: WindowAttribution] = [:]
+    /// The account each tool is on. Every series read below is of that account's own rows; for
+    /// a tool that names none it is the rows that name none.
+    private var accounts: [Tool: AccountKey] = [:]
+    /// Raised by every `reset`. A computation notes it at its start and keeps nothing it
+    /// computed when it has moved: the account key alone would match again after A → B → A.
+    private var resets: [Tool: Int] = [:]
+    /// Tests only: runs in a recompute after the window's readings were read and before the
+    /// token read.
+    private var afterSeriesReadForTesting: (@Sendable () async -> Void)?
+
+    func setAfterSeriesReadForTesting(_ hook: (@Sendable () async -> Void)?) {
+        afterSeriesReadForTesting = hook
+    }
     private var lastResetsAt: [Tool: Date] = [:]
     /// The reported width of the window `lastResetsAt` names. Kept because the walk needs a real
     /// window *start*, and nothing in `quota_series` can supply the width after a restart.
@@ -166,6 +179,19 @@ public actor OffMachineEstimator {
 
     public init(store: SQLiteStore? = nil) {
         self.store = store
+    }
+
+    /// Forgets the tool's window in memory. Called when the tool's account changes (decision
+    /// record 0006): the last attribution and the window it described belong to the previous
+    /// account.
+    public func reset(tool: Tool, account: AccountKey?) {
+        accounts[tool] = account
+        resets[tool, default: 0] += 1
+        lastAttribution[tool] = nil
+        lastResetsAt[tool] = nil
+        lastWindowSeconds[tool] = nil
+        memorySeries[tool] = nil
+        memoryResetsAt[tool] = nil
     }
 
     // MARK: - Record
@@ -190,15 +216,20 @@ public actor OffMachineEstimator {
         guard let currentUsedPct, let resetsAt else {
             return await lastKnown(tool: tool, now: now)
         }
+        // One account and one generation for the whole computation, read before any await.
+        let account = accounts[tool]
+        let generation = resets[tool, default: 0]
 
         if store == nil {
             appendToMemorySeries(tool: tool, resetsAt: resetsAt,
                                  sample: SeriesSample(polledAt: now, usedPct: currentUsedPct))
         }
 
-        let attribution = await recomputeWindow(tool: tool, resetsAt: resetsAt,
+        let attribution = await recomputeWindow(tool: tool, account: account, resetsAt: resetsAt,
                                                 windowSeconds: windowSeconds,
                                                 liveUsedPct: currentUsedPct, now: now)
+        // The account changed meanwhile: the result is the previous account's, kept nowhere.
+        guard resets[tool, default: 0] == generation else { return nil }
         if let attribution {
             lastAttribution[tool] = attribution
             lastResetsAt[tool] = resetsAt
@@ -213,26 +244,32 @@ public actor OffMachineEstimator {
     /// never invents usage — `totalUsedPct` cannot rise here (the live total is floored by the
     /// cached value, and the series holds no reading newer than the last poll).
     public func current(for tool: Tool, now: Date = Date()) async -> WindowAttribution? {
+        let account = accounts[tool]
+        let generation = resets[tool, default: 0]
+        let cached = lastAttribution[tool]
         var resetsAt = lastResetsAt[tool]
         var windowSeconds = lastWindowSeconds[tool]
         if resetsAt == nil, let store {
             // Resolved from the series after a restart, which carries no width column — so the
             // width falls back to five hours here and only here (REV-60 §2, `lastActiveWindow`
             // makes the same trade for the same reason).
-            resetsAt = ((try? await store.latestQuotaSeriesPoint(tool: tool)) ?? nil)?.resetsAt
+            resetsAt = ((try? await store.latestQuotaSeriesPoint(
+                tool: tool, owner: .some(account))) ?? nil)?.resetsAt
             windowSeconds = nil
         }
-        guard let resetsAt else { return lastAttribution[tool] }
+        guard resets[tool, default: 0] == generation else { return nil }
+        guard let resetsAt else { return cached }
         let width = windowSeconds ?? Self.fallbackWindowSeconds
         let attribution = await recomputeWindow(
-            tool: tool, resetsAt: resetsAt, windowSeconds: width,
-            liveUsedPct: lastAttribution[tool]?.totalUsedPct, now: now)
+            tool: tool, account: account, resetsAt: resetsAt, windowSeconds: width,
+            liveUsedPct: cached?.totalUsedPct, now: now)
+        guard resets[tool, default: 0] == generation else { return nil }
         if let attribution {
             lastAttribution[tool] = attribution
             lastResetsAt[tool] = resetsAt
             lastWindowSeconds[tool] = width
         }
-        return attribution ?? lastAttribution[tool]
+        return attribution ?? cached
     }
 
     // MARK: - Recompute
@@ -242,14 +279,19 @@ public actor OffMachineEstimator {
     /// retrospective, which renders the *last* window's share on null-window polls).
     private func lastKnown(tool: Tool, now: Date) async -> WindowAttribution? {
         if let cached = lastAttribution[tool] { return cached }
+        let account = accounts[tool]
+        let generation = resets[tool, default: 0]
         guard let store,
-              let latest = (try? await store.latestQuotaSeriesPoint(tool: tool)) ?? nil else {
+              let latest = (try? await store.latestQuotaSeriesPoint(
+                tool: tool, owner: .some(account))) ?? nil else {
             return nil
         }
         // No width in `quota_series` — five hours, as in `current` above.
-        let attribution = await recomputeWindow(tool: tool, resetsAt: latest.resetsAt,
+        let attribution = await recomputeWindow(tool: tool, account: account,
+                                                resetsAt: latest.resetsAt,
                                                 windowSeconds: Self.fallbackWindowSeconds,
                                                 liveUsedPct: nil, now: now)
+        guard resets[tool, default: 0] == generation else { return nil }
         if let attribution {
             lastAttribution[tool] = attribution
             lastResetsAt[tool] = latest.resetsAt
@@ -260,7 +302,8 @@ public actor OffMachineEstimator {
 
     /// Reads the window's samples + token timestamps and runs the pure walk. Two prepared
     /// reads, no per-interval queries (this also runs on the JSONL-delta re-render path).
-    private func recomputeWindow(tool: Tool, resetsAt: Date, windowSeconds: TimeInterval,
+    private func recomputeWindow(tool: Tool, account: AccountKey?, resetsAt: Date,
+                                 windowSeconds: TimeInterval,
                                  liveUsedPct: Double?, now: Date) async -> WindowAttribution? {
         // **The defect REV-60 §2.1 names.** This start is the lower bound of the token query
         // below, and it was derived by subtracting a hardcoded five hours from a reset that can
@@ -275,7 +318,8 @@ public actor OffMachineEstimator {
         if let store {
             let rows = (try? await store.quotaSeries(
                 tool: tool, resetsAtNear: resetsAt,
-                tolerance: Self.resetJitterToleranceUnix)) ?? []
+                tolerance: Self.resetJitterToleranceUnix, owner: .some(account))) ?? []
+            await afterSeriesReadForTesting?()
             points = rows.map { SeriesSample(polledAt: $0.polledAt, usedPct: $0.usedPct,
                                              lastLocalActivityAt: $0.lastLocalActivityAt) }
             if let first = points.first {
@@ -284,9 +328,12 @@ public actor OffMachineEstimator {
                 // its span must be in the bucket (REV-56 §5 — STEP_84). Upper bound covers the
                 // newest interval's guard span; a failed read degrades to nil = "unknown" ⇒
                 // nothing settles (never "no tokens" ⇒ over-attribution).
+                // Only the live account's own sessions are local work of this window: another
+                // account's session on this Mac spends that account, not this one.
                 tokens = try? await store.tokenEventTimestamps(
                     tool: tool, since: windowStart,
-                    until: now.addingTimeInterval(Self.inFlightGuard + 1))
+                    until: now.addingTimeInterval(Self.inFlightGuard + 1),
+                    owner: AccountKey.localOwner(tool: tool, live: account))
                 // App coverage over `[windowStart, t_first]`. The series row at `first.polledAt`
                 // is the liveness evidence `processRunningSince` requires — only a running
                 // process could have written it — so a launch at or before the window start

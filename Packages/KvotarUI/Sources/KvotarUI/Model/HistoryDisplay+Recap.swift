@@ -272,7 +272,7 @@ extension HistoryDisplay {
     static func recapAllowanceRung(_ e: RecapEvidence) -> RecapCandidate? {
         let groups = e.structuralChanges
         guard let first = groups.first, let entry = first.entries.first else { return nil }
-        let parts = changeParts(entry)
+        let parts = changeParts(entry, tool: first.tool)
         let sentence = "\(first.tool.tabLabel) recorded \(parts.lead.lowercased()) · "
             + "\(parts.value)."
         let total = groups.reduce(0) { $0 + $1.entries.count }

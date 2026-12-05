@@ -168,6 +168,13 @@ public final class CodexRPCClient: CodexRPCPolling, @unchecked Sendable {
         transport.terminate()
     }
 
+    /// Ends the running child and starts a fresh one. The old child's exit fails only its own
+    /// calls: a call made after this returns belongs to the new child (`processGeneration`).
+    public func restart() async throws {
+        shutdown()
+        try await ensureStarted()
+    }
+
     // MARK: - Poll (Baseline §8.7 per-poll sequence)
 
     /// One poll: `account/read` then `account/rateLimits/read`, each with the 2s call timeout.

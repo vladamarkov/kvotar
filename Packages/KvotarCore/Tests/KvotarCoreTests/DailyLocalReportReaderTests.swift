@@ -359,7 +359,7 @@ final class DailyLocalReportReaderTests: XCTestCase {
     private struct NoopLocal: LocalAdapter {
         let tokenEvents = AsyncStream<[TokenEvent]> { $0.finish() }
         let deltaSignals = AsyncStream<LocalDeltaSignal> { $0.finish() }
-        let localWrites = AsyncStream<Date> { $0.finish() }
+        let localWrites = AsyncStream<LocalWrite> { $0.finish() }
         func startWatching() async {}
         func stopWatching() async {}
     }

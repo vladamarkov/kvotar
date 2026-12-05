@@ -55,4 +55,69 @@ final class CodexAuthFileReaderTests: XCTestCase {
         XCTAssertEqual(credential?.accessToken, "tok")
         XCTAssertEqual(credential?.accountId, "acct")
     }
+
+    // MARK: The sign-in file's state (decision record 0006)
+
+    func testStateTellsAbsentUnreadableMalformedAndPresentApart() throws {
+        let file = scratch.appendingPathComponent("auth.json")
+        let reader = CodexAuthFileReader(path: file)
+        XCTAssertEqual(reader.signInFile(), .absent)
+
+        try Data(#"{"tokens":{"access_token":"tok","account_id":"acct"}}"#.utf8).write(to: file)
+        guard case .present(workspaceId: "acct") = reader.signInFile().status else {
+            return XCTFail("expected present, got \(reader.signInFile().status)")
+        }
+
+        try Data("not json".utf8).write(to: file)
+        XCTAssertEqual(reader.signInFile().status, .malformed)
+        try Data(#"{"tokens":{"account_id":"acct"}}"#.utf8).write(to: file)
+        XCTAssertEqual(reader.signInFile().status, .malformed)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        XCTAssertEqual(reader.signInFile(), .unreadable)
+    }
+
+    /// A file that is there and makes no sense is not "never set up".
+    func testMalformedFileThrowsInsteadOfReadingAsAbsent() throws {
+        let file = scratch.appendingPathComponent("auth.json")
+        try Data("not json".utf8).write(to: file)
+        XCTAssertThrowsError(try CodexAuthFileReader(path: file).credential()) { error in
+            guard case AccountAdapterError.credentialUnreadable = error else {
+                return XCTFail("expected credentialUnreadable, got \(error)")
+            }
+        }
+    }
+
+    /// A valid file that holds no ChatGPT sign-in still means "not there", as before.
+    func testFileWithoutTokensHasNoCredential() throws {
+        let file = scratch.appendingPathComponent("auth.json")
+        try Data(#"{"OPENAI_API_KEY":"k","tokens":null}"#.utf8).write(to: file)
+        let reader = CodexAuthFileReader(path: file)
+        XCTAssertNil(try reader.credential())
+        XCTAssertEqual(reader.signInFile().status, .present(workspaceId: nil))
+    }
+
+    /// The fingerprint is a hash of the bytes: a replacement that keeps the size and the
+    /// modification time is still seen.
+    func testSameSizeSameTimeFileReplacementIsDetected() throws {
+        let file = scratch.appendingPathComponent("auth.json")
+        let reader = CodexAuthFileReader(path: file)
+        let stamp = Date(timeIntervalSince1970: 1_800_000_000)
+
+        try Data(#"{"tokens":{"access_token":"tok-a","account_id":"acct"}}"#.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+        let first = reader.signInFile()
+
+        try Data(#"{"tokens":{"access_token":"tok-b","account_id":"acct"}}"#.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+        let second = reader.signInFile()
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual(attributes[.modificationDate] as? Date, stamp)
+        XCTAssertEqual(first.status, second.status)
+        XCTAssertNotEqual(first.fingerprint, second.fingerprint)
+
+        // And the same bytes give the same fingerprint.
+        XCTAssertEqual(reader.signInFile().fingerprint, second.fingerprint)
+    }
 }

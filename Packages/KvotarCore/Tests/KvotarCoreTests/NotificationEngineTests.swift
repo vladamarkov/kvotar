@@ -17,7 +17,7 @@ private final class MockPresenter: NotificationPresenter, @unchecked Sendable {
     }
     var total: Int { decisions.count }
     private var _resets: [Tool] = []
-    func windowDidReset(_ tool: Tool) async { lock.withLock { _resets.append(tool) } }
+    func windowDidReset(_ tool: Tool, account: AccountKey?, endedResetsAt: Date?) async { lock.withLock { _resets.append(tool) } }
     var resets: [Tool] { lock.withLock { _resets } }
 }
 

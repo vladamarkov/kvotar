@@ -1,6 +1,6 @@
 ---
-summary: The current rules for Kvotar's quota notifications — the eleven kinds, when each fires and what suppresses it, the two firing paths and the one-per-cycle arbitration, caps, cooldowns, block episodes and the per-instance keys, the weekly ladder, the low-allowance gate, what a switched-off group does inside the engine, when permission is requested and read, delivery (sound, Focus, the one action, withdrawal at reset) and every title and body.
-read_when: Changing NotificationEngine (evaluateCycle, the Path 1 or Path 2 candidates, a cap, cooldown or priority constant, blockDecision, nearlySpentDecision, ladderCandidates, handleWindowReset, markDismissed, windowStart), NotificationEventType or its arbitrationPriority, NotificationGroup's effect in the engine, NotificationDecision, NotificationSignal or the PollCoordinator code that builds it, WeeklyLadder, WindowFact as a notification input, QuotaSnapshot.weeklyForNotifications, SQLiteStore+Notifications, UserNotificationPresenter (copy, sound, withdrawal, the action, requestAuthorization), NotificationFixture, AppDelegate's presenter wiring or refreshNotificationAuthorization, or the meaning of the block_episode.*, nearly_spent.*, ladder.* or notification_project_name_enabled settings rows.
+summary: The current rules for Kvotar's quota notifications — the eleven kinds, state kept per account and the silent baseline after an account switch, when each fires and what suppresses it, the two firing paths and the one-per-cycle arbitration, caps, cooldowns, block episodes and the per-instance keys, the weekly ladder, the low-allowance gate, what a switched-off group does inside the engine, when permission is requested and read, delivery (sound, Focus, the one action, withdrawal at reset) and every title and body.
+read_when: Changing NotificationEngine (evaluateCycle, the Path 1 or Path 2 candidates, a cap, cooldown or priority constant, blockDecision, nearlySpentDecision, ladderCandidates, handleWindowReset, markDismissed, windowStart, resetAccount, establishBaseline, recoverBaseline), NotificationEventType or its arbitrationPriority, NotificationGroup's effect in the engine, NotificationDecision, NotificationSignal or the PollCoordinator code that builds it, WeeklyLadder, WindowFact as a notification input, QuotaSnapshot.weeklyForNotifications, SQLiteStore+Notifications, UserNotificationPresenter (copy, sound, withdrawal, the action, requestAuthorization), NotificationFixture, AppDelegate's presenter wiring or refreshNotificationAuthorization, or the meaning of the block_episode.*, nearly_spent.*, ladder.*, prereset_seen.* or notification_project_name_enabled settings rows.
 ---
 
 # Notifications
@@ -262,6 +262,69 @@ Path 2 candidates are offered on that poll too, except the two window-reset noti
 signal, so the first fresh poll that finds a weekly past an unannounced mark announces it once.
 A restored reading never does. (`WeeklyLadderTests.testAFirstReadingPastTheSecondMarkSendsOnlyThatStep`)
 
+**The restored reading is the live account's own** ([quota readings](quota-readings.md#fresh-and-stale-readings)).
+A Codex with no account proven yet restores nothing, so no block can notify from rows recorded
+before accounts were tracked (test
+`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`).
+
+## Accounts
+
+**Notification state is kept per account** ([decision 0006](../decisions/0006-accounts.md)). The
+engine stays keyed by tool and is pointed at one account at a time (`resetAccount`), at launch
+with the live account and at every verified switch; what it held in memory for the previous
+account is dropped, and nothing stored is deleted.
+
+- **Settings keys** that hold one account's state (`block_episode.*`, `nearly_spent.*`,
+  `ladder.*`, `prereset_seen.*`) take the account key as a suffix for every Codex account, the
+  unidentified one included. So a returning account resumes its own episodes, and no account
+  starts from state recorded for another or before accounts were tracked. Claude's keys are
+  unchanged. (tests `NotificationEngineAccountTests.testEachAccountKeepsAndResumesItsOwnEpisode`,
+  `testToolWithoutAccountKeepsPlainSettingsKeys`, `testUnidentifiedStartsWithFreshSettingsState`)
+- **Caps, cooldowns and the At risk re-arm** count only the live account's `notification_events`
+  rows (`notification_events.account_key`). (test `testNotificationCapsAreCountedPerAccount`)
+- **A switch sends no notification on any path.** The first account ever proven on an install is
+  not a switch and notifies as usual.
+
+**The silent baseline.** The first poll after a switch sends nothing, also when the account
+arrived at is already blocked, nearly spent, past a weekly step or inside the last minutes before
+its reset. Instead `establishBaseline` records what that poll shows as already seen: the block
+episode, each nearly-spent instance, the weekly step, and, when *Window resets soon* already holds,
+a pre-reset mark for that window (`prereset_seen.<tool>`, the reset and the width). It writes no
+`notification_events` row and presents nothing, and it advances the per-window memory as any
+poll does. So the next unchanged poll sends nothing either, while a later change on that account
+notifies as usual. Skipping `evaluateCycle` alone would not do: a block and the weekly steps are
+compared with what was announced, so an unannounced one would be sent on the next poll. Reason:
+"no notification on any path" is the simplest rule to test. The block still shows in the popover
+and the menu bar. (tests `testArrivalBlockedStaysSilentAndNextUnchangedPollToo`,
+`testArrivalNearlySpentOnSecondaryIsSilent`,
+`testArrivalPastWeeklyStepIsSilentThenLaterCrossingNotifies`,
+`testArrivalShortlyBeforeResetDoesNotSendResetsSoonOnTheNextPoll`,
+`testPreResetMarkDoesNotCoverAWindowOfAnotherWidth`, `testBaselineSurvivesRelaunch`,
+`PollCoordinatorAccountSwitchTests.testArrivalOnBlockedAccountIsSilent`)
+
+**The baseline is owed until it is on disk.** The switch transaction sets
+`known_accounts.baseline_pending`; the baseline's settings values and the end of that mark are
+written in one transaction ([storage](storage.md#accounts)). While it is owed, every cycle for that
+account is silent: a poll signal establishes the baseline, and a restore or local change sends
+nothing. A failed write keeps the mark and the silence; an unreadable mark counts as owed. At
+launch an owed baseline is taken from the stored arrival reading (`recoverBaseline`), so a block
+that began after the arrival is still told. (tests
+`testSwitchWithoutBaselineIsRecoveredSilentlyAtNextLaunch`,
+`testRecoveredBaselineComesFromTheArrivalReadingSoALaterBlockIsTold`,
+`testFailedBaselineWriteKeepsTheMarkAndTheSilence`, `testUnreadableMarkKeepsTheCycleSilent`)
+
+**Nothing decided for one account is sent as another's.** A cycle that was suspended while the
+tool's account changed sends nothing (logged `reason=account_changed`). A notice already being
+fired takes its account once: its row and its episode, nearly-spent or ladder value are written
+under that account's keys, and if the account changed meanwhile it is not shown
+(`NotificationEngine.fire`; test `testNoticeInFlightAcrossASwitchStaysAsAndIsNotShown`). A window reset carries the
+account and the reset time of the window that ended (`WindowReset`); one queued across a switch is
+dropped. A returning account is compared only with its own last reading, so what changed while it
+was away is recorded in History and sends nothing on the return poll. (tests
+`testCycleSuspendedAcrossASwitchSendsNothing`, `testQueuedResetOfPreviousAccountIsDropped`,
+`testResetNamesTheWindowThatEnded`,
+`PollCoordinatorAccountSwitchTests.testReturnResumesOwnForecastAndRecordsChangeWithoutNotifying`)
+
 ## The weekly ladder
 
 Every weekly warns on the way down: **50 → 25 → 10 → 0 % left**, and **50 → 25 → 15 → 0** on a
@@ -401,8 +464,13 @@ Inside the engine:
   block delivery; a failed delivery is logged and undoes nothing. Reason: a block or a weekly
   warning that fired must stay fired across a crash or relaunch. (`NotificationEngine.fire`)
 - **One identifier per tool, event and window** (`stableRequestID` =
-  `<tool>-<event_type>-<window_start>`). A re-fire in the same window replaces the banner in
-  place instead of stacking. (`testStableRequestIDFormat`, `testRefireProducesSameStableRequestID`)
+  `<tool>-<event_type>-<window_start>`; for a tool that names its account, followed by `-` and the
+  first 16 characters of the account key, because two accounts can share a window start). A
+  re-fire in the same window replaces the banner in place instead of stacking.
+  (`testStableRequestIDFormat`, `testRefireProducesSameStableRequestID`)
+- **A notice carries its account and window.** The delivered notification's user info holds the
+  tool, the event, the window start and, for a tool that names its account, the account key (the
+  digest, never an id or email). macOS keeps it with the notice in Notification Center.
 - **Standard delivery only.** No interruption level is set, so every notice is the standard
   level. Time Sensitive delivery is deferred and absent; Critical is not used. Kvotar has no
   Focus or quiet-hours logic of its own; macOS applies Focus and Do Not Disturb to standard
@@ -418,12 +486,20 @@ Inside the engine:
   the default tab opens, not the notified tool's, and nothing is highlighted. That is the rule
   for now (maintainer's ruling); what it should become is Question 1.
 - **Any response is an acknowledgement.** Opening or dismissing a notice calls `markDismissed`,
-  which sets `dismissed_at` on the latest row of that tool and event in the current window. Only
-  the At risk re-arm reads it. So `dismissed_at` means *opened or dismissed*.
-  (`didReceive`, `onAcknowledge`; `SQLiteStoreNotificationsTests.testMarkDismissedUpdatesMostRecent`)
+  which sets `dismissed_at` on the latest row of that tool and event in the window and account the
+  notice names, whichever account is live by then. A notice with no window (delivered by an earlier
+  version) marks the current window for Claude and nothing for Codex, whose row cannot be told.
+  Only the At risk re-arm reads it. So `dismissed_at` means *opened or dismissed*.
+  (`didReceive`, `onAcknowledge`, `PollCoordinator.dismissal`;
+  `SQLiteStoreNotificationsTests.testMarkDismissedUpdatesMostRecent`,
+  `NotificationEngineAccountTests.testDismissingPreviousAccountsNoticeLeavesNewAccountsAlone`,
+  `testDismissingAsDeliveredNoticeWhileBIsLiveMarksAsRow`,
+  `PollCoordinatorAccountSwitchTests.testDismissalOfANoticeWithNoWindow`)
 - **Withdrawal at a primary-window reset.** When the state engine reports the reset, the
-  presenter removes that tool's delivered notices flagged `withdraw_at_reset` and delivered
-  before the reset: At risk, Bad timing, Fast burn spike, Off-machine burn, Multi-surface, Window
+  presenter removes that tool's and that account's delivered notices flagged `withdraw_at_reset`
+  whose window began before the ended window's reset (less 60 s); a notice that names no window,
+  or a reset that does not say which window ended, falls back to "delivered before now"
+  (`belongsToEndedWindow`; `testOnlyNoticesOfTheEndedWindowAreWithdrawn`). The notices withdrawn: At risk, Bad timing, Fast burn spike, Off-machine burn, Multi-surface, Window
   resets soon, and an Over quota whose episode is the primary or has none. Kept: a weekly or
   monthly block, Spend control, Limit nearly spent, Limit ahead of pace, Window has reset and
   Window changed. Reason: Notification Center must not keep a claim the reset made untrue. The
@@ -544,6 +620,8 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 - **A money notification kind.** The charging case is Over quota's copy; a notice before credits
   start paying was not built.
 - **A switch for Window changed.** It is rare and always actionable.
+- **Skipping the notification cycle on the switch poll, without a baseline.** A transition-driven
+  notice would be lost for good and a level-driven one would fire on the next unchanged poll.
 - **Critical alerts** and **snooze** are not used. Kvotar sets no interruption level, so every
   notice is delivered at the standard level.
 
@@ -559,6 +637,7 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 | No *Window has reset* across a relaunch | Rollover detection is in memory, so a reset while Kvotar was not running sends nothing | Accept and keep, or persist the last reset per tool; owner's call |
 | Red line reached unannounced, then relaunch | "Reached" is remembered across a relaunch only through event 9's key. If the group was off (or a block came first), the app relaunched and the provider lowered the reading in the same week, an early step could follow | Accepted in the record; no such sequence observed. Persist "reached" if one is |
 | History blocks depend on a switch | `limitHits` reads `over_quota` rows only, so the Over quota group off means no blocks in History, and Spend control blocks never appear | Decide on [History window](history.md#questions-for-owner); for example read blocks from `state_transitions` |
+| An arrival on a blocked account is silent | The first poll after a switch sends nothing, also when the account arrived at is already blocked; the block shows in the popover and the menu bar ([Accounts](#accounts)) | Proposal, only if the silence hides something: a block notification on arrival |
 | Duplicate thresholds | `NotificationEngine.fastBurnDeltaPct` (20) and `offMachineDeltaPct` (2) copy `StateEngine`'s constants of the same meaning | Point the engine at the `StateEngine` constants with its next change |
 | Multi-surface's 120 s delta | Often finds only one sample at the 120 s cadence | On [forecast](forecast.md#known-gaps) |
 | Notification percent, clock, unknown reset, copy-rule sweep | Truncated percent, system clock style, `a few min` for an unknown reset, most bodies not swept | On [display semantics](display-semantics.md#known-gaps) |
@@ -569,7 +648,8 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 Under `Packages/KvotarCore/Sources/KvotarCore/`: `Notifications/NotificationEngine.swift`,
 `Notifications/NotificationTypes.swift` (events, priorities, groups, decision, signal, presenter
 protocol), `Notifications/WeeklyLadder.swift`, `Notifications/WindowFact.swift`,
-`Storage/SQLiteStore+Notifications.swift`, `QuotaSnapshot.weeklyForNotifications` in
+`Storage/SQLiteStore+Notifications.swift`, `Storage/SQLiteStore+Accounts.swift` (`isBaselinePending`,
+`commitBaseline`), `WindowReset` in `State/StateEngine.swift`, `QuotaSnapshot.weeklyForNotifications` in
 `Adapters/AccountAdapter.swift`, `StateEngine.weeklySecondNoticePct` and
 `weeklyPrimaryNearlySpentPct` in `State/StateEngine.swift`, `LongLimitAssessment`'s
 nearly-spent key in `State/LongLimitAssessment.swift`, `BlockEpisode` in
@@ -581,7 +661,7 @@ App: `App/UserNotificationPresenter.swift`, `App/NotificationFixture.swift`; in
 `start` (the reset stream) and every `evaluateCycle` call.
 
 Tests in `Packages/KvotarCore/Tests/KvotarCoreTests/`: `NotificationEngineTests`,
-`NotificationEngineLowAllowanceTests`, `NotificationGroupTests`, `WeeklyLadderTests` with
+`NotificationEngineAccountTests`, `NotificationEngineLowAllowanceTests`, `NotificationGroupTests`, `WeeklyLadderTests` with
 `WeeklyLadderReplayFixtures`, `BlockEpisodeReplayTests`, `SQLiteStoreNotificationsTests`. In
-`AppTests/`: `UserNotificationPresenterTests`, `NotificationFixtureTests`,
+`AppTests/`: `UserNotificationPresenterTests`, `PollCoordinatorAccountSwitchTests`, `NotificationFixtureTests`,
 `NotificationPermissionHintTests`, `OnboardingGateTests`.

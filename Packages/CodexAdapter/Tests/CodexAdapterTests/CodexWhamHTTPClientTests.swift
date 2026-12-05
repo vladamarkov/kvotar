@@ -211,4 +211,47 @@ final class CodexWhamHTTPClientTests: XCTestCase {
         """
         XCTAssertThrowsError(try CodexWhamUsage.decode(from: Data(json.utf8)))
     }
+
+    // MARK: One web session across accounts (decision record 0006)
+
+    /// The live fetcher keeps one `URLSession` for the life of the app. A reply for account A
+    /// that the server allowed to be cached must not be served to account B: every request
+    /// reaches the server.
+    func testOneURLSessionAcrossSwitchReturnsNoCachedReply() async throws {
+        CountingURLProtocol.reset()
+        let fetcher = CodexURLSessionFetcher(timeout: 5, protocolClasses: [CountingURLProtocol.self])
+        let url = URL(string: "https://example.invalid/usage")!
+
+        let (first, _) = try await fetcher.get(url, headers: ["ChatGPT-Account-Id": "a"])
+        let (second, _) = try await fetcher.get(url, headers: ["ChatGPT-Account-Id": "b"])
+
+        XCTAssertEqual(CountingURLProtocol.requestCount, 2)
+        XCTAssertEqual(String(data: first, encoding: .utf8), "reply 1 for a")
+        XCTAssertEqual(String(data: second, encoding: .utf8), "reply 2 for b")
+    }
+}
+
+/// Answers every request itself, with a reply the server marks as cacheable, and counts them.
+final class CountingURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var count = 0
+
+    static var requestCount: Int { lock.withLock { count } }
+    static func reset() { lock.withLock { count = 0 } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let number = Self.lock.withLock { () -> Int in Self.count += 1; return Self.count }
+        let account = request.value(forHTTPHeaderField: "ChatGPT-Account-Id") ?? "?"
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Cache-Control": "public, max-age=3600"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .allowed)
+        client?.urlProtocol(self, didLoad: Data("reply \(number) for \(account)".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

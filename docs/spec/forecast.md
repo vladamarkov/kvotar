@@ -1,6 +1,6 @@
 ---
 summary: How Kvotar estimates a quota window's future — the burn buffer and what it may claim, cold start, the forecast tiers, the runway per tool, the blended rate behind Claude's five-hour runway, the pace clock and its 2 % grace, the poll-pair deltas, the shadow outputs and the forecast log that records them for grading.
-read_when: Changing ForecastEngine, Forecast, ForecastTier, ShadowForecast, ShadowPolicy, ShadowTables, ShadowTablesReader, ForecastLogRecorder or ForecastLogEntry; QuotaSnapshot.paceExceeded / paceElapsedPct / paceGraceFraction / primaryWindowLength, or the elapsed share longLimitAssessments computes for a weekly; BurnTierTracker; SQLiteStore.writeForecastLog / forecastLogWindowExposure / readForecastSeedSamples; the forecast, shadow-table and forecast_log wiring in App/PollCoordinator.swift; how burn, runway or pace is measured.
+read_when: Changing ForecastEngine, Forecast, ForecastTier, ShadowForecast, ShadowPolicy, ShadowTables, ShadowTablesReader, ForecastLogRecorder or ForecastLogEntry; QuotaSnapshot.paceExceeded / paceElapsedPct / paceGraceFraction / primaryWindowLength, or the elapsed share longLimitAssessments computes for a weekly; BurnTierTracker; SQLiteStore.writeForecastLog / forecastLogWindowExposure / readForecastSeedSamples; the forecast, shadow-table and forecast_log wiring in App/PollCoordinator.swift, including what an account switch resets; how burn, runway or pace is measured.
 ---
 
 # Forecast
@@ -126,7 +126,9 @@ unprovable. (`ForecastEngine.bufferPolicy(windowLength:)`, `BufferPolicy`)
   zero reaches only the burn figure, because a long window's popover header uses the pace clock.
   (`testWeeklyBufferSpansTheProofAtEveryLegalCadence`, `testWeeklyFlatSpanOverTheProofEarnsZeroBurn`)
 
-**At launch the buffer is seeded from the last hour of saved polls.** `PollCoordinator` reads the
+**At launch the buffer is seeded from the last hour of saved polls** of the tool's live account
+(an exact-owner read: never another account's rows, and never rows recorded before accounts were
+tracked; a Codex with no account proven yet is not seeded). `PollCoordinator` reads the
 `poll_snapshots` rows with a primary used percent from the last `seedLookback` (= `sampleMaxAge`),
 and `seed` replays them through the same ageing, clearing and trim rules; future and expired rows
 are rejected. Reason: a restart must not throw away valid evidence. The launch-restored reading
@@ -134,6 +136,30 @@ itself stays stale ([quota readings](quota-readings.md#fresh-and-stale-readings)
 (`ForecastEngine.seed`; `SQLiteStore.readForecastSeedSamples`;
 `PollCoordinator.restorePersistedSnapshots`; tests `testSeedRestoresRecentSameWindowEvidence`,
 `testSeedKeepsOnlyThePostResetSegment`, `testSeedRejectsExpiredAndFutureRows`)
+
+## One account at a time
+
+**The forecast is kept per account** ([decision 0006](../decisions/0006-accounts.md)). The engines
+stay keyed by tool and hold one account's state at a time, which is the product promise: one live
+account per tool. At a verified switch, before the new account's first reading is evaluated, the
+coordinator resets the tool's buffer and seeds it from the incoming account's own samples of the
+last hour (none for a new account), clears the shadow tables, the forecast log's sampling clock and
+its warning exposure (`ForecastLogRecorder.reset`). The first accepted reading is then a valid
+sample: no burn rate is inherited from the other account, and a returning account continues its
+own forecast. (`PollCoordinator.activateAccount`; tests
+`PollCoordinatorAccountSwitchTests.testBurnRateIsNotInheritedAcrossASwitch`,
+`testReturnResumesOwnForecastAndRecordsChangeWithoutNotifying`,
+`HistoryReportReaderAccountTests.testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`)
+
+**Late work is dropped.** A shadow-table rebuild captures the account and an activation generation
+when it starts and hands nothing over when either has moved; the generation is what makes
+A → B → A safe, since the key alone matches again. Shadow tables are trained only on the live
+account's own `quota_series` and `forecast_log` rows. (`adoptShadowTables`, `refreshShadowTables`;
+tests `testLateShadowRebuildAndHistoryLoadDroppedAfterABA`,
+`testOvertakenRebuildNeitherHandsOverNorFreesTheNewSlot`)
+
+**Every forecast row names its account** (`forecast_log.account_key`, from the reading's own key;
+NULL for Claude).
 
 ## Cold start and the forecast tiers
 
@@ -456,6 +482,7 @@ blocks the evaluation. (`PollCoordinator.logForecast`; tests
 | Column | Value |
 |---|---|
 | `tool`, `computed_at` | The tool and the evaluation time |
+| `account_key` | The account of the reading the evaluation used; `NULL` for Claude and for rows from before accounts were tracked |
 | `primary_used_pct`, `secondary_used_pct`, `primary_resets_at` | From the reading the evaluation used; `NULL` with no reading |
 | `burn_rate_pct_per_min` | Always the 18-minute rate, unrounded. `NULL` = unmeasured; `0` = a measured zero |
 | `eta_to_100` | `computed_at` + the runway that was used (so on Claude's five-hour window, from the blend). `NULL` when there is no runway — itself a gradable claim that nothing was burning |

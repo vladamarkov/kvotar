@@ -79,4 +79,36 @@ final class AppViewModelDailyReportTests: XCTestCase {
         XCTAssertEqual(vm.claudeState.localActivity?.availability, .staleRetained(asOf: now))
         XCTAssertEqual(vm.claudeState.localActivity?.statusCopy?.hasPrefix("As of "), true)
     }
+
+    /// **B's projects never sit beside A's quota** (decision record 0006). After a switch the
+    /// tab still draws A's reading until B's first reading arrives; B's day report can land in
+    /// between. It is kept, not drawn, until the quota beside it is B's own.
+    func testBsDayReportWaitsForBsQuota() {
+        let a = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-a")
+        let b = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-b")
+        func keyed(_ key: AccountKey, used: Double) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: used,
+                          primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                          secondaryUsedPct: 14, secondaryResetsAt: nil,
+                          rateLimitReached: false, planType: "pro", accountKey: key)
+        }
+        let vm = AppViewModel()
+        vm.setAccount(tool: .codex, account: a)
+        vm.apply(tool: .codex, snapshot: keyed(a, used: 9), forecast: forecast(.codex),
+                 state: .healthy, now: now)
+
+        vm.resetAccountDisplay(tool: .codex, account: b)
+        vm.applyDailyReport(tool: .codex, .available(report(tool: .codex)), now: now)
+        XCTAssertEqual(vm.dailyReport(for: .codex), .available(report(tool: .codex)), "kept")
+        XCTAssertNotEqual(vm.codexState.localActivity?.availability, .available,
+                          "A's quota is on screen: B's projects are not drawn beside it")
+        XCTAssertEqual(vm.codexState.localActivity?.projects.isEmpty ?? true, true)
+
+        vm.apply(tool: .codex, snapshot: keyed(b, used: 40), forecast: forecast(.codex),
+                 state: .healthy, now: now)
+        XCTAssertEqual(vm.codexState.localActivity?.availability, .available)
+        XCTAssertEqual(vm.codexState.localActivity?.projects.count, 1, "now beside B's own quota")
+    }
 }

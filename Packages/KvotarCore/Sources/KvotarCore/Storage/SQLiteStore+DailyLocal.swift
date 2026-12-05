@@ -71,9 +71,14 @@ extension SQLiteStore {
     /// `tokenTotalsByModel`, so the cells sum to what that query would return for the same span.
     /// Throws on a read failure — the caller owns the failed-versus-empty distinction, and an
     /// empty result here is a genuine "nothing observed".
-    public func dailyLocalRead(tool: Tool, since: Date, until: Date) throws -> DailyLocalRead {
+    ///
+    /// `owner` given: only the sessions of exactly that account, in all three aggregates.
+    public func dailyLocalRead(tool: Tool, since: Date, until: Date,
+                               owner: AccountKey?? = nil) throws -> DailyLocalRead {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
+        let filter = LocalOwnerFilter(owner)
+        let arguments = StatementArguments([tool.rawValue, start, end] + filter.arguments)
         guard end > start else { return DailyLocalRead(rows: [], sessionCount: 0) }
         return try withPool { pool in
             try pool.read { db in
@@ -92,10 +97,10 @@ extension SQLiteStore {
                         ON local_usage_events.session_id = local_sessions.session_id
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
-                      AND local_usage_events.recorded_at < ?
+                      AND local_usage_events.recorded_at < ? \(filter.sessions())
                     GROUP BY local_sessions.project,
                              COALESCE(local_usage_events.model, local_sessions.model)
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: arguments)
                 .map { row in
                     let latest: Int = row["latest"]
                     return DailyProjectModelRow(
@@ -125,11 +130,11 @@ extension SQLiteStore {
                         ON local_usage_events.session_id = local_sessions.session_id
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
-                      AND local_usage_events.recorded_at < ?
+                      AND local_usage_events.recorded_at < ? \(filter.sessions())
                     GROUP BY COALESCE(local_usage_events.surface_bucket,
                                       local_sessions.surface_bucket),
                              local_sessions.originator
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: arguments)
                 .map { row in
                     let latest: Int = row["latest"]
                     return DailySurfaceRow(
@@ -149,7 +154,8 @@ extension SQLiteStore {
                     WHERE tool = ? AND recorded_at >= ? AND recorded_at < ?
                       AND (input_tokens + output_tokens
                            + cache_creation_tokens + cache_read_tokens) > 0
-                    """, arguments: [tool.rawValue, start, end]) ?? 0
+                      \(filter.events())
+                    """, arguments: arguments) ?? 0
                 return DailyLocalRead(rows: rows, sessionCount: sessions, surfaces: surfaces)
             }
         }

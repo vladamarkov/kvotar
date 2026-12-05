@@ -13,8 +13,12 @@ extension SQLiteStore {
 
     /// Appends one `discontinuity_events` row per observation, all in one transaction —
     /// a single poll can reveal several moments (e.g. a limit change and a rollover).
+    ///
+    /// `account` is the account the moments belong to (decision record 0006); nil for a tool that
+    /// names none.
     public func writeDiscontinuityEvents(tool: Tool, observedAt: Date,
-                                         events: [DiscontinuityObservation]) throws {
+                                         events: [DiscontinuityObservation],
+                                         account: AccountKey? = nil) throws {
         guard !events.isEmpty else { return }
         do {
             try withPool { pool in
@@ -23,8 +27,8 @@ extension SQLiteStore {
                         try db.execute(sql: """
                             INSERT INTO discontinuity_events
                                 (tool, event_type, observed_at, window_type,
-                                 old_value, new_value, utilization_pct)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                 old_value, new_value, utilization_pct, account_key)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """, arguments: [
                                 tool.rawValue,
                                 event.eventType.rawValue,
@@ -33,6 +37,7 @@ extension SQLiteStore {
                                 event.oldValue,
                                 event.newValue,
                                 event.utilizationPct,
+                                account?.rawValue,
                             ])
                     }
                 }
@@ -68,14 +73,33 @@ extension SQLiteStore {
     }
 
     /// Rows for `tool` of any of `types` observed in `[since, until)`, oldest first. Read-only.
-    public func discontinuityEvents(tool: Tool, since: Date, until: Date,
-                                    types: [String]) throws -> [DiscontinuityRow] {
+    ///
+    /// `owner` given: that account's rows and nothing else (nil inside = rows with no account).
+    /// Left out: every row of the tool.
+    public func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
+                                    owner: AccountKey?? = nil) throws -> [DiscontinuityRow] {
+        try discontinuityEvents(tool: tool, since: since, until: until, types: types,
+                                filter: .exact(owner))
+    }
+
+    /// The History window's read of the same rows: whose rows `history` says (legacy
+    /// presentation, never for the forecast or the popover).
+    public func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
+                                    history: HistoryOwner) throws -> [DiscontinuityRow] {
+        try discontinuityEvents(tool: tool, since: since, until: until, types: types,
+                                filter: history.filter)
+    }
+
+    private func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
+                                     filter: OwnerFilter) throws -> [DiscontinuityRow] {
         guard !types.isEmpty else { return [] }
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
         let placeholders = types.map { _ in "?" }.joined(separator: ", ")
-        var arguments: [DatabaseValueConvertible] = [tool.rawValue, start, end]
+        var arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end]
         arguments.append(contentsOf: types)
+        arguments.append(contentsOf: filter.arguments)
+        let ownerClause = filter.sql
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
@@ -83,7 +107,7 @@ extension SQLiteStore {
                            utilization_pct
                     FROM discontinuity_events
                     WHERE tool = ? AND observed_at >= ? AND observed_at < ?
-                      AND event_type IN (\(placeholders))
+                      AND event_type IN (\(placeholders)) \(ownerClause)
                     ORDER BY observed_at ASC, id ASC
                     """, arguments: StatementArguments(arguments))
                 .map { row in

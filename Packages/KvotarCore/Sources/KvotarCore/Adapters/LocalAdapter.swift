@@ -32,7 +32,23 @@ public protocol LocalAdapter: Sendable {
     /// It is **never** evidence of an amount. This carries no tokens, so it must not reach
     /// `ingest`, the burn tiers, the JSONL tripwire, or the STEP_77 turn-boundary hook — only the
     /// liveness timestamp the idle tests read.
-    var localWrites: AsyncStream<Date> { get }
+    ///
+    /// Each write carries the account of the file that grew, where the file names one (decision
+    /// record 0006), so a write that is still queued when the tool's account changes is judged
+    /// by its own owner and not by whoever is live when it is read.
+    var localWrites: AsyncStream<LocalWrite> { get }
+}
+
+/// One flush in which a watched file gained completed lines.
+public struct LocalWrite: Sendable, Equatable {
+    public let at: Date
+    /// The account the file's session belongs to, from the file's own tag; nil when it has none.
+    public let accountKey: AccountKey?
+
+    public init(at: Date, accountKey: AccountKey? = nil) {
+        self.at = at
+        self.accountKey = accountKey
+    }
 }
 
 /// One normalized token-usage record parsed from a single JSONL event.
@@ -95,6 +111,12 @@ public struct TokenEvent: Sendable, Equatable {
     /// concept and leaves this `nil`; Codex sets it from the JSONL `session_meta` first line
     /// (§8.4).
     public let originator: String?
+
+    /// The account the event's session belongs to, from the session file's own tag (decision
+    /// record 0006). Nil when the file has no tag, and always for Claude. It decides whether the
+    /// event counts as activity of the live account, and is stored on the event's session row
+    /// (`local_sessions.account_key`) when that row is first written.
+    public var accountKey: AccountKey?
 
     /// The model this event's tokens may be attributed to: `model`, unless the event carries no
     /// usage at all (all four token columns zero), in which case `nil` (STEP_93 task 3). Claude
@@ -186,10 +208,14 @@ public struct Quota429Observation: Sendable, Equatable {
     public let sourceFile: String
     /// When the event was observed (falls back to read time when the line carries no timestamp).
     public let observedAt: Date
+    /// The account of the session the event was observed in, from the session file's tag; nil
+    /// when the file has none. An observation is used only for the account it belongs to.
+    public let accountKey: AccountKey?
 
-    public init(sourceFile: String, observedAt: Date) {
+    public init(sourceFile: String, observedAt: Date, accountKey: AccountKey? = nil) {
         self.sourceFile = sourceFile
         self.observedAt = observedAt
+        self.accountKey = accountKey
     }
 
     /// Shared marker test for the parsers' quota-429 detectors (WORKING ASSUMPTION — no real

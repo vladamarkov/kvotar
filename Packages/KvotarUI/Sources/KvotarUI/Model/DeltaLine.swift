@@ -296,6 +296,8 @@ public enum DeltaLine {
                     return nil
                 case .accountRebound:
                     return "Claude account changed"
+                case .accountSwitched:
+                    return accountChangedLine(email: change.email, planType: change.planType)
                 case .windowWidthChanged:
                     let old = noun(HistoryDisplay.widthName(change.oldValue) ?? grain)
                     let new = HistoryDisplay.widthName(change.newValue) ?? "a new length"
@@ -309,6 +311,22 @@ public enum DeltaLine {
                 }
             }
         }
+    }
+
+    /// The Codex account-changed line: `Codex account changed · name@example.com · Pro`. The name
+    /// is the arrived-at account's own email and plan. Either can be missing; then the line stays
+    /// neutral and never borrows the previous account's.
+    public static func accountChangedLine(email: String?, planType: String?) -> String {
+        ([codexAccountChanged] + accountNameParts(email: email, planType: planType))
+            .joined(separator: " · ")
+    }
+
+    public static let codexAccountChanged = "Codex account changed"
+
+    /// A Codex account's name: its email, then its plan, whichever are known.
+    static func accountNameParts(email: String?, planType: String?) -> [String] {
+        [email, planType.map { DisplayFormatter.planDisplayName($0, tool: .codex) }]
+            .compactMap { $0 }
     }
 
     // MARK: Pieces

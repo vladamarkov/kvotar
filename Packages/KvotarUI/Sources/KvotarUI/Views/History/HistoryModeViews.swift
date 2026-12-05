@@ -484,6 +484,7 @@ struct ExploreQuotaModeView: View {
                                 .foregroundStyle(HistoryTheme.text)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if let caption = section.caption { HistoryNote(text: caption) }
                             if let note = section.sparseNote { HistoryNote(text: note) }
                             QuotaChartView(section: section,
                                            selectedID: selected?.id,
@@ -1026,7 +1027,9 @@ struct HardBlocksModeView: View {
             chartPanel
         } else {
             let historyPanel = HistoryPanel(title: HistoryDisplay.recordedIncidentsTitle) {
-                HistoryEventList(rows: page.rows, scope: vm.scope) { vm.navigate(to: $0) }
+                VStack(alignment: .leading, spacing: 10) {
+                    HistoryEventList(rows: page.rows, scope: vm.scope) { vm.navigate(to: $0) }
+                }
             }
             if page.chart != nil {
                 if isNarrow {

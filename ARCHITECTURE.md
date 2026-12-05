@@ -58,6 +58,9 @@ local adapters ───┘          │                       │
    calmer poll-triggered evaluations in a row; a window reset or removal, a drop to idle, and local
    activity resuming out of the Elsewhere state skip that wait.
 5. **`ForecastEngine`** turns successive used-% readings into a burn rate and a runway.
+   Every reading names its account (`AccountKey`, `KvotarCore/Accounts`); `PollCoordinator` keeps
+   one live account per tool and, at a switch, writes it in one transaction and points the engines
+   at the new account ([decision 0006](docs/decisions/0006-accounts.md)).
 6. **`NotificationEngine`** decides which notification, if any, fires per evaluation (at most one per
    tool per cycle), with caps and cooldowns recorded in the database.
 7. **`AppViewModel`** holds the latest state per tool; **`DisplayFormatter`** turns it into the
@@ -85,7 +88,9 @@ queue.
   the retention job; the newest row per tool is always kept);
   local sessions and token events (permanent); poll health and quota-limit events (kept apart, see
   [polling](docs/decisions/0003-polling-and-rate-limits.md)); state transitions, notification log
-  and settings; a forecast log and quota series for later grading; time-limited diagnostics capture.
+  and settings; a forecast log and quota series for later grading; time-limited diagnostics capture;
+  the accounts each tool has been seen with (`known_accounts`, a digest per account, and the live
+  pointer in `accounts`). Quota-side rows and local sessions carry their account's key.
 - A retention job runs at launch and every 30 minutes.
 
 ## Where policy lives
@@ -94,6 +99,7 @@ queue.
 |---|---|
 | Poll cadence, 429 handling, holds | `PollBackoffPolicy` (Core), applied by `PollCoordinator` |
 | Credential reading and the expiry gate | `KeychainTokenProvider`, `ClaudeAccountAdapter`, `CodexTokenProvider` |
+| Whose account a reading or a session is | `AccountKey` (Core); the proof in `CodexAccountAdapter`; the switch in `PollCoordinator.activateAccount` |
 | Which state a tool is in | `StateEngine` |
 | Which notification fires | `NotificationEngine`; wording in `App/UserNotificationPresenter.swift` |
 | On-screen copy | `DisplayFormatter` and the explanation registry (`KvotarUI/Model`) for the menu bar and popover, `HistoryDisplay` for History; menu labels in `App/MenuBarController.swift`; a few fixed labels in views |
