@@ -57,6 +57,29 @@ final class StatusReaderAccountTests: XCTestCase {
         XCTAssertEqual(status.snapshot?.primaryUsedPct, 50)
     }
 
+    /// The live pointer and the reading come from one database read and always agree: before
+    /// the first proof both name no account, after it both name the proven one. (The interleaving
+    /// itself, a proof landing between two separate reads, needs a race harness and is not
+    /// tested here; one read leaves no point for it to land.)
+    func testLivePointerAndReadingComeFromOneRead() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let now = Date()
+        try await store.writePoll(snapshot: reading(nil, used: 50, at: now),
+                                  now: now.addingTimeInterval(-3_600))
+        var pair = try await store.readLiveAccountsLatestPollSnapshot(tool: .codex)
+        XCTAssertNil(pair.account)
+        XCTAssertEqual(pair.latest?.snapshot.primaryUsedPct, 50)
+
+        let account = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                            workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        try await store.writePoll(snapshot: reading(account, used: 7, at: now),
+                                  now: now.addingTimeInterval(-60))
+        pair = try await store.readLiveAccountsLatestPollSnapshot(tool: .codex)
+        XCTAssertEqual(pair.account, account)
+        XCTAssertEqual(pair.latest?.snapshot.accountKey, account)
+        XCTAssertEqual(pair.latest?.snapshot.primaryUsedPct, 7)
+    }
+
     /// The command-line tool runs before the updated app's first launch: the database is still
     /// the earlier version's, with no account columns, and is opened without migrating. Status
     /// reads the tool's last reading as it always did.

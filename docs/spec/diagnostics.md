@@ -252,9 +252,9 @@ kvotar import <bundle>...                          # read bundles into a separat
 `capture --disable` also deletes the captured replies, even when the app is not running.
 
 `import --print-queries` prints the starter queries for the analysis database. The two that read
-quota readings (the utilization series, and whether a forecast's time to 100 % came true) keep only
-the account each tester's newest bundle shows as live, and grade a forecast only against readings
-of its own account; on a corpus built from bundles made before accounts were tracked every reading
+quota readings (the utilization series, and whether a forecast's time to 100 % came true) keep, per
+tester, only the account in that tester's `accounts` row with the newest `updated_at`, and grade a
+forecast only against readings of its own account; on a corpus built from bundles made before accounts were tracked every reading
 counts. Bundles from before and after the v27 rollup rebuild import into one analysis database.
 (`StarterQueries.swift`; tests `StarterQueriesAccountTests.testStarterQueriesRunOnAnOldCorpusAndAMixedOne`,
 `testUtilizationSeriesReadsTheLiveAccount`, `testVerdictCorrectnessReadsTheLiveAccount`,
@@ -267,4 +267,5 @@ counts. Bundles from before and after the v27 rollup rebuild import into one ana
 | Gap | Today | Proposed |
 |---|---|---|
 | `kvotar capture --disable` leaves the expiry | It writes `"0"` and deletes the replies but keeps `diagnostics_capture_expires_at`; the app's off switch clears it. Harmless: `"0"` is off whatever the expiry says | Clear the expiry in `Capture.swift` with the next change to it |
+| The starter queries can pick the wrong account | They take the account of the tester's `accounts` row with the newest `updated_at`; two rows with the same time, or a bundle from a restored database whose pointer is older than another bundle's, can pick an account that was not live when the tester looked | Pick the account from the newest bundle by its capture time, with a test, if a real corpus shows the case |
 | Stale code comments | `DiagnosticsBundle.build`'s doc comment says the ordinary bundle has no logs; `LiveDiagnosticsSink.capture` says capture is "beta-gated" | Fix with the next change to either file |

@@ -246,83 +246,104 @@ extension SQLiteStore {
         tool: Tool, account: AccountKey? = nil
     ) throws -> (snapshot: QuotaSnapshot, polledAt: Date)? {
         try withPool { pool in
+            try pool.read { db in try Self.latestPollSnapshot(db, tool: tool, account: account) }
+        }
+    }
+
+    /// The tool's live account and that account's newest reading, in one database read, so a
+    /// first proof landing between two reads cannot pair the reading of one account with the
+    /// live pointer of another. On a database from before accounts were tracked the account is
+    /// nil and the reading is the tool's newest.
+    public func readLiveAccountsLatestPollSnapshot(
+        tool: Tool
+    ) throws -> (account: AccountKey?, latest: (snapshot: QuotaSnapshot, polledAt: Date)?) {
+        try withPool { pool in
             try pool.read { db in
-                // A database from before accounts were tracked has neither the owner column nor
-                // the remembered accounts. Every row there is the tool's one history, and its
-                // email and plan are the tool's. Only the command-line tool meets one: it reads
-                // without migrating.
-                let tracked = try Self.tracksAccounts(db)
-                let identity = tracked ? """
-                    CASE WHEN ps.account_key IS NULL THEN a.email ELSE k.email END AS email,
-                    CASE WHEN ps.account_key IS NULL THEN a.plan_type
-                         ELSE COALESCE(ps.plan_type, k.plan_type) END AS plan_type
-                    """ : "a.email AS email, a.plan_type AS plan_type"
-                let known = tracked ? """
-                    LEFT JOIN known_accounts k
-                        ON k.tool = ps.tool AND k.account_key = ps.account_key
-                    """ : ""
-                var arguments: StatementArguments = [tool.rawValue]
-                if tracked { arguments += [account?.rawValue] }
-                guard let row = try Row.fetchOne(db, sql: """
-                    SELECT ps.polled_at, ps.primary_used_pct, ps.primary_resets_at,
-                           ps.secondary_used_pct, ps.secondary_resets_at,
-                           ps.rate_limit_reached, ps.extra_usage_is_enabled,
-                           ps.spend_control_reached, ps.rate_limit_reset_credits_count,
-                           ps.monthly_limit, ps.monthly_used, ps.monthly_remaining_pct,
-                           ps.monthly_resets_at, ps.monthly_currency, ps.monthly_exponent,
-                           ps.primary_window_seconds,
-                           \(identity)
-                    FROM poll_snapshots ps
-                    LEFT JOIN accounts a ON a.tool = ps.tool
-                    \(known)
-                    WHERE ps.tool = ? \(tracked ? "AND ps.account_key IS ?" : "")
-                    ORDER BY ps.polled_at DESC, ps.id DESC
-                    LIMIT 1
-                    """, arguments: arguments) else { return nil }
-                // Monthly limit restores only when all four columns are present (they are written
-                // together or not at all); `source` is not persisted — nil by design (REV-38).
-                var monthlyLimit: MonthlyLimit?
-                if let limit = row["monthly_limit"] as Double?,
-                   let used = row["monthly_used"] as Double?,
-                   let remainingPct = row["monthly_remaining_pct"] as Int?,
-                   let resetsAt = row["monthly_resets_at"] as Int? {
-                    // Unit pair (REV-40): `.money` iff both columns are present; both NULL is
-                    // every Codex/pre-migration row ⇒ `.credits`.
-                    let unit: QuotaUnit
-                    if let currency = row["monthly_currency"] as String?,
-                       let exponent = row["monthly_exponent"] as Int? {
-                        unit = .money(currency: currency, exponent: exponent)
-                    } else {
-                        unit = .credits
-                    }
-                    monthlyLimit = MonthlyLimit(
-                        limitAmount: limit,
-                        usedAmount: used,
-                        remainingPercent: remainingPct,
-                        resetsAt: Date(timeIntervalSince1970: TimeInterval(resetsAt)),
-                        unit: unit)
-                }
-                let snapshot = QuotaSnapshot(
-                    tool: tool,
-                    primaryUsedPct: row["primary_used_pct"],
-                    primaryResetsAt: (row["primary_resets_at"] as Int?)
-                        .map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                    primaryWindowSeconds: row["primary_window_seconds"],
-                    secondaryUsedPct: row["secondary_used_pct"],
-                    secondaryResetsAt: (row["secondary_resets_at"] as Int?)
-                        .map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                    rateLimitReached: (row["rate_limit_reached"] as Int?).map { $0 != 0 },
-                    extraUsage: ExtraUsage(isEnabled: (row["extra_usage_is_enabled"] as Int? ?? 0) != 0),
-                    spendControlReached: (row["spend_control_reached"] as Int?).map { $0 != 0 },
-                    rateLimitResetCreditsCount: row["rate_limit_reset_credits_count"],
-                    monthlyLimit: monthlyLimit,
-                    email: row["email"],
-                    planType: row["plan_type"],
-                    accountKey: account)
-                let polledAt = Date(timeIntervalSince1970: TimeInterval(row["polled_at"] as Int? ?? 0))
-                return (snapshot, polledAt)
+                let account = try Self.tracksAccounts(db) ? try String.fetchOne(
+                    db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
+                    arguments: [tool.rawValue]).map(AccountKey.init(rawValue:)) : nil
+                return (account, try Self.latestPollSnapshot(db, tool: tool, account: account))
             }
         }
+    }
+
+    private static func latestPollSnapshot(
+        _ db: Database, tool: Tool, account: AccountKey?
+    ) throws -> (snapshot: QuotaSnapshot, polledAt: Date)? {
+        // A database from before accounts were tracked has neither the owner column nor
+        // the remembered accounts. Every row there is the tool's one history, and its
+        // email and plan are the tool's. Only the command-line tool meets one: it reads
+        // without migrating.
+        let tracked = try Self.tracksAccounts(db)
+        let identity = tracked ? """
+            CASE WHEN ps.account_key IS NULL THEN a.email ELSE k.email END AS email,
+            CASE WHEN ps.account_key IS NULL THEN a.plan_type
+                 ELSE COALESCE(ps.plan_type, k.plan_type) END AS plan_type
+            """ : "a.email AS email, a.plan_type AS plan_type"
+        let known = tracked ? """
+            LEFT JOIN known_accounts k
+                ON k.tool = ps.tool AND k.account_key = ps.account_key
+            """ : ""
+        var arguments: StatementArguments = [tool.rawValue]
+        if tracked { arguments += [account?.rawValue] }
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT ps.polled_at, ps.primary_used_pct, ps.primary_resets_at,
+                   ps.secondary_used_pct, ps.secondary_resets_at,
+                   ps.rate_limit_reached, ps.extra_usage_is_enabled,
+                   ps.spend_control_reached, ps.rate_limit_reset_credits_count,
+                   ps.monthly_limit, ps.monthly_used, ps.monthly_remaining_pct,
+                   ps.monthly_resets_at, ps.monthly_currency, ps.monthly_exponent,
+                   ps.primary_window_seconds,
+                   \(identity)
+            FROM poll_snapshots ps
+            LEFT JOIN accounts a ON a.tool = ps.tool
+            \(known)
+            WHERE ps.tool = ? \(tracked ? "AND ps.account_key IS ?" : "")
+            ORDER BY ps.polled_at DESC, ps.id DESC
+            LIMIT 1
+            """, arguments: arguments) else { return nil }
+        // Monthly limit restores only when all four columns are present (they are written
+        // together or not at all); `source` is not persisted — nil by design (REV-38).
+        var monthlyLimit: MonthlyLimit?
+        if let limit = row["monthly_limit"] as Double?,
+           let used = row["monthly_used"] as Double?,
+           let remainingPct = row["monthly_remaining_pct"] as Int?,
+           let resetsAt = row["monthly_resets_at"] as Int? {
+            // Unit pair (REV-40): `.money` iff both columns are present; both NULL is
+            // every Codex/pre-migration row ⇒ `.credits`.
+            let unit: QuotaUnit
+            if let currency = row["monthly_currency"] as String?,
+               let exponent = row["monthly_exponent"] as Int? {
+                unit = .money(currency: currency, exponent: exponent)
+            } else {
+                unit = .credits
+            }
+            monthlyLimit = MonthlyLimit(
+                limitAmount: limit,
+                usedAmount: used,
+                remainingPercent: remainingPct,
+                resetsAt: Date(timeIntervalSince1970: TimeInterval(resetsAt)),
+                unit: unit)
+        }
+        let snapshot = QuotaSnapshot(
+            tool: tool,
+            primaryUsedPct: row["primary_used_pct"],
+            primaryResetsAt: (row["primary_resets_at"] as Int?)
+                .map { Date(timeIntervalSince1970: TimeInterval($0)) },
+            primaryWindowSeconds: row["primary_window_seconds"],
+            secondaryUsedPct: row["secondary_used_pct"],
+            secondaryResetsAt: (row["secondary_resets_at"] as Int?)
+                .map { Date(timeIntervalSince1970: TimeInterval($0)) },
+            rateLimitReached: (row["rate_limit_reached"] as Int?).map { $0 != 0 },
+            extraUsage: ExtraUsage(isEnabled: (row["extra_usage_is_enabled"] as Int? ?? 0) != 0),
+            spendControlReached: (row["spend_control_reached"] as Int?).map { $0 != 0 },
+            rateLimitResetCreditsCount: row["rate_limit_reset_credits_count"],
+            monthlyLimit: monthlyLimit,
+            email: row["email"],
+            planType: row["plan_type"],
+            accountKey: account)
+        let polledAt = Date(timeIntervalSince1970: TimeInterval(row["polled_at"] as Int? ?? 0))
+        return (snapshot, polledAt)
     }
 
     /// Recent primary-window observations used to rehydrate `ForecastEngine` after relaunch.
