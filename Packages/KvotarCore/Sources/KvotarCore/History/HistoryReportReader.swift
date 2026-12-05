@@ -90,12 +90,10 @@ public struct HistoryReportReader: Sendable {
 
         // Whose quota-side rows the whole report reads: one legacy read decision for every
         // section, the weekly recap included (decision record 0006). The live account's rows,
-        // plus the rows from before accounts were tracked when it adopted them. A failed read is
-        // the safest owner: the tool's rows that name no account, as before accounts existed.
-        // Local totals stay whole-Mac.
-        let owner = (try? await store.historyOwner(tool: tool))
-            ?? SQLiteStore.HistoryOwner(live: nil, includesRowsWithNoAccount: true,
-                                        assumedBefore: nil)
+        // plus the rows from before accounts were tracked when it adopted them. When the owner
+        // cannot be read, no quota-side row is shown: the rows that name no account could be
+        // another account's adopted history. Local totals stay whole-Mac.
+        let owner = (try? await store.historyOwner(tool: tool)) ?? .undecided
 
         // Events — poll-side evidence, recorded from the day the app starts watching.
         let accountChanges = await accountChanges(tool: tool, from: start, until: end,
@@ -246,7 +244,7 @@ public struct HistoryReportReader: Sendable {
             types: HistoryReport.AccountChange.Kind.allCases.map(\.rawValue)
                 .filter { $0 != switched },
             history: owner)) ?? []
-        let switches = (try? await store.discontinuityEvents(
+        let switches = owner.readsNothing ? [] : (try? await store.discontinuityEvents(
             tool: tool, since: start, until: end, types: [switched])) ?? []
         // Both reads are oldest first; the merge keeps that order (a stable sort by time).
         let rows = (owned + switches).enumerated()
@@ -395,8 +393,9 @@ public struct HistoryReportReader: Sendable {
         // every poll and the rollups do not keep it (STEP_101/P1-28: `poll_snapshots` does).
         // Read from the live account's last reading: the width is what that account's window
         // is now, and the default read would find only rows that name no account.
-        let width = (try? await store.readLatestPollSnapshot(tool: tool, account: owner.live))??
-            .snapshot.primaryWindowSeconds
+        let width = owner.readsNothing ? nil
+            : (try? await store.readLatestPollSnapshot(tool: tool, account: owner.live))??
+                .snapshot.primaryWindowSeconds
         return WorkPerPercentSeries.compute(tool: tool, rollups: rollups, hourly: work,
                                             markers: markers, until: end,
                                             primaryWindowSeconds: width, calendar: calendar)

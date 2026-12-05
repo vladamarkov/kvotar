@@ -22,8 +22,20 @@ extension SQLiteStore {
         /// rows are shown marked as assumed. Nil when nothing read is assumed.
         public let assumedBefore: Date?
 
+        /// Set only when the owner could not be decided: then nothing is read, because any
+        /// guess could show one account's rows under another.
+        public private(set) var readsNothing = false
+
         /// False only in the "account not identified" mode.
         public var accountIdentified: Bool { live?.isUnidentified != true }
+
+        /// The owner when `historyOwner(tool:)` failed: no quota rows at all.
+        public static let undecided: HistoryOwner = {
+            var owner = HistoryOwner(live: nil, includesRowsWithNoAccount: false,
+                                     assumedBefore: nil)
+            owner.readsNothing = true
+            return owner
+        }()
 
         public init(live: AccountKey?, includesRowsWithNoAccount: Bool, assumedBefore: Date?) {
             self.live = live
@@ -32,6 +44,7 @@ extension SQLiteStore {
         }
 
         var filter: OwnerFilter {
+            if readsNothing { return OwnerFilter(sql: "AND 0", arguments: []) }
             guard let live else { return OwnerFilter(sql: "AND account_key IS NULL", arguments: []) }
             if includesRowsWithNoAccount {
                 return OwnerFilter(sql: "AND (account_key IS ? OR account_key IS NULL)",

@@ -165,6 +165,31 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(seed.map(\.usedPct), [30, 35])
     }
 
+    /// When the owner cannot be decided, History shows no quota-side rows for the tool: the
+    /// rows that name no account belong to the adopter, and the live account may not be it.
+    func testFailedOwnerLookupShowsNoQuotaRows() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await write(store, nil, used: 10, day: 0)
+        try await write(store, personal, used: 30, day: 1)
+        try await write(store, business, used: 70, day: 2)
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TABLE known_accounts") }
+        }
+        do {
+            _ = try await store.historyOwner(tool: .codex)
+            XCTFail("the lookup should fail without known_accounts")
+        } catch {}
+
+        let report = try codex(await reader.report(now: now))
+        XCTAssertTrue(report.quotaWindows.isEmpty, "\(report.quotaWindows.map(\.highWaterPct))")
+        XCTAssertTrue(report.weeklyLimits.isEmpty)
+        XCTAssertTrue(report.limitBlocks.isEmpty)
+        XCTAssertTrue(report.accountChanges.isEmpty)
+        XCTAssertNil(report.watchingSince)
+        XCTAssertNil(report.assumedBefore)
+    }
+
     func testUnidentifiedHistoryIsNeverAdopted() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
