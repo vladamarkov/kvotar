@@ -314,7 +314,10 @@ that began after the arrival is still told. (tests
 `testFailedBaselineWriteKeepsTheMarkAndTheSilence`, `testUnreadableMarkKeepsTheCycleSilent`)
 
 **Nothing decided for one account is sent as another's.** A cycle that was suspended while the
-tool's account changed sends nothing (logged `reason=account_changed`). A window reset carries the
+tool's account changed sends nothing (logged `reason=account_changed`). A notice already being
+fired takes its account once: its row and its episode, nearly-spent or ladder value are written
+under that account's keys, and if the account changed meanwhile it is not shown
+(`NotificationEngine.fire`; test `testNoticeInFlightAcrossASwitchStaysAsAndIsNotShown`). A window reset carries the
 account and the reset time of the window that ended (`WindowReset`); one queued across a switch is
 dropped. A returning account is compared only with its own last reading, so what changed while it
 was away is recorded in History and sends nothing on the return poll. (tests

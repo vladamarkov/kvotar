@@ -89,6 +89,12 @@ public actor NotificationEngine {
     func setBeforeDeliveryForTesting(_ hook: (@Sendable () async -> Void)?) {
         beforeDelivery = hook
     }
+    /// Tests only: runs inside `fire`, after the fired row is written and before anything else,
+    /// the point where a notice can be in flight while the tool's account changes.
+    private var duringFire: (@Sendable () async -> Void)?
+    func setDuringFireForTesting(_ hook: (@Sendable () async -> Void)?) {
+        duringFire = hook
+    }
     /// Mirror of the stored pre-reset mark. No entry: not read yet. An entry of nil: read, and
     /// there is none.
     private var preResetSeen: [Tool: PreResetMark?] = [:]
@@ -984,25 +990,49 @@ public actor NotificationEngine {
     /// delivery.
     private func fire(_ decision: NotificationDecision, now: Date) async {
         var decision = decision
-        decision.accountKey = accounts[decision.tool]
+        // The account this notice is about, taken once: every write below goes under its keys,
+        // whatever account is live by the time the write runs (decision record 0006).
+        let tool = decision.tool
+        let account = accounts[tool]
+        let generation = accountGeneration[tool]
+        func stillCurrent() -> Bool { accountGeneration[tool] == generation }
+        func accountKey(_ base: String) -> String { AccountKey.settingsKey(base, account: account) }
+        decision.accountKey = account
         try? await store?.writeNotificationEvent(
-            tool: decision.tool, eventType: decision.eventType,
+            tool: tool, eventType: decision.eventType,
             firedAt: Int(now.timeIntervalSince1970), windowStart: decision.windowStart,
-            copyVariant: decision.copyVariant, account: accounts[decision.tool])
+            copyVariant: decision.copyVariant, account: account)
+        await duringFire?()
         // Written before delivery, like the row above: a block episode that fired must stay fired
-        // across a crash, a rollover and a relaunch (STEP_193).
-        if let episode = decision.blockEpisode { await setEpisodeKey(decision.tool, episode.key) }
+        // across a crash, a rollover and a relaunch (STEP_193). The in-memory mirror is keyed by
+        // tool, so it is only updated while the account is still the live one.
+        if let episode = decision.blockEpisode {
+            try? await store?.writeSetting(key: accountKey(BlockEpisode.settingsKey(for: tool)),
+                                           value: episode.key)
+            if stillCurrent() { blockEpisodeKeys[tool] = episode.key }
+        }
         // Written before delivery for the same reason: a nearly-spent warning that fired must
         // stay fired for that week or month, across a rollover, a gap and a relaunch (STEP_194).
+        // Its mirror is keyed by the account's own key, so it is right whoever is live.
         if decision.eventType == .limitNearlySpent, let limit = decision.longLimit {
-            await setNearlySpentValue(decision.tool, limit.limit, limit.nearlySpentStoredValue)
+            let key = accountKey(LongLimitAssessment.nearlySpentSettingsKey(tool: tool,
+                                                                            limit: limit.limit))
+            try? await store?.writeSetting(key: key, value: limit.nearlySpentStoredValue)
+            nearlySpentValues[key] = limit.nearlySpentStoredValue
         }
         // And the ladder's own key, only here: a step that lost arbitration wrote nothing and
         // is a candidate again on the next poll (REV-106 §2.2 — STEP_232).
         if decision.eventType == .limitAheadOfPace, let weekly = decision.longLimit,
            let step = decision.copyVariant.flatMap(WeeklyLadder.Step.init(rawValue:)) {
-            await setLadderValue(decision.tool, weekly.limit,
-                                 WeeklyLadder.storedValue(for: weekly, step: step))
+            let key = accountKey(WeeklyLadder.settingsKey(tool: tool, limit: weekly.limit))
+            let value = WeeklyLadder.storedValue(for: weekly, step: step)
+            try? await store?.writeSetting(key: key, value: value)
+            ladderValues[key] = value
+        }
+        // A notice decided for one account is never shown once another is live.
+        guard stillCurrent() else {
+            logSuppressed(tool, decision.eventType, reason: "account_changed")
+            return
         }
         await presenter.present(decision)
         Logger.info("Notification fired", component: .notificationEngine,

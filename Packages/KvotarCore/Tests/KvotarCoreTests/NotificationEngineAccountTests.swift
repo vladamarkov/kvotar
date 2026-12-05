@@ -665,4 +665,36 @@ final class NotificationEngineAccountTests: XCTestCase {
             signal: signal(state: .overQuota, util: 100, episode: episode), now: base)
         XCTAssertEqual(presenter.kinds, [.overQuota])
     }
+
+    /// A notice in flight while the account changes: what was decided for A is stored under A's
+    /// keys and never under B's, and A's notice is not shown once B is live. B's own block
+    /// still notifies.
+    func testNoticeInFlightAcrossASwitchStaysAsAndIsNotShown() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let (engine, presenter) = makeEngine(store)
+        await engine.resetAccount(tool: .codex, account: accountA)
+        let accountB = self.accountB
+        await engine.setDuringFireForTesting { [engine] in
+            await engine.resetAccount(tool: .codex, account: accountB)
+        }
+        let episode = BlockEpisode(tool: .codex, limit: .primary, limitResetsAt: resetsAt)
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: signal(state: .overQuota, util: 100, episode: episode), now: base)
+
+        XCTAssertEqual(presenter.kinds, [], "A's notice is not shown under B")
+        let episodeKey = BlockEpisode.settingsKey(for: .codex)
+        let underA = try await store.readSetting(
+            key: AccountKey.settingsKey(episodeKey, account: accountA))
+        let underB = try await store.readSetting(
+            key: AccountKey.settingsKey(episodeKey, account: accountB))
+        XCTAssertEqual(underA, episode.key, "the episode is A's")
+        XCTAssertNil(underB, "nothing of A's is written under B's keys")
+
+        await engine.setDuringFireForTesting(nil)
+        await engine.evaluateCycle(
+            change: change(to: .overQuota, from: .healthy, util: 100, episode: episode),
+            signal: signal(state: .overQuota, util: 100, episode: episode), now: base)
+        XCTAssertEqual(presenter.kinds, [.overQuota], "B's own block is told")
+    }
 }
