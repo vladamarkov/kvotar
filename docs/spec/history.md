@@ -1,5 +1,5 @@
 ---
-summary: The current rules for the History window — how it opens and lives, the typed arrivals from other surfaces, its four modes (Weekly recap, Explore quota, Explore usage, Hard blocks) with their copy and evidence rules, the 30-day report it reads, and the quota-window outcome fold that History and the forecast's shadow tables share.
+summary: The current rules for the History window — how it opens and lives, the typed arrivals from other surfaces, its four modes (Weekly recap, Explore quota, Explore usage, Hard blocks) with their copy and evidence rules, the 30-day report it reads and whose account it shows, and the quota-window outcome fold that History and the forecast's shadow tables share.
 read_when: Changing HistoryWindowController, HistoryViewModel, HistoryDestination, HistoryExperience, HistoryDisplay (any HistoryDisplay*.swift file), HistoryWeeks, the views under Views/History; HistoryReport, HistoryReportReader, QuotaWindowOutcomes, QuotaWindowOutcome, WeeklyLimitOutcome, or the History reads in SQLiteStore+History.swift (limitHits, watchingSince, the hourly reads); what a Hard blocks row is made of; the work-per-1% display gate (windowChangeSummary, qualifyingCycles); or any History copy.
 ---
 
@@ -110,6 +110,15 @@ which exist only from the day Kvotar started watching.
 - **Closing hides it.** `isReleasedWhenClosed` is false, so the next `show` reuses the same
   window with a fresh report. Reason: releasing on close would leave the controller holding a
   freed window. Polling is unaffected.
+- **An account change empties it.** When a tool's live account changes, or is first proven, what
+  is shown was read for the previous account, so it goes at once (`HistoryViewModel.accountChanged`)
+  instead of staying up while the next load runs, and nothing of it comes back if that load returns
+  nothing. Mode, provider and selections are the reader's place and stay. An open window loads
+  again; a closed one loads at its next open. It also loads again when the one-time session-owner
+  pass finishes ([local usage](local-usage.md#sessions-by-account)). (`HistoryWindowController.accountChanged`;
+  tests `HistoryViewModelReloadAfterChangeTests.testAccountChangeClearsTheExperienceAndANilLoadKeepsNothing`,
+  `testAccountChangeWhileClosedClearsWithoutLoading`, `testSameAccountRefreshNeverBlanks`,
+  `PollCoordinatorAccountSwitchTests.testOpenHistoryRefreshesAtFirstProofAndSwitch`)
 - **Every open reloads, and so does every focus.** `show` resets the view (`prepareForOpen`), then
   reloads. `windowDidBecomeKey` only reloads. Reason: a first-launch window fills in as the launch
   backfill lands rows, and re-focusing an open window must keep the reader's place and any
@@ -265,6 +274,32 @@ receiver parses can drift from the link that built it. (`Model/HistoryDestinatio
 table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`:
 `periodDays = 30`)
 
+- **One account per tool** ([decision 0006](../decisions/0006-accounts.md)). Every quota-side
+  section of a tool reads one owner, decided once per report (`SQLiteStore.historyOwner`): the live
+  account's own rows, plus the rows recorded before accounts were tracked when that account adopted
+  them. Another account's rows are never shown; Claude reads as before. When the owner cannot be
+  read, no quota-side row is shown, because rows that name no account could be another account's
+  adopted history. In the "account not identified" mode the history is its own and is never
+  merged into a named account. Local figures read the live account's sessions
+  ([local usage](local-usage.md#sessions-by-account)); with no account proven yet every session of
+  the tool. (`HistoryReportReader.toolReport`; tests
+  `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
+  `testHistoryOwnerFollowsTheAdoptionMark`, `testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
+  `testFailedOwnerLookupShowsNoQuotaRows`, `testUnidentifiedHistoryIsNeverAdopted`,
+  `testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`)
+- **Rows from before accounts were tracked are marked.** When the shown history includes adopted
+  rows, `ToolReport.assumedBefore` is the moment of adoption. Explore quota draws a hairline
+  through both charts at that moment with the heading `Recorded before Kvotar tracked accounts`
+  over the part before it, and no line joins an assumed window to the account's own (the strip and
+  the weekly curve both break there). A week in the recap, a day's detail and Hard blocks carry
+  the same heading when a block, a change or a weekly limit they show comes from before; activity
+  alone never does. (`quotaAssumedBoundary`, `quotaSegments`, `isAssumed`; tests
+  `HistoryExperienceAccountTests.testStripBreaksAtTheMomentAccountsWereTracked`,
+  `testWeeklyCurveIsTwoRunsAcrossTheMoment`, `testRecapOfAWeekBeforeAdoptionShowsOldRowsMarked`,
+  `testDayDetailAndHardBlocksMarkEventsFromBeforeTracking`, `testAReadingAloneOnEachSideIsDrawn`,
+  `testHeadingKeepsItsRoom`)
+- **`Account not identified`** is the caption under Codex's title in Explore quota in the
+  "account not identified" mode; nowhere else. (test `testUnidentifiedModeIsCaptioned`)
 - **Never throws.** A failed read empties that part of that tool's section; the window degrades
   to fewer rows, never a blank page, and never invents a zero or a project. (type comment; test
   `HistoryReportReaderTests.testEmptyCorpusYieldsEmptyReportNotZeros`)
@@ -312,7 +347,10 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
   `testDayModelValuesAlignWithTheirTotalsAndSumToTheDayValue`,
   `testDayModelValuesMarkFallbackPricing`)
 - **Account changes** are the `discontinuity_events` of five kinds (`plan_changed`,
-  `window_added`, `window_removed`, `window_width_changed`, `early_reset`). Plan rows are collapsed
+  `window_added`, `window_removed`, `window_width_changed`, `early_reset`), plus `account_rebound`
+  (the Claude app, below) and `account_switched`. The rows are the shown owner's, except
+  `account_switched`, which is read for the whole tool: a switch belongs to both accounts it joins
+  and shows under either. Plan rows are collapsed
   on the way out by `PlanChangeStability.settled`: a pair of plan names trading places three times
   or more is two sources disagreeing, not an account changing. Stored rows are untouched.
   (`accountChanges`; test `testAccountChangesCarryWindowFactsAndCollapseAFlappingPlanPair`)
@@ -798,13 +836,20 @@ Whether History should keep its own record: Questions for owner, item 1.)
 recorded account changes. It is context near an event, never a claimed cause.
 (`allowancePanel`; test `testAllowanceHistoryFollowsTheInvestigation`)
 
-- **Change rows** are newest first: `Plan changed · <date>` → `go → plus`, `Window added`,
+- **Change rows** are newest first: `Plan changed · <date>` → `go → plus` (plan names as the
+  provider wrote them, except Codex `team`, which reads `Business`, the badge's rule;
+  `DisplayFormatter.planChangeName`), `Codex account changed` → the arrived account's email and plan
+  joined with ` · ` (`—` when neither is known; the hover line is the lead alone; the name is read
+  from the account's current row, so a later plan change shows there), `Window added`,
   `Window removed`, `Window changed`, `Reset early` → `weekly window`. A width change and a window
   added at the same instant fold into one `Windows changed` row (`weekly → 5-hour + weekly`).
   Identical facts collapse into one row with a count (`Reset early · 3× · <span>`). At most 5
   rows, then `Earlier changes` → `<n> more · <span>`. Widths only, never a size.
-  (`allowanceChangeRows`, `changeEntries`, `changeParts`; test
-  `testRepeatedIdenticalChangesCollapseIntoOneCountedRow`)
+  (`allowanceChangeRows`, `changeEntries`, `changeParts`; tests
+  `testRepeatedIdenticalChangesCollapseIntoOneCountedRow`,
+  `HistoryExperienceAccountTests.testCodexTeamReadsBusinessInPlanChangedRows`,
+  `CodexAccountChangedCopyTests.testHistoryRowNamesTheAccountArrivedAt`, `testHoverLineIsTheLeadAlone`,
+  `testKeysAreNeverShownAndTheSwitchIsItsOwnEntry`)
 - **The verdict** reads the work-per-1% series from
   [capacity learning](capacity-learning.md#the-work-per-1-series); the gate on what may be said
   is this page's (`windowChangeSummary`, `qualifyingCycles`, `correctedRate`):
@@ -883,6 +928,7 @@ recorded account changes. It is context near an event, never a claimed cause.
 | "Last 30 days" wording oversells the poll-side half | The popover link reads `History · last 30 days` and the menu-item comment says "the last 30 days of the local corpus"; quota windows, blocks and changes start at the watching date | The label is [popover](popover.md)'s to decide; fix the comment with the next change to `MenuBarController` |
 | Live diagnostics can read the live database | With `KVOTAR_LIVE=1`, several env-gated tests reach the real database file. `HistoryExperienceLiveDiagnostics` falls back to `SQLiteStore.defaultPath()` when `KVOTAR_LIVE_DB` is unset (`HistoryExperienceLiveDiagnostics.swift:18`) and opens it writable with migrations on, though its type comment says read-only. `ExplanationLiveDiagnostics` falls back the same way (`ExplanationLiveDiagnostics.swift:145`), then copies the file before opening it. Core `LiveDiagnostics` opens `SQLiteStore.defaultPath()` directly in four tests (`LiveDiagnostics.swift:31`, `:52`, `:129`, `:160`) and falls back to it in two more (`:201`, `:254`); only `testLiveQuotaWindowOutcomes` demands a copy (`:313`). `HistoryExperienceSnapshots` opens whatever `KVOTAR_LIVE_DB` names writable | Require an explicit database copy in every live test: skip unless `KVOTAR_LIVE_DB` is set and is not the live path, and open it with `readOnly: true, runMigrations: false` (`SQLiteStore.openReadOnly`) |
 | `HistoryDestination.focus == .projects` is carried but never read | The projects hand-off sets `focus: .projects`; nothing reads it (the `.quotaWindow` focus is read). The day's project rows show because the day is selected | Read it (scroll to the project rows) or drop the case |
+| Only the live account's history is shown | A remembered account's history is kept and shown nowhere; the switch row is the only trace of it | Proposals, each its own decision: an account picker in History; a "last seen" line for an inactive account ([product scope](product-scope.md#known-gaps)) |
 | A comment names a release stage | `HistoryViewModel`'s selection comment ties "nothing persisted" to a release stage | Drop the stage from the comment |
 
 ## Code and tests
@@ -909,12 +955,14 @@ UI, under `Packages/KvotarUI/Sources/KvotarUI/`: `Model/HistoryExperience.swift`
 `Previews/HistoryPreviews.swift`.
 
 Tests. Core (`Packages/KvotarCore/Tests/KvotarCoreTests/`): `HistoryReportReaderTests`,
-`HistoryReportWeeklyLimitsTests`, `QuotaWindowOutcomesTests`, `PlanChangeStabilityTests`,
+`HistoryReportWeeklyLimitsTests`, `HistoryReportReaderAccountTests`, `QuotaWindowOutcomesTests`,
+`PlanChangeStabilityTests`,
 `NotificationGroupTests.testOverQuotaDisabledDropsOverQuota`. UI
 (`Packages/KvotarUI/Tests/KvotarUITests/`): `HistoryExperienceContractTests`,
 `HistoryExperienceRecapTests`, `HistoryExperienceQuotaTests`, `HistoryExperienceExploreTests`,
 `HistoryExperienceHardBlocksTests`, `HistoryExperienceAllowanceTests`,
-`HistoryExperienceChartTests`, `HistoryDayHoverTests`, `HistoryWeeksTests`,
+`HistoryExperienceChartTests`, `HistoryExperienceAccountTests`, `CodexAccountChangedCopyTests`,
+`HistoryViewModelReloadAfterChangeTests`, `HistoryDayHoverTests`, `HistoryWeeksTests`,
 `HistoryViewModelDestinationTests`, `HistoryViewModelNavigationTests`,
 `HistoryViewModelSelectionTests`, fixtures in `HistoryExperienceFixtures`. App:
 `QuotaSurfacePresenterTests.testCloseActiveSurfaceClosesWhicheverIsUp`.
@@ -934,6 +982,6 @@ tests share the fallback (see Known gaps).
 An explicit reconnection to a different verified Claude app account/organization adds an
 `account_rebound` fact to the existing account-change markers and recap: “Claude account changed”.
 Its detail is “Connected again to the Claude app”. No identity is printed or stored in that event.
-Old quota history remains stored, with the change marked; the series are not partitioned by
-account. A stopped source produces no new quota readings before reconnection. Tests:
+Old quota history remains stored, with the change marked; Claude's series are not partitioned by
+account (Codex's are: *One account per tool* above). A stopped source produces no new quota readings before reconnection. Tests:
 `ClaudeAppDisplayTests.testHistoricalSourceAndChangedAccountFact` and `ClaudeAppSourceTests`.
