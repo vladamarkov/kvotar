@@ -604,6 +604,12 @@ public struct HistoryExperience: Sendable {
             return [samples[..<breakIndex], samples[breakIndex...]]
         }
 
+        /// The samples that stand alone in their run: no line reaches them, so each is drawn as
+        /// a dot of its own.
+        public var isolatedSamples: [QuotaSample] {
+            runs.filter { $0.count == 1 }.compactMap(\.first)
+        }
+
         /// The sample the window's mark sits on.
         public var mark: QuotaSample? { samples.indices.contains(markIndex) ? samples[markIndex] : nil }
     }
@@ -733,6 +739,20 @@ public struct HistoryExperience: Sendable {
         public init(x: Double, heading: String) {
             self.x = min(max(x, 0), 1)
             self.heading = heading
+        }
+
+        /// The room the heading needs at the chart's note size, and its gap to the line.
+        public static let headingWidth: CGFloat = 230
+        public static let headingGap: CGFloat = 6
+
+        /// Where the heading's box starts across a plot `plotWidth` wide, and whether it ends
+        /// at the line. It ends just before the line where there is room; near the start of the
+        /// axis it starts at the plot's edge and runs on past the line, whole, rather than
+        /// shrinking to a few letters.
+        public func headingPlacement(plotWidth: CGFloat) -> (leading: CGFloat, endsAtLine: Bool) {
+            let end = CGFloat(x) * plotWidth - Self.headingGap
+            if end - Self.headingWidth >= 0 { return (end - Self.headingWidth, true) }
+            return (0, false)
         }
     }
 

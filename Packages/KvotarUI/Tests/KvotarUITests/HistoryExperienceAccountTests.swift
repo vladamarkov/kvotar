@@ -119,6 +119,34 @@ final class HistoryExperienceAccountTests: XCTestCase {
         XCTAssertNil(HXFix.pages([plain], .tool(.codex)).hardBlocks.assumedNote)
     }
 
+    /// One weekly reading on each side of the moment: two runs of one, and both are drawn.
+    func testAReadingAloneOnEachSideIsDrawn() throws {
+        let samples = [HistoryExperience.QuotaSample(x: 0.2, fraction: 0.1, hoverBody: ""),
+                       HistoryExperience.QuotaSample(x: 0.8, fraction: 0.3, hoverBody: "")]
+        let curve = HistoryExperience.QuotaCurve(id: "w", pointID: "p", samples: samples,
+                                                 faded: false, endLabel: nil, boundaryX: nil,
+                                                 markIndex: 1, breakIndex: 1)
+        XCTAssertEqual(curve.isolatedSamples, samples)
+        let whole = HistoryExperience.QuotaCurve(id: "w", pointID: "p", samples: samples,
+                                                 faded: false, endLabel: nil, boundaryX: nil,
+                                                 markIndex: 1)
+        XCTAssertTrue(whole.isolatedSamples.isEmpty, "a line runs through both")
+    }
+
+    /// The heading is never cut to a few letters: near the start of the axis it starts at the
+    /// plot's edge, whole; with room it ends just before the line.
+    func testHeadingKeepsItsRoom() {
+        let near = HistoryExperience.QuotaBoundary(x: 0.05, heading: "h")
+            .headingPlacement(plotWidth: 600)
+        XCTAssertEqual(near.leading, 0)
+        XCTAssertFalse(near.endsAtLine)
+        let far = HistoryExperience.QuotaBoundary(x: 0.8, heading: "h")
+            .headingPlacement(plotWidth: 600)
+        XCTAssertTrue(far.endsAtLine)
+        XCTAssertEqual(far.leading + HistoryExperience.QuotaBoundary.headingWidth,
+                       480 - HistoryExperience.QuotaBoundary.headingGap)
+    }
+
     func testUnidentifiedModeIsCaptioned() throws {
         let section = try XCTUnwrap(quota([HXFix.tool(.codex, quotaWindows: contiguous,
                                                       accountIdentified: false)]).sections.first)

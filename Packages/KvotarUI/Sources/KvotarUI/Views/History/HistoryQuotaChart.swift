@@ -231,6 +231,16 @@ private struct QuotaPlot: View {
         ForEach(Array(curve.runs.enumerated()), id: \.offset) { _, run in
             self.run(Array(run), faded: curve.faded, width: width)
         }
+        // A reading alone in its run has no line through it: a dot of its own, so a reading on
+        // each side of the moment accounts were tracked is two visible readings, not one.
+        ForEach(Array(curve.isolatedSamples.enumerated()), id: \.offset) { _, sample in
+            Circle()
+                .fill(HistoryTheme.accent(section.provider).opacity(curve.faded ? 0.5 : 0.9))
+                .frame(width: 5, height: 5)
+                .position(position(x: sample.x, fraction: sample.fraction, width: width))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         if let boundaryX = curve.boundaryX {
             Path { path in
                 let x = gutter + width * boundaryX
@@ -259,7 +269,7 @@ private struct QuotaPlot: View {
     }
 
     /// One run of a curve's samples: the light area under it and the line through it. A run of
-    /// one sample draws nothing; the mark, where it stands there, is drawn by the curve.
+    /// one sample draws nothing here; the curve draws it as a dot.
     @ViewBuilder
     private func run(_ samples: [HistoryExperience.QuotaSample], faded: Bool,
                      width: CGFloat) -> some View {
@@ -299,14 +309,15 @@ private struct QuotaPlot: View {
         .stroke(HistoryTheme.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
         .allowsHitTesting(false)
         if chart == .weekly || section.curves.isEmpty {
+            let place = boundary.headingPlacement(plotWidth: width)
             Text(boundary.heading)
                 .font(HistoryTheme.note)
                 .foregroundStyle(HistoryTheme.tertiary)
                 .lineLimit(1)
                 .fixedSize()
-                .frame(width: max(x - gutter - 6, 0), alignment: .trailing)
-                .clipped()
-                .offset(x: gutter, y: -2)
+                .frame(width: HistoryExperience.QuotaBoundary.headingWidth,
+                       alignment: place.endsAtLine ? .trailing : .leading)
+                .offset(x: gutter + place.leading, y: -2)
                 .allowsHitTesting(false)
                 .accessibilityLabel(boundary.heading)
         }
