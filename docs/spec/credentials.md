@@ -26,8 +26,10 @@ has a row in *Known gaps* below, which a later agreed issue closes.
    chance for Codex to renew. The ruling changes no safety rule; Kvotar still never refreshes and
    never asks anything to. Today no such observation exists. Since
    [decision 0006](../decisions/0006-accounts.md) the child is restarted once each time the sign-in
-   file changes (a new file is Codex's own write, a sign-in or a token rotation), never per poll
-   ([Codex account](codex-account.md#whose-reading-it-is)).
+   file changes (a new file is Codex's own write, a sign-in or a token rotation), and when it
+   answers for another workspace than the file's: at most once per poll and for at most three polls
+   in a row, after which it is not restarted for that conflict again until the file changes or the
+   replies agree. Never on every poll ([Codex account](codex-account.md#whose-reading-it-is)).
 2. **A rejected token (401 or 403) gets its own sign-in line, for Claude and Codex,** like the
    expired one. [Decision 0001](../decisions/0001-never-refresh-a-token.md) stays as written.
    Reason: waiting will not fix a rejected token, and the line names the one action that helps.
@@ -88,8 +90,9 @@ what the user sees is [display semantics](display-semantics.md).
 ### Codex
 
 - **Where:** `~/.codex/auth.json`, written by Codex. (`CodexAuthFileReader.defaultPath`)
-- **How:** a plain file read. Decoded: `tokens.access_token` and `tokens.account_id`; the refresh
-  token is not in the decoded shape. The file is never written.
+- **How:** a plain file read. The whole JSON object is parsed and only `tokens.access_token` and
+  `tokens.account_id` are taken from it; the refresh token is never taken out, stored or logged.
+  The file is never written.
   (`CodexAuthFileReader.credential`; `NoRefreshNetworkSeamTests.testReadingAuthJSONLeavesItByteIdentical`)
 - **The token only on the web leg.** The normal path is the local `codex app-server`, which uses
   Codex's own sign-in; Kvotar sends it no token. Kvotar sends the token only when it calls

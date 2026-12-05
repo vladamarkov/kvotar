@@ -27,24 +27,28 @@ and that Codex session files are tagged with the account that started them.
 
 - **The key.** `AccountKey.identified` is the SHA-256 hex of `"<tool>|<user id>|<workspace id>"`,
   the Claude app binding's method. One user in two workspaces gives two keys; so do two users in
-  one workspace. The digest keeps the provider's ids out of the database. It does not hide who the
-  account is: it sits beside the plain-text email and is the same in every export. The fixed key
+  one workspace. The account tables and columns and the ordinary account data hold only the
+  digest; a reply captured under the extended-diagnostics consent window is the one place the raw
+  ids are kept. The digest does not hide who the account is: it sits beside the plain-text email
+  and is the same in every export. The fixed key
   `unidentified` is the "no sign-in file" mode, whose history is never merged into a named account.
 - **Proof of owner.** A reading from the app-server child is accepted under the ids the child
-  itself reports when both calls of the poll name the same workspace and that workspace is the
-  sign-in file's. This rests on behaviour seen in Codex 0.173.0 and 0.174.0 (30 of 30 readings of
+  itself reports when both calls of the poll name the same workspace and, when the sign-in file
+  names a workspace, it is that one. This rests on behaviour seen in Codex 0.173.0 and 0.174.0 (30 of 30 readings of
   an old child named the old account; a fresh child followed every switch), not on a promise by
-  Codex. A web reply names its own user and workspace and must match the workspace it was sent
-  for. A reading without a proven owner is a failed poll: it is not stored and not compared.
+  Codex. A web reply names its own user and workspace, and when the request carried a workspace
+  the reply must name that one. A reading without a proven owner is a failed poll: it is not stored and not compared.
 - **A switch** writes the live pointer, the account's row, its first reading and the
   `account_switched` event in one transaction. The first account ever proven is not a switch. A
   new account starts empty; a returning one resumes its own history, forecast and notification
   state. The first poll after a switch sends nothing and records what it shows as already seen.
-- **Old rows.** Rows recorded before accounts were tracked keep an empty account column and are
-  never rewritten. The first identified account of a tool carries the time of adoption, and the
-  whole History window shows the older rows under it, marked "Recorded before Kvotar tracked
+- **Old rows.** Quota rows recorded before accounts were tracked keep an empty account column and
+  are never rewritten. The first identified account of a tool carries the time of adoption, and the
+  whole History window shows those older rows under it, marked "Recorded before Kvotar tracked
   accounts", with a break in the charts. They are never used for the forecast, notifications,
-  the popover or the first comparison.
+  the popover or the first comparison. Past local sessions are not adopted: a tagged one goes to
+  the account that started it, which can be a later account, and an untagged one is counted only
+  where no account is identified.
 
 ## Non-goals
 
@@ -71,8 +75,9 @@ The app-server child restarts each time the sign-in file changes, token rotation
 a second, nothing visible). Sessions with no tag are shown under no account, so an account's local
 totals can be lower than the whole-Mac totals shown before. After a switch in the desktop app,
 terminal sessions can keep spending the previous account, and their work shows under it. Two
-different emails were tested with synthetic data only. Rules 1–4 are untouched: no new credential
-read or write, no refresh, and the stored digest holds no raw id or content.
+different emails were tested with synthetic data only. Rules 1–4 are untouched: the sign-in file is
+now also read again after a successful child poll, still a passive read with no write and no
+refresh, and the stored digest holds no raw id or content.
 
 ## Status
 

@@ -168,7 +168,10 @@ every successful poll that reports one, whether or not a five-hour window runs).
 
 An account is one login in one workspace ([decision 0006](../decisions/0006-accounts.md)). Its key
 is `AccountKey`: the SHA-256 hex of `"<tool>|<user id>|<workspace id>"`, or the fixed value
-`unidentified` for Codex's "no sign-in file" mode. **No table holds a raw id or a workspace name.**
+`unidentified` for Codex's "no sign-in file" mode. **The account tables, the account columns and
+ordinary account data hold no raw id and no workspace name;** a reply captured under the
+extended-diagnostics consent window (`raw_payloads`) is the one place raw ids are kept
+([diagnostics](diagnostics.md#redaction-before-storage)).
 (Test `SQLiteStoreAccountsTests.testAccountStorageHoldsNoRawId`)
 
 - **`known_accounts`**, primary key `(tool, account_key)`: `kind` (`identified` or `unidentified`),
