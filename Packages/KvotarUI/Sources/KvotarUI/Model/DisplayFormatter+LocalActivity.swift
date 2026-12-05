@@ -93,7 +93,9 @@ extension DisplayFormatter {
             sourceTag: freshnessTag(base: localSourceBase(tool), asOf: report?.lastEventAt,
                                     now: now),
             lastEventAt: report?.lastEventAt,
-            readAt: report?.readUntil)
+            readAt: report?.readUntil,
+            // The same rule that decides whose sessions the report read.
+            groupedByAccount: AccountKey.localOwner(tool: tool, live: snapshot?.accountKey) != nil)
     }
 
     /// The day's local apps as rows (STEP_197 — UI Spec §REV92 / D-118).

@@ -156,11 +156,19 @@ public enum ExplanationRegistry {
 
     // MARK: Concept cards (rules 1–3, 5, 7)
 
+    /// The Codex local-activity card's last sentence for an identified account: the figures are
+    /// the sessions that account started (decision record 0006).
+    public static let accountGroupingSentence =
+        "Activity is grouped by the account that started each session."
+
     /// The card for `element` on `tool`, or `nil` where the spec cell reads "—" (inert) and for
     /// E-08, which has no fixed cell (D-90). `grain` is the D-58 window-grain word (`5-hour` /
     /// `Weekly` / `Monthly`) that fills the Codex placeholders — the tab's primary row is
-    /// width-named, so the three cells that name it are too.
-    public static func card(_ element: ExplanationElement, tool: Tool, grain: String? = nil) -> String? {
+    /// width-named, so the three cells that name it are too. `groupedByAccount` adds one
+    /// sentence to the Codex local-activity card when its figures are one account's own
+    /// sessions (decision record 0006); every other card ignores it.
+    public static func card(_ element: ExplanationElement, tool: Tool, grain: String? = nil,
+                            groupedByAccount: Bool = false) -> String? {
         switch (element, tool) {
         case (.primaryWindow, .claude):
             return "**5-hour window.** The clock starts with your first message, not at a fixed time, so the reset moves with when you started. Usage returns to zero at the reset."
@@ -265,7 +273,8 @@ public enum ExplanationRegistry {
         case (.localActivity, .claude):
             return "**Today on this Mac.** Work Claude Code logged here since midnight, grouped by project. Anything else on your account — Claude Desktop, the web, another computer — isn't in it. These are grouped folders, not a list of open repositories."
         case (.localActivity, .codex):
-            return "**Today on this Mac.** Work the Codex apps logged here since midnight, grouped by project. Anything else on your account — the web app, your phone, another computer — isn't in it. These are grouped folders, not a list of open repositories."
+            let card = "**Today on this Mac.** Work the Codex apps logged here since midnight, grouped by project. Anything else on your account — the web app, your phone, another computer — isn't in it. These are grouped folders, not a list of open repositories."
+            return groupedByAccount ? card + " " + accountGroupingSentence : card
 
         case (.projectRecency, .claude), (.projectRecency, .codex):
             return "**Most recent.** This project has the newest logged activity today. It doesn't mean the window is open or anything is running now."
