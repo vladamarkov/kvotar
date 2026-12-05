@@ -1086,4 +1086,3 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertTrue(own, "the live account's own day is read")
     }
 }
-
