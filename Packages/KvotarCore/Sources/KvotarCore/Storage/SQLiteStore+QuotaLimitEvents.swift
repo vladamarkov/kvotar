@@ -66,18 +66,28 @@ extension SQLiteStore {
     /// Utilization percentages at which a quota 429 was observed for this tool/window, on the
     /// *current* plan only — filtering by `plan_type` is how a plan change resets the personal
     /// ceiling without deleting history (§9.4 rule 4, §17.1).
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none). Two accounts
+    /// on the same plan do not share a ceiling.
     public func readQuotaLimitUtilizations(
         tool: Tool,
         windowType: WindowType,
-        planType: String
+        planType: String,
+        owner: AccountKey?? = nil
     ) throws -> [Double] {
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, windowType.rawValue, planType]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         do {
             return try withPool { pool in
                 try pool.read { db in
                     try Double.fetchAll(db, sql: """
                         SELECT utilization_pct FROM quota_limit_events
-                        WHERE tool = ? AND window_type = ? AND plan_type = ?
-                        """, arguments: [tool.rawValue, windowType.rawValue, planType])
+                        WHERE tool = ? AND window_type = ? AND plan_type = ? \(filter)
+                        """, arguments: arguments)
                 }
             }
         } catch {

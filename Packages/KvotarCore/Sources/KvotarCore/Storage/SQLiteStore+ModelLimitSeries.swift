@@ -33,21 +33,28 @@ extension SQLiteStore {
     /// Every model-allowance reading for `tool` in `[since, until)`, oldest first. Rows without
     /// a utilization or a reset are skipped — there is no window to fold them into. Half-open,
     /// matching `quotaSeriesRange`.
-    public func modelLimitSeriesRange(tool: Tool, since: Date,
-                                      until: Date) throws -> [ModelLimitSeriesRow] {
-        try withPool { pool in
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func modelLimitSeriesRange(tool: Tool, since: Date, until: Date,
+                                      owner: AccountKey?? = nil) throws -> [ModelLimitSeriesRow] {
+        var filter = ""
+        var arguments: StatementArguments = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, limit_key, limit_name, window_slot, used_pct, resets_at,
                            window_seconds
                       FROM model_limit_series
                     WHERE tool = ? AND polled_at >= ? AND polled_at < ?
-                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL
+                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL \(filter)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: arguments)
                 .map { row in
                     ModelLimitSeriesRow(
                         polledAt: Date(timeIntervalSince1970:

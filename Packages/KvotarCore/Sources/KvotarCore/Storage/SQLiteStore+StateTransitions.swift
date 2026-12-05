@@ -65,19 +65,26 @@ extension SQLiteStore {
     /// Transitions **into** a critical state for `tool` in `[since, until)`, oldest first.
     /// Read-only; the bounded History read (STEP_158). Rows older than the table's 90-day
     /// retention are gone by design — absence of a row is absence of retained evidence.
-    public func criticalStateEntries(tool: Tool, since: Date,
-                                     until: Date) throws -> [CriticalStateEntry] {
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func criticalStateEntries(tool: Tool, since: Date, until: Date,
+                                     owner: AccountKey?? = nil) throws -> [CriticalStateEntry] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
         let placeholders = Self.criticalToStates.map { _ in "?" }.joined(separator: ", ")
-        var arguments: [DatabaseValueConvertible] = [tool.rawValue, start, end]
+        var arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end]
         arguments.append(contentsOf: Self.criticalToStates)
+        var filter = ""
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments.append(owner?.rawValue)
+        }
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT timestamp, to_state, utilization_pct FROM state_transitions
                     WHERE tool = ? AND timestamp >= ? AND timestamp < ?
-                      AND to_state IN (\(placeholders))
+                      AND to_state IN (\(placeholders)) \(filter)
                     ORDER BY timestamp ASC, id ASC
                     """, arguments: StatementArguments(arguments))
                 .map { row in

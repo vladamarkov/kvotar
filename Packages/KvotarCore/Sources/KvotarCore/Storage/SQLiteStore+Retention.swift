@@ -290,16 +290,26 @@ extension SQLiteStore {
     /// The hourly rollups for `tool` with `hour_start` in `[since, until)`, oldest first — the
     /// permanent poll-side series (REV-69 / STEP_114 reads it for the work-per-1 % computation).
     /// Internal, like `HistoryRollup` itself: Core readers only. Read-only.
-    func historyRollups(tool: Tool, since: Date, until: Date) throws -> [HistoryRollup] {
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none). Within one
+    /// hour, rows come in `last_polled_at` order.
+    func historyRollups(tool: Tool, since: Date, until: Date,
+                        owner: AccountKey?? = nil) throws -> [HistoryRollup] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, start, end]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT * FROM history_rollups
-                    WHERE tool = ? AND hour_start >= ? AND hour_start < ?
-                    ORDER BY hour_start ASC
-                    """, arguments: [tool.rawValue, start, end])
+                    WHERE tool = ? AND hour_start >= ? AND hour_start < ? \(filter)
+                    ORDER BY hour_start ASC, last_polled_at ASC
+                    """, arguments: arguments)
                 .map(HistoryRollup.init(row:))
             }
         }

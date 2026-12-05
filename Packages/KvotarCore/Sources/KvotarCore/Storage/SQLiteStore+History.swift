@@ -234,17 +234,26 @@ extension SQLiteStore {
     /// Events section printed before. STEP_120 widened it once more, by the same argument: the
     /// block rows need the window key beside the instant, and the dates are then `.map(\.firedAt)`.
     /// The `WHERE` clause has not moved through either widening.
-    public func limitHits(tool: Tool, since: Date, until: Date) throws -> [LimitHit] {
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func limitHits(tool: Tool, since: Date, until: Date,
+                          owner: AccountKey?? = nil) throws -> [LimitHit] {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue, start, end]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT fired_at, window_start FROM notification_events
                     WHERE tool = ? AND event_type = 'over_quota'
-                      AND fired_at >= ? AND fired_at < ?
+                      AND fired_at >= ? AND fired_at < ? \(filter)
                     ORDER BY fired_at ASC
-                    """, arguments: [tool.rawValue, start, end])
+                    """, arguments: arguments)
                     .map { row in
                         let firedAt: Int = row["fired_at"]
                         let windowStart: Int = row["window_start"]
@@ -371,12 +380,20 @@ extension SQLiteStore {
     /// bucket. Events (plan changes, limit hits) can only be recorded from this point, unlike the
     /// token corpus, which the launch backfill reaches 90 days behind. `nil` until the first
     /// cleanup pass has rolled anything up (a machine watched for under two hours).
-    public func watchingSince(tool: Tool) throws -> Date? {
-        try withPool { pool in
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func watchingSince(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
+        var filter = ""
+        var arguments: StatementArguments = [tool.rawValue]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: """
-                    SELECT MIN(hour_start) FROM history_rollups WHERE tool = ?
-                    """, arguments: [tool.rawValue])
+                    SELECT MIN(hour_start) FROM history_rollups WHERE tool = ? \(filter)
+                    """, arguments: arguments)
                     .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }
         }

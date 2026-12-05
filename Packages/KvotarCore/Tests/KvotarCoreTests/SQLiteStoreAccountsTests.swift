@@ -496,4 +496,89 @@ final class SQLiteStoreAccountsTests: XCTestCase {
                                                              owner: .some(c))
         XCTAssertNil(outcomeC, "an account with no readings has no previous window")
     }
+
+    // MARK: Exact-owner reads
+
+    /// Every History reader given an owner returns that account's rows only: never the rows that
+    /// name no account, never another account's. Left out, it reads every row as before.
+    func testHistoryReadersGivenAnOwnerReturnOnlyItsRows() async throws {
+        let base = Int(self.base.timeIntervalSince1970)
+        let owners: [(key: String?, pct: Double)] = [
+            (nil, 10), (personal.rawValue, 20), (business.rawValue, 30),
+        ]
+        try await store.withPool { pool in
+            try pool.write { db in
+                for (index, owner) in owners.enumerated() {
+                    let at = base + index * 60
+                    try db.execute(sql: """
+                        INSERT INTO quota_series
+                            (tool, polled_at, primary_used_pct, primary_resets_at,
+                             secondary_used_pct, secondary_resets_at, account_key)
+                        VALUES ('codex', ?, ?, ?, ?, ?, ?)
+                        """, arguments: [at, owner.pct, base + 18_000, owner.pct,
+                                         base + 604_800, owner.key])
+                    try db.execute(sql: """
+                        INSERT INTO model_limit_series
+                            (tool, polled_at, limit_key, window_slot, used_pct, resets_at,
+                             account_key)
+                        VALUES ('codex', ?, 'model-synthetic', 'primary', ?, ?, ?)
+                        """, arguments: [at, owner.pct, base + 18_000, owner.key])
+                    try db.execute(sql: """
+                        INSERT INTO state_transitions
+                            (tool, timestamp, from_state, to_state, triggered_by,
+                             utilization_pct, account_key)
+                        VALUES ('codex', ?, 'on_track', 'at_risk', 'poll', ?, ?)
+                        """, arguments: [at, owner.pct, owner.key])
+                    try db.execute(sql: """
+                        INSERT INTO notification_events
+                            (tool, event_type, fired_at, window_start, account_key)
+                        VALUES ('codex', 'over_quota', ?, ?, ?)
+                        """, arguments: [at, at, owner.key])
+                    try db.execute(sql: """
+                        INSERT INTO quota_limit_events
+                            (tool, timestamp, utilization_pct, window_type, source_file,
+                             plan_type, account_key)
+                        VALUES ('codex', ?, ?, 'five_hour', 'synthetic', 'pro', ?)
+                        """, arguments: [at, owner.pct, owner.key])
+                    try db.execute(sql: """
+                        INSERT INTO history_rollups
+                            (tool, hour_start, snapshot_count, primary_used_pct_last,
+                             last_polled_at, account_key)
+                        VALUES ('codex', ?, 1, ?, ?, ?)
+                        """, arguments: [base + index * 3_600, owner.pct,
+                                         base + index * 3_600, owner.key])
+                }
+            }
+        }
+        let since = self.base.addingTimeInterval(-60)
+        let until = self.base.addingTimeInterval(86_400)
+
+        for (key, pct) in [(Optional(personal), 20.0), (Optional(business), 30.0), (nil, 10.0)] {
+            let owner: AccountKey?? = .some(key)
+            let secondary = try await store.quotaSeriesSecondaryRange(
+                tool: .codex, since: since, until: until, owner: owner)
+            XCTAssertEqual(secondary.map(\.usedPct), [pct])
+            let models = try await store.modelLimitSeriesRange(
+                tool: .codex, since: since, until: until, owner: owner)
+            XCTAssertEqual(models.map(\.usedPct), [pct])
+            let critical = try await store.criticalStateEntries(
+                tool: .codex, since: since, until: until, owner: owner)
+            XCTAssertEqual(critical.map(\.utilizationPct), [pct])
+            let hits = try await store.limitHits(tool: .codex, since: since, until: until,
+                                                 owner: owner)
+            XCTAssertEqual(hits.count, 1)
+            let ceilings = try await store.readQuotaLimitUtilizations(
+                tool: .codex, windowType: .fiveHour, planType: "pro", owner: owner)
+            XCTAssertEqual(ceilings, [pct])
+            let rollups = try await store.historyRollups(tool: .codex, since: since, until: until,
+                                                         owner: owner)
+            XCTAssertEqual(rollups.map(\.primaryUsedPctLast), [pct])
+        }
+        let watchingB = try await store.watchingSince(tool: .codex, owner: .some(business))
+        XCTAssertEqual(watchingB, self.base.addingTimeInterval(7_200))
+        let watchingAll = try await store.watchingSince(tool: .codex)
+        XCTAssertEqual(watchingAll, self.base)
+        let all = try await store.modelLimitSeriesRange(tool: .codex, since: since, until: until)
+        XCTAssertEqual(all.count, 3, "left out, every row is read")
+    }
 }

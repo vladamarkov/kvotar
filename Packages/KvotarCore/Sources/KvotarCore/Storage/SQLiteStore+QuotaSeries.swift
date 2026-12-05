@@ -248,9 +248,19 @@ extension SQLiteStore {
     /// Only rows that carried a secondary (`v24` onward, and only where the provider reported
     /// one). `lastLocalActivityAt` is the row's own stamp; the width is the wire's, which Claude's
     /// `seven_day` never states — the fold's provider contract supplies it.
-    public func quotaSeriesSecondaryRange(tool: Tool, since: Date,
-                                          until: Date) throws -> [QuotaSeriesPoint] {
-        try withPool { pool in
+    ///
+    /// `owner` given: only rows of exactly that account (nil = rows that name none).
+    public func quotaSeriesSecondaryRange(tool: Tool, since: Date, until: Date,
+                                          owner: AccountKey?? = nil) throws -> [QuotaSeriesPoint] {
+        var filter = ""
+        var arguments: StatementArguments = [
+            tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
+        ]
+        if let owner {
+            filter = "AND account_key IS ?"
+            arguments += [owner?.rawValue]
+        }
+        return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT polled_at, secondary_used_pct, secondary_resets_at,
@@ -258,11 +268,9 @@ extension SQLiteStore {
                       FROM quota_series
                     WHERE tool = ? AND polled_at >= ? AND polled_at < ?
                       AND secondary_used_pct IS NOT NULL AND secondary_resets_at IS NOT NULL
+                      \(filter)
                     ORDER BY polled_at ASC
-                    """, arguments: [
-                        tool.rawValue,
-                        Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
-                    ])
+                    """, arguments: arguments)
                 .map { row in
                     QuotaSeriesPoint(
                         polledAt: Date(timeIntervalSince1970:
