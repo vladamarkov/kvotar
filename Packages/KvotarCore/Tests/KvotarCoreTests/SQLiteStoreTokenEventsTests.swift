@@ -1101,6 +1101,95 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         XCTAssertEqual(unowned.map(\.sessionId), ["rollout-u"])
     }
 
+    /// The newest and oldest event of one account start from that account's sessions: the same
+    /// answers as a lookup of every event's session, for each owner, a Claude session of the same
+    /// account key and a session with no event included.
+    func testNewestAndOldestEventOfAnOwnerStartFromItsSessions() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        var events: [TokenEvent] = []
+        for (index, (session, owner)) in [("rollout-a1", accountA), ("rollout-a2", accountA),
+                                          ("rollout-b", accountB), ("rollout-u", nil)].enumerated() {
+            for step in 0..<3 {
+                var event = makeEvent(tool: .codex, sessionId: session,
+                                      dedupKey: "\(session)_\(step)", model: "gpt-synthetic",
+                                      surfaceBucket: "CLI",
+                                      recordedAt: at.addingTimeInterval(Double(index * 1000
+                                                                               + step * 100)))
+                event.accountKey = owner
+                events.append(event)
+            }
+        }
+        var claude = makeEvent(tool: .claude, sessionId: "claude-1", dedupKey: "c_1",
+                               recordedAt: at.addingTimeInterval(-50_000))
+        claude.accountKey = accountA
+        events.append(claude)
+        try await store.writeTokenEvents(events)
+        let keyA = accountA.rawValue
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO local_sessions (session_id, tool, surface_bucket, last_seen_at,
+                                                account_key)
+                    VALUES ('rollout-empty', 'codex', 'CLI', 0, ?)
+                    """, arguments: [keyA])
+            }
+        }
+
+        func byEveryEvent(_ aggregate: String, _ owner: AccountKey?) async throws -> Date? {
+            try await store.withPool { pool in
+                try pool.read { db in
+                    try Int.fetchOne(db, sql: """
+                        SELECT \(aggregate)(recorded_at) FROM local_usage_events AS e
+                        WHERE tool = 'codex' AND EXISTS (
+                            SELECT 1 FROM local_sessions AS s
+                            WHERE s.session_id = e.session_id AND s.tool = e.tool
+                              AND s.account_key IS ?)
+                        """, arguments: [owner?.rawValue])
+                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                }
+            }
+        }
+        for owner in [accountA, accountB, nil] as [AccountKey?] {
+            let newest = try await store.mostRecentEventAt(tool: .codex, owner: .some(owner))
+            let oldest = try await store.oldestEventDate(tool: .codex, owner: .some(owner))
+            let expectedNewest = try await byEveryEvent("MAX", owner)
+            let expectedOldest = try await byEveryEvent("MIN", owner)
+            XCTAssertEqual(newest, expectedNewest, "\(String(describing: owner))")
+            XCTAssertEqual(oldest, expectedOldest, "\(String(describing: owner))")
+        }
+        let newestA = try await store.mostRecentEventAt(tool: .codex, owner: .some(accountA))
+        let oldestA = try await store.oldestEventDate(tool: .codex, owner: .some(accountA))
+        XCTAssertEqual(newestA, at.addingTimeInterval(1200))
+        XCTAssertEqual(oldestA, at)
+        let nobody = try await store.mostRecentEventAt(
+            tool: .codex, owner: .some(AccountKey(rawValue: "no-such-account")))
+        XCTAssertNil(nobody)
+        // Without an owner, the plain forms are unchanged.
+        let newestAll = try await store.mostRecentEventAt(tool: .codex)
+        let oldestAll = try await store.oldestEventDate(tool: .codex)
+        XCTAssertEqual(newestAll, at.addingTimeInterval(3200))
+        XCTAssertEqual(oldestAll, at)
+
+        // The plan: the owner's sessions through their index, each session's events through
+        // theirs; no pass over the tool's events.
+        for aggregate in ["MAX", "MIN"] {
+            let sql = try XCTUnwrap(SQLiteStore.LocalOwnerFilter(.some(accountA))
+                .eventTimeExtremeSQL(aggregate))
+            let plan = try await store.withPool { pool in
+                try pool.read { db in
+                    try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql,
+                                     arguments: ["codex", keyA])
+                        .map { $0["detail"] as String? ?? "" }
+                }
+            }.joined(separator: "\n")
+            XCTAssertTrue(plan.contains("local_sessions_tool_account_last_seen_at"), plan)
+            XCTAssertTrue(plan.contains("local_usage_events_session_tool_recorded_at"), plan)
+            XCTAssertFalse(plan.contains("local_usage_events_tool_recorded_at"), plan)
+            XCTAssertFalse(plan.contains("SCAN"), plan)
+        }
+    }
+
     /// The pass over past sessions stopped halfway and run again gives the same owners and
     /// totals as one clean run, and moves no token count.
     func testSweepIsRestartableAndCountsOnce() async throws {

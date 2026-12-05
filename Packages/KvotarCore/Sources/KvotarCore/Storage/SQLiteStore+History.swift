@@ -429,8 +429,8 @@ extension SQLiteStore {
         let filter = LocalOwnerFilter(owner)
         return try withPool { pool in
             try pool.read { db in
-                try Int.fetchOne(db, sql: """
-                    SELECT MIN(recorded_at) FROM local_usage_events WHERE tool = ? \(filter.events())
+                try Int.fetchOne(db, sql: filter.eventTimeExtremeSQL("MIN") ?? """
+                    SELECT MIN(recorded_at) FROM local_usage_events WHERE tool = ?
                     """, arguments: StatementArguments([tool.rawValue] + filter.arguments))
                     .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }

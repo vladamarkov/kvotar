@@ -32,6 +32,23 @@ extension SQLiteStore {
                 """
         }
 
+        /// The newest (`MAX`) or oldest (`MIN`) `recorded_at` of the tool's events, for an owner
+        /// given: it starts from the owner's sessions through the `(tool, account_key,
+        /// last_seen_at)` index and takes each session's extreme through the per-session event
+        /// index, instead of looking up the session of every event of the tool. Bound values:
+        /// the tool, then `arguments`. Nil when no owner is given; the plain form is then used.
+        func eventTimeExtremeSQL(_ aggregate: String) -> String? {
+            guard owner != nil else { return nil }
+            return """
+                SELECT \(aggregate)((SELECT \(aggregate)(event.recorded_at)
+                                   FROM local_usage_events AS event
+                                   WHERE event.session_id = session.session_id
+                                     AND event.tool = session.tool))
+                FROM local_sessions AS session
+                WHERE session.tool = ? AND session.account_key IS ?
+                """
+        }
+
         /// The bound value of either condition.
         var arguments: [DatabaseValueConvertible?] {
             guard let owner else { return [] }
