@@ -263,7 +263,12 @@ Never log: prompt/code content, raw response bodies, email in plaintext. See [do
 
 ### Claude (Baseline §7.2)
 
-Filter: `type == "assistant"`. Ignore all other event types.
+Filter: `type == "assistant"`. Ignore all other event types, except `session-owner`: that line
+carries the session's owner (`accountUuid`, `organizationUuid`, `sessionId`). Decode it on its own
+shape, turn the two ids into an `AccountKey` at once with
+`ClaudeAccountAdapter.accountKey(accountUuid:organizationUuid:)`, and pass on only the key, never
+the raw ids. A missing or odd owner line is "no owner", never an error; the first owner line of a
+session wins.
 
 Token paths — all under `message.usage`:
 - Input: `message.usage.input_tokens`
