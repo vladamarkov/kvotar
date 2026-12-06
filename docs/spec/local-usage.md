@@ -456,7 +456,9 @@ owner pass and the owner scans use it, and a file is opened without following a 
 to be a regular file once open. A subagent's parent is taken only from the
 `<root>/<project>/<session>/subagents/` layout. The one exception is Codex's over-quota check, which
 reads a rollout path from Codex's own database with no watched root: it keeps only the
-regular-file rule. (`ClaudeJSONLParser.sessionOwners(inFileAtPath:)`,
+regular-file rule. A link inside the sessions folder, under another name, that points at another
+session file is read as a second session, and its tokens count twice (Known gaps; this predates
+accounts). (`ClaudeJSONLParser.sessionOwners(inFileAtPath:)`,
 `ClaudeLocalAdapter`; tests `ClaudeSessionOwnerTests`)
 
 **One rule decides whose sessions a local read takes** (`AccountKey.localOwner`, the same for both
@@ -517,7 +519,9 @@ such a read is shown, stored or notified (`PollCoordinator.holdsLocalRead`):
   from the reading on screen and the launch restore.
 - A monthly-meter rise that spans a running pass is not filed to this Mac or elsewhere: the
   high-water mark moves and the rise stays unattributed
-  ([credits and monthly limits](credits-and-monthly-limits.md#the-monthly-attribution-split)).
+  ([credits and monthly limits](credits-and-monthly-limits.md#the-monthly-attribution-split),
+  with its known gap).
+- The displayed window split and the Elsewhere notification get no partial local input either.
 
 The hold ends only after the pass's completion is written and every reader has been told; then
 the day's report is read again, whether the pass completed or not. A pass cancelled between files
@@ -591,7 +595,9 @@ folder or cannot be listed in full) is a failed listing. The setting
 `jsonl_account_tag_done_codex` is written only when every file was read or is gone, every root was
 listed and every owner stored (for Claude, `jsonl_account_tag_done_claude` the same way). A
 listed path that could not be looked up, or a file gone from its place that may have come back
-under a name the pass did not read, also leaves the pass incomplete (`SessionFile.kind`);
+under a name the pass did not read, also leaves the pass incomplete (`SessionFile.kind`). A file
+moved while the pass is listing files can still be missed; its session then shows under the
+first account (Known gaps);
 otherwise the pass runs again at the next launch. When it finishes, the day's report is read
 again, the popover's local figures are recomputed from the reading on screen, and an open History
 window loads again. Session ids follow the file name (`sessionId(forFilePath:)`); a row stored
@@ -855,6 +861,8 @@ From the private records; reopening any needs the maintainer's approval.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| A link to a session file counts twice | A link inside the sessions folder, under another name, that points at another session file passes the session-file rule and is read as a second session, so its tokens count twice. This predates accounts | Read each resolved file once, keyed by its resolved path or file identity |
+| A file moved during the pass's listing can be missed | A session file moved while the one-time owner pass is listing files can be missed without the pass noticing; its session then has no owner and shows under the first account | Accept (rare, once), or list again until two listings agree |
 | Comments and records still say "zero backfill" | `OffMachineEstimator` (type and `unattributedPct` docs, leading-slice comment) says logs written while the app was quit are never read; the launch backfill reads them | Correct the comments only (the coverage rule stays) with the next change to that file |
 | A failed backfill write is not retried | `JSONLBackfillReader` says a failed write is retried free next launch, but `runBackfill` moves the watermark after every sweep, so an unchanged file is not read again. The repairs write their key the same way | Count failed writes in the sweep summary and keep the old watermark (or skip the key) when any failed; a test |
 | Directory change sources are unbounded | One file handle per directory under the roots, forever; Codex's `sessions` gains a folder per day | One file-system event stream per root, or bound directory sources the way file sources are |
