@@ -451,6 +451,11 @@ by design.
 - A reset that moves by more than 60 s is a new cycle and starts the buckets at zero.
 - The running totals are saved per tool under `monthly_attrib_accum_<tool>`
   ([storage](storage.md#the-settings-table)) because a month outlives many launches.
+- While a tool's one-time pass over past sessions runs for its first account, local activity is
+  not known ([local usage](local-usage.md#sessions-by-account)): a rise measured across the pass,
+  or by the first poll after it, moves the high-water mark and stays in the residual
+  (`record(attributes: false)`; test
+  `PollCoordinatorClaudeAccountTests.testMonthlyRiseAcrossThePassStaysUnattributed`).
 - It runs on every successful poll whose reading has a monthly limit, windows or not. Between polls
   the stored split is read without advancing (`current(for:)`), so nothing is filed to an
   interval no poll measured.
