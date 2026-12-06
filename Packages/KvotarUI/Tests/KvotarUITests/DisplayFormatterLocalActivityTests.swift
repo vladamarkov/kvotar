@@ -324,4 +324,34 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             XCTAssertFalse(sentence.lowercased().contains(word.lowercased()), word)
         }
     }
+
+    /// The card the popover shows on the summary row is the row's own, the text the explanation
+    /// snapshot records: with the grouping sentence for an identified Codex account, without it
+    /// for Claude and the "account not identified" mode. Before this, the row drew the plain
+    /// registry cell and only the snapshot carried the sentence.
+    func testSummaryRowShowsTheCardTheSnapshotRecords() throws {
+        let identified = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                               workspaceId: "workspace-synthetic-a")
+        let sentence = ExplanationRegistry.accountGroupingSentence
+        for (tool, account, grouped) in [(Tool.codex, identified as AccountKey?, true),
+                                         (.codex, .unidentified, false), (.codex, nil, false),
+                                         (.claude, nil, false)] {
+            let r = report([project("/Users/u/kvotar", tokens: 1_000, at: 3600,
+                                    models: [("gpt-synthetic", 1_000)])], tool: tool)
+            let snap = QuotaSnapshot(tool: tool, primaryUsedPct: 38,
+                                     primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                                     secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                     rateLimitReached: false, planType: "pro",
+                                     accountKey: account)
+            let section = DisplayFormatter.localActivitySection(
+                tool: tool, report: .available(r), attribution: nil, snapshot: snap, now: now)
+            let summary = try XCTUnwrap(section.summary)
+            let shown = RowView.cardBody(row: summary, context: ExplanationContext(tool: tool))
+            let label = "\(tool) \(String(describing: account))"
+            XCTAssertEqual(shown, summary.explanationCard(tool: tool, grain: nil), label)
+            XCTAssertEqual(shown, ExplanationRegistry.card(.localActivity, tool: tool,
+                                                           groupedByAccount: grouped), label)
+            XCTAssertEqual(shown?.contains(sentence), grouped, label)
+        }
+    }
 }

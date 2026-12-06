@@ -331,8 +331,12 @@ line each, with cells separated by ` | `; a ` | ` inside a cell would break the 
 sessions, and for the first identified account also the sessions that name no account
 ([local usage](local-usage.md#sessions-by-account)). Not for Claude, not in the "account
 not identified" mode, not before an account is proven. The fixture row stays the plain cell.
-(`DisplayFormatter.localActivitySection`; test
-`DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingOnlyForAnIdentifiedCodexAccount`)
+`DisplayFormatter.localActivitySection` marks the summary row (`LabeledRow.explanationGroupedByAccount`),
+and the row's card comes from one place, `LabeledRow.explanationCard`, which both the popover's
+`RowView` and the explanation snapshot use, so the card shown and the card recorded are the same.
+(tests
+`DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingOnlyForAnIdentifiedCodexAccount`,
+`testSummaryRowShowsTheCardTheSnapshotRecords`)
 
 **The source-tag card (E-09)** is assembled from what the tag shows right now, so it can never
 explain a term that is not on screen (`ExplanationRegistry.sourceTagCard`):

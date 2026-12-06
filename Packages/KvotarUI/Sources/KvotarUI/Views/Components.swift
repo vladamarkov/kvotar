@@ -66,9 +66,13 @@ struct RowView: View {
                          bridge: row.explanationBridge?.text)
     }
 
-    private var cardBody: String? {
-        guard let element = row.explanation, let explanation else { return nil }
-        return ExplanationRegistry.card(element, tool: explanation.tool, grain: explanation.grain)
+    private var cardBody: String? { Self.cardBody(row: row, context: explanation) }
+
+    /// The card this row shows: the row's own (`LabeledRow.explanationCard`), the text the
+    /// explanation snapshot records too. None where there is no explanation context.
+    static func cardBody(row: LabeledRow, context: ExplanationContext?) -> String? {
+        guard let context else { return nil }
+        return row.explanationCard(tool: context.tool, grain: context.grain)
     }
 }
 
