@@ -15,8 +15,8 @@ the line of their change.
   account, are shown under the first account Kvotar identifies. Switching between Claude accounts
   has been checked only with test data.
 - The local activity card on the Claude tab ends with `Activity is grouped by Claude account.`
-- After this update the forecast for each tool's first identified account starts again from new
-  readings. A notice already sent before the update is not sent again.
+- After this update the Claude forecast starts again from new readings. A block, a limit warning
+  or a `resets soon` notice already sent before the update is not sent again.
 - At the first launch after this update, local activity shows as loading, and History waits, until
   Kvotar has finished reading which account each past session belongs to.
 - If Claude's profile cannot be read for your sign-in, Kvotar keeps showing the Claude reading as
