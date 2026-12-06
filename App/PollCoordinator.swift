@@ -76,6 +76,10 @@ final class PollCoordinator {
     /// `polled_at` of the restored row — the stale render's "as of" before any live success,
     /// and the persisted poll clock the first poll of each tool respects (R33-5).
     private var restoredAt: [Tool: Date] = [:]
+    /// The newest stored poll time of a tool whose readings were not restored (no account proven
+    /// yet): the persisted poll clock only, for the first poll's delay. Nothing else of that row
+    /// is restored.
+    private var restoredPollClock: [Tool: Date] = [:]
     /// Tools currently showing the stale (past-TTL) render, with the state that render carries —
     /// routes JSONL-delta re-renders through the stale path so a delta can't strip the "as of"
     /// marker, and re-applies when the stale classification changes (a stale-kept block expiring
@@ -455,7 +459,12 @@ final class PollCoordinator {
                     cooldownPersisted.insert(tool)   // stale row — cleared on the next success
                 }
             }
-            if unproven { continue }
+            if unproven {
+                // The poll clock is the endpoint's, not an account's: the first poll still
+                // waits for the previous process's last poll, whoever's reading that was.
+                restoredPollClock[tool] = (try? await store.readLatestPollTime(tool: tool)) ?? nil
+                continue
+            }
             guard let (snapshot, polledAt) = try? await store.readLatestPollSnapshot(
                 tool: tool, account: account)
             else { continue }
@@ -565,10 +574,8 @@ final class PollCoordinator {
         // that had just 429'd. Costs the user nothing: the restored snapshot (correctly
         // classified, R33-1) is already rendering. Runs through the sleeper slot so a manual
         // re-check or wake-refresh can cut it short exactly like an inter-poll sleep.
-        let age = restoredAt[tool].map { Date().timeIntervalSince($0) }
-        // A restored advertised cooldown (STEP_168) extends the R33-5 delay to its deadline.
-        let delay = max(PollBackoffPolicy.firstPollDelay(age: age, base: PollBackoffPolicy.defaultBase),
-                        backoff[tool]!.holdRemaining(now: Date()))
+        let age = (restoredAt[tool] ?? restoredPollClock[tool]).map { Date().timeIntervalSince($0) }
+        let delay = firstPollDelay(tool: tool, age: age)
         if delay > 0 {
             Logger.info("First poll delayed to respect persisted poll clock",
                         component: .pollEngine,
@@ -678,6 +685,19 @@ final class PollCoordinator {
             }
             await sleepRespectingHold(tool: tool, adapter: adapter, total: interval)
         }
+    }
+
+    /// The first poll's wait: the previous process's poll clock, extended by a restored
+    /// advertised cooldown (STEP_168) to its deadline.
+    private func firstPollDelay(tool: Tool, age: TimeInterval?) -> TimeInterval {
+        max(PollBackoffPolicy.firstPollDelay(age: age, base: PollBackoffPolicy.defaultBase),
+            backoff[tool]!.holdRemaining(now: Date()))
+    }
+
+    /// The first poll's wait after the launch restore. Tests only.
+    func firstPollDelayForTesting(tool: Tool) -> TimeInterval {
+        firstPollDelay(tool: tool, age: (restoredAt[tool] ?? restoredPollClock[tool])
+            .map { Date().timeIntervalSince($0) })
     }
 
     /// The loop's step after a 429, from the usage endpoint or from the Claude profile: the

@@ -161,6 +161,20 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertNil(coordinator.liveAccount[.codex], "Codex is untouched")
     }
 
+    /// Old Claude rows with no owner restore nothing as live, but their poll time still holds the
+    /// first poll back: a relaunch seconds after the previous poll does not poll at once.
+    func testUnownedRowsStillSetThePollClock() async throws {
+        try await store.writePoll(snapshot: reading(nil, used: 20, plan: "max",
+                                                    email: "a@example.com"),
+                                  lastLocalActivityAt: nil, now: Date().addingTimeInterval(-10))
+        await coordinator.restoreForTesting()
+
+        XCTAssertNil(viewModel.claudeState.header, "no card from a reading with no owner")
+        let delay = coordinator.firstPollDelayForTesting(tool: .claude)
+        XCTAssertGreaterThan(delay, 100)
+        XCTAssertLessThanOrEqual(delay, 120)
+    }
+
     /// A → B → A: each real switch writes one event, sends nothing, compares nothing across
     /// accounts, and shows the Claude line naming the account arrived at. Claude `team` stays
     /// `Team`.

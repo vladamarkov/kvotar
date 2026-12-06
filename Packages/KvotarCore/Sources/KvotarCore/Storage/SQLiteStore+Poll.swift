@@ -250,6 +250,18 @@ extension SQLiteStore {
         }
     }
 
+    /// When the tool was last polled, whatever account the reading belongs to: the poll clock a
+    /// relaunch respects. Nothing else of the row is read.
+    public func readLatestPollTime(tool: Tool) throws -> Date? {
+        try withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT MAX(polled_at) FROM poll_snapshots WHERE tool = ?",
+                                 arguments: [tool.rawValue])
+                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            }
+        }
+    }
+
     /// The tool's live account and that account's newest reading, in one database read, so a
     /// first proof landing between two reads cannot pair the reading of one account with the
     /// live pointer of another. On a database from before accounts were tracked the account is
