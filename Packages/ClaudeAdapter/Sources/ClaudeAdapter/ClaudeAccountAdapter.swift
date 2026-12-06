@@ -201,7 +201,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 currentHealth = .rateLimited(retryAfter: retryAfter)
             } else { currentHealth = .unknown }
             Logger.warning("Claude credential could not be read — not treating as setup required",
-                           component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
+                           component: .claudeAccountAdapter, metadata: Self.readErrorTag(error))
             throw error
         }
         guard var credential = read else {
@@ -1058,6 +1058,21 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     /// A failed request's error for a log line: its domain and code only. A transport error's
     /// text carries the failing URL, and the prepaid URL holds the raw organisation id.
+    /// A credential read's error for the ordinary log: its category and, for an HTTP answer,
+    /// the status and the endpoint. A profile 429 carries the response's headers and body,
+    /// which are never logged.
+    static func readErrorTag(_ error: Error) -> [String: String] {
+        guard let error = error as? AccountAdapterError else { return errorTag(error) }
+        var tag = ["error": error.errorDescription ?? "unknown"]
+        switch error {
+        case .rateLimited(_, let details?), .credentialExpired(let details?):
+            tag["status"] = "\(details.statusCode)"
+            tag["endpoint"] = details.endpoint?.rawValue ?? "usage"
+        default: break
+        }
+        return tag
+    }
+
     static func errorTag(_ error: Error) -> [String: String] {
         let ns = error as NSError
         return ["error_domain": ns.domain, "error_code": "\(ns.code)"]

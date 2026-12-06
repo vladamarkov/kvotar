@@ -85,8 +85,10 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
             state.requests.append((url.path, token)); return true
         }
         if limited {
-            return (Data(), HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil,
-                                            headerFields: ["Retry-After": "600"])!)
+            return (Data(ClaudeAppSourceTests.bodySentinel.utf8),
+                    HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil,
+                                    headerFields: ["Retry-After": "600",
+                                                   "X-Fixture": ClaudeAppSourceTests.headerSentinel])!)
         }
         let bytes: Data = lock.withLock {
             let token = headers["Authorization"] ?? ""
@@ -122,6 +124,43 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
 
 final class ClaudeAppSourceTests: XCTestCase {
     fileprivate static let defaultConfig = config([cacheKey(): entry()])
+    fileprivate static let headerSentinel = "header-sentinel-7f3a"
+    fileprivate static let bodySentinel = "body-sentinel-9c2e"
+
+    /// The profile 429 met while reading the credential is logged by its category, status and
+    /// endpoint only: none of its headers or body reach the ordinary log.
+    func testProfile429OnTheCredentialReadLogsNoHeaderOrBody() async throws {
+        let logBasename = "claude-app-source-\(UUID().uuidString.prefix(8))"
+        Logger.useLogFile(basename: logBasename)
+        Logger.setDebugModeEnabled(true)
+        defer {
+            Logger.setDebugModeEnabled(false)
+            Logger.useLogFile(basename: ProductIdentity.logBasename)
+            try? FileManager.default.removeItem(at: Logger.logFileURL(basename: logBasename))
+        }
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let cli = ClaudeCredential(accessToken: "synthetic-cli",
+                                   expiresAt: appNow.timeIntervalSince1970 * 1000 + 3_600_000)
+        fixture.change { $0.cli = .available(cli); $0.profile429 = ["synthetic-cli"] }
+        _ = try? await adapter.fetchQuotaSnapshot()
+
+        let logURL = Logger.logFileURL(basename: logBasename)
+        let marker = "profile-429-probe-\(UUID().uuidString)"
+        Logger.info(marker, component: .claudeAccountAdapter)
+        for _ in 0..<100 where !(((try? String(contentsOf: logURL, encoding: .utf8)) ?? "")
+            .contains(marker)) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let log = try String(contentsOf: logURL, encoding: .utf8)
+        XCTAssertTrue(log.contains("claude_profile"), "the endpoint is named")
+        XCTAssertTrue(log.contains("429"), "the status is named")
+        XCTAssertFalse(log.contains(Self.headerSentinel), "a header in the log")
+        XCTAssertFalse(log.contains(Self.bodySentinel), "the body in the log")
+    }
 
     func testTypedDecodeEligibilityAndV2Shadowing() throws {
         func select(_ v2: [String: Any], legacy: [String: Any]? = nil) -> ClaudeAppSelection {
