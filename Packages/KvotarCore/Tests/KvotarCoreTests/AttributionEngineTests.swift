@@ -646,6 +646,39 @@ final class AttributionEngineTests: XCTestCase {
         }
     }
 
+    /// A stored-owner lookup that fails says nothing about the session's owner: its write is
+    /// left out this round, not counted under the account its file names. A write that names
+    /// no session still counts by its own owner.
+    func testFailedOwnerLookupLeavesTheSignalOut() async throws {
+        for tool in Tool.allCases {
+            let store = try SQLiteStore(path: dbPath + ".lookup.\(tool.rawValue)")
+            let (local, idle) = (FakeLocalAdapter(), FakeLocalAdapter())
+            let engine = AttributionEngine(store: store, claude: tool == .claude ? local : idle,
+                                           codex: tool == .codex ? local : idle,
+                                           bundle: try pricingBundle())
+            await engine.start()
+            let account = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                workspaceId: "00000000-0000-4000-8000-0000000000a1")
+            await engine.setLiveAccount(tool: tool, account: account, firstAccount: false)
+            try await store.withPool { pool in
+                try pool.write { db in try db.execute(sql: "ALTER TABLE local_sessions RENAME TO hidden") }
+            }
+            local.emitWrite(at: Date(), account: account, sessionId: "s1")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let left = await engine.lastLocalSignalAt(for: tool)
+            XCTAssertNil(left, "\(tool): left out while the lookup fails")
+            let at = Date()
+            local.emitWrite(at: at, account: account)
+            var counted: Date?
+            for _ in 0..<75 where counted == nil {
+                counted = await engine.lastLocalSignalAt(for: tool)
+                if counted == nil { try? await Task.sleep(nanoseconds: 40_000_000) }
+            }
+            XCTAssertEqual(counted, at, "\(tool): no session, no lookup")
+            await engine.stop()
+        }
+    }
+
     /// A session of the live account that has written lines and no token count yet: there are
     /// no rows to attribute, and the write still shows as local work. Another account's write
     /// does not.

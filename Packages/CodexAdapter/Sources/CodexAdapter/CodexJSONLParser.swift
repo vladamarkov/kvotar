@@ -354,7 +354,8 @@ struct CodexJSONLParser {
     /// content is never decoded (§8.4 confirmed field set / §10.6 privacy boundary). Isolated
     /// here so the shape can be corrected in one place once a real capture lands.
     func detectQuota429(_ data: Data, sourceFile: String, recordedAt: Date = Date(),
-                        account: AccountKey? = nil) -> [Quota429Observation] {
+                        account: AccountKey? = nil,
+                        sessionId: String? = nil) -> [Quota429Observation] {
         guard let text = String(data: data, encoding: .utf8) else { return [] }
         var observations: [Quota429Observation] = []
         for line in text.split(whereSeparator: \.isNewline) {
@@ -364,7 +365,7 @@ struct CodexJSONLParser {
                   raw.payload?.type == "error" || raw.type == "error",
                   Quota429Observation.lineContainsQuotaLimitMarker(trimmed) else { continue }
             observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: recordedAt,
-                                                    accountKey: account))
+                                                    accountKey: account, sessionId: sessionId))
         }
         return observations
     }

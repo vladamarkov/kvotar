@@ -619,6 +619,25 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(rows, 1)
     }
 
+    /// A stored-owner lookup that fails leaves out the limit events of known sessions this
+    /// round; an event naming no session is kept by its own owner.
+    func testClaudeLimitEventIsLeftOutWhenTheOwnerLookupFails() async throws {
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true))
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "ALTER TABLE local_sessions RENAME TO hidden") }
+        }
+        let known = Quota429Observation(sourceFile: "s1.jsonl", observedAt: Date(),
+                                        accountKey: accountA, sessionId: "s1")
+        let loose = Quota429Observation(sourceFile: "s2.jsonl", observedAt: Date(),
+                                        accountKey: accountA)
+        await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
+            tool: .claude, subagentCountChanged: false, surfaceBucketChanged: false,
+            quota429Observations: [known, loose]))
+        let rows = try await count("SELECT COUNT(*) FROM quota_limit_events")
+        XCTAssertEqual(rows, 1, "only the event naming no session")
+    }
+
     // MARK: Local activity per account
 
     /// One of today's events of Claude session `name`, stored with `account` (nil: none).

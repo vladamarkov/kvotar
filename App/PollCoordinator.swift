@@ -2330,9 +2330,12 @@ final class PollCoordinator {
         // Each by the account the store keeps for its session, which wins over the one its file
         // names: the stored owner is never replaced.
         let sessions = Set(signal.quota429Observations.compactMap(\.sessionId))
-        let stored = (try? await store.storedSessionOwners(tool: tool, sessionIds: sessions)) ?? [:]
-        let resolved = signal.quota429Observations.map { observation in
-            observation.sessionId.flatMap { stored[$0] }.map(observation.owned(by:)) ?? observation
+        // A lookup that failed leaves out every event of a known session this round.
+        let stored = try? await store.storedSessionOwners(tool: tool, sessionIds: sessions)
+        let resolved = signal.quota429Observations.compactMap { observation -> Quota429Observation? in
+            guard let session = observation.sessionId else { return observation }
+            guard let stored else { return nil }
+            return stored[session].map(observation.owned(by:)) ?? observation
         }
         let observations = Self.limitEvents(resolved, live: liveAccount[tool])
         var recorded = 0

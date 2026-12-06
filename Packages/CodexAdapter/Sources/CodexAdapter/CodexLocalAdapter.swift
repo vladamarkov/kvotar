@@ -61,7 +61,9 @@ public actor CodexLocalAdapter: LocalAdapter {
                   account: AccountKey?)] = [:]
     /// The owners of the files written since the last flush (decision record 0006); nil stands
     /// for a file with no tag. One write is reported per owner.
-    private var pendingWriteOwners: [AccountKey?] = []
+    /// The sessions written since the last flush, each with its file's owner, so the reader can
+    /// take the owner the store keeps for the session.
+    private var pendingWrites: [(session: String, owner: AccountKey?)] = []
     /// Per-file `state_5.sqlite` lookup (task Step 12, §8.5). Refreshed on every flush — `threads.model`
     /// changes when the user switches model mid-session, so this holds the *last resolved* value only
     /// as a fallback for a transient miss (the row can be briefly absent/locked while Codex writes),
@@ -251,11 +253,12 @@ public actor CodexLocalAdapter: LocalAdapter {
             fileOriginators[path] = header
         }
         let resolved = fileOriginators[path]
-        if !pendingWriteOwners.contains(where: { $0 == resolved?.account }) {
-            pendingWriteOwners.append(resolved?.account)
+        if !pendingWrites.contains(where: { $0.session == sessionId }) {
+            pendingWrites.append((sessionId, resolved?.account))
         }
         pendingQuota429s.append(contentsOf: parser.detectQuota429(
-            data, sourceFile: (path as NSString).lastPathComponent, account: resolved?.account))
+            data, sourceFile: (path as NSString).lastPathComponent, account: resolved?.account,
+            sessionId: sessionId))
         let metadata = resolveMetadata(filePath: path)
         let batch = parser.parseTokenEvents(
             data,
@@ -284,11 +287,15 @@ public actor CodexLocalAdapter: LocalAdapter {
         // The watcher calls this only when a watched file gained completed lines (`sawData`), so
         // reaching here *is* the local-write fact — token-bearing or not (STEP_170). Liveness
         // only: no tokens, no tripwire, no turn-boundary hook.
-        // One write per owner of the files that grew; the reader decides whose liveness it is.
+        // One write per session that grew; the reader decides whose liveness it is.
         let at = Date()
-        let owners = pendingWriteOwners.isEmpty ? [nil] : pendingWriteOwners
-        pendingWriteOwners.removeAll()
-        for owner in owners { writeContinuation.yield(LocalWrite(at: at, accountKey: owner)) }
+        let writes = pendingWrites
+        pendingWrites.removeAll()
+        if writes.isEmpty { writeContinuation.yield(LocalWrite(at: at)) }
+        for write in writes {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: write.owner,
+                                               sessionId: write.session))
+        }
         if !batch.isEmpty { tokenContinuation.yield(batch) }
         emitDelta(for: batch)
     }

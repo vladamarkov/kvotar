@@ -239,10 +239,13 @@ public actor AttributionEngine {
     /// owner is never replaced, so a later owner line naming another account does not move it.
     private func noteLocalWrite(tool: Tool, write: LocalWrite) async {
         var owner = write.accountKey
-        if let session = write.sessionId,
-           let stored = try? await store.storedSessionOwners(tool: tool, sessionIds: [session]),
-           let kept = stored[session] {
-            owner = kept
+        if let session = write.sessionId {
+            // A lookup that failed says nothing about the session's owner: the write is left
+            // out this round rather than counted under the account its file names.
+            guard let stored = try? await store.storedSessionOwners(tool: tool,
+                                                                    sessionIds: [session])
+            else { return }
+            if let kept = stored[session] { owner = kept }
         }
         guard countsForLiveAccount(owner, tool: tool) else { return }
         let at = write.at
@@ -265,8 +268,10 @@ public actor AttributionEngine {
 
         // Every event was stored above. Only the live account's count as its activity, each by
         // the account the store keeps for its session, which wins over the one it carried.
-        let stored = (try? await store.storedSessionOwners(
-            tool: tool, sessionIds: Set(events.map(\.sessionId)))) ?? [:]
+        // A lookup that failed leaves the batch out of this account's activity: the events are
+        // stored, and their owner is not known well enough to count them here.
+        guard let stored = try? await store.storedSessionOwners(
+            tool: tool, sessionIds: Set(events.map(\.sessionId))) else { return }
         let events = events.filter {
             countsForLiveAccount(stored[$0.sessionId] ?? $0.accountKey, tool: tool)
         }
