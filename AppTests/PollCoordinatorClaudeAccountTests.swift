@@ -42,6 +42,9 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
             connection = ClaudeAppConnection(state: .connected, gate: true, appPresent: true,
                                              codeAbsent: true, usingApp: true)
         }
+        private var connectWait: Date?
+        func setConnectWait(_ until: Date?) { connectWait = until }
+        var connectWaitUntil: Date? { connectWait }
     }
 
     private final class RecordingPresenter: NotificationPresenter, @unchecked Sendable {
@@ -406,6 +409,17 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         let stored = try await store.readSetting(key: "poll_cooldown_until.claude")
         XCTAssertNotNil(stored)
         XCTAssertEqual(fixture.requested, ["/api/oauth/profile"])
+    }
+
+    /// A profile 429 met during Connect is held and its deadline stored as Connect returns,
+    /// before any poll, so a relaunch in between keeps it.
+    func testConnectWaitIsStoredAtConnect() async throws {
+        let until = Date().addingTimeInterval(600)
+        await claude.setConnectWait(until)
+        await coordinator.connectClaudeApp()
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .claude), 590)
+        let stored = try await store.readSetting(key: "poll_cooldown_until.claude")
+        XCTAssertEqual(stored, String(Int(until.timeIntervalSince1970)))
     }
 
     /// A Claude app reconnect drops a local evaluation that began on the previous account:

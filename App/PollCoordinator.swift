@@ -1128,6 +1128,14 @@ final class PollCoordinator {
         await enterClaudeOperation()
         defer { leaveClaudeOperation() }
         await claude.connectClaudeApp()
+        // A profile 429 met during Connect: its deadline is held and stored now, the way a poll's
+        // is, so a relaunch before the next poll keeps it.
+        if let until = await claude.connectWaitUntil {
+            backoff[.claude]!.seedHold(until: until, now: Date())
+            cooldownPersisted.insert(.claude)
+            try? await store?.writeSetting(key: Self.cooldownKey(.claude),
+                                           value: String(Int(until.timeIntervalSince1970)))
+        }
         let current = await claude.claudeAppConnection
         viewModel.applyClaudeAppConnection(current)
         if current?.state == .connected {

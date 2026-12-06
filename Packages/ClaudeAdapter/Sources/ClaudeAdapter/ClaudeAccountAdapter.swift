@@ -149,6 +149,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     public var claudeAppConnection: ClaudeAppConnection? {
         get async { await sourceResolver?.connection }
     }
+    public var connectWaitUntil: Date? {
+        get async { await sourceResolver?.connectWaitUntil }
+    }
     public func connectClaudeApp() async {
         sourceGeneration += 1
         await sourceResolver?.connect()

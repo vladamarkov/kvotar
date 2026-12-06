@@ -27,9 +27,17 @@ public actor ClaudeSourceResolver {
     private var status = ClaudeAppConnection()
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    /// A profile 429 met during Connect, which has no poll to end. The next `resolve` throws it
-    /// before sending anything, so the poll that follows the click waits as the endpoint asked.
-    private var pendingProfile429: AccountAdapterError?
+    /// A profile 429 met during Connect, which has no poll to end, and when its wait ends. The
+    /// next `resolve` throws it before sending anything, with only the wait still left, so the
+    /// poll that follows the click waits until the deadline the endpoint asked for and no longer.
+    private var pendingProfile429: (error: AccountAdapterError, until: Date)?
+
+    /// The end of the wait a profile 429 met during Connect asked for, while it has not ended.
+    public var connectWaitUntil: Date? {
+        guard let pending = pendingProfile429, case .rateLimited = pending.error,
+              pending.until > now() else { return nil }
+        return pending.until
+    }
 
     public init(code: any ClaudeTokenProvider, fetcher: any HTTPFetcher,
                 detector: ClaudeAppDetector,
@@ -128,7 +136,12 @@ public actor ClaudeSourceResolver {
             guard let selected = try await candidate(allowInteraction: true) else { return }
             let checked: ClaudeProfileResponse?
             do { checked = try await verifiedProfile(selected.credential, source: .claudeApp) }
-            catch let error as AccountAdapterError { pendingProfile429 = error; throw error }
+            catch let error as AccountAdapterError {
+                var wait = 0
+                if case .rateLimited(let retryAfter, _) = error { wait = retryAfter }
+                pendingProfile429 = (error, now().addingTimeInterval(TimeInterval(wait)))
+                throw error
+            }
             guard let profile = checked,
                   identity(profile) == selected.identity else {
                 status.state = .unreadable; return
@@ -150,7 +163,13 @@ public actor ClaudeSourceResolver {
 
     func resolve() async throws -> Resolved? {
         await enter(); defer { leave() }
-        if let pending = pendingProfile429 { pendingProfile429 = nil; throw pending }
+        if let pending = pendingProfile429 {
+            pendingProfile429 = nil
+            guard case .rateLimited(_, let details) = pending.error else { throw pending.error }
+            let left = Int(pending.until.timeIntervalSince(now()).rounded(.up))
+            // A wait that has ended asks for nothing: the poll goes ahead.
+            if left > 0 { throw AccountAdapterError.rateLimited(retryAfter: left, details: details) }
+        }
         let resolved = try await selectSource()
         if let resolved {
             baselines[resolved.source] = resolved.credential.accessToken

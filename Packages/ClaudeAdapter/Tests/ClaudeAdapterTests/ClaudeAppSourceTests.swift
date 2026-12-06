@@ -68,6 +68,8 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         /// `rotateTo`, when set.
         var usage401: Set<String> = []
         var rotateTo: ClaudeCredential?
+        /// Seconds the resolver's clock runs past `appNow`.
+        var clockOffset: TimeInterval = 0
     }
     private var state = State()
     func change(_ body: (inout State) -> Void) { lock.withLock { body(&state) } }
@@ -134,7 +136,7 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
                       self.state.binding = binding; self.state.saves += 1
                       if let rebound { self.state.rebounds += 1; self.state.reboundTo = rebound }
                   }
-              }, now: { appNow })
+              }, now: { appNow.addingTimeInterval(self.value(\.clockOffset)) })
     }
 }
 
@@ -372,6 +374,44 @@ final class ClaudeAppSourceTests: XCTestCase {
             XCTAssertEqual(retryAfter, 600)
         }
         XCTAssertEqual(fixture.value { $0.requests.count }, 1, "the poll sent nothing")
+    }
+
+    /// A Connect-time wait is a deadline: Connect hands it over at once, and a poll that comes
+    /// late waits only for what is left of it; one after the deadline goes ahead.
+    func testConnectProfile429IsADeadline() async throws {
+        let fixture = AppFixture()
+        fixture.change {
+            $0.profile429 = ["synthetic-access"]
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let resolver = fixture.resolver()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: resolver,
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let until = await adapter.connectWaitUntil
+        XCTAssertEqual(until, appNow.addingTimeInterval(600))
+        fixture.change { $0.clockOffset = 400 }
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+            XCTAssertEqual(retryAfter, 200, "only the wait still left")
+        }
+        let after = await adapter.connectWaitUntil
+        XCTAssertNil(after, "handed to the poll")
+
+        let late = AppFixture()
+        late.change {
+            $0.profile429 = ["synthetic-access"]
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let lateResolver = late.resolver()
+        await lateResolver.connect()
+        late.change { $0.clockOffset = 700 }
+        do { _ = try await lateResolver.resolve() }
+        catch AccountAdapterError.rateLimited { XCTFail("a wait that ended asks for nothing") }
+        catch {}
     }
 
     /// With the app bound and Claude Code's matching credential in use, the hold compares

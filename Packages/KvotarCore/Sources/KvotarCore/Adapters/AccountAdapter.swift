@@ -20,12 +20,16 @@ public protocol AccountAdapter: Sendable {
     func credentialChanged() async -> Bool
     var claudeAppConnection: ClaudeAppConnection? { get async }
     func connectClaudeApp() async
+    /// When the wait asked by a profile 429 met during the last Connect ends, while it has not
+    /// ended; nil otherwise. The poll driver stores it as soon as Connect returns.
+    var connectWaitUntil: Date? { get async }
 }
 
 public extension AccountAdapter {
     func credentialChanged() async -> Bool { false }
     var claudeAppConnection: ClaudeAppConnection? { get async { nil } }
     func connectClaudeApp() async {}
+    var connectWaitUntil: Date? { get async { nil } }
 }
 
 /// Adapter health after the most recent fetch attempt (ARCHITECTURE.md §Data source map,
