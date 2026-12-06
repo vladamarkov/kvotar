@@ -72,9 +72,9 @@ extension SQLiteStore {
     /// Throws on a read failure — the caller owns the failed-versus-empty distinction, and an
     /// empty result here is a genuine "nothing observed".
     ///
-    /// `owner` given: only the sessions of exactly that account, in all three aggregates.
+    /// `owner` given: only the sessions it names (`LocalOwner`), in all three aggregates.
     public func dailyLocalRead(tool: Tool, since: Date, until: Date,
-                               owner: AccountKey?? = nil) throws -> DailyLocalRead {
+                               owner: LocalOwner? = nil) throws -> DailyLocalRead {
         let start = Int(since.timeIntervalSince1970)
         let end = Int(until.timeIntervalSince1970)
         let filter = LocalOwnerFilter(owner)

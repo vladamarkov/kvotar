@@ -140,6 +140,15 @@ final class PollCoordinator {
     /// from the store. Absent for a tool that has named none: Claude, and Codex before its first
     /// proven reading.
     private(set) var liveAccount: [Tool: AccountKey] = [:]
+    /// Whether the live account is the tool's first identified account, so its local reads also
+    /// take the sessions that name no account. Read from the store where the live account is
+    /// learnt (launch, activation); the first account stays the first. Absent while unknown: a
+    /// failed read is tried again at the account's next successful poll, and until then the
+    /// account reads its own sessions only.
+    private var liveIsFirstAccount: [Tool: Bool] = [:]
+    /// The one-time pass over past Codex session files is recorded as complete: only then does
+    /// the first account read the sessions with no owner (`AccountKey.localOwner`).
+    private var sessionOwnersAssigned = false
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -377,15 +386,23 @@ final class PollCoordinator {
 
     private func restorePersistedSnapshots() async {
         guard let store else { return }
+        if ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)) ?? nil) != nil {
+            await noteSessionOwnersAssigned()
+        }
         for tool in [Tool.claude, .codex] {
             // The account the tool was last on. Everything restored below is that account's own.
             let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
             if let account {
+                // A failed read leaves it unknown: own sessions only until the next poll reads it.
+                let lookup = try? await store.isFirstIdentifiedAccount(tool: tool, account: account)
+                let firstAccount = lookup ?? false
                 liveAccount[tool] = account
+                liveIsFirstAccount[tool] = lookup
                 await notificationEngine.resetAccount(tool: tool, account: account)
-                await offMachine.reset(tool: tool, account: account)
+                await offMachine.reset(tool: tool, account: account, firstAccount: firstAccount)
                 await monthlyAttribution.resetAccount(tool: tool, account: account)
-                await attribution?.setLiveAccount(tool: tool, account: account)
+                await attribution?.setLiveAccount(tool: tool, account: account,
+                                                  firstAccount: firstAccount)
                 viewModel.setAccount(tool: tool, account: account)
                 // A daily report read before the engine knew the account read every session of
                 // the tool: the new generation drops one still in flight, and one already shown
@@ -950,11 +967,18 @@ final class PollCoordinator {
                 throw AccountSwitchNotCommitted()
             }
         }
+        // Whether the incoming account is the tool's first identified account: the write above
+        // may just have made it so. A failed read leaves it unknown: the account reads its own
+        // sessions only until its next successful poll reads it again.
+        let lookup = (try? await store?.isFirstIdentifiedAccount(
+            tool: tool, account: incoming)) ?? nil
+        let firstAccount = lookup ?? false
         // Publish. From here every engine holds the incoming account's state and no other.
         // The generation and everything this object and the view model hold of the outgoing
         // account go in one step, before the first suspension: work that resumes in between
         // finds neither the old generation nor the old inputs.
         liveAccount[tool] = incoming
+        liveIsFirstAccount[tool] = lookup
         activation[tool, default: 0] += 1
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
@@ -982,10 +1006,11 @@ final class PollCoordinator {
         await stateEngine.resetAccount(tool: tool)
         await stateEngine.seedResetAnchor(tool: tool, resetsAt: ownLast?.0.primaryResetsAt,
                                           usedPct: ownLast?.0.primaryUsedPct)
-        await offMachine.reset(tool: tool, account: incoming)
+        await offMachine.reset(tool: tool, account: incoming, firstAccount: firstAccount)
         await monthlyAttribution.resetAccount(tool: tool, account: incoming)
         await notificationEngine.resetAccount(tool: tool, account: incoming)
-        await attribution?.setLiveAccount(tool: tool, account: incoming)
+        await attribution?.setLiveAccount(tool: tool, account: incoming,
+                                          firstAccount: firstAccount)
         await seedAccountDisplay(tool: tool, account: incoming)
         if change == .switched {
             viewModel.noteAccountChanged(tool: tool, email: snapshot.email,
@@ -1074,6 +1099,8 @@ final class PollCoordinator {
             if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
                 arrival = try await activateAccount(tool: tool, incoming: incoming,
                                                     snapshot: snapshot)
+            } else if let account = snapshot.accountKey, liveIsFirstAccount[tool] == nil {
+                await lookUpFirstAccountAgain(tool: tool, account: account)
             }
             // One table set and one instant for this evaluation's forecast and its shadow row
             // (REV-105 — STEP_230): the blend the runway divided by is the blend the log keeps,
@@ -1710,8 +1737,11 @@ final class PollCoordinator {
     /// the popover's local section and an open History window load again.
     func runCodexSessionOwnerPass() async {
         guard let store else { return }
-        let key = "jsonl_account_tag_done_codex"
-        guard ((try? await store.readSetting(key: key)) ?? nil) == nil else { return }
+        let key = SQLiteStore.sessionOwnerPassKey
+        guard ((try? await store.readSetting(key: key)) ?? nil) == nil else {
+            await noteSessionOwnersAssigned()
+            return
+        }
         let passStart = Date()
         let assigned = OSAllocatedUnfairLock(initialState: 0)
         let summary = await codexLocal.sessionOwners { owners in
@@ -1731,8 +1761,12 @@ final class PollCoordinator {
                                "complete": summary.complete ? "true" : "false",
                                "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
         guard summary.complete else { return }
-        try? await store.writeSetting(
-            key: key, value: String(Int(passStart.timeIntervalSince1970)))
+        // Recorded first, so the reloads below read the sessions with no owner under the first
+        // account. A completion that could not be written leaves them out until it is.
+        if (try? await store.writeSetting(
+            key: key, value: String(Int(passStart.timeIntervalSince1970)))) != nil {
+            await noteSessionOwnersAssigned()
+        }
         refreshDailyReport(.codex, reason: "session-owners")
         // The popover's local figures (the 7- and 30-day values among them) were computed
         // before these sessions had owners: computed again now from the reading on screen,
@@ -1741,6 +1775,25 @@ final class PollCoordinator {
             await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
         }
         onSessionOwnersAssigned?()
+    }
+
+    /// Reads again whether the live account is the tool's first identified account, after the
+    /// read at launch or activation failed. On success every reader that holds the rule learns
+    /// it; this poll's figures and its day report are then computed with it.
+    private func lookUpFirstAccountAgain(tool: Tool, account: AccountKey) async {
+        guard let store,
+              let first = try? await store.isFirstIdentifiedAccount(tool: tool, account: account),
+              liveAccount[tool] == account else { return }
+        liveIsFirstAccount[tool] = first
+        await offMachine.setFirstAccount(first, tool: tool, account: account)
+        await attribution?.setLiveAccount(tool: tool, account: account, firstAccount: first)
+    }
+
+    /// The one-time pass is recorded as complete: every reader that holds the rule learns it.
+    private func noteSessionOwnersAssigned() async {
+        sessionOwnersAssigned = true
+        await attribution?.setSessionOwnersAssigned()
+        await offMachine.setSessionOwnersAssigned()
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {
@@ -1987,7 +2040,9 @@ final class PollCoordinator {
         }
         // The live account's own sessions only (decision record 0006): another account's work
         // must not choose which day this account's section shows.
-        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool])
+        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool],
+                                          firstAccount: liveIsFirstAccount[tool] ?? false,
+                                          ownersAssigned: sessionOwnersAssigned)
         let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
                                                              owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }

@@ -51,7 +51,7 @@ What this page does **not** own:
 | **Bucket** | The label stored with each request: a surface name, or `Subagent · <name>` for a helper thread |
 | **Helper** | A subagent thread. It runs inside a surface and is never a surface itself |
 | **Local write** | Any completed line appended to a watched log, with or without tokens |
-| **Liveness timestamp** | The newest of: the newest request seen since launch, the newest stored request, the last local write (`LocalAttribution.lastActivityAt`), each of the live account's own sessions where the tool names its account |
+| **Liveness timestamp** | The newest of: the newest request seen since launch, the newest stored request, the last local write (`LocalAttribution.lastActivityAt`), each of the sessions the live account reads where the tool names its account ([Sessions by account](#sessions-by-account)) |
 | **Session owner** | The account that started a Codex session, from its file's tag (`creator_user_id`, `creator_account_id` in `session_meta`), stored on `local_sessions.account_key`. A session whose file has no tag has none and is *unassigned* |
 
 ## Where the session logs are
@@ -435,35 +435,71 @@ and an open session stays on the account that started it; the tag and the plan i
 own replies agreed in every case, so the tag records the account that did the work.
 
 **One rule decides whose sessions a local read takes** (`AccountKey.localOwner`): an identified
-live Codex account reads its own sessions only. Claude, the "account not identified" mode and a
-Codex with no account proven yet read every session of the tool, as before accounts were tracked.
-Every local reader takes the same `owner:` parameter (left out = every session of the tool),
-applied through the session row (`LocalOwnerFilter`): the token totals by model and by surface,
+live Codex account reads its own sessions; the tool's *first identified account* (the
+`known_accounts` row of kind `identified` written first, by rowid; not by `first_seen_at`, a
+wall-clock time that a clock set back would reorder) also reads every session with no owner, whatever its date. This is not the quota
+side's adoption mark (`adopted_history_before`): the first account reads them whether or not there
+were old quota rows to adopt, so a fresh install shows its past untagged session files too. It
+reads them only once the one-time pass below is recorded as complete
+(`jsonl_account_tag_done_codex`, `SQLiteStore.sessionOwnerPassKey`): before it, a session with no
+owner can be one whose file names another account, so until then the first account reads its own
+only; the pass's completion reloads the day's report, the popover's figures and History. Any
+other identified account reads its own only. Claude, the "account not identified" mode and a Codex
+with no account proven yet read every session of the tool, as before accounts were tracked. Whether
+the live account is the first is read once where the live account is learnt
+(`SQLiteStore.isFirstIdentifiedAccount`, at launch and at each activation in `PollCoordinator`;
+`historyOwner` for History, as `HistoryOwner.liveIsFirstAccount`), never per query; the first
+account stays the first. A failed read is not kept as "not first": it stays unknown, the account
+reads its own sessions only meanwhile, and its next successful poll reads it again. Every local reader takes the same `owner:` parameter, a `LocalOwner`
+(left out = every session of the tool; `.only` = one account's; `.withUnowned` = the first
+account's), applied through the session row
+(`LocalOwnerFilter`): the token totals by model and by surface,
 session counts, the current session, the newest and oldest request, request times, the daily
 read, project and session totals, activity hours, and the estimated value. The callers that pass
 it: `AttributionEngine`, `DailyLocalReportReader`, `HistoryReportReader`, `OffMachineEstimator`
 and `PollCoordinator` (the day grain's session counts, the monthly attribution's local value).
-There is no legacy read on the local side: a past session has its real owner or none.
+A past session has its real owner or none; nothing is rewritten for the first account.
 (tests `HistoryReportReaderAccountTests.testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`,
-`testUnidentifiedModeAndClaudeReadEverySession`,
-`AttributionEngineTests.testOtherAccountsSessionAddsNothingToPopoverOrDailyReport`)
+`testUnidentifiedModeAndClaudeReadEverySession`, `testFirstAccountReadsItsOwnAndUnownedSessions`,
+`testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows`,
+`testFailedOwnerLookupShowsNoQuotaRows`,
+`AttributionEngineTests.testOtherAccountsSessionAddsNothingToPopoverOrDailyReport`,
+`testFirstAccountReadsSessionsWithNoAccount`,
+`SQLiteStoreTokenEventsTests.testFirstAccountReadsItsOwnAndUnownedSessions`,
+`SQLiteStoreAccountsTests.testFirstIdentifiedAccountIsTheIdentifiedRowWrittenFirst`,
+`PollCoordinatorAccountSwitchTests.testFirstAccountDayHoldsSessionsWithNoAccount`,
+`testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes`,
+`testFailedFirstAccountLookupRecoversAtTheNextPoll`,
+`testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase`)
 
-**An unassigned session is returned to no identified account.** A file that carries no tag, or
-one gone from disk before the pass below, leaves its session unassigned: kept, shown under no
-account, never given to the first account and never to the "account not identified" history. So
-an account's totals can be lower than the whole-Mac totals shown before. (test
-`SQLiteStoreTokenEventsTests.testUntaggedSessionIsShownUnderNoAccount`)
+**An unassigned session is shown under the first identified account only.** A file that
+carries no tag, or one gone from disk before the pass below, leaves its session unassigned: kept
+with no owner, read by the first identified account beside its own sessions with no mark, and by
+no other identified account. It counts under the first account even when another account did the
+work. An event whose session row is missing is read by no identified account, the first
+included: the joined readers drop it for every owner. (tests
+`SQLiteStoreTokenEventsTests.testUntaggedSessionIsShownUnderNoAccount`,
+`testFirstAccountReadsItsOwnAndUnownedSessions`)
 
-**Activity signals carry their session's owner.** A request, a local write and a quota-limit line
-count as the live account's activity (liveness, recent rate, helper count, active surfaces) only
-when their session is tagged with that account; a signal from another account's session, or from
-a file with no tag, is stored and counts for nothing live. The in-memory signals are dropped at a
-switch and the stored newest-event time is read for the live account, so liveness survives a
-relaunch. A quota-limit line is written to `quota_limit_events` only when its session gives the
-live account (`PollCoordinator.limitEvents`). (`AttributionEngine.setLiveAccount`; tests
-`AttributionEngineTests.testOtherAccountsSessionDoesNotKeepLiveAccountActive`,
-`testLivenessOfLiveAccountSurvivesRelaunch`, `testMatchedWriteWithNoTokenRowsIsLocalWork`,
-`PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`)
+**Activity signals carry their session's owner.** Two different rules, one for activity and one
+for quota-limit lines.
+
+- *Activity.* A request and a local write count as the live account's activity (liveness, recent
+  rate, helper count, active surfaces) only when the live account reads their session by the rule
+  above: its own, and for the first identified account a file with no tag too. A signal from
+  another account's session, or from a file with no tag under any other identified account, is
+  stored and counts for nothing live. The in-memory signals are dropped at a switch and the stored
+  newest-event time is read for the live account, so liveness survives a relaunch.
+  (`AttributionEngine.setLiveAccount`; tests
+  `AttributionEngineTests.testOtherAccountsSessionDoesNotKeepLiveAccountActive`,
+  `testLivenessOfLiveAccountSurvivesRelaunch`, `testMatchedWriteWithNoTokenRowsIsLocalWork`,
+  `testFirstAccountReadsSessionsWithNoAccount`)
+- *Quota-limit lines.* A quota-limit observation (a late 429) is written to `quota_limit_events`
+  only when its session file's own tag names the live account. It does not follow the first
+  account's rule: under any identified account, an observation from a session with no tag is
+  dropped, the first account included. With no identified account live, every observation is
+  kept. (`PollCoordinator.limitEvents`, `writeQuota429Events`; test
+  `PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`)
 
 **The one-time pass over past sessions** (`PollCoordinator.runCodexSessionOwnerPass`,
 `CodexLocalAdapter.sessionOwners`, `SQLiteStore.setSessionOwners`). Sessions stored before owners
@@ -534,8 +570,8 @@ window's share is computed. (`OffMachineEstimator`, `WindowAttribution`)
 
 **Inputs.** The current quota window's rows in `quota_series` of the live account (one per
 successful poll, picked by reset time within 60 seconds), each with its used percent and the
-liveness timestamp at that poll; and the times of the stored requests of that account's own
-sessions ([Sessions by account](#sessions-by-account)) from the window start to now plus the guard.
+liveness timestamp at that poll; and the times of the stored requests of the sessions that account
+reads ([Sessions by account](#sessions-by-account)) from the window start to now plus the guard.
 Two accounts can share a reset time, and another account's session spends that account, not this
 one. At a switch the estimator forgets the window it held, and a computation that a switch
 overtook keeps nothing. The poll that arrives at an account writes its row with no liveness
@@ -738,7 +774,7 @@ From the private records; reopening any needs the maintainer's approval.
 | Two render paths skip the day anchor and the recap | The launch restore and the stale render (`PollCoordinator`, the restore loop and `evaluateStaleness`) pass only the window start, so on a monthly layout or an empty window their local figures can cover a different span from the next poll's | Use `localDayGrain` and the recap on both paths, as the poll and between-poll paths do |
 | The last-resort span can be days long | With no window, no day anchor and no recap, the span starts at the most recently seen session's start | Bound it (for example to local midnight), with evidence first |
 | A session keeps its first stored owner | A session already stored under one account keeps that account even if a later event of the same session file is tagged with another; in memory that event counts for the account in its own tag. A session file is not known to change its creator, so this is a gap, not a rule (left in the code on purpose) | Revisit only on evidence that a file changes its creator |
-| Unassigned sessions are shown nowhere | Sessions with no tag, or whose file was gone before the one-time pass, are kept and shown under no account | Proposal: a line or view for local activity that has no account |
+| Unassigned sessions have no owner of their own | Sessions with no tag, or whose file was gone before the one-time pass, are shown under the first identified account as its own, also when another account did the work | Proposal: a line or view for local activity that has no account |
 | Activity on another account goes unsaid | Work under an account other than the live one (terminal sessions after a switch in the desktop app) counts under that account and nothing on screen mentions it | Proposal, with the account picker and "last seen": a line when recent activity belongs to an account other than the one shown |
 | Claude's sessions name no account | Claude reads every session; Claude's logs were not checked for an account tag | Proposal: the same boundary for Claude, with Claude's own identity |
 | A new Codex field is dropped unseen | `cache_write_input_tokens` appears on some lines (zero so far) and is not decoded; nothing would notice if it became non-zero | Record a parse anomaly when it is non-zero |

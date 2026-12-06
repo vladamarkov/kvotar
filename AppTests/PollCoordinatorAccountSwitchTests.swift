@@ -959,8 +959,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
 
     // MARK: The popover's day report across a switch
 
-    /// Stores one of today's events of a session that `account` started.
-    private func todaysSession(_ name: String, account: AccountKey, tokens: Int) async throws {
+    /// Stores one of today's events of a session that `account` started (nil: a session file
+    /// with no tag).
+    private func todaysSession(_ name: String, account: AccountKey?, tokens: Int) async throws {
         let at = Date().addingTimeInterval(-60)
         var event = TokenEvent(
             tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
@@ -1084,5 +1085,137 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertNotEqual(shownTokens, 740, "a read in flight across the restore is dropped")
         let own = await until { self.shownTokens == 40 }
         XCTAssertTrue(own, "the live account's own day is read")
+    }
+
+    /// The first identified account's day also holds the sessions that name no account, at first
+    /// proof, after A → B → A and after a relaunch; the other account's day never does. With a
+    /// reading stored before accounts were tracked (the first account also adopts it) and on a
+    /// fresh database with none.
+    func testFirstAccountDayHoldsSessionsWithNoAccount() async throws {
+        try await walkFirstAccountDay(withOldReading: true)
+    }
+
+    func testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase() async throws {
+        try await walkFirstAccountDay(withOldReading: false)
+    }
+
+    private func walkFirstAccountDay(withOldReading: Bool) async throws {
+        if withOldReading {
+            try await store.writePoll(snapshot: reading(nil, used: 5, plan: nil, email: nil),
+                                      now: Date().addingTimeInterval(-3600))
+        }
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-b", account: business, tokens: 40)
+        try await todaysSession("rollout-u", account: nil, tokens: 7)
+        // The owner pass over past files (none here) is complete.
+        await coordinator.runCodexSessionOwnerPass()
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let adopted = try await store.knownAccounts(tool: .codex)
+            .contains { $0.adoptedHistoryBefore != nil }
+        XCTAssertEqual(adopted, withOldReading)
+        var shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A, the first account: its own and the unowned session")
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        shown = await until { self.shownTokens == 40 }
+        XCTAssertTrue(shown, "B: its own only")
+        await poll(reading(personal, used: 12, plan: "prolite", email: "name@example.com"))
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A again")
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A after a relaunch")
+    }
+
+    /// One of today's events of a session stored by a build from before owners were recorded:
+    /// no owner in the database, and a session file that names `workspace` (nil: no tag).
+    private func legacyTodaysSession(_ name: String, workspace: String?,
+                                     tokens: Int) async throws {
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let tag = workspace.map {
+            #","creator_user_id":"\#(user)","creator_account_id":"\#($0)""#
+        } ?? ""
+        try Data((#"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli"\#(tag)}}"#
+                  + "\n").utf8)
+            .write(to: sessions.appendingPathComponent("\(name).jsonl"))
+        try await todaysSession(name, account: nil, tokens: tokens)
+    }
+
+    /// Shows the day report read now and returns its tokens.
+    private func freshDayTokens() async -> Int? {
+        var applied: Int??
+        coordinator.onDailyReportAppliedForTesting = { _, state in applied = state.report?.totalTokens }
+        coordinator.refreshDailyReport(.codex, reason: "test")
+        _ = await until { applied != nil }
+        coordinator.onDailyReportAppliedForTesting = nil
+        return applied ?? nil
+    }
+
+    /// Before the owner pass is recorded as complete, a session with no owner may be one whose
+    /// file names another account: the first account reads neither it nor an untagged one. After
+    /// a pass that could not complete still neither, and the pass runs again; after a complete
+    /// pass the untagged session is the first account's and the other one is its account's.
+    func testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await legacyTodaysSession("rollout-b", workspace: businessWorkspace, tokens: 40)
+        try await legacyTodaysSession("rollout-u", workspace: nil, tokens: 7)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "before the pass: neither")
+
+        let file = directory.appendingPathComponent("sessions/rollout-b.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        var stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)
+        XCTAssertNil(stamp, "the pass could not complete")
+        tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "after a pass that could not complete: neither")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)
+        XCTAssertNotNil(stamp, "it ran again and completed")
+        let shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "after the pass: the untagged session only")
+        let history = try await store.historyOwner(tool: .codex)
+        XCTAssertEqual(history.localOwner(tool: .codex), .withUnowned(personal))
+    }
+
+    /// A failed read of "is this the first account" at launch is not kept as "no": the account
+    /// reads its own sessions only meanwhile, and its next successful poll, with no switch, reads
+    /// it again and the sessions with no owner come back.
+    func testFailedFirstAccountLookupRecoversAtTheNextPoll() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-u", account: nil, tokens: 7)
+        await coordinator.runCodexSessionOwnerPass()
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown)
+
+        // The relaunch reads with the account table out of reach: the lookup fails.
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE known_accounts RENAME TO known_accounts_away")
+            }
+        }
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        let tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "unknown: own sessions only")
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE known_accounts_away RENAME TO known_accounts")
+            }
+        }
+        let activations = coordinator.activation[.codex]
+        await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com"))
+        XCTAssertEqual(coordinator.activation[.codex], activations, "no switch")
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "read again at the next poll")
     }
 }

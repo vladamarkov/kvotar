@@ -35,6 +35,11 @@ extension DisplayFormatter {
 
         // The summary describes the population; on a fresh-empty day the two lines are nil and
         // the status line says so, so `0 tokens · 0 sessions` is never printed as an observation.
+        // The same rule that decides whose sessions the report read. Being the first account
+        // only widens an account's read; whether the read is per account does not depend on it.
+        let groupedByAccount = AccountKey.localOwner(tool: tool, live: snapshot?.accountKey,
+                                                     firstAccount: false,
+                                                     ownersAssigned: false) != nil
         var summary: LabeledRow?
         var projects: [LocalActivitySection.ProjectRow] = []
         var moreCount = 0
@@ -43,7 +48,8 @@ extension DisplayFormatter {
                 label: collectorName(tool),
                 value: "\(Fmt.tokens(report.totalTokens)) tokens · "
                     + sessionsPhrase(report.sessionCount, tool: tool),
-                explanation: .localActivity)
+                explanation: .localActivity,
+                explanationGroupedByAccount: groupedByAccount)
             let selection = report.selection()
             projects = selection.rows.enumerated().map { index, project in
                 LocalActivitySection.ProjectRow(
@@ -94,8 +100,7 @@ extension DisplayFormatter {
                                     now: now),
             lastEventAt: report?.lastEventAt,
             readAt: report?.readUntil,
-            // The same rule that decides whose sessions the report read.
-            groupedByAccount: AccountKey.localOwner(tool: tool, live: snapshot?.accountKey) != nil)
+            groupedByAccount: groupedByAccount)
     }
 
     /// The day's local apps as rows (STEP_197 — UI Spec §REV92 / D-118).

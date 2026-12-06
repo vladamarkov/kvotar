@@ -128,6 +128,10 @@ public actor AttributionEngine {
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
     /// The account each tool is on (decision record 0006); absent for a tool that names none.
     private var liveAccounts: [Tool: AccountKey] = [:]
+    /// Whether the live account is the tool's first identified account.
+    private var liveIsFirstAccount: [Tool: Bool] = [:]
+    /// The one-time pass over past session files is recorded as complete.
+    private var sessionOwnersAssigned = false
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -189,8 +193,11 @@ public actor AttributionEngine {
 
     /// The tool is now on `account`. What was held in memory — recent tokens, subagents seen,
     /// the last event and the last write — described the previous account, so it is dropped;
-    /// the store keeps every row. The tool's adapter is told too.
-    public func setLiveAccount(tool: Tool, account: AccountKey?) async {
+    /// the store keeps every row. The tool's adapter is told too. `firstAccount`: the account is
+    /// the tool's first identified account, so the sessions that name no account are its own too
+    /// (stored state, read once by the caller).
+    public func setLiveAccount(tool: Tool, account: AccountKey?, firstAccount: Bool) async {
+        liveIsFirstAccount[tool] = account != nil && firstAccount
         guard liveAccounts[tool] != account else { return }
         liveAccounts[tool] = account
         recentTokens[tool] = nil
@@ -199,25 +206,27 @@ public actor AttributionEngine {
         lastWriteAt[tool] = nil
     }
 
-    /// The tool's live account when it is an identified one; nil for a tool that names no
-    /// account or whose account is not identified, where nothing is told apart.
-    private func identifiedLiveAccount(_ tool: Tool) -> AccountKey? {
-        guard let live = liveAccounts[tool], !live.isUnidentified else { return nil }
-        return live
+    /// The one-time pass over past session files is now recorded as complete: the first
+    /// account's reads take the sessions with no owner from here on.
+    public func setSessionOwnersAssigned() {
+        sessionOwnersAssigned = true
     }
 
     /// Whose stored sessions the local reads of `tool` take (`AccountKey.localOwner`): an
-    /// identified live account reads its own, everything else reads every session of the tool.
-    private func localOwner(_ tool: Tool) -> AccountKey?? {
-        AccountKey.localOwner(tool: tool, live: liveAccounts[tool])
+    /// identified live account reads its own, and the sessions that name no account when it is
+    /// the tool's first identified account; everything else reads every session of the tool.
+    private func localOwner(_ tool: Tool) -> LocalOwner? {
+        AccountKey.localOwner(tool: tool, live: liveAccounts[tool],
+                              firstAccount: liveIsFirstAccount[tool] ?? false,
+                              ownersAssigned: sessionOwnersAssigned)
     }
 
-    /// Whether a signal owned by `owner` counts as activity of the tool's live account. For an
-    /// identified account only a signal whose session is tagged with that account does: another
-    /// account's work must not keep this one "active", and a signal with no tag proves nothing.
+    /// Whether a signal owned by `owner` counts as activity of the tool's live account: the same
+    /// rule as the local reads. For an identified account only a signal whose session that
+    /// account reads does: another account's work must not keep this one "active".
     private func countsForLiveAccount(_ owner: AccountKey?, tool: Tool) -> Bool {
-        guard let live = identifiedLiveAccount(tool) else { return true }
-        return owner == live
+        guard let local = localOwner(tool) else { return true }
+        return local.reads(sessionOf: owner)
     }
 
     // MARK: - Liveness

@@ -283,13 +283,17 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
   them. Another account's rows are never shown; Claude reads as before. When the owner cannot be
   read, no quota-side row is shown, because rows that name no account could be another account's
   adopted history. In the "account not identified" mode the history is its own and is never
-  merged into a named account. Local figures read the live account's sessions
+  merged into a named account. Local figures read the live account's sessions, plus the sessions
+  that name no account when it is the tool's first identified account, whether or not it adopted
+  older rows
   ([local usage](local-usage.md#sessions-by-account)); with no account proven yet every session of
   the tool. (`HistoryReportReader.toolReport`; tests
   `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
   `testHistoryOwnerFollowsTheAdoptionMark`, `testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
   `testFailedOwnerLookupShowsNoQuotaRows`, `testUnidentifiedHistoryIsNeverAdopted`,
-  `testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`)
+  `testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`,
+  `testFirstAccountReadsItsOwnAndUnownedSessions`,
+  `testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows`)
 - **Rows from before accounts were tracked carry no mark.** They are shown under the account
   that adopted them like its own: no note in any view, and the charts' lines run through the
   moment of adoption without a break. (test

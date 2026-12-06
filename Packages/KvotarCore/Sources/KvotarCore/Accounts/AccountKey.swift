@@ -46,11 +46,49 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
 
     /// Whose local sessions a local read for `tool` takes, as a local reader's `owner:`
     /// parameter. The one place that decides it: an identified live Codex account reads its own
-    /// sessions only, so a session started by another account, or one with no tag, adds nothing
-    /// to it. Claude, the "account not identified" mode and a Codex with no account proven yet
-    /// read every session of the tool (nil), as before accounts were tracked.
-    public static func localOwner(tool: Tool, live: AccountKey?) -> AccountKey?? {
+    /// sessions, so a session started by another account adds nothing to it; the tool's first
+    /// identified account (`firstAccount`) also reads every session that names no account,
+    /// whatever its date. This is not the quota side's adoption mark: the first account reads
+    /// those sessions whether or not there were old quota rows to adopt. Claude, the "account
+    /// not identified" mode and a Codex with no account proven yet read every session of the
+    /// tool (nil), as before accounts were tracked.
+    ///
+    /// `firstAccount` is stored state that never changes (the first account stays the first):
+    /// the caller reads it where it learns the live account, not per query.
+    ///
+    /// `ownersAssigned`: the one-time pass over past session files is recorded as complete
+    /// (`SQLiteStore.sessionOwnerPassKey`). Until then a session with no owner may be one whose
+    /// file names another account, so the first account reads only its own.
+    public static func localOwner(tool: Tool, live: AccountKey?, firstAccount: Bool,
+                                  ownersAssigned: Bool) -> LocalOwner? {
         guard tool == .codex, let live, !live.isUnidentified else { return nil }
-        return .some(live)
+        return firstAccount && ownersAssigned ? .withUnowned(live) : .only(live)
+    }
+}
+
+/// Whose local sessions a local reader reads, given as its `owner:` parameter; left out, every
+/// session of the tool. Decided by `AccountKey.localOwner` (decision record 0006).
+public enum LocalOwner: Sendable, Hashable {
+    /// Exactly these sessions: the account's own; nil inside = the sessions that name no account.
+    case only(AccountKey?)
+    /// The account's own sessions and every session that names no account: the read of the
+    /// tool's first identified account.
+    case withUnowned(AccountKey)
+
+    /// The account whose sessions are read; nil for the sessions that name no account.
+    public var account: AccountKey? {
+        switch self {
+        case .only(let key): return key
+        case .withUnowned(let key): return key
+        }
+    }
+
+    /// Whether a session whose stored account is `owner` (nil = none) is read: the same rule
+    /// as the SQL condition, for a signal held in memory.
+    public func reads(sessionOf owner: AccountKey?) -> Bool {
+        switch self {
+        case .only(let key): return owner == key
+        case .withUnowned(let key): return owner == key || owner == nil
+        }
     }
 }

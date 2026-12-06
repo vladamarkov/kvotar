@@ -68,11 +68,11 @@ extension SQLiteStore {
     /// price a session per event model rather than at the session-level model — the mis-attribution
     /// STEP_93 removed. Nil (every existing caller) is the whole tool.
     ///
-    /// `owner` given: only the sessions of exactly that account (decision record 0006).
+    /// `owner` given: only the sessions it names (`LocalOwner`, decision record 0006).
     public func tokenTotalsByModel(tool: Tool, since windowStart: Date,
                                    until windowEnd: Date? = nil,
                                    sessionId: String? = nil,
-                                   owner: AccountKey?? = nil) throws -> [ModelTokenTotals] {
+                                   owner: LocalOwner? = nil) throws -> [ModelTokenTotals] {
         let start = Int(windowStart.timeIntervalSince1970)
         let filter = LocalOwnerFilter(owner)
         // NULL upper bound disables the `<` predicate — one statement covers both call shapes.
@@ -116,9 +116,9 @@ extension SQLiteStore {
     /// `last_seen_at >= windowStart` (active-in-window, **not** started-in-window; REV-44 §2.5a).
     /// Subagents fold in rather than counting separately: their JSONL lines carry the parent's
     /// `sessionId`, so they share a `local_sessions` row. Read-only.
-    /// `owner` given: only the sessions of exactly that account.
+    /// `owner` given: only the sessions it names (`LocalOwner`).
     public func sessionCount(tool: Tool, since windowStart: Date,
-                             owner: AccountKey?? = nil) throws -> Int {
+                             owner: LocalOwner? = nil) throws -> Int {
         let start = Int(windowStart.timeIntervalSince1970)
         let filter = LocalOwnerFilter(owner)
         return try withPool { pool in

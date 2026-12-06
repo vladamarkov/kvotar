@@ -232,8 +232,12 @@ it at launch ([notifications](notifications.md)).
 `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
 `testHistoryOwnerFollowsTheAdoptionMark`, `testFailedOwnerLookupShowsNoQuotaRows`)
 
-Local reads have one kind only: a session's real owner from its tag, or none
-([local usage](local-usage.md)). There is no legacy read on the local side.
+Local reads have one kind only: a session's stored owner, from its tag, or none, read through one
+rule (`AccountKey.localOwner`, `LocalOwnerFilter`). The tool's first identified account (the
+`known_accounts` row of kind `identified` written first, by rowid) also reads the sessions with no
+owner, as its own, whether or not it carries the adoption mark; `local_sessions.account_key` stays
+NULL for them ([local usage](local-usage.md#sessions-by-account)). The adoption mark decides quota
+rows only.
 
 **Settings that hold one account's state** take the account key as a suffix for every Codex
 account, the unidentified one included, so no account starts from state recorded for another or

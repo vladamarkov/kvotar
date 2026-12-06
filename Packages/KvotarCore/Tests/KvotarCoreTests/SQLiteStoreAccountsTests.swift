@@ -320,6 +320,42 @@ final class SQLiteStoreAccountsTests: XCTestCase {
                        "the mark is the moment of first proof and does not move")
     }
 
+    /// The first identified account is the identified row written first, the unidentified mode
+    /// never, whether or not anything was adopted. The order of writing decides, not the clock:
+    /// a later account stored with an earlier time (a clock set back) is not first, nor is one
+    /// stored in the same second; the first stays the first after A → B → A.
+    func testFirstIdentifiedAccountIsTheIdentifiedRowWrittenFirst() async throws {
+        func first(_ account: AccountKey) async throws -> Bool {
+            try await store.isFirstIdentifiedAccount(tool: .codex, account: account)
+        }
+        var isFirst = try await first(personal)
+        XCTAssertFalse(isFirst, "no account yet")
+        try await store.writePoll(snapshot: snapshot(.unidentified), now: base)
+        isFirst = try await first(.unidentified)
+        XCTAssertFalse(isFirst)
+        try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(600))
+        // The clock was set back: Business is stored later with an earlier time.
+        try await store.writePoll(snapshot: snapshot(business), now: base.addingTimeInterval(60))
+        try await store.writePoll(snapshot: snapshot(personal), now: base.addingTimeInterval(120))
+        let known = try await store.knownAccounts(tool: .codex)
+        XCTAssertTrue(known.allSatisfy { $0.adoptedHistoryBefore == nil }, "nothing adopted")
+        XCTAssertLessThan(try XCTUnwrap(known.first { $0.key == business }).firstSeenAt,
+                          try XCTUnwrap(known.first { $0.key == personal }).firstSeenAt)
+        isFirst = try await first(personal)
+        XCTAssertTrue(isFirst, "written first, though its time is later")
+        isFirst = try await first(business)
+        XCTAssertFalse(isFirst)
+
+        // A third account in the same second as Personal is not first either.
+        let other = AccountKey.identified(tool: .codex, userId: "user-synthetic-0002",
+                                          workspaceId: "workspace-synthetic-other")
+        try await store.writePoll(snapshot: snapshot(other), now: base.addingTimeInterval(600))
+        isFirst = try await first(other)
+        XCTAssertFalse(isFirst)
+        isFirst = try await first(personal)
+        XCTAssertTrue(isFirst, "still first after A → B → A and later accounts")
+    }
+
     func testNoAdoptionWithoutOlderHistory() async throws {
         try await store.writePoll(snapshot: snapshot(personal), now: base)
         let known = try await store.knownAccounts(tool: .codex)

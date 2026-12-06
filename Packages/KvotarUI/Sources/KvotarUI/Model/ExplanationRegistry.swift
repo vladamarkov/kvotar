@@ -157,9 +157,9 @@ public enum ExplanationRegistry {
     // MARK: Concept cards (rules 1–3, 5, 7)
 
     /// The Codex local-activity card's last sentence for an identified account: the figures are
-    /// the sessions that account started (decision record 0006).
-    public static let accountGroupingSentence =
-        "Activity is grouped by the account that started each session."
+    /// that account's sessions, and for the first account also the sessions that name none
+    /// (decision record 0006), so the sentence names the grouping, not who started each session.
+    public static let accountGroupingSentence = "Activity is grouped by Codex account."
 
     /// The card for `element` on `tool`, or `nil` where the spec cell reads "—" (inert) and for
     /// E-08, which has no fixed cell (D-90). `grain` is the D-58 window-grain word (`5-hour` /

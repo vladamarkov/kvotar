@@ -54,17 +54,32 @@ public struct LabeledRow: Sendable, Equatable {
     /// that shows no percentage; `.dropped` when the value is missing — like the live line, the
     /// view reads only `.text`.
     public let explanationBridge: ExplanationLive?
+    /// The card ends with how activity is grouped (`ExplanationRegistry.accountGroupingSentence`):
+    /// set by `DisplayFormatter` on the Codex local activity summary of an identified account.
+    public let explanationGroupedByAccount: Bool
 
     public init(label: String, value: String, dot: StatusDot? = nil,
                 explanation: ExplanationElement? = nil,
                 explanationLive: ExplanationLive? = nil,
-                explanationBridge: ExplanationLive? = nil) {
+                explanationBridge: ExplanationLive? = nil,
+                explanationGroupedByAccount: Bool = false) {
         self.label = label
         self.value = value
         self.dot = dot
         self.explanation = explanation
         self.explanationLive = explanationLive
         self.explanationBridge = explanationBridge
+        self.explanationGroupedByAccount = explanationGroupedByAccount
+    }
+
+    /// The row's card text: the one place both the popover (`RowView`) and the explanation
+    /// snapshot take it from, so the card shown and the card recorded cannot differ. Nil on an
+    /// untagged row.
+    public func explanationCard(tool: Tool, grain: String?) -> String? {
+        explanation.flatMap {
+            ExplanationRegistry.card($0, tool: tool, grain: grain,
+                                     groupedByAccount: explanationGroupedByAccount)
+        }
     }
 }
 
