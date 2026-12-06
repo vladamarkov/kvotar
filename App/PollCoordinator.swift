@@ -80,6 +80,12 @@ final class PollCoordinator {
     /// yet): the persisted poll clock only, for the first poll's delay. Nothing else of that row
     /// is restored.
     private var restoredPollClock: [Tool: Date] = [:]
+    /// The last poll an automatic trigger (wake, turn alignment, the session tripwire) measures
+    /// its floor against: this process's, else the previous process's, whether its reading was
+    /// restored or only its poll time.
+    private func lastPollTime(_ tool: Tool) -> Date? {
+        lastPollAt[tool] ?? restoredAt[tool] ?? restoredPollClock[tool]
+    }
     /// Tools currently showing the stale (past-TTL) render, with the state that render carries —
     /// routes JSONL-delta re-renders through the stale path so a delta can't strip the "as of"
     /// marker, and re-applies when the stale classification changes (a stale-kept block expiring
@@ -319,6 +325,13 @@ final class PollCoordinator {
         return await rateLimitedStep(tool: tool, retryAfter: retryAfter, details: details,
                                      now: Date())
     }
+
+    /// Puts a long sleep in the tool's sleeper slot, and says whether a trigger has cut it short.
+    /// Tests only.
+    func armSleeperForTesting(tool: Tool) {
+        sleepers[tool] = Task { try? await Task.sleep(nanoseconds: 3_600_000_000_000) }
+    }
+    func isSleeperCutForTesting(tool: Tool) -> Bool { sleepers[tool]?.isCancelled ?? false }
 
     /// The notification engine, for its test hooks. Tests only.
     var notificationEngineForTesting: NotificationEngine { notificationEngine }
@@ -814,7 +827,7 @@ final class PollCoordinator {
         for tool in [Tool.claude, .codex] {
             if heldByCooldown(tool: tool, trigger: "wake", now: now) { continue }
             let floor = pollFloor(tool: tool, now: now)
-            if let last = lastPollAt[tool], now.timeIntervalSince(last) < floor {
+            if let last = lastPollTime(tool), now.timeIntervalSince(last) < floor {
                 continue
             }
             sleepers[tool]?.cancel()   // ends the sleep early → loop iterates → immediate pollOnce
@@ -1875,7 +1888,7 @@ final class PollCoordinator {
         // spent, so the policy re-arms on the next flush once the hold has passed.
         if heldByCooldown(tool: tool, trigger: "alignment", now: now) { return }
         guard alignment[tool]!.fire(now: now,
-                                    lastPollAt: lastPollAt[tool] ?? restoredAt[tool],
+                                    lastPollAt: lastPollTime(tool),
                                     floor: pollFloor(tool: tool, now: now)) else { return }
         Logger.info("Turn-boundary alignment poll", component: .pollEngine,
                     metadata: ["tool": tool.rawValue,
@@ -1900,8 +1913,7 @@ final class PollCoordinator {
         // shows tripwire polls fired into a one-hour countdown and refused every time.
         if heldByCooldown(tool: tool, trigger: "tripwire", now: Date()) {
             // The delta is still recorded below; only the poll is withheld.
-        } else if tripwire[tool]!.deltaArrived(now: Date(),
-                                               lastPollAt: lastPollAt[tool] ?? restoredAt[tool]) {
+        } else if tripwire[tool]!.deltaArrived(now: Date(), lastPollAt: lastPollTime(tool)) {
             Logger.info("JSONL tripwire — immediate poll", component: .pollEngine,
                         metadata: ["tool": tool.rawValue])
             sleepers[tool]?.cancel()

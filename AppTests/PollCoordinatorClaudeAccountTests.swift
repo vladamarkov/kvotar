@@ -214,6 +214,23 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertLessThanOrEqual(delay, 120)
     }
 
+    /// The same stored poll time holds back every automatic trigger, not only the first poll: a
+    /// wake or a session starting seconds after the previous process's poll does not poll.
+    func testUnownedRowsPollClockHoldsWakeAndTripwire() async throws {
+        try await store.writePoll(snapshot: reading(nil, used: 20, plan: "max",
+                                                    email: "a@example.com"),
+                                  lastLocalActivityAt: nil, now: Date().addingTimeInterval(-10))
+        await coordinator.restoreForTesting()
+
+        coordinator.armSleeperForTesting(tool: .claude)
+        coordinator.wakeRefresh()
+        XCTAssertFalse(coordinator.isSleeperCutForTesting(tool: .claude), "wake waits the floor")
+        await coordinator.handleLocalDeltaForTesting(
+            LocalDeltaSignal(tool: .claude, subagentCountChanged: false, surfaceBucketChanged: true))
+        XCTAssertFalse(coordinator.isSleeperCutForTesting(tool: .claude),
+                       "the tripwire waits the floor")
+    }
+
     /// A → B → A: each real switch writes one event, sends nothing, compares nothing across
     /// accounts, and shows the Claude line naming the account arrived at. Claude `team` stays
     /// `Team`.
