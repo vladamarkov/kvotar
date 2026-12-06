@@ -237,13 +237,11 @@ final class PollCoordinator {
         presenter.onAcknowledge = { [weak notificationEngine] tool, event, account, window in
             Task {
                 // A notice names the account and window it fired for; one delivered before that
-                // was carried falls back to the live account's current window.
-                switch PollCoordinator.dismissal(tool: tool, window: window) {
+                // was carried marks nothing.
+                switch PollCoordinator.dismissal(window: window) {
                 case .namedWindow(let window):
                     await notificationEngine?.markDismissed(tool: tool, eventType: event,
                                                             account: account, windowStart: window)
-                case .currentWindow:
-                    await notificationEngine?.markDismissed(tool: tool, eventType: event)
                 case .none:
                     break
                 }
@@ -252,16 +250,13 @@ final class PollCoordinator {
     }
 
     /// Which notification row a dismissed notice marks.
-    enum Dismissal: Equatable { case namedWindow(Int), currentWindow, none }
+    enum Dismissal: Equatable { case namedWindow(Int), none }
 
     /// A notice names the window it fired for. One with no window was delivered before that
-    /// was carried: for a tool that named no account it marked the current window. Both tools
-    /// name their account now, so whose row it is cannot be told, and marking the live
-    /// account's current one could re-arm a notice that was never dismissed, so nothing is
-    /// marked.
-    nonisolated static func dismissal(tool: Tool, window: Int?) -> Dismissal {
-        if let window { return .namedWindow(window) }
-        return namesAccounts(tool) ? .none : .currentWindow
+    /// was carried: whose row it is cannot be told, and marking the live account's current one
+    /// could re-arm a notice that was never dismissed, so nothing is marked.
+    nonisolated static func dismissal(window: Int?) -> Dismissal {
+        window.map(Dismissal.namedWindow) ?? .none
     }
 
     /// The designated initializer. The app goes through the one above; tests come here with a
@@ -447,15 +442,6 @@ final class PollCoordinator {
         return await attribution?.lastLocalSignalAt(for: tool)
     }
 
-    /// Whether the tool's readings name the account they belong to (decision record 0006). Both
-    /// tools do: Codex from its replies' own ids, Claude from the profile of the token a reading
-    /// was fetched with.
-    nonisolated static func namesAccounts(_ tool: Tool) -> Bool {
-        switch tool {
-        case .claude, .codex: return true
-        }
-    }
-
     private func restorePersistedSnapshots() async {
         guard let store else { return }
         for tool in [Tool.claude, .codex]
@@ -484,12 +470,12 @@ final class PollCoordinator {
                 activation[tool, default: 0] += 1
                 viewModel.applyDailyReport(tool: tool, .loading)
             }
-            // A tool that names its account, before any account was proven: the stored readings
+            // Before any account was proven (both tools name their account): the stored readings
             // have no owner, so none of them is restored as live state. No forecast seed, no
             // restored card, no notification from them. The first proven reading starts clean.
             // The cooldown below is the endpoint's, not an account's, and is kept; History
             // still shows the rows.
-            let unproven = Self.namesAccounts(tool) && account == nil
+            let unproven = account == nil
             let seedNow = Date()
             if !unproven, let samples = try? await store.readForecastSeedSamples(
                 tool: tool, since: seedNow.addingTimeInterval(-ForecastEngine.seedLookback),

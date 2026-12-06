@@ -849,10 +849,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
     /// A dismissed notice with no window, from before notices named one: nothing is marked,
     /// since it cannot be told whose notice it was. Both tools name their account.
     func testDismissalOfANoticeWithNoWindow() {
-        XCTAssertEqual(PollCoordinator.dismissal(tool: .codex, window: 1_700_000_000),
+        XCTAssertEqual(PollCoordinator.dismissal(window: 1_700_000_000),
                        .namedWindow(1_700_000_000))
-        XCTAssertEqual(PollCoordinator.dismissal(tool: .codex, window: nil), .none)
-        XCTAssertEqual(PollCoordinator.dismissal(tool: .claude, window: nil), .none)
+        XCTAssertEqual(PollCoordinator.dismissal(window: nil), .none)
     }
 
     // MARK: Past sessions get their account
