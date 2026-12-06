@@ -75,6 +75,17 @@ public actor MonthlyAttributionEstimator {
     private let store: SQLiteStore?
     private var states: [Tool: AccumState] = [:]
     private var loaded: Set<Tool> = []
+    /// The read from storage in progress for a tool. Every caller that arrives meanwhile waits
+    /// for this one read rather than starting from an empty state.
+    private var pendingLoads: [Tool: Task<AccumState?, Never>] = [:]
+    /// Raised by each `resetAccount`: a read that lands under another value was for the account
+    /// before and is not installed.
+    private var generations: [Tool: Int] = [:]
+    /// Tests only: runs after a read from storage returns and before it is installed.
+    private var beforeLoadLands: (@Sendable () async -> Void)?
+    func setBeforeLoadLandsForTesting(_ hook: (@Sendable () async -> Void)?) {
+        beforeLoadLands = hook
+    }
 
     public init(store: SQLiteStore? = nil) {
         self.store = store
@@ -96,6 +107,8 @@ public actor MonthlyAttributionEstimator {
         accounts[tool] = account
         states[tool] = nil
         loaded.remove(tool)
+        pendingLoads[tool] = nil
+        generations[tool, default: 0] += 1
     }
 
     // MARK: - Record
@@ -162,14 +175,35 @@ public actor MonthlyAttributionEstimator {
 
     // MARK: - Persistence (settings KV; no migration)
 
+    /// Loads the tool's stored state once per account. A tool counts as loaded only when its
+    /// read has landed; a read that lands after a `resetAccount` is dropped and the new account's
+    /// state is read instead.
     private func loadIfNeeded(_ tool: Tool) async {
-        guard !loaded.contains(tool) else { return }
-        loaded.insert(tool)
-        guard let store else { return }
-        guard let raw = (try? await store.readSetting(key: key(tool))) ?? nil,
-              let data = raw.data(using: .utf8),
-              let state = try? JSONDecoder().decode(AccumState.self, from: data) else { return }
-        states[tool] = state
+        while !loaded.contains(tool) {
+            let generation = generations[tool, default: 0]
+            let load: Task<AccumState?, Never>
+            if let pending = pendingLoads[tool] {
+                load = pending
+            } else {
+                let store = self.store, key = key(tool)
+                load = Task { await Self.read(store, key: key) }
+                pendingLoads[tool] = load
+            }
+            let state = await load.value
+            await beforeLoadLands?()
+            guard generations[tool, default: 0] == generation else { continue }
+            pendingLoads[tool] = nil
+            if !loaded.contains(tool) {
+                states[tool] = state
+                loaded.insert(tool)
+            }
+        }
+    }
+
+    private static func read(_ store: SQLiteStore?, key: String) async -> AccumState? {
+        guard let store, let raw = (try? await store.readSetting(key: key)) ?? nil,
+              let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AccumState.self, from: data)
     }
 
     private func persist(_ tool: Tool) async {

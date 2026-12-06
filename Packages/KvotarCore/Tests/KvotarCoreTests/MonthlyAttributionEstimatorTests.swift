@@ -338,4 +338,51 @@ final class MonthlyAttributionEstimatorTests: XCTestCase {
         XCTAssertEqual(backA?.localAmount ?? -1, 600, accuracy: 1e-9, "A resumes its own")
         XCTAssertEqual(backA?.offMachineAmount ?? -1, 100, accuracy: 1e-9)
     }
+
+    /// A `record` arriving while the first read from storage is in flight waits for that read:
+    /// it continues A's stored split rather than starting from an empty one. A read that lands
+    /// after a reset to B is not installed: B shows nothing of A's.
+    func testLoadIsSharedAndALateReadAfterAResetIsDropped() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-monthly-load-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-one")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-one")
+        let seed = MonthlyAttributionEstimator(store: store)
+        await seed.resetAccount(tool: .claude, account: a)
+        _ = await seed.record(tool: .claude, cycleReset: cycleReset, usedAmount: 0,
+                              localValueLast8Min: 0, now: base)
+        _ = await seed.record(tool: .claude, cycleReset: cycleReset, usedAmount: 600,
+                              localValueLast8Min: 1.5, now: base.addingTimeInterval(60))
+
+        // Shared load: a second record arrives while the first read is in flight.
+        let e = MonthlyAttributionEstimator(store: store)
+        await e.resetAccount(tool: .claude, account: a)
+        let cycleReset = self.cycleReset, base = self.base
+        final class Box: @unchecked Sendable { var value: MonthlyAttribution? }
+        let concurrent = Box()
+        await e.setBeforeLoadLandsForTesting { [e] in
+            await e.setBeforeLoadLandsForTesting(nil)
+            concurrent.value = await e.record(tool: .claude, cycleReset: cycleReset,
+                                              usedAmount: 650, localValueLast8Min: 1.5,
+                                              now: base.addingTimeInterval(120))
+        }
+        let first = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 700,
+                                   localValueLast8Min: 1.5, now: base.addingTimeInterval(180))
+        XCTAssertEqual(concurrent.value?.localAmount ?? -1, 650, accuracy: 1e-9,
+                       "the waiting record continues A's stored split")
+        XCTAssertEqual(first?.localAmount ?? -1, 700, accuracy: 1e-9)
+
+        // A late read: the reset to B lands while A's read is in flight.
+        let late = MonthlyAttributionEstimator(store: store)
+        await late.resetAccount(tool: .claude, account: a)
+        await late.setBeforeLoadLandsForTesting { [late] in
+            await late.setBeforeLoadLandsForTesting(nil)
+            await late.resetAccount(tool: .claude, account: b)
+        }
+        let underB = await late.current(for: .claude)
+        XCTAssertNil(underB, "A's late read is not installed under B")
+    }
 }
