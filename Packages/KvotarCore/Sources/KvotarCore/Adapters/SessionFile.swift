@@ -36,6 +36,29 @@ public enum SessionFile {
         resolved(root.path).map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
     }
 
+    /// What a listed path is: a session file, plainly not one (a special file, a link leaving the
+    /// roots, a link to nothing, or gone), or not known because looking it up failed.
+    public enum Kind: Equatable, Sendable { case session, notSession, unknown }
+
+    public static func kind(_ path: String, roots: [URL]?) -> Kind {
+        var link = stat()
+        guard lstat(path, &link) == 0 else {
+            return errno == ENOENT || errno == ENOTDIR ? .notSession : .unknown
+        }
+        if resolve(path, roots: roots) != nil { return .session }
+        // The entry exists but did not resolve to a session file: plainly not one when its
+        // target is gone or is not a regular file under the roots; unknown when the lookup
+        // itself failed.
+        guard let target = resolved(path) else {
+            return errno == ENOENT || errno == ENOTDIR ? .notSession : .unknown
+        }
+        var info = stat()
+        guard stat(target, &info) == 0 else {
+            return errno == ENOENT || errno == ENOTDIR ? .notSession : .unknown
+        }
+        return .notSession
+    }
+
     /// True when `path` is a session file under `roots`.
     public static func isSessionFile(_ path: String, roots: [URL]?) -> Bool {
         resolve(path, roots: roots) != nil

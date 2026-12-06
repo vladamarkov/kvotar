@@ -27,8 +27,9 @@ public struct SessionOwnerSummary: Sendable {
     public var filesTagged = 0
     /// False when any `write` call failed.
     public var allWritten = true
-    /// True when a root that exists could not be listed in full. A root that does not exist
-    /// holds nothing and is fine.
+    /// True when a root that exists could not be listed in full, a listed path could not be
+    /// looked up, or a file gone from its place may have come back under a name the pass did not
+    /// read. A root that does not exist holds nothing and is fine.
     public var listingFailed = false
     public init() {}
 
@@ -96,6 +97,11 @@ public enum SessionOwnerPass {
             let again = sessionFiles(under: roots)
             if again.failed { summary.listingFailed = true }
             let byName = Dictionary(grouping: again.paths) { ($0 as NSString).lastPathComponent }
+            // A file gone from its place may be a new name in the second listing (a rename
+            // inside the root). Unless it is found again by its name, a path the first listing
+            // did not have was not read: the pass is not known to be whole.
+            let listed = Set(listing.paths)
+            var unseen = Set(again.paths.filter { !listed.contains($0) })
             for path in notOpened {
                 // Still in its place: this very file could not be read.
                 var info = stat()
@@ -107,6 +113,7 @@ public enum SessionOwnerPass {
                     ? byName[(path as NSString).lastPathComponent] ?? [] : []
                 var outcome: SessionOwnerRead = .notOpened
                 for candidate in candidates {
+                    unseen.remove(candidate)
                     outcome = read(candidate)
                     if outcome != .notOpened { break }
                 }
@@ -121,6 +128,7 @@ public enum SessionOwnerPass {
                     if stillThere { summary.filesUnreadable += 1 } else { summary.filesGone += 1 }
                 }
             }
+            if !unseen.isEmpty { summary.listingFailed = true }
         }
         if !pending.isEmpty, !(await write(pending)) { summary.allWritten = false }
         return summary
@@ -152,8 +160,13 @@ public enum SessionOwnerPass {
                 continue
             }
             for case let url as URL in enumerator where url.pathExtension == "jsonl" {
-                guard SessionFile.isSessionFile(url.path, roots: [root]) else { continue }
-                paths.append(url.path)
+                switch SessionFile.kind(url.path, roots: [root]) {
+                case .session: paths.append(url.path)
+                case .notSession: continue
+                // A path that could not be looked up may be a session file: the listing is
+                // not known to be whole.
+                case .unknown: failure.seen = true
+                }
             }
         }
         return (paths, failure.seen)

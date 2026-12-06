@@ -360,6 +360,33 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(owners, [key(accountB)])
     }
 
+    /// A file renamed inside the root while the pass runs was not read under its new name: the
+    /// pass is not complete. A listed path that cannot be looked up keeps it open too.
+    func testDoubtLeavesThePassIncomplete() async throws {
+        try write(ownerLine(accountA), to: "proj/s1.jsonl")
+        let adapter = ClaudeLocalAdapter(root: projects)
+        let renamed = projects.appendingPathComponent("proj/s9.jsonl")
+        let summary = await adapter.sessionOwners(batchSize: 500, beforeRead: { path in
+            try? FileManager.default.moveItem(atPath: path, toPath: renamed.path)
+        }) { _ in true }
+        XCTAssertFalse(summary.complete, "renamed during the pass")
+
+        try FileManager.default.removeItem(at: renamed)
+        let locked = root.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data(ownerLine(accountB).utf8).write(to: locked.appendingPathComponent("x.jsonl"))
+        try FileManager.default.createSymbolicLink(
+            at: projects.appendingPathComponent("proj/l.jsonl"),
+            withDestinationURL: locked.appendingPathComponent("x.jsonl"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                   ofItemAtPath: locked.path)
+        }
+        let lookup = await adapter.sessionOwners { _ in true }
+        XCTAssertFalse(lookup.complete, "a path that could not be looked up")
+    }
+
     /// A parent scanned first for its subagent keeps its own session: a later line with no
     /// session id in the parent is that session's write, its owner B.
     func testParentScannedForItsChildKeepsItsSession() async throws {
