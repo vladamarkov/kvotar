@@ -169,6 +169,19 @@ public actor NotificationEngine {
     /// the width of the window it was true in on arrival.
     private static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
 
+    /// Every plain `settings` key of the tool that holds one account's notification state: the
+    /// block episode, each nearly-spent instance, each weekly step and the pre-reset mark. The
+    /// account's own keys are these with its key as a suffix. The store carries the plain values
+    /// to the tool's first identified account once, so a notice sent before accounts were
+    /// tracked is not sent again after the update.
+    static func accountSettingsKeys(for tool: Tool) -> [String] {
+        [BlockEpisode.settingsKey(for: tool), preResetSeenKey(tool)]
+            + BlockEpisode.Limit.allCases.flatMap { limit in
+                [LongLimitAssessment.nearlySpentSettingsKey(tool: tool, limit: limit),
+                 WeeklyLadder.settingsKey(tool: tool, limit: limit)]
+            }
+    }
+
     /// The window a pre-reset mark stands for. The reset is compared within the provider's
     /// jitter, since it wobbles by a second inside one window, and the width must be the same:
     /// a replacement window of another width is another window.

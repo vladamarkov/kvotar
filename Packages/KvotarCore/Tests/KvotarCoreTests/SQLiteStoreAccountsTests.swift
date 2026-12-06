@@ -617,4 +617,116 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         let all = try await store.modelLimitSeriesRange(tool: .codex, since: since, until: until)
         XCTAssertEqual(all.count, 3, "left out, every row is read")
     }
+    // MARK: The update carries the notification state once
+
+    /// The plain per-tool notification keys as an install from before accounts were tracked
+    /// left them: a block, a nearly-spent warning and a weekly step already sent, and a pre-reset
+    /// mark. One unrelated key beside them.
+    private func writePlainNotificationState(_ store: SQLiteStore, tool: Tool) async throws {
+        let t = tool.rawValue
+        try await store.writeSetting(key: "block_episode.\(t)", value: "secondary|1800300000")
+        try await store.writeSetting(key: "nearly_spent.\(t).secondary", value: "1800400000")
+        try await store.writeSetting(key: "ladder.\(t).secondary", value: "half|1800400000")
+        try await store.writeSetting(key: "prereset_seen.\(t)", value: "1800018000|18000")
+        try await store.writeSetting(key: "last_open_snapshot_\(t)", value: "{}")
+    }
+
+    private func ownState(_ store: SQLiteStore, tool: Tool,
+                          _ account: AccountKey) async throws -> [String: String] {
+        var values: [String: String] = [:]
+        for key in NotificationEngine.accountSettingsKeys(for: tool) {
+            let own = AccountKey.settingsKey(key, account: account)
+            if let value = try await store.readSetting(key: own) { values[key] = value }
+        }
+        return values
+    }
+
+    /// The first identified account takes over what the plain keys say was already sent; the
+    /// unidentified account before it and a second account after it start clean. The plain keys
+    /// are left as they are, and nothing else is carried.
+    func testFirstIdentifiedAccountInheritsThePlainNotificationState() async throws {
+        for tool in Tool.allCases {
+            let path = NSTemporaryDirectory().appending("kvotar-carry-\(UUID().uuidString).db")
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let store = try SQLiteStore(path: path)
+            let first = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                              workspaceId: "workspace-synthetic-personal")
+            let second = AccountKey.identified(tool: tool, userId: "user-synthetic-0002",
+                                               workspaceId: "workspace-synthetic-personal")
+            try await writePlainNotificationState(store, tool: tool)
+
+            try await store.writePoll(snapshot: snapshot(.unidentified, tool: tool), now: base)
+            var unidentified = try await ownState(store, tool: tool, .unidentified)
+            XCTAssertTrue(unidentified.isEmpty, "\(tool): \(unidentified)")
+
+            try await store.writePoll(snapshot: snapshot(first, tool: tool),
+                                      now: base.addingTimeInterval(60))
+            let inherited = try await ownState(store, tool: tool, first)
+            XCTAssertEqual(inherited, [
+                "block_episode.\(tool.rawValue)": "secondary|1800300000",
+                "nearly_spent.\(tool.rawValue).secondary": "1800400000",
+                "ladder.\(tool.rawValue).secondary": "half|1800400000",
+                "prereset_seen.\(tool.rawValue)": "1800018000|18000",
+            ], "\(tool)")
+            let look = try await store.readSetting(
+                key: "last_open_snapshot_\(tool.rawValue).\(first.rawValue)")
+            XCTAssertNil(look, "\(tool): only notification state is carried")
+            let plain = try await store.readSetting(key: "block_episode.\(tool.rawValue)")
+            XCTAssertEqual(plain, "secondary|1800300000", "\(tool): the plain key stays")
+
+            try await store.writePoll(snapshot: snapshot(second, tool: tool),
+                                      now: base.addingTimeInterval(120))
+            let fresh = try await ownState(store, tool: tool, second)
+            XCTAssertTrue(fresh.isEmpty, "\(tool): a second account starts clean: \(fresh)")
+            unidentified = try await ownState(store, tool: tool, .unidentified)
+            XCTAssertTrue(unidentified.isEmpty, "\(tool)")
+        }
+    }
+
+    /// The carry happens once. After a relaunch the first account's own state, changed since,
+    /// is not replaced by the plain keys again, also when they changed too.
+    func testRelaunchDoesNotCarryTwice() async throws {
+        for tool in Tool.allCases {
+            let path = NSTemporaryDirectory().appending("kvotar-carry-\(UUID().uuidString).db")
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let key = BlockEpisode.settingsKey(for: tool)
+            let first = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                              workspaceId: "workspace-synthetic-personal")
+            var store: SQLiteStore? = try SQLiteStore(path: path)
+            try await writePlainNotificationState(store!, tool: tool)
+            try await store!.writePoll(snapshot: snapshot(first, tool: tool), now: base)
+            try await store!.writeSetting(key: AccountKey.settingsKey(key, account: first),
+                                          value: nil)
+            store = nil
+
+            let reopened = try SQLiteStore(path: path)
+            try await reopened.writeSetting(key: key, value: "primary|1800500000")
+            try await reopened.writePoll(snapshot: snapshot(first, tool: tool),
+                                         now: base.addingTimeInterval(60))
+            let own = try await reopened.readSetting(key: AccountKey.settingsKey(key, account: first))
+            XCTAssertNil(own, "\(tool): the account's own value stands")
+            let changes = try await reopened.withPool { pool in
+                try pool.read { db in
+                    try Int.fetchOne(db, sql: """
+                        SELECT COUNT(*) FROM settings_changes WHERE key = ? AND old_value IS NULL
+                        """, arguments: [AccountKey.settingsKey(key, account: first)]) ?? 0
+                }
+            }
+            XCTAssertEqual(changes, 1, "\(tool): carried once")
+        }
+    }
+
+    /// A first account that already has a value of its own keeps it: the carry never
+    /// replaces one.
+    func testCarryNeverReplacesTheAccountsOwnValue() async throws {
+        let key = BlockEpisode.settingsKey(for: .claude)
+        let first = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                          workspaceId: "workspace-synthetic-personal")
+        try await writePlainNotificationState(store, tool: .claude)
+        try await store.writeSetting(key: AccountKey.settingsKey(key, account: first),
+                                     value: "primary|1800600000")
+        try await store.writePoll(snapshot: snapshot(first, tool: .claude), now: base)
+        let own = try await store.readSetting(key: AccountKey.settingsKey(key, account: first))
+        XCTAssertEqual(own, "primary|1800600000")
+    }
 }

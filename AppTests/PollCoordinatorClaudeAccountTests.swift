@@ -108,10 +108,11 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
     }
 
     private func reading(_ account: AccountKey?, used: Double, plan: String?, email: String?,
-                         blocked: Bool = false, weekly: Double? = nil) -> QuotaSnapshot {
+                         blocked: Bool = false, weekly: Double? = nil,
+                         resetsAt: Date? = nil) -> QuotaSnapshot {
         QuotaSnapshot(
             tool: .claude, primaryUsedPct: used,
-            primaryResetsAt: Date().addingTimeInterval(3 * 3600),
+            primaryResetsAt: resetsAt ?? Date().addingTimeInterval(3 * 3600),
             primaryWindowSeconds: 18_000,
             secondaryUsedPct: weekly,
             secondaryResetsAt: weekly == nil ? nil : Date().addingTimeInterval(4 * 86_400),
@@ -159,6 +160,44 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         let live = try await store.liveAccountKey(tool: .claude)
         XCTAssertEqual(live, accountA)
         XCTAssertNil(coordinator.liveAccount[.codex], "Codex is untouched")
+    }
+
+    /// Every existing Claude user goes through the update: a block already told before it is
+    /// held under the plain per-tool key. The first identified account takes that state over,
+    /// so the block is not told again; the first identification still sends nothing of its own.
+    func testBlockToldBeforeTheUpdateIsNotToldAgainAtFirstIdentification() async throws {
+        let resets = Date().addingTimeInterval(3 * 3600)
+        try await store.writePoll(snapshot: reading(nil, used: 100, plan: "max",
+                                                    email: "a@example.com", blocked: true,
+                                                    resetsAt: resets),
+                                  lastLocalActivityAt: nil, now: Date().addingTimeInterval(-600))
+        try await store.writeSetting(key: BlockEpisode.settingsKey(for: .claude),
+                                     value: "primary|\(Int(resets.timeIntervalSince1970))")
+        await coordinator.restoreForTesting()
+
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true, resetsAt: resets))
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true, resetsAt: resets))
+
+        XCTAssertTrue(presenter.presented.isEmpty, "\(presenter.presented)")
+        let own = try await store.readSetting(
+            key: AccountKey.settingsKey(BlockEpisode.settingsKey(for: .claude), account: accountA))
+        XCTAssertEqual(own, "primary|\(Int(resets.timeIntervalSince1970))")
+    }
+
+    /// Without anything told before the update, the first identified reading that is blocked
+    /// is told as any first reading is: the carry adds no silence of its own.
+    func testBlockNotToldBeforeTheUpdateIsToldAtFirstIdentification() async throws {
+        try await store.writePoll(snapshot: reading(nil, used: 40, plan: "max",
+                                                    email: "a@example.com"),
+                                  lastLocalActivityAt: nil, now: Date().addingTimeInterval(-600))
+        await coordinator.restoreForTesting()
+
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true))
+
+        XCTAssertEqual(presenter.presented, [.overQuota])
     }
 
     /// Old Claude rows with no owner restore nothing as live, but their poll time still holds the

@@ -577,6 +577,35 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertTrue(switches.isEmpty, "a first proof is not a switch")
     }
 
+    /// The same first launch, but the block was already told before the update: the plain
+    /// per-tool key holds its episode. The first proven account takes that state over, so the
+    /// block is not told a second time. A later, different block is.
+    func testBlockToldBeforeTheUpdateIsNotToldAgainAtFirstProof() async throws {
+        let resets = Date().addingTimeInterval(3 * 3600)
+        try await store.writePoll(
+            snapshot: reading(nil, used: 100, plan: "prolite", email: "name@example.com",
+                              blocked: true, resetsAt: resets),
+            lastLocalActivityAt: nil, now: Date().addingTimeInterval(-600))
+        try await store.writeSetting(key: BlockEpisode.settingsKey(for: .codex),
+                                     value: "primary|\(Int(resets.timeIntervalSince1970))")
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true, resetsAt: resets))
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true, resetsAt: resets))
+        XCTAssertTrue(presenter.presented.isEmpty, "\(presenter.presented)")
+
+        // The window resets and a new block begins: that one is news.
+        await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com",
+                           resetsAt: resets.addingTimeInterval(18_000)))
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true, resetsAt: resets.addingTimeInterval(18_000)))
+        XCTAssertTrue(presenter.presented.contains(.overQuota), "\(presenter.presented)")
+    }
+
     /// Every row a poll writes for an identified account names it.
     func testNewRowsCarryTheirAccount() async throws {
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))

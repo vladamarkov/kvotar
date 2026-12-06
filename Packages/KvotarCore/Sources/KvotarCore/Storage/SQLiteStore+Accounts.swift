@@ -199,8 +199,10 @@ extension SQLiteStore {
             let identifiedBefore = try Int.fetchOne(db, sql: """
                 SELECT COUNT(*) FROM known_accounts WHERE tool = ? AND kind = 'identified'
                 """, arguments: [tool]) ?? 0
-            if identifiedBefore == 0, try Self.hasRowsWithNoAccount(db, tool: tool) {
-                adoptedBefore = now
+            if identifiedBefore == 0 {
+                if try Self.hasRowsWithNoAccount(db, tool: tool) { adoptedBefore = now }
+                try Self.carryPlainNotificationState(db, tool: snapshot.tool,
+                                                     to: accountKey, now: now)
             }
         }
 
@@ -261,6 +263,32 @@ extension SQLiteStore {
             ])
         return PollWrite(account: snapshot.accountKey,
                          previousAccount: AccountKey(rawValue: previous), change: .switched)
+    }
+
+    /// The update's one carry of notification state: what the plain per-tool keys say was
+    /// already sent (a block, a nearly-spent warning, a weekly step, a pre-reset notice) becomes
+    /// the first identified account's own, so it is not sent again after the update. Runs only
+    /// in the transaction that writes the tool's first identified account, so it happens once
+    /// and never for the unidentified account or a later one. A value the account already has
+    /// is kept, and the plain keys stay as they are.
+    private static func carryPlainNotificationState(_ db: Database, tool: Tool,
+                                                    to accountKey: String, now: Int) throws {
+        for key in NotificationEngine.accountSettingsKeys(for: tool) {
+            guard let value = try String.fetchOne(
+                db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key]) else {
+                continue
+            }
+            let own = AccountKey.settingsKey(key, account: AccountKey(rawValue: accountKey))
+            try db.execute(sql: """
+                INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO NOTHING
+                """, arguments: [own, value, now])
+            guard db.changesCount > 0 else { continue }
+            try db.execute(sql: """
+                INSERT INTO settings_changes (changed_at, key, old_value, new_value)
+                VALUES (?, ?, NULL, ?)
+                """, arguments: [now, own, value])
+        }
     }
 
     /// Whether the tool has quota history that names no account: anything recorded before

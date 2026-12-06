@@ -237,23 +237,29 @@ final class NotificationEngineAccountTests: XCTestCase {
         XCTAssertEqual(dismissedB, 1)
     }
 
-    /// A tool that names no account keeps its plain keys: nothing changes for Claude.
+    /// An engine not pointed at any account (no account proven yet, or a store from before
+    /// accounts were tracked) keeps the plain per-tool keys, for either tool. These are the keys
+    /// the update carries to the first identified account.
     func testToolWithoutAccountKeepsPlainSettingsKeys() async throws {
-        let store = try SQLiteStore(path: dbPath)
-        let (engine, presenter) = makeEngine(store)
-        let episode = BlockEpisode(tool: .claude, limit: .secondary,
-                                   limitResetsAt: base.addingTimeInterval(2 * 86_400))
-        let blocked = StateChange(
-            tool: .claude, previous: .healthy, new: .overQuota, utilizationPct: 100,
-            runwayMinutes: nil, resetsAt: resetsAt, extraUsageEnabled: nil,
-            extraUsageUsedCredits: nil, extraUsageMonthlyLimit: nil, extraUsageIsCached: false,
-            blockEpisode: episode, longLimit: nil)
+        for tool in Tool.allCases {
+            let path = dbPath + ".\(tool.rawValue)"
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let store = try SQLiteStore(path: path)
+            let (engine, presenter) = makeEngine(store)
+            let episode = BlockEpisode(tool: tool, limit: .secondary,
+                                       limitResetsAt: base.addingTimeInterval(2 * 86_400))
+            let blocked = StateChange(
+                tool: tool, previous: .healthy, new: .overQuota, utilizationPct: 100,
+                runwayMinutes: nil, resetsAt: resetsAt, extraUsageEnabled: nil,
+                extraUsageUsedCredits: nil, extraUsageMonthlyLimit: nil, extraUsageIsCached: false,
+                blockEpisode: episode, longLimit: nil)
 
-        await engine.evaluateCycle(change: blocked, signal: nil, now: base)
+            await engine.evaluateCycle(change: blocked, signal: nil, now: base)
 
-        XCTAssertEqual(presenter.kinds, [.overQuota])
-        let stored = try await store.readSetting(key: BlockEpisode.settingsKey(for: .claude))
-        XCTAssertEqual(stored, episode.key)
+            XCTAssertEqual(presenter.kinds, [.overQuota], "\(tool)")
+            let stored = try await store.readSetting(key: BlockEpisode.settingsKey(for: tool))
+            XCTAssertEqual(stored, episode.key, "\(tool)")
+        }
     }
 
     // MARK: Review fixes: crash recovery, pre-reset, the notice's own account
