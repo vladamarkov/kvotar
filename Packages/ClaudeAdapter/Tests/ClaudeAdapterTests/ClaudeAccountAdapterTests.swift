@@ -843,13 +843,26 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         XCTAssertEqual(snap.email, "dev@example.com")
     }
 
-    func testEmailFallsBackToLocalConfigWhenProfileFails() async throws {
-        let (adapter, _) = try makeAdapter(
-            usageFixture: "usage_healthy",
-            profile: .refused,
+    /// A profile with no email takes the one in `~/.claude.json` only when the file names the
+    /// same account; otherwise, and with a refused profile, the reading carries none.
+    func testLocalConfigEmailOnlyForTheAccountItNames() async throws {
+        let (same, _) = try makeAdapter(
+            usageFixture: "usage_healthy", profile: .identified("profile_no_email"),
             localConfigURL: try fixtureURL("local_claude_config"))
-        let snap = try await adapter.fetchQuotaSnapshot()
-        XCTAssertEqual(snap.email, "fallback@example.com")
+        let sameSnap = try await same.fetchQuotaSnapshot()
+        XCTAssertEqual(sameSnap.email, "fallback@example.com")
+
+        let (other, _) = try makeAdapter(
+            usageFixture: "usage_healthy", profile: .identified("profile_no_email"),
+            localConfigURL: try fixtureURL("local_claude_config_other"))
+        let otherSnap = try await other.fetchQuotaSnapshot()
+        XCTAssertNil(otherSnap.email)
+
+        let (refused, _) = try makeAdapter(
+            usageFixture: "usage_healthy", profile: .refused,
+            localConfigURL: try fixtureURL("local_claude_config"))
+        let refusedSnap = try await refused.fetchQuotaSnapshot()
+        XCTAssertNil(refusedSnap.email)
     }
 
     func testProfileFetchedOncePerToken() async throws {

@@ -255,10 +255,13 @@ struct PrepaidCreditsResponse: Decodable {
     struct AutoReloadSettings: Decodable {}
 }
 
-/// Local fallback `~/.claude.json` → `oauthAccount.emailAddress` (Baseline §8.0.3).
+/// Local fallback `~/.claude.json` → `oauthAccount.emailAddress` (Baseline §8.0.3), with the
+/// account and organisation it belongs to, so it is used only for that account.
 struct ClaudeLocalConfig: Decodable {
     let oauthAccount: OAuthAccount?
     struct OAuthAccount: Decodable {
         let emailAddress: String?
+        let accountUuid: String?
+        let organizationUuid: String?
     }
 }

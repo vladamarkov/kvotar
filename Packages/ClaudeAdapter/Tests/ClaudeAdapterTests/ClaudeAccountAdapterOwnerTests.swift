@@ -11,7 +11,7 @@ private let orgTwo = "dddddddd-4444-4444-8444-444444444444"
 /// Answers the usage call with a fixed reading and the profile call per token: each token names
 /// its own login and organisation, so one fetcher can play several accounts. Records every call.
 private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
-    struct Profile { var account: String?; var organization: String?; var email: String }
+    struct Profile { var account: String?; var organization: String?; var email: String? }
     private let lock = NSLock()
     private var profiles: [String: Profile] = [:]
     private var profileStatus: [String: Int] = [:]
@@ -20,7 +20,7 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     private var unreachable: Set<String> = []
     private var calls: [(path: String, token: String)] = []
 
-    func setProfile(_ token: String, account: String?, organization: String?, email: String) {
+    func setProfile(_ token: String, account: String?, organization: String?, email: String?) {
         lock.withLock { profiles[token] = Profile(account: account, organization: organization,
                                                   email: email) }
     }
@@ -55,7 +55,8 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
             if let status = profileStatus[token] { return (Data("{}".utf8), status) }
             if let body = profileBody[token] { return (body, 200) }
             guard let profile = profiles[token] else { return (Data("{}".utf8), 403) }
-            var account: [String: Any] = ["email": profile.email, "has_claude_max": true]
+            var account: [String: Any] = ["has_claude_max": true]
+            account["email"] = profile.email
             account["uuid"] = profile.account
             var body: [String: Any] = ["account": account]
             if let organization = profile.organization { body["organization"] = ["uuid": organization] }
@@ -90,7 +91,7 @@ private final class Clock: @unchecked Sendable {
 /// adapter already reads once per token (decision record 0006).
 final class ClaudeAccountAdapterOwnerTests: XCTestCase {
 
-    private func make(_ token: String = "tok-a")
+    private func make(_ token: String = "tok-a", configURL: URL = isolatedConfigURL())
         -> (ClaudeAccountAdapter, AccountsFetcher, SwitchableToken, Clock) {
         let fetcher = AccountsFetcher()
         fetcher.setProfile("tok-a", account: accountA, organization: orgOne, email: "a@example.com")
@@ -102,7 +103,7 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         let clock = Clock()
         let adapter = ClaudeAccountAdapter(
             tokenProvider: provider, fetcher: fetcher,
-            localConfigURL: isolatedConfigURL(),
+            localConfigURL: configURL,
             now: { clock.now })
         return (adapter, fetcher, provider, clock)
     }
@@ -304,6 +305,46 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(snapshot.accountKey, .unidentified)
         XCTAssertNil(snapshot.email)
         XCTAssertNil(snapshot.planType)
+    }
+
+    /// A synthetic `~/.claude.json` that names B.
+    private func configNamingB() throws -> URL {
+        let url = isolatedConfigURL()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data("""
+            {"oauthAccount":{"emailAddress":"b-config@example.com",
+             "accountUuid":"\(accountB)","organizationUuid":"\(orgOne)"}}
+            """.utf8).write(to: url)
+        return url
+    }
+
+    /// The name travels with the owner it was read for. B's token whose profile failed leaves
+    /// nothing behind, so a cold return to A shows A's own email, not the file's B email; and a
+    /// profile of A with no email does not take the file's email, which names B.
+    func testNameTravelsWithItsOwner() async throws {
+        let (adapter, fetcher, provider, clock) = make(configURL: try configNamingB())
+        _ = try await adapter.fetchQuotaSnapshot()
+        clock.advance(60)
+        fetcher.setProfileUnreachable("tok-b", true)
+        provider.set("tok-b")
+        await assertOwnerNotEstablished(adapter)
+        clock.advance(3_600)
+        provider.set("tok-a")
+        let back = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(back.accountKey, key(accountA, orgOne))
+        XCTAssertEqual(back.email, "a@example.com")
+
+        let (noEmail, other, _, _) = make(configURL: try configNamingB())
+        other.setProfile("tok-a", account: accountA, organization: orgOne, email: nil)
+        let snapshot = try await noEmail.fetchQuotaSnapshot()
+        XCTAssertEqual(snapshot.accountKey, key(accountA, orgOne))
+        XCTAssertNil(snapshot.email)
+
+        let (bOwn, bFetcher, _, _) = make("tok-b", configURL: try configNamingB())
+        bFetcher.setProfile("tok-b", account: accountB, organization: orgOne, email: nil)
+        let bSnapshot = try await bOwn.fetchQuotaSnapshot()
+        XCTAssertEqual(bSnapshot.email, "b-config@example.com", "the file names B itself")
     }
 
     /// The raw ids exist only inside the adapter call: not in the log (debug on), not in any

@@ -56,16 +56,22 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private var currentHealth: AdapterHealth = .unknown
 
-    /// Cached account email + plan tier + the token they were fetched for (re-fetch only on
-    /// token change, §8.0.3). `cachedPlanType` holds the authoritative profile-derived value.
-    private var cachedEmail: String?
-    private var cachedPlanType: String?
+    /// The token the profile was last asked for (re-fetch only on token change, §8.0.3).
     private var profileFetchedForToken: String?
-    /// Whose readings the current token fetches (decision record 0006): the account the token's
-    /// profile names, or the "account not identified" mode when the profile refused the token
-    /// for good. One entry, for the current token only; a new token has none until its profile
-    /// is read. Memory only: never stored, never logged.
-    private var tokenOwner: (token: String, owner: AccountKey)?
+    /// Whose readings a token fetches, with that owner's own name (decision record 0006).
+    private struct TokenIdentity {
+        let token: String
+        /// The account the token's profile names, or the "account not identified" mode when the
+        /// profile refused the token.
+        let owner: AccountKey
+        /// The email and plan read for this owner, and only for it: a reading shows its own
+        /// owner's name or none, never one read for another token.
+        let email: String?
+        let planType: String?
+    }
+    /// One entry, for the last token whose owner was settled; a new token has none until its
+    /// profile is read. Memory only: never stored, never logged.
+    private var tokenIdentity: TokenIdentity?
     /// Enterprise identity from the profile (§8.0.3 REV-40: `organization_type` or `seat_tier`).
     /// Drives only the `/prepaid/credits` skip (hard-403 for Enterprise) and the plan badge —
     /// never the monthly-layout detection, which is `usage.spend != nil` (D-34 discipline).
@@ -145,9 +151,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         sourceGeneration += 1
         await sourceResolver?.connect()
         if await sourceResolver?.connection.state == .connected {
-            profileFetchedForToken = nil; tokenOwner = nil
+            profileFetchedForToken = nil; tokenIdentity = nil
             lastPrimaryReset = nil; lastSecondaryReset = nil
-            cachedEmail = nil; cachedPlanType = nil; cachedOrgId = nil
+            cachedOrgId = nil
             cachedPrepaid = nil; prepaidFetchedAt = nil; cachedPrepaidEligible = nil
             prepaidForbiddenForToken = false; prepaidSkipLogged = false; cachedIsEnterprise = false
             creditsCache = nil; lastFetchAt = nil
@@ -371,12 +377,6 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             monthlyLimit = Self.monthlyLimit(from: usage.spend, now: now())
         }
 
-        // Plan precedence: authoritative profile value, else normalized Keychain subscriptionType,
-        // else the raw Keychain string (still recorded even if it misses the limits-DB key).
-        let planType = cachedPlanType
-            ?? Self.normalizePlan(credential.subscriptionType)
-            ?? credential.subscriptionType
-
         let headers = Self.parseRateLimitHeaders(response)
 
         // Anchor the wake-stagger gap on this success (Change B). Only a successful poll advances
@@ -388,12 +388,18 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         // Decision record 0006: a reading is returned only under the account its token belongs
         // to. A new token whose profile has not answered yet (a cold poll deferred it, or the
         // call failed in a way that may pass) is a failed poll; the next warm poll reads it.
-        guard let owner = tokenOwner, owner.token == token else {
+        guard let owner = tokenIdentity, owner.token == token else {
             currentHealth = .unknown
             Logger.info("Claude reading has no proven owner yet — not used",
                         component: .claudeAccountAdapter)
             throw AccountAdapterError.ownerNotEstablished("profile not read for this token yet")
         }
+        // Plan precedence: the owner's profile value, else normalized Keychain subscriptionType,
+        // else the raw Keychain string (still recorded even if it misses the limits-DB key). The
+        // Keychain value is the same token's, so it is the owner's too.
+        let planType = owner.planType
+            ?? Self.normalizePlan(credential.subscriptionType)
+            ?? credential.subscriptionType
         currentHealth = .healthy
 
         // Model-scoped weekly limits (§8.0.2 — STEP_134): the third bar claude.ai draws, from the
@@ -430,7 +436,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             // §8.0.2) — the endpoint itself reports no such window → provider-origin (§9.5). A
             // present object with `resets_at: null` is not-started, not null (REV-80 / D-101).
             nullWindowSource: usage.fiveHour == nil ? .provider : nil,
-            email: cachedEmail,
+            email: owner.email,
             planType: planType,
             accountKey: owner.owner
         )
@@ -453,7 +459,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                         "prepaid": prepaid?.amountCents.map { "\($0)¢" } ?? "—",
                         "plan": planType ?? "unknown",
                         "ratelimit_remaining": headers.remaining.map { "\($0)" } ?? "n/a",
-                        "email": cachedEmail == nil ? "none" : "<redacted>",
+                        "email": owner.email == nil ? "none" : "<redacted>",
                         // P1-16 forensics (§8.0.4): logged only, never branched on — over-limit
                         // spend semantics are unobserved ("normal" is the only captured severity).
                         "spend_severity": usage.spend?.severity ?? "absent",
@@ -746,8 +752,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     // MARK: - Profile: email + plan (Baseline §8.0.3)
 
-    /// Fetches account email + plan tier once per access token. On profile-endpoint failure,
-    /// falls back to `~/.claude.json` for email (plan is left to the Keychain source). A profile
+    /// Fetches account email + plan tier once per access token. A profile with no email takes
+    /// the one in `~/.claude.json` only when that file names the same account. A profile
     /// that answered or refused settles the token's owner and is not asked again for that token;
     /// one that failed in a way that may pass is asked again on the next warm poll, because until
     /// then the token's readings have no owner and are not used.
@@ -756,19 +762,16 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// under the same hold as a usage 429 (kept across a wake and a relaunch); asking again on
     /// the next poll would go around it.
     func fetchProfileIfNeeded(token: String) async throws {
-        guard profileFetchedForToken != token || tokenOwner?.token != token else { return }
+        guard profileFetchedForToken != token || tokenIdentity?.token != token else { return }
         profileFetchedForToken = token
 
         switch await fetchProfile(token: token) {
         case .answered(let profile) where Self.accountKey(of: profile) != nil:
             applyProfile(profile, token: token)
-            if cachedEmail != nil { return }
         case .refused:
-            // The name held is another token's, maybe another account's: the reading under this
-            // token borrows none of it. The local fallback below may supply an email.
-            tokenOwner = (token, .unidentified)
-            cachedEmail = nil
-            cachedPlanType = nil
+            // No owner to check a name against: the reading carries none.
+            tokenIdentity = TokenIdentity(token: token, owner: .unidentified, email: nil,
+                                          planType: nil)
         case .answered:
             Logger.info("Claude profile names no usable account — owner not proven yet",
                         component: .claudeAccountAdapter)
@@ -777,11 +780,6 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         case .rateLimited(let retryAfter, let details):
             currentHealth = .rateLimited(retryAfter: retryAfter)
             throw AccountAdapterError.rateLimited(retryAfter: retryAfter, details: details)
-        }
-        if let email = readLocalConfigEmail() {
-            cachedEmail = email
-            Logger.info("Claude email from local config fallback",
-                        component: .claudeAccountAdapter, metadata: ["email": "<redacted>"])
         }
     }
 
@@ -793,9 +791,12 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func applyProfile(_ profile: ClaudeProfileResponse, token: String) {
         profileFetchedForToken = token
-        if let owner = Self.accountKey(of: profile) { tokenOwner = (token, owner) }
-        cachedEmail = profile.account.email
-        cachedPlanType = Self.planType(from: profile)
+        if let owner = Self.accountKey(of: profile) {
+            tokenIdentity = TokenIdentity(
+                token: token, owner: owner,
+                email: AccountKey.usableId(profile.account.email) ?? localConfigEmail(for: owner),
+                planType: Self.planType(from: profile))
+        }
         cachedOrgId = profile.organization?.uuid
         cachedIsEnterprise = Self.isEnterprise(profile)
         cachedPrepaidEligible = profile.account.hasClaudePro == true || profile.account.hasClaudeMax == true
@@ -910,7 +911,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 prepaidSkipLogged = true
                 Logger.info("Claude prepaid endpoint skipped — plan is not Pro/Max",
                             component: .claudeAccountAdapter,
-                            metadata: ["plan": cachedPlanType ?? "unknown"])
+                            metadata: ["plan": tokenIdentity?.planType ?? "unknown"])
             }
             return nil
         }
@@ -988,10 +989,18 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             || profile.organization?.seatTier == "enterprise_usage_based"
     }
 
-    private func readLocalConfigEmail() -> String? {
-        guard let data = try? Data(contentsOf: localConfigURL) else { return nil }
-        let config = try? JSONDecoder().decode(ClaudeLocalConfig.self, from: data)
-        return config?.oauthAccount?.emailAddress
+    /// The email in `~/.claude.json`, only when the file names `owner` itself: an unverified
+    /// label from another account is never shown.
+    private func localConfigEmail(for owner: AccountKey) -> String? {
+        guard let data = try? Data(contentsOf: localConfigURL),
+              let account = (try? JSONDecoder().decode(ClaudeLocalConfig.self, from: data))?
+                .oauthAccount,
+              Self.accountKey(accountUuid: account.accountUuid,
+                              organizationUuid: account.organizationUuid) == owner,
+              let email = account.emailAddress else { return nil }
+        Logger.info("Claude email from local config fallback",
+                    component: .claudeAccountAdapter, metadata: ["email": "<redacted>"])
+        return email
     }
 
     // MARK: - Header + value parsing
