@@ -638,6 +638,26 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(rows, 1, "only the event naming no session")
     }
 
+    /// An account switch landing while a limit event's owner lookup runs: the event is
+    /// dropped, never written with the previous account's reading.
+    func testLimitEventIsDroppedWhenTheAccountChangesDuringItsLookup() async throws {
+        try await todaysSession("s-b", account: accountB, tokens: 1)
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true))
+        coordinator.afterQuota429LookupForTesting = { [unowned self] in
+            self.coordinator.afterQuota429LookupForTesting = nil
+            _ = await self.poll(self.reading(accountB, used: 100, plan: "pro",
+                                             email: "b@example.com", blocked: true))
+        }
+        let line = Quota429Observation(sourceFile: "s-b.jsonl", observedAt: Date(),
+                                       accountKey: accountB, sessionId: "s-b")
+        await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
+            tool: .claude, subagentCountChanged: false, surfaceBucketChanged: false,
+            quota429Observations: [line]))
+        let rows = try await count("SELECT COUNT(*) FROM quota_limit_events")
+        XCTAssertEqual(rows, 0, "not written with A's reading")
+    }
+
     // MARK: Local activity per account
 
     /// One of today's events of Claude session `name`, stored with `account` (nil: none).

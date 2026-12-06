@@ -162,6 +162,8 @@ final class PollCoordinator {
     /// owner are not read yet, so its local figures would be partial: none is shown, stored or
     /// notified (`holdsLocalRead`).
     private var ownerPassRunning: Set<Tool> = []
+    /// Tests only: runs after a session limit event's stored-owner lookup, before its write.
+    var afterQuota429LookupForTesting: (() async -> Void)?
     /// Tests only: runs once the owner pass counts as running, before it reads any file.
     var whileOwnerPassRunsForTesting: ((Tool) async -> Void)?
 
@@ -2321,6 +2323,10 @@ final class PollCoordinator {
                          component: .pollEngine, metadata: ["tool": tool.rawValue])
             return
         }
+        // The reading, the live account and the writes are one account's: work that an account
+        // change overtakes is dropped, never joined to the next account's reading.
+        let startedUnder = activation[tool]
+        let live = liveAccount[tool]
         // The store applies the §9.4 plausibility floor (STEP_80) and reports what it accepted, so
         // this line counts writes rather than observations — a sub-floor observation used to log
         // "recorded" for a row that was never written.
@@ -2337,9 +2343,12 @@ final class PollCoordinator {
             guard let stored else { return nil }
             return stored[session].map(observation.owned(by:)) ?? observation
         }
-        let observations = Self.limitEvents(resolved, live: liveAccount[tool])
+        await afterQuota429LookupForTesting?()
+        guard activation[tool] == startedUnder else { return }
+        let observations = Self.limitEvents(resolved, live: live)
         var recorded = 0
         for observation in observations {
+            guard activation[tool] == startedUnder else { break }
             let written = (try? await store.writeQuotaLimitEvent(
                 tool: tool, timestamp: observation.observedAt, utilizationPct: util,
                 windowType: .fiveHour, sourceFile: observation.sourceFile,
