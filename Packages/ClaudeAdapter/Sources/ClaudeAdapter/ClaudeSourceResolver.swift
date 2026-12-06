@@ -26,6 +26,9 @@ public actor ClaudeSourceResolver {
     private var status = ClaudeAppConnection()
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// A profile 429 met during Connect, which has no poll to end. The next `resolve` throws it
+    /// before sending anything, so the poll that follows the click waits as the endpoint asked.
+    private var pendingProfile429: AccountAdapterError?
 
     public init(code: any ClaudeTokenProvider, fetcher: any HTTPFetcher,
                 detector: ClaudeAppDetector,
@@ -102,7 +105,10 @@ public actor ClaudeSourceResolver {
             var next = binding; next.permissionDenied = false; next.connectionRequested = true
             try await persist(next)
             guard let selected = try await candidate(allowInteraction: true) else { return }
-            guard let profile = await verifiedProfile(selected.credential),
+            let checked: ClaudeProfileResponse?
+            do { checked = try await verifiedProfile(selected.credential) }
+            catch let error as AccountAdapterError { pendingProfile429 = error; throw error }
+            guard let profile = checked,
                   identity(profile) == selected.identity else {
                 status.state = .unreadable; return
             }
@@ -119,6 +125,7 @@ public actor ClaudeSourceResolver {
 
     func resolve() async throws -> Resolved? {
         await enter(); defer { leave() }
+        if let pending = pendingProfile429 { pendingProfile429 = nil; throw pending }
         try await restore()
         let presence = detector()
         let cli: ClaudeCodeCredentialRead
@@ -165,7 +172,7 @@ public actor ClaudeSourceResolver {
         if let cli = codeCredential {
             let checked: ClaudeProfileResponse?
             if let cached = codeProof, cached.0 == cli { checked = cached.1 }
-            else { checked = await verifiedProfile(cli); if let checked { codeProof = (cli, checked) } }
+            else { checked = try await verifiedProfile(cli); if let checked { codeProof = (cli, checked) } }
             if let checked, identity(checked)?.digest == binding.identityDigest,
                !ClaudeAccountAdapter.isCredentialExpired(cli, now: now()) {
                 status.usingApp = false; status.state = .connected
@@ -185,7 +192,7 @@ public actor ClaudeSourceResolver {
         let profile: ClaudeProfileResponse
         if let cached = proof, cached.0 == selected { profile = cached.1 }
         else {
-            guard let verified = await verifiedProfile(selected.credential) else {
+            guard let verified = try await verifiedProfile(selected.credential) else {
                 status.state = .unreadable; throw unavailable()
             }
             guard identity(verified) == selected.identity,
@@ -262,12 +269,23 @@ public actor ClaudeSourceResolver {
         }
     }
 
-    private func verifiedProfile(_ credential: ClaudeCredential) async -> ClaudeProfileResponse? {
+    /// The credential's verified profile, or nil when there is none to be had. A 429 throws what
+    /// `ClaudeAccountAdapter.profile429` makes of it, so the poll stops there and no other
+    /// request (the Claude app's, after Claude Code's) follows it.
+    private func verifiedProfile(_ credential: ClaudeCredential) async throws -> ClaudeProfileResponse? {
         guard !ClaudeAccountAdapter.isCredentialExpired(credential, now: now()) else { return nil }
+        let bytes: Data, response: HTTPURLResponse
         do {
-            let (bytes, response) = try await fetcher.get(ClaudeAccountAdapter.profileURL,
+            (bytes, response) = try await fetcher.get(ClaudeAccountAdapter.profileURL,
                 headers: ["Authorization": "Bearer \(credential.accessToken)",
                           "anthropic-beta": ClaudeAccountAdapter.profileBetaHeader])
+        } catch { return nil }
+        if response.statusCode == 429 {
+            throw ClaudeAccountAdapter.profile429(response, data: bytes,
+                                                  token: credential.accessToken,
+                                                  expiresAt: credential.expiresAt, now: now())
+        }
+        do {
             guard (200...299).contains(response.statusCode) else { return nil }
             let profile = try JSONDecoder().decode(ClaudeProfileResponse.self, from: bytes)
             guard identity(profile) != nil else { return nil }

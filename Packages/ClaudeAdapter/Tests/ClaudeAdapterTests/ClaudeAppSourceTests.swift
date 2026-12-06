@@ -61,6 +61,8 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         var changeDuringProfile = false
         var profileOrg = appOrg
         var cliOrg = appOrg
+        /// Tokens whose profile answers 429 with `Retry-After: 600`.
+        var profile429: Set<String> = []
     }
     private var state = State()
     func change(_ body: (inout State) -> Void) { lock.withLock { body(&state) } }
@@ -75,6 +77,16 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         }
     }
     func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+        let limited: Bool = lock.withLock {
+            let token = headers["Authorization"] ?? ""
+            guard url.path.hasSuffix("profile"),
+                  state.profile429.contains(where: { token.hasSuffix($0) }) else { return false }
+            state.requests.append((url.path, token)); return true
+        }
+        if limited {
+            return (Data(), HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil,
+                                            headerFields: ["Retry-After": "600"])!)
+        }
         let bytes: Data = lock.withLock {
             let token = headers["Authorization"] ?? ""
             state.requests.append((url.path, token))
@@ -234,6 +246,50 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertEqual(first.accountKey, expected)
         XCTAssertEqual(second.accountKey, expected)
         XCTAssertEqual(fixture.value { $0.requests.filter { $0.0.hasSuffix("profile") }.count }, 1)
+    }
+
+    /// With the app bound, a profile 429 on Claude Code's credential ends the poll as that
+    /// wait: the Claude app's credential is not read and nothing more is asked.
+    func testCodeProfile429EndsThePollBeforeTheApp() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let cli = ClaudeCredential(accessToken: "synthetic-cli",
+                                   expiresAt: appNow.timeIntervalSince1970 * 1000 + 3_600_000)
+        fixture.change { $0.cli = .available(cli); $0.profile429 = ["synthetic-cli"]; $0.requests = [] }
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, let details) {
+            XCTAssertEqual(retryAfter, 600)
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+        }
+        XCTAssertEqual(fixture.value { $0.requests.map(\.0) }, ["/api/oauth/profile"])
+        let health = await adapter.health
+        XCTAssertEqual(health, .rateLimited(retryAfter: 600))
+    }
+
+    /// A profile 429 during Connect is kept: the next poll ends as that wait and sends nothing.
+    func testConnectProfile429IsTheNextPollsWait() async throws {
+        let fixture = AppFixture()
+        fixture.change {
+            $0.profile429 = ["synthetic-access"]
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        XCTAssertEqual(fixture.value { $0.requests.count }, 1)
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+            XCTAssertEqual(retryAfter, 600)
+        }
+        XCTAssertEqual(fixture.value { $0.requests.count }, 1, "the poll sent nothing")
     }
 
     func testDeniedPermissionRememberedAcrossRelaunchUntilClick() async throws {

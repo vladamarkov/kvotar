@@ -162,6 +162,19 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         }
     }
 
+    /// The Change C re-read: any failure is "no rotated token", except a profile 429, which ends
+    /// the poll so its wait is kept.
+    private func rereadAfterRefusal() async throws -> ClaudeSourceResolver.Resolved? {
+        do { return try await resolveCredential() }
+        catch let error as AccountAdapterError {
+            if case .rateLimited(let retryAfter, _) = error {
+                currentHealth = .rateLimited(retryAfter: retryAfter)
+                throw error
+            }
+            return nil
+        } catch { return nil }
+    }
+
     private func resolveCredential() async throws -> ClaudeSourceResolver.Resolved? {
         if let sourceResolver { return try await sourceResolver.resolve() }
         return try tokenProvider.credential().map { .init(credential: $0, source: .oauth, profile: nil) }
@@ -183,7 +196,10 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             read = resolved?.credential
         } catch {
             if case AccountAdapterError.credentialExpired = error { currentHealth = .credentialExpired }
-            else { currentHealth = .unknown }
+            else if case AccountAdapterError.rateLimited(let retryAfter, _) = error {
+                // A profile 429 met by the Claude app source: the poll waits as asked.
+                currentHealth = .rateLimited(retryAfter: retryAfter)
+            } else { currentHealth = .unknown }
             Logger.warning("Claude credential could not be read — not treating as setup required",
                            component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
             throw error
@@ -223,7 +239,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         // re-auth (checkUsageStatus throws below, as today). One retry, not a loop. Read-only: we
         // never write, delete, or refresh the item.
         if (response.statusCode == 401 || response.statusCode == 403),
-           let fresh = try? await resolveCredential(),
+           let fresh = try await rereadAfterRefusal(),
            fresh.credential.accessToken != token {
             resolved = fresh
             credential = fresh.credential

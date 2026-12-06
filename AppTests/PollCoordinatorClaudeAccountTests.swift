@@ -322,6 +322,59 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertNotNil(stored)
     }
 
+    /// Claude Code's credential, and every request the source and the adapter send. The profile
+    /// answers 429 with `Retry-After: 600`.
+    private final class Profile429Fixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths: [String] = []
+        var requested: [String] { lock.withLock { paths } }
+        func credential() throws -> ClaudeCredential? { ClaudeCredential(accessToken: "synthetic-code") }
+        func readOutcome() throws -> ClaudeCodeCredentialRead {
+            .available(ClaudeCredential(accessToken: "synthetic-code"))
+        }
+        func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+            lock.withLock { paths.append(url.path) }
+            let status = url.path.hasSuffix("profile") ? 429 : 200
+            return (Data(), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                            headerFields: ["Retry-After": "600"])!)
+        }
+    }
+
+    /// With the Claude app bound, a profile 429 the production source meets on Claude Code's
+    /// credential ends the poll as that wait: the coordinator holds for it and stores the
+    /// deadline, and nothing else is asked in that poll.
+    func testProfile429InTheSourceEndsThePollAsItsWait() async throws {
+        let fixture = Profile429Fixture()
+        let empty = directory.appendingPathComponent("no-claude-app")
+        let resolver = ClaudeSourceResolver(
+            code: fixture, fetcher: fixture,
+            detector: ClaudeAppDetector(applicationURL: empty.appendingPathComponent("Claude.app"),
+                                        supportURL: empty.appendingPathComponent("Claude")),
+            load: { ClaudeAppBinding(identityDigest: "bound-app-account", connectionRequested: true) },
+            save: { _, _ in })
+        let adapter = ClaudeAccountAdapter(
+            tokenProvider: fixture, fetcher: fixture, sourceResolver: resolver,
+            localConfigURL: directory.appendingPathComponent("claude.json"))
+        let sessions = directory.appendingPathComponent("sessions")
+        let real = PollCoordinator(
+            viewModel: AppViewModel(), store: store, notificationPresenter: presenter,
+            claude: adapter, codex: ScriptedAdapter(), codexRPC: CodexRPCClient(),
+            claudeLocal: ClaudeLocalAdapter(root: sessions),
+            codexLocal: CodexLocalAdapter(
+                roots: [sessions],
+                metadataReader: CodexSQLiteMetadataReader(
+                    statePath: directory.appendingPathComponent("state.sqlite"),
+                    goalsPath: directory.appendingPathComponent("goals.sqlite"))))
+
+        let wait = await real.pollThenRateLimitStepForTesting(tool: .claude)
+
+        XCTAssertGreaterThanOrEqual(wait ?? 0, 590, "the poll ends as the profile's wait")
+        XCTAssertGreaterThan(real.holdRemainingForTesting(tool: .claude), 590)
+        let stored = try await store.readSetting(key: "poll_cooldown_until.claude")
+        XCTAssertNotNil(stored)
+        XCTAssertEqual(fixture.requested, ["/api/oauth/profile"])
+    }
+
     /// A Claude app reconnect drops a local evaluation that began on the previous account:
     /// resumed after the reconnect, before the new account's first poll, it draws, records and
     /// sends nothing.
