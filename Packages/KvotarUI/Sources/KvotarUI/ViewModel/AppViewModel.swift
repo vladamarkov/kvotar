@@ -188,7 +188,8 @@ public final class AppViewModel: ObservableObject {
     /// A verified switch: the line is shown at the next display of the tab, also when this
     /// account was never looked at before. It names the account arrived at, never the previous.
     public func noteAccountChanged(tool: Tool, email: String?, planType: String?) {
-        pendingAccountChange[tool] = DeltaLine.accountChangedLine(email: email, planType: planType)
+        pendingAccountChange[tool] = DeltaLine.accountChangedLine(tool: tool, email: email,
+                                                                  planType: planType)
     }
 
     public func applyClaudeAppConnection(_ connection: ClaudeAppConnection?) {

@@ -281,7 +281,8 @@ public enum DeltaLine {
     /// `windows now 5-hour + weekly (was weekly)` · `weekly window now 5-day` · `weekly window
     /// added` · `5-hour window removed` · `weekly window reset early`. Widths by name (D-58),
     /// never a size. Plan changes are not window facts and are skipped.
-    public static func windowFactTokens(_ changes: [HistoryReport.AccountChange]) -> [String] {
+    public static func windowFactTokens(_ changes: [HistoryReport.AccountChange],
+                                        tool: Tool) -> [String] {
         HistoryDisplay.changeEntries(changes).compactMap { entry in
             switch entry {
             case .restructured(_, let before, let after):
@@ -295,9 +296,10 @@ public enum DeltaLine {
                 case .planChanged:
                     return nil
                 case .accountRebound:
-                    return "Claude account changed"
+                    return accountChanged(.claude)
                 case .accountSwitched:
-                    return accountChangedLine(email: change.email, planType: change.planType)
+                    return accountChangedLine(tool: tool, email: change.email,
+                                              planType: change.planType)
                 case .windowWidthChanged:
                     let old = noun(HistoryDisplay.widthName(change.oldValue) ?? grain)
                     let new = HistoryDisplay.widthName(change.newValue) ?? "a new length"
@@ -313,19 +315,26 @@ public enum DeltaLine {
         }
     }
 
-    /// The Codex account-changed line: `Codex account changed · name@example.com · Pro`. The name
-    /// is the arrived-at account's own email and plan. Either can be missing; then the line stays
-    /// neutral and never borrows the previous account's.
-    public static func accountChangedLine(email: String?, planType: String?) -> String {
-        ([codexAccountChanged] + accountNameParts(email: email, planType: planType))
+    /// The account-changed line: `Codex account changed · name@example.com · Pro`. The name is
+    /// the arrived-at account's own email and plan, the plan as the tool's badge names it (a
+    /// Codex `team` reads `Business`, a Claude `team` stays `Team`). Either can be missing; then
+    /// the line stays neutral and never borrows the previous account's.
+    public static func accountChangedLine(tool: Tool, email: String?, planType: String?) -> String {
+        ([accountChanged(tool)] + accountNameParts(tool: tool, email: email, planType: planType))
             .joined(separator: " · ")
     }
 
-    public static let codexAccountChanged = "Codex account changed"
+    /// `Claude account changed`, `Codex account changed`.
+    public static func accountChanged(_ tool: Tool) -> String {
+        switch tool {
+        case .claude: return "Claude account changed"
+        case .codex: return "Codex account changed"
+        }
+    }
 
-    /// A Codex account's name: its email, then its plan, whichever are known.
-    static func accountNameParts(email: String?, planType: String?) -> [String] {
-        [email, planType.map { DisplayFormatter.planDisplayName($0, tool: .codex) }]
+    /// An account's name: its email, then its plan, whichever are known.
+    static func accountNameParts(tool: Tool, email: String?, planType: String?) -> [String] {
+        [email, planType.map { DisplayFormatter.planDisplayName($0, tool: tool) }]
             .compactMap { $0 }
     }
 

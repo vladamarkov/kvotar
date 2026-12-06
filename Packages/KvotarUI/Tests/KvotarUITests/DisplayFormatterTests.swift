@@ -787,7 +787,7 @@ final class DisplayFormatterTests: XCTestCase {
             state: .healthy, snapshot: snapshot(plan: "team"), forecast: forecast(), now: now)
         XCTAssertEqual(claude.header?.planBadge, "Team")
 
-        XCTAssertEqual(DeltaLine.accountChangedLine(email: nil, planType: "team"),
+        XCTAssertEqual(DeltaLine.accountChangedLine(tool: .codex, email: nil, planType: "team"),
                        "Codex account changed · Business")
         let switched = HistoryReport.AccountChange(
             at: now, kind: .accountSwitched, windowType: nil, oldValue: nil, newValue: nil,

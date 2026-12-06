@@ -82,7 +82,7 @@ extension AppViewModel {
         }
         let since = Date(timeIntervalSince1970: TimeInterval(previous.takenAt))
         Task { @MainActor [weak self] in
-            let facts = DeltaLine.windowFactTokens(await loadWindowFacts(tool, since))
+            let facts = DeltaLine.windowFactTokens(await loadWindowFacts(tool, since), tool: tool)
             guard let self, self.deltaLineGeneration[tool] == generation else { return }
             self.applyDeltaDecision(tool: tool, previous: previous, current: current, facts: facts,
                                     resetsAt: resetsAt, width: width, generation: generation,

@@ -118,7 +118,7 @@ final class ClaudeAppDisplayTests: XCTestCase {
         let connection = ClaudeAppConnection(state: .accountChanged, gate: true, appPresent: true, codeAbsent: true, usingApp: true)
         XCTAssertEqual(DisplayFormatter.claudeAppSource(connection), "Source: Claude app · historical reading")
         let change = HistoryReport.AccountChange(at: Date(), kind: .accountRebound)
-        XCTAssertEqual(DeltaLine.windowFactTokens([change]), ["Claude account changed"])
+        XCTAssertEqual(DeltaLine.windowFactTokens([change], tool: .claude), ["Claude account changed"])
         let parts = HistoryDisplay.changeParts(.single(change), tool: .claude)
         XCTAssertEqual(parts.lead, "Claude account changed")
     }
