@@ -207,7 +207,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         let fixture = AppFixture()
         let source = fixture.resolver()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture, sourceResolver: source,
-                                           localConfigURL: URL(fileURLWithPath: "/unused-fixture"), now: { appNow })
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
         await adapter.connectClaudeApp()
         let snapshot = try await adapter.fetchQuotaSnapshot()
         _ = try await adapter.fetchQuotaSnapshot()
@@ -224,7 +224,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         let fixture = AppFixture()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
                                            sourceResolver: fixture.resolver(),
-                                           localConfigURL: URL(fileURLWithPath: "/unused-fixture"),
+                                           localConfigURL: isolatedConfigURL(),
                                            now: { appNow })
         await adapter.connectClaudeApp()
         let first = try await adapter.fetchQuotaSnapshot()
@@ -334,7 +334,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         }
         let resolver = fixture.resolver()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture, sourceResolver: resolver,
-            localConfigURL: URL(fileURLWithPath: "/unused-fixture"), now: { appNow })
+            localConfigURL: isolatedConfigURL(), now: { appNow })
         _ = try await adapter.fetchQuotaSnapshot()
         _ = await adapter.credentialChanged()
         _ = try await adapter.fetchQuotaSnapshot()
@@ -370,7 +370,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         let fixture = AppFixture()
         let resolver = fixture.resolver()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
-            sourceResolver: resolver, now: { appNow })
+            sourceResolver: resolver, localConfigURL: isolatedConfigURL(), now: { appNow })
         await adapter.connectClaudeApp()
         fixture.change { $0.config = config([cacheKey(): entry(expiry: 0)]) }
         do { _ = try await adapter.fetchQuotaSnapshot(); XCTFail("expired token used") }

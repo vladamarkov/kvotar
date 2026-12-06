@@ -91,7 +91,7 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         let clock = Clock()
         let adapter = ClaudeAccountAdapter(
             tokenProvider: provider, fetcher: fetcher,
-            localConfigURL: URL(fileURLWithPath: "/nonexistent-kvotar-fixture"),
+            localConfigURL: isolatedConfigURL(),
             now: { clock.now })
         return (adapter, fetcher, provider, clock)
     }
