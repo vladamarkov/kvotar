@@ -510,7 +510,7 @@ Inside the engine:
 - **Any response is an acknowledgement.** Opening or dismissing a notice calls `markDismissed`,
   which sets `dismissed_at` on the latest row of that tool and event in the window and account the
   notice names, whichever account is live by then. A notice with no window (delivered by an earlier
-  version) marks the current window for Claude and nothing for Codex, whose row cannot be told.
+  version) marks nothing, for either tool: whose row it is cannot be told.
   Only the At risk re-arm reads it. So `dismissed_at` means *opened or dismissed*.
   (`didReceive`, `onAcknowledge`, `PollCoordinator.dismissal`;
   `SQLiteStoreNotificationsTests.testMarkDismissedUpdatesMostRecent`,

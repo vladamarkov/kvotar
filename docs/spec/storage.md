@@ -563,9 +563,9 @@ An explicit rebind to a different identity writes one `account_rebound` disconti
 transaction, with tool, time and type, and as `new_value` the arrived account's key (the digest a
 switch row holds, computed from the verified ids; never the binding's identity digest), so History
 can fold it into the switch it led to ([History](history.md#claude-app-account-reconnection)). It
-also clears the plain `last_open_snapshot_claude` setting, retaining its settings-change audit.
-Since Claude accounts are tracked, each account reads its own suffixed key, so the delta line
-cannot compare the new account with the previous one either way. Existing quota rows are retained
+clears no "since you last looked" key: each Claude account reads its own suffixed
+`last_open_snapshot_claude.<account key>`, so the delta line cannot compare the new account with
+the previous one. Existing quota rows are retained
 and kept per account like every tool's ([Accounts](#accounts)).
 
 Tests: `ClaudeAppPresenceTests.testConnectionAndReboundAreWrittenTogetherWithoutIdentityPayloadInEvent`
