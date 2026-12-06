@@ -11,7 +11,7 @@ None.
 
 ## Decided
 
-The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 21 on 2026-12-07. **None
+The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **None
 of it is built.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
@@ -60,13 +60,15 @@ steps of [How it lands](#how-it-lands).
     job does not name ([storage](storage.md#permanent-means-permanent)): a few rows per week, no
     content.
 21. **A Codex period can be replaced until its `accounting_complete` flag is true.** After that
-    Kvotar stops asking for it. One reply is the whole evidence (Known gaps).
+    Kvotar stops asking for it and never replaces it. One reply is the whole evidence (Known
+    gaps).
+22. **A period the reader chose is remembered per tab for the session,** like the view choice.
 
 ## About this page
 
 This page is the agreed specification for work that is **not built yet**. Until a step lands,
 the pages it names describe what the app does; each carries a short pointer here. As each step
-of [How it lands](#how-it-lands) is built, its pull request rewrites the pages named for it and
+of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
 moves the matching rows out of *Known gaps*.
 
 Every figure, date and project name in the examples is invented.
@@ -94,11 +96,11 @@ What this page does **not** own:
 | **Period** | One step of the section's switch: `5-hour`, `Today`, `This week`, `Last week`, `This month` |
 | **Split** | A provider's own division of a weekly limit's use by product |
 | **Product** | One row of a split, as the provider names it: `Claude Code`, `Cowork`, `Chats`; Codex's `cli`, `work_web` and others |
-| **Weekly window** | The account's weekly allowance window: the secondary window, or a primary window a week wide ([quota readings](quota-readings.md#the-vocabulary)) |
+| **Weekly window** | The account's window that is a week wide by its reported width, in either slot; a secondary window that reports no width counts as a week, the fallback on [quota readings](quota-readings.md#the-vocabulary). A window of any other width is not weekly |
 | **Scheduled end** | The reset time the provider reported for a window |
-| **Observed end** | The moment Kvotar first saw that window replaced by a later one |
+| **Observed end** | The moment Kvotar first saw that window replaced, when that was before its scheduled end. A window never seen cut short ended at its scheduled end |
 | **Saved split** | The latest valid split Kvotar kept for one account and one weekly window |
-| **Dated view** | A finished-week split that matches none of the account's windows, shown under its own date |
+| **Dated view** | A finished-week split for a week that is not the account's `Last week`, shown under its own date |
 
 ## The section
 
@@ -110,10 +112,10 @@ the rows of the chosen view.
 
 | Step | Exists when | Covers |
 |---|---|---|
-| `5-hour` | The reading carries a five-hour window, started or not | From the window's start to now |
+| `5-hour` | The reading carries a five-hour window, started or not | From the window's start to now. A window that has not started has no start: nothing is queried, and the view shows the nothing-recorded line with no Elsewhere row |
 | `Today` | Always | Local midnight to now ([local usage](local-usage.md#todays-local-report)) |
 | `This week` | The reading carries a weekly window | From the weekly window's start to now |
-| `Last week` | The reading carries a weekly window | The weekly window before it, to its observed end |
+| `Last week` | The reading carries a weekly window | The weekly window before it, from its start to its end ([Weeks and their two ends](#weeks-and-their-two-ends)) |
 | `This month` | The reading carries a monthly limit ([credits](credits-and-monthly-limits.md#which-account-shows-what)) | From the cycle's start to now |
 
 - **A Team seat with windows and a spend cap has no `This month` step.** Its cap is the
@@ -129,16 +131,18 @@ the rows of the chosen view.
 | The header leads with | The section opens on |
 |---|---|
 | A five-hour window with a value | `5-hour` |
-| A weekly window: a block on the weekly, or a Codex account whose only window is a week wide | `This week` |
+| A weekly window: a block on the weekly, or a primary window a week wide (a Codex account whose only window is weekly) | `This week` |
 | A monthly limit | `This month` |
-| Anything else: the `——` placeholder, a window of another width | `Today` |
+| Anything else: the `——` placeholder in the lead, a window of another width | `Today` |
 
-- **A Claude account with a weekly window and no five-hour window opens on `Today`.** The
-  header keeps the empty five-hour slot and shows `——` there, so there is no period to follow;
-  `This week` is one click away. Changing which limit leads the header is not part of this work.
-- **The opening step is chosen on each open and at a tab switch.** A click on another step holds
-  until then and changes nothing outside the section: not the header, the recommendation,
+- **A Claude account with a weekly window and no five-hour window opens on `Today` while the
+  empty five-hour slot leads the header.** The header shows `——` there, so there is no period to
+  follow; `This week` is one click away. A weekly block or a monthly limit that leads the header
+  still wins, as the table says. Changing which limit leads the header is not part of this work.
+- **A click on another step changes only the section:** not the header, the recommendation,
   `OTHER LIMITS` or the value section.
+- **A chosen step is remembered per tab for the session,** like the view choice. It gives way to
+  the opening rule when the app is relaunched or the step no longer exists.
 
 ## Two views
 
@@ -174,8 +178,9 @@ Rules:
 - **One query shape for every period:** the stored requests of the sessions the live account
   reads, from the period's start (included) to its end (excluded). A period that is still open
   ends now.
-- **`Last week` ends at the window's observed end.** Local work is never carried into the window
-  that replaced it.
+- **`Last week` runs from the window's start to its end:** the observed end when the window was
+  cut short, the scheduled end otherwise. Local work is never carried into the window that
+  replaced it.
 - **Projects are grouped by canonical folder before a name is shortened**
   ([local usage](local-usage.md#todays-local-report)). Sessions with no folder show as
   `(no project)`; the full path stays on hover.
@@ -201,8 +206,8 @@ Rules:
 The provider's own figures for the whole account, every computer. Top to bottom:
 
 1. **A bar** against the whole weekly limit, one segment per product, drawn to scale.
-2. **The total:** `31% used` on the left, `of the weekly limit` on the right. A saved split
-   reads `31% used · split as of Tue 10 Nov, 2:03 am`. A Codex finished week reads `15% used`
+2. **The total:** `46% used` on the left, `of the weekly limit` on the right. A saved split
+   reads `46% used · split as of Tue 10 Nov, 2:03 am`. A Codex finished week reads `22% used`
    and `week ending 11 Nov`.
 3. **A column heading,** `Product` and `Weekly limit used`, then one row per product: a colour
    chip, the name, a whole percent.
@@ -240,9 +245,11 @@ Rules:
   [display semantics](display-semantics.md#one-convention-the-number-says-what-is-left) allows
   where the string itself says so. A product row is a share of consumption, not a gauge, so its
   card carries no `N% left · N% used` bridge line.
+- **`This week` shows the live split, or the saved one for the same window** when the reading
+  carries none.
 - **A saved split is labelled by when it was reported, never as the week's final figure.** The
-  weekly meter can move after the last split arrived; the card gives the last meter reading
-  before the week closed.
+  weekly meter can move after the last split arrived. For a closed week, the card gives the last
+  meter reading before it closed.
 
 ### When there is no split
 
@@ -250,11 +257,14 @@ One line above the project list says so. It never prints zeros.
 
 | Case | Line |
 |---|---|
-| Claude, `This week`, the reading carries no split | `No product breakdown available for this week.` |
+| Claude, `This week`, no split in the reading and none saved for this window | `No product breakdown available for this week.` |
 | Claude, `Last week`, nothing saved | `No saved breakdown for last week.` |
 | Codex, `This week` | `OpenAI reports the split after the week ends.`, then a link to the last reported week when one is saved: `View week ending 11 Nov ›` |
 | Codex, `Last week`, no report matches that window | `No breakdown for last week.`, then the same link when a report is saved |
 
+- **The link opens the newest saved report.** If that report is `Last week`'s, the link selects
+  `Last week` by product. Any other report, also one that matches an older recorded window,
+  opens as a [dated view](#weeks-and-their-two-ends).
 - **A period that has a split shows no such line** when the reader chooses `By project`.
 - **Nothing is backfilled.** Kvotar keeps a Claude split from the day the build that saves it
   first runs; an earlier week has none.
@@ -281,8 +291,9 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
 - **No estimate is replayed across a meter drop.** A weekly meter can fall inside one window
   with no reset. The estimate keeps the rule it has: rises only, against the highest reading so
   far.
-- **Nothing else moves.** The state, the notifications, the forecast and the "since you last
-  looked" snapshot (`off_machine_pct`) read the estimate as they do today.
+- **The move is display only.** Every other reader keeps its inputs: the state and the
+  notifications read meter changes and local idleness, the forecast reads the primary window's
+  samples, and the "since you last looked" snapshot keeps its stored `off_machine_pct`.
 
 ## Weeks and their two ends
 
@@ -290,28 +301,44 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   windows, whatever their length.** Reason: providers end windows early
   ([quota readings](quota-readings.md#resets)). Calendar weeks were rejected.
 - **A window has two ends.** The scheduled end is the reset the provider reported. The observed
-  end is the moment Kvotar first saw a later weekly window. They differ when a window is ended
-  early.
+  end exists only when the window was cut short: Kvotar read a later weekly window more than
+  60 seconds before the scheduled end. It is the time of that reading. A window that drops out
+  of the reading and returns under the same reset was not ended. This is the rule History
+  already uses ([History window](history.md#the-quota-window-outcome-fold)).
+- **A window's end** is its observed end when it has one, its scheduled end otherwise. Reason:
+  a Mac that slept through an ordinary reset first sees the next window days later; that
+  sighting says nothing about when the old one ended.
+- **A window's start** is the provider's own start where it sends one, otherwise the scheduled
+  reset less the width, with seven days for a secondary window that reports none. A window the
+  provider has not started yet is not recorded until it starts.
+- **`Last week` is the newest recorded window before the current one, and only when the two
+  adjoin:** its scheduled end is not earlier than the current window's start, within
+  60 seconds. A Mac that was off for weeks has no `Last week` until it has seen two windows in
+  a row.
 - **Kvotar keeps its own small record of each weekly window,** per account, for both tools: the
-  scheduled reset, the width when reported, when the window was first and last seen, the last
-  weekly meter reading with its time, and the observed end. It is written on every successful
-  poll that carries a weekly window, with or without a split, with or without a five-hour
-  window. Reason: today a weekly reading is stored only beside a five-hour reading
-  ([storage](storage.md#tables-by-purpose)), and the detailed poll rows are deleted after two
-  hours, so after a relaunch nothing else can say where last week ended or what its meter last
-  read.
+  scheduled reset, the start and the width when known, when the window was first and last seen,
+  the last weekly meter reading with its time, and the observed end. It is written on every
+  successful poll that carries a weekly window, with or without a split, whatever the primary
+  window holds. Reason: today the permanent series keeps a weekly reading only on a poll whose
+  primary window has a value and a reset, and only the newest detailed poll row outlives two
+  hours ([storage](storage.md#tables-by-purpose)). A weekly window with no such primary beside
+  it, a Claude account between five-hour sessions, leaves nothing lasting.
 - **The record is read by exact owner** ([storage](storage.md#accounts)): one account's weeks
   are never shown for another, and rows from before accounts were tracked are not used.
-- **An unknown stays unknown.** With no record of the previous window, `Last week` shows the
-  no-record line and no project list. With a record but no last meter reading, the saved split's
-  card drops that sentence.
+- **An account that is not identified gets no saved history.** Several unnamed sign-ins share
+  one key ([decision 0006](../decisions/0006-accounts.md)), so nothing is recorded or saved
+  under it, and nothing saved is shown for it. It sees `This week` from the live reading only,
+  and no `Last week` split.
+- **An unknown stays unknown.** With no adjoining record of the previous window, `Last week`
+  shows the no-record line and no project list. With a record but no last meter reading, the
+  saved split's card drops that sentence.
 - **A provider report is matched to a window** by all of: the proven account, the weekly
   allowance, the same width, and a scheduled reset within 60 seconds of exactly one recorded
   window ([quota readings](quota-readings.md#resets) owns the tolerance). The match uses the
-  scheduled end; the project list uses the observed end.
-- **A report that matches no recorded window gets a dated view,** `WEEK ENDING 11 NOV`, by
-  product only, reached from the link in [When there is no split](#when-there-is-no-split). This
-  covers an older week and a week that was cut short.
+  scheduled end; the project list uses the window's end.
+- **A report for any week but `Last week` gets a dated view,** `WEEK ENDING 11 NOV`, by product
+  only, reached from the link in [When there is no split](#when-there-is-no-split). This covers
+  an older week, recorded or not, and a report that matches no recorded window.
 
 ## Claude's saved split
 
@@ -357,14 +384,20 @@ web reply must ([decision 0006](../decisions/0006-accounts.md)). **The exception
 extent:** a history reply is accepted for an account only when all of these hold.
 
 1. The live Codex account is identified, not the "account not identified" mode.
-2. Its last ordinary reading in this launch succeeded.
-3. The sign-in file is present and names a workspace, and that workspace is the reading's.
-4. The request carries that workspace in `ChatGPT-Account-Id`.
-5. The sign-in file's fingerprint is the same before the request and after the reply. The
-   fingerprint stays in memory only.
+2. An ordinary reading in this launch succeeded and proved that account, with a sign-in file
+   that names a workspace, the reading's own.
+3. The request is built from that reading: its account key, its workspace in
+   `ChatGPT-Account-Id`, and the sign-in file's fingerprint as it was when the reading was
+   proved. The fingerprint stays in memory only.
+4. The fingerprint is unchanged when the request is sent and when the reply arrives, and the
+   live account's key is still the one the request was built for.
 
-- **A late result is discarded** when the account switched, the file changed, the user signed
-  out, the poll loop was cancelled or the off switch was turned off while the request ran.
+Reason for 3: a second person signing in to the same workspace changes the file, not the
+workspace. A check of the workspace alone would save their history under the first person.
+
+- **A reply is discarded** when the account switched, also there and back; when the file
+  changed; when the user signed out; when the poll loop was cancelled; and when the off switch
+  was turned off while the request ran.
 - **When the binding cannot be shown, the section shows projects.** No second request is made to
   establish an identity.
 - **One working personal account says nothing about Business seats.** Nothing is assumed for a
@@ -377,8 +410,8 @@ extent:** a history reply is accepted for an account only when all of these hold
 - **Only while something is missing:** the previous weekly window has no saved report, or a
   saved period awaits revision.
 - **Only after a successful ordinary reading,** scheduled by the poll coordinator. The ordinary
-  reading comes first: the attempt is skipped while a hold is pending, while polls were refused
-  recently, and after a failed poll ([polling](polling.md#the-hold)).
+  reading comes first: the attempt is skipped on a busy cycle, while a hold is pending, while
+  polls were refused recently, and after a failed poll ([polling](polling.md#the-hold)).
 - **Opening the popover or changing the period reads what is saved.** Neither sends a request.
 
 ### Refusals
@@ -390,8 +423,9 @@ extent:** a history reply is accepted for an account only when all of these hold
 | 429 | The ordinary reading on screen stays. The wait goes to Codex's shared polling policy, `Retry-After` honoured ([polling](polling.md#when-a-poll-is-refused-http-429)) |
 | A timeout, a 5xx, a body that does not decode | The last good saved report stays |
 
-A refusal of this read never freezes, ages or blanks the account's meter, and none of it reaches
-user copy ([the copy rule](display-semantics.md#the-copy-rule-no-polling-words)).
+A refusal of this read never changes the account's meter: the last ordinary reading keeps its
+value and its time, and its freshness runs as it always does
+([quota readings](quota-readings.md#fresh-and-stale-readings)). None of it reaches user copy ([the copy rule](display-semantics.md#the-copy-rule-no-polling-words)).
 
 ### What is saved
 
@@ -399,8 +433,11 @@ Per account and period: the period's id, plan, start, end and window length; the
 `surface` row in basis points; the reply's `data_as_of` and its `approximate`,
 `coverage_complete` and per-period `accounting_complete` flags; and the time Kvotar read it.
 
-- **A newer reading of a period replaces the whole period in one transaction.** Newer means read
-  later with a different total, row set or flag.
+- **A period saved with `accounting_complete` true is never replaced,** also when a later reply
+  returns it again with other figures.
+- **An unfinished period is replaced only by a newer reading, whole, in one transaction.** Newer
+  means a later `data_as_of`, or the same `data_as_of` read later. A reply that arrives late
+  with older data changes nothing.
 - **A period awaits revision while `accounting_complete` is not true.**
 - **A missing total or a missing `surface` group is "unavailable", never zero.** The period then
   has no product view.
@@ -426,26 +463,46 @@ the existing ones. `[agent]` is
 | The title, on `5-hour` | **Usage breakdown.** [provider] splits usage by product for the week only. Here you see what this Mac recorded. |
 | The title, on `This month`, Claude | **Usage breakdown.** Money spent in this billing cycle, from your account. Tokens and sessions are Claude Code work on this Mac since the reset. Elsewhere is an estimate. |
 | The title, on `This month`, Codex | **Usage breakdown.** Credits used in this billing cycle, from your account. Tokens and threads are Codex work on this Mac since the reset. Elsewhere is an estimate. |
-| The summary line | **On this Mac.** [agent] work on this Mac, read from its session files. Shows tokens and sessions, not percent of the limit. Other computers are not included. |
+| The summary line | **On this Mac.** [agent] work on this Mac, read from its session files. Shows tokens and sessions, not percent of the limit. Other computers are not included. (Codex: `threads` for `sessions`.) |
 | `PROJECTS · TOKENS`, and the `By project` button | **By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit. |
-| The Elsewhere row, a window estimate | **Elsewhere.** The account meter rose when Kvotar saw no [agent] activity on this Mac. It can miss usage elsewhere while you're coding here. *Estimate · of the 5-hour limit* |
+| The Elsewhere row, a window estimate | **Elsewhere.** The account meter rose when Kvotar saw no [agent] activity on this Mac. It can miss usage elsewhere while you're coding here. *Estimate · of the 5-hour limit* (on `This week`: *of the weekly limit*) |
 | The Elsewhere row, `—` | **Elsewhere.** Kvotar doesn't have a current estimate for this window. |
 | The Elsewhere row, monthly, Claude | **Elsewhere.** Money spent while Kvotar saw no Claude Code work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. |
 | The Elsewhere row, monthly, Codex | **Elsewhere.** Credits used while Kvotar saw no Codex work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. |
-| The bar and total, a live split | **31% used.** How much of the weekly limit this account has used. Reported by [provider] 2 minutes ago. Rows are rounded, so they may not add up. |
-| The bar and total, a saved split | **31% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Last meter reading before the week closed: 33% at 1:58 pm on Wed 11 Nov. Rows are rounded, so they may not add up to the total. |
-| The bar and total, a Codex finished week | **15% used.** OpenAI's numbers for the week ending 11 Nov, reported 12 Nov. OpenAI calls them approximate. Rows are rounded, so they may not add up. |
-| A coding-agent product row (`Claude Code`, `Codex CLI`, `Codex desktop`) | **Claude Code.** Reported by [provider]. Includes Claude Code on every computer signed in to this account. |
+| The bar and total, a live split | **46% used.** How much of the weekly limit this account has used. Reported by Anthropic 2 minutes ago. Rows are rounded, so they may not add up. |
+| The bar and total, a saved split, the week still open | **46% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Rows are rounded, so they may not add up to the total. |
+| The bar and total, a saved split, a closed week | **46% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Last meter reading before the week closed: 48% at 1:58 pm on Wed 11 Nov. Rows are rounded, so they may not add up to the total. |
+| The bar and total, a Codex finished week | **22% used.** OpenAI's numbers for the week ending 11 Nov, with data up to 12 Nov. OpenAI calls them approximate. Rows are rounded, so they may not add up. |
+| A coding-agent product row (`Claude Code`; `Codex CLI`, `Codex desktop`, `Codex exec`) | **[product].** Reported by [provider]. Includes [product] on every computer signed in to this account. |
 | A Claude `<1%` row | **Chats.** Anthropic reported 0% of the weekly limit and 2% of this week's usage. |
 | A `— not reported` row | **Other.** [provider] sent no figure for this product. |
 
-- **The saved-split card's last sentence is shorter than the mock-up's,** to stay within 45
-  words; the first two sentences are the maintainer's.
+- **The title has a card on `Today`, `5-hour` and `This month` only.** On `This week`,
+  `Last week` and a dated view the title is inert: the bar and total carry the source there.
+- **The Codex total's card is built from stored fields:** "with data up to" is the reply's
+  `data_as_of`, and the "approximate" sentence shows only when the reply's `approximate` flag is
+  set. Kvotar does not know when OpenAI published a week.
+- **Which existing element each row keeps** ([explanations](explanations.md#where-each-element-is-drawn)):
+
+  | Element | Row |
+  |---|---|
+  | E-06 | Codex's app rows |
+  | E-07 | The Elsewhere row, a window estimate, with its `—` form |
+  | E-11 | `Cache hit` |
+  | E-19 | The Elsewhere row, monthly |
+  | E-23 | The summary line |
+  | E-24 | The recency marker `◷` on a project |
+
+  Every other row in the table above is a new element.
 - **The summary line's card** ends with the account-grouping sentence for an identified account
   ([explanations](explanations.md#cards-built-outside-the-table)) and carries the age of the
   newest local request in the selected period. The section draws no source line of its own.
 - **Three existing cards lose "today"**, since their rows now show on `5-hour` too:
-  the local-apps card and the cache-hit card say "in this period"; the most-recent card reads
+  the local-apps card and the cache-hit card say "in this period". The Codex local-apps card
+  would pass 45 words, so it reads "**Local apps.** Which Codex apps on this Mac used the quota
+  in this period: the desktop app, the CLI, the editor extension. An app's figure includes its
+  helper threads. *Unknown app* is one this Mac hasn't seen before. ◷ marks the most recent."
+  The most-recent card reads
   "This project has the newest logged activity in this period. It doesn't mean the project is
   open or anything is running now.", which also settles
   [explanations, Decided 3](explanations.md#decided).
@@ -474,9 +531,10 @@ misbehaves, a user or the maintainer can turn them off without a release.
 
 ## How it lands
 
-One issue, one branch, one step per session. The branch merges when every step is built, so the
-main branch never holds half of the section. The command-line tool stays read-only and its JSON
-output does not change.
+No issue: this is the maintainer's own work, and this page is the agreement. One branch, one
+step per session, one pull request to the main branch when every step is built, so the main
+branch never holds half of the section. This work adds no command and no write to the
+command-line tool, and its JSON output does not change.
 
 | Step | Delivers | Pages it rewrites |
 |---|---|---|
@@ -531,7 +589,7 @@ rows are what is not known yet.
 | The section does not exist | `LOCAL ACTIVITY · TODAY` shows today only; the Elsewhere estimate is the `Not seen locally` header fact | Steps C and D |
 | An object in `scope.surface` drops Claude's limits list | The field is declared as text; one entry that fails to decode removes every scoped limit | Step A. The wider gap, any bad entry dropping the list, stays on [Claude account](claude-account.md#known-gaps) |
 | Claude's split is not read | `seven_day_breakdown` is ignored | Step B (saved), step E (shown) |
-| A weekly window is not recorded on its own | The weekly is stored only beside a five-hour reading; detailed polls last two hours | Step B |
+| A weekly window is not recorded on its own | The permanent series keeps the weekly only beside a primary window with a value and a reset; only the newest detailed poll outlives two hours | Step B |
 | The local report covers one day | `DailyLocalReport` reads local midnight to now | Step C |
 | Codex's weekly history is not read | No such request | Step F |
 | The Codex network test pins one address | `NoRefreshNetworkSeamTests` asserts every Codex web request goes to the usage address | Step F keeps that assertion for ordinary polls and adds a separate test for an eligible history request |
@@ -540,6 +598,7 @@ rows are what is not known yet.
 | Team and Business seats | Not observed on either provider | A tester's capture; until then the section shows what the reading carries |
 | What `Chats`, `Code` and `Other` each include | Not known | A small natural-use test |
 | A weekly meter that drops with no reset | Seen once on Claude, 50 points, cause unknown | Separate from this work; it also touches forecast and notifications |
+| An early end seen late | An early end is the time of the poll that saw the next window. If the Mac was asleep, that is later than the real end, though never past the scheduled end | None planned; the project list for that week may include a little of the next window's work |
 | When a Codex period is final | One reply; both periods had `accounting_complete` true | Read again on a later day, with the maintainer's go |
 
 ## Code and tests
