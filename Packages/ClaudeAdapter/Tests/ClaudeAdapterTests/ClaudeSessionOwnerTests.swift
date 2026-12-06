@@ -242,6 +242,35 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(tagged, [key(accountA)])
     }
 
+    /// A parent file that could not be read when its subagent was first written is read again
+    /// at the subagent's next write, though the subagent's own file was read already.
+    func testParentThatCouldNotBeReadIsTriedAgain() async throws {
+        let parent = try write(ownerLine(accountA) + tokenLine("r1"), to: "proj/s1.jsonl")
+        let subagent = try write(tokenLine("r2", sidechain: true),
+                                 to: "proj/s1/subagents/agent-a1.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: parent.path)
+        let adapter = ClaudeLocalAdapter(root: projects, debounceInterval: .milliseconds(50))
+        let collector = Collector()
+        let events = Task { for await batch in adapter.tokenEvents { await collector.add(batch) } }
+        defer { events.cancel() }
+        await adapter.startWatching()
+        try append(tokenLine("r3", sidechain: true), to: subagent)
+        await adapter.flush()
+        var delivered = await waitFor { await collector.events.count >= 1 }
+        XCTAssertTrue(delivered)
+        var tagged = await collector.events.map(\.accountKey)
+        XCTAssertEqual(tagged, [nil], "the parent could not be read")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: parent.path)
+        try append(tokenLine("r4", sidechain: true), to: subagent)
+        await adapter.flush()
+        delivered = await waitFor { await collector.events.count >= 2 }
+        await adapter.stopWatching()
+        XCTAssertTrue(delivered)
+        tagged = await collector.events.map(\.accountKey)
+        XCTAssertEqual(tagged.last, key(accountA), "read again at the next write")
+    }
+
     /// A file with no owner line leaves its session unassigned, and the pass is still complete.
     func testFileWithNoOwnerLineStaysUnassigned() async throws {
         try write(tokenLine("r1"), to: "proj/s1.jsonl")

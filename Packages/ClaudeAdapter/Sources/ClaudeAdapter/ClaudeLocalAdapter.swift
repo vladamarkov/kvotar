@@ -35,8 +35,9 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     /// nothing. Shared by the live path and the backfill: a session's lines can sit in several
     /// files (a subagent's file carries its parent's session id).
     private var sessionOwners: [String: AccountKey] = [:]
-    /// Files whose owner lines were looked for in the whole file, once each: the live watcher
-    /// starts reading a file at its end, past the owner lines already in it. Cleared on evict.
+    /// Files whose owner lines were read in the whole file, once each: the live watcher starts
+    /// reading a file at its end, past the owner lines already in it. A file whose read failed
+    /// is not in it, so it is tried again at its next write. Cleared on evict.
     private var ownerScannedPaths: Set<String> = []
     /// The owners of the sessions whose files were written since the last flush; nil stands for
     /// a session with no owner known. One write is reported per owner.
@@ -154,15 +155,18 @@ public actor ClaudeLocalAdapter: LocalAdapter {
 
     /// Looks for owner lines in the whole file at `path`, once per file, so a session written
     /// before launch is known by its owner when the live watcher reads its new lines. A
-    /// subagent's file holds no owner line: its parent session's file is searched too.
+    /// subagent's file holds no owner line: its parent session's file is searched too, with a
+    /// state of its own. A file is recorded as read only when its read succeeded, so one that
+    /// could not be read for a moment is tried again.
     private func scanOwners(_ path: String) {
         var paths = [path]
         if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
             paths.append(parent)
         }
-        for candidate in paths where ownerScannedPaths.insert(candidate).inserted {
+        for candidate in paths where !ownerScannedPaths.contains(candidate) {
             guard case .owners(let found) = ClaudeJSONLParser.sessionOwners(
                 inFileAtPath: candidate) else { continue }
+            ownerScannedPaths.insert(candidate)
             sessionOwners.merge(found) { first, _ in first }
         }
     }
@@ -190,7 +194,7 @@ public actor ClaudeLocalAdapter: LocalAdapter {
 
     private func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
         let sourceFile = (path as NSString).lastPathComponent
-        if !ownerScannedPaths.contains(path) { scanOwners(path) }
+        scanOwners(path)
         let blob = parser.parse(data, sourceFile: sourceFile, owners: &sessionOwners)
         let owners = blob.sessionIds.isEmpty ? [nil] : blob.sessionIds.map { sessionOwners[$0] }
         for owner in owners where !pendingWriteOwners.contains(where: { $0 == owner }) {
