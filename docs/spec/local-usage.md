@@ -481,17 +481,25 @@ included: the joined readers drop it for every owner. (tests
 `SQLiteStoreTokenEventsTests.testUntaggedSessionIsShownUnderNoAccount`,
 `testFirstAccountReadsItsOwnAndUnownedSessions`)
 
-**Activity signals carry their session's owner.** A request, a local write and a quota-limit line
-count as the live account's activity (liveness, recent rate, helper count, active surfaces) only
-when the live account reads their session by the rule above: its own, and for the first
-identified account a file with no tag too; a signal from another account's session, or from a file with no tag under any
-other account, is stored and counts for nothing live. The in-memory signals are dropped at a
-switch and the stored newest-event time is read for the live account, so liveness survives a
-relaunch. A quota-limit line is written to `quota_limit_events` only when its session gives the
-live account (`PollCoordinator.limitEvents`). (`AttributionEngine.setLiveAccount`; tests
-`AttributionEngineTests.testOtherAccountsSessionDoesNotKeepLiveAccountActive`,
-`testLivenessOfLiveAccountSurvivesRelaunch`, `testMatchedWriteWithNoTokenRowsIsLocalWork`,
-`PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`)
+**Activity signals carry their session's owner.** Two different rules, one for activity and one
+for quota-limit lines.
+
+- *Activity.* A request and a local write count as the live account's activity (liveness, recent
+  rate, helper count, active surfaces) only when the live account reads their session by the rule
+  above: its own, and for the first identified account a file with no tag too. A signal from
+  another account's session, or from a file with no tag under any other identified account, is
+  stored and counts for nothing live. The in-memory signals are dropped at a switch and the stored
+  newest-event time is read for the live account, so liveness survives a relaunch.
+  (`AttributionEngine.setLiveAccount`; tests
+  `AttributionEngineTests.testOtherAccountsSessionDoesNotKeepLiveAccountActive`,
+  `testLivenessOfLiveAccountSurvivesRelaunch`, `testMatchedWriteWithNoTokenRowsIsLocalWork`,
+  `testFirstAccountReadsSessionsWithNoAccount`)
+- *Quota-limit lines.* A quota-limit observation (a late 429) is written to `quota_limit_events`
+  only when its session file's own tag names the live account. It does not follow the first
+  account's rule: under any identified account, an observation from a session with no tag is
+  dropped, the first account included. With no identified account live, every observation is
+  kept. (`PollCoordinator.limitEvents`, `writeQuota429Events`; test
+  `PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`)
 
 **The one-time pass over past sessions** (`PollCoordinator.runCodexSessionOwnerPass`,
 `CodexLocalAdapter.sessionOwners`, `SQLiteStore.setSessionOwners`). Sessions stored before owners
