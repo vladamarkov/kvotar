@@ -5,6 +5,23 @@ the line of their change.
 
 ## Unreleased
 
+- Kvotar follows a Claude account switch, such as moving to another organisation under the same
+  login, without a restart. The popover says `Claude account changed` with the new account's email
+  and plan, History marks the switch, and no notification is sent for it. A Claude app reconnect
+  that leads to the switch shows as one change.
+- Each Claude account keeps its own quota history, forecast, notifications and local activity, and
+  picks them up again when you switch back. Local activity is counted under the account each Claude
+  Code session names. Quota history recorded before this version, and past sessions that name no
+  account, are shown under the first account Kvotar identifies. Switching between Claude accounts
+  has been checked only with test data.
+- The local activity card on the Claude tab ends with `Activity is grouped by Claude account.`
+- After this update the forecast for each tool's first identified account starts again from new
+  readings. A notice already sent before the update is not sent again.
+- At the first launch after this update, local activity shows as loading, and History waits, until
+  Kvotar has finished reading which account each past session belongs to.
+- If Claude's profile cannot be read for your sign-in, Kvotar keeps showing the Claude reading as
+  one unnamed account instead of none.
+
 ## [0.3.0 beta.13 (22)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.13) — 2026-12-06
 
 - Kvotar follows a Codex account switch, such as moving between a personal and a Business
