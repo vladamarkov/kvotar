@@ -292,6 +292,43 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertEqual(fixture.value { $0.requests.count }, 1, "the poll sent nothing")
     }
 
+    /// With the app bound and Claude Code's matching credential in use, the hold compares
+    /// Claude Code's token with its own: the app's different token is no rotation, a new Claude
+    /// Code token is.
+    func testHoldComparesTheSelectedSourceWithItself() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry)) }
+        let snapshot = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(snapshot.source, .oauth)
+        let unchanged = await adapter.credentialChanged()
+        XCTAssertFalse(unchanged, "the app's token is not Claude Code's")
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: expiry)) }
+        let rotated = await adapter.credentialChanged()
+        XCTAssertTrue(rotated)
+    }
+
+    /// After a relaunch no poll has run: the first look takes each source's token as its
+    /// baseline, and a later rotation is seen.
+    func testHoldSeesARotationAfterARelaunch() async throws {
+        let fixture = AppFixture()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry)) }
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        let first = await adapter.credentialChanged()
+        XCTAssertFalse(first)
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: expiry)) }
+        let rotated = await adapter.credentialChanged()
+        XCTAssertTrue(rotated)
+        XCTAssertTrue(fixture.value(\.requests).isEmpty, "zero network")
+    }
+
     func testDeniedPermissionRememberedAcrossRelaunchUntilClick() async throws {
         let fixture = AppFixture()
         fixture.change { $0.keyResult = .permissionDenied }

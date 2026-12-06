@@ -58,19 +58,39 @@ public actor ClaudeSourceResolver {
 
     public var connection: ClaudeAppConnection { status }
 
-    func credentialChanged(baseline: String?) async -> Bool {
+    /// The token each source last handed to a poll, in memory only. A hold compares a source's
+    /// fresh token with that source's own baseline, never Claude Code's with the Claude app's.
+    private var baselines: [QuotaSource: String] = [:]
+    /// The source the last poll used; nil until one has (a hold restored at launch).
+    private var polledSource: QuotaSource?
+
+    /// True when the source the last poll used now holds a different, unexpired token. Zero
+    /// network, no dialog. A source with no baseline yet (after a relaunch) takes its fresh token
+    /// as the baseline and the answer for it is false. Before any poll, each source is watched
+    /// against its own baseline.
+    func credentialChanged() async -> Bool {
         await enter(); defer { leave() }
-        guard let baseline else { return false }
         do {
             try await restore()
-            if binding.identityDigest == nil {
-                guard case .available(let value) = try code.readOutcome() else { return false }
-                return value.accessToken != baseline && !ClaudeAccountAdapter.isCredentialExpired(value, now: now())
+            var fresh: [QuotaSource: ClaudeCredential] = [:]
+            if polledSource != .claudeApp, case .available(let value) = try code.readOutcome() {
+                fresh[.oauth] = value
             }
-            guard !binding.permissionDenied, !binding.requiresReconnect,
-                  detector().canConnect, let selected = try await candidate(allowInteraction: false),
-                  selected.identity.digest == binding.identityDigest else { return false }
-            return selected.credential.accessToken != baseline
+            if polledSource != .oauth, binding.identityDigest != nil, !binding.permissionDenied,
+               !binding.requiresReconnect, detector().canConnect,
+               let selected = try await candidate(allowInteraction: false),
+               selected.identity.digest == binding.identityDigest {
+                fresh[.claudeApp] = selected.credential
+            }
+            var changed = false
+            for (source, credential) in fresh {
+                guard let baseline = baselines[source] else {
+                    baselines[source] = credential.accessToken; continue
+                }
+                if credential.accessToken != baseline,
+                   !ClaudeAccountAdapter.isCredentialExpired(credential, now: now()) { changed = true }
+            }
+            return changed
         } catch { return false }
     }
 
@@ -126,6 +146,15 @@ public actor ClaudeSourceResolver {
     func resolve() async throws -> Resolved? {
         await enter(); defer { leave() }
         if let pending = pendingProfile429 { pendingProfile429 = nil; throw pending }
+        let resolved = try await selectSource()
+        if let resolved {
+            baselines[resolved.source] = resolved.credential.accessToken
+            polledSource = resolved.source
+        }
+        return resolved
+    }
+
+    private func selectSource() async throws -> Resolved? {
         try await restore()
         let presence = detector()
         let cli: ClaudeCodeCredentialRead

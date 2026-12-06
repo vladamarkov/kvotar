@@ -934,7 +934,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// a reason to probe — the request would only hit the pre-poll expiry gate and trade a long
     /// hold for the 60 s credential cadence. A read that throws or finds nothing is `false`.
     public func credentialChanged() async -> Bool {
-        if let sourceResolver { return await sourceResolver.credentialChanged(baseline: lastPolledToken) }
+        if let sourceResolver { return await sourceResolver.credentialChanged() }
         guard let fresh = try? tokenProvider.credential() else { return false }
         guard let baseline = lastPolledToken else {
             lastPolledToken = fresh.accessToken
