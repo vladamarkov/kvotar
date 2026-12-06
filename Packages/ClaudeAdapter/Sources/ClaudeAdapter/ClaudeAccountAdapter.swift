@@ -343,7 +343,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         } else {
             // Fetch email + plan (and the org id) once per token (startup / token change), never
             // per poll (§8.0.3). Must precede the prepaid call — it supplies the org id.
-            try await fetchProfileIfNeeded(token: token)
+            try await fetchProfileIfNeeded(token: token, expiresAt: credential.expiresAt)
             // Second OAuth call (§7.1, REV-29): prepaid wallet + auto-reload, rate-limited to
             // `prepaidMinInterval`. Wrapped so no failure here can throw out of the quota poll or
             // touch `currentHealth` — the card degrades to its extra_usage-only shape (§2.4a.4).
@@ -766,14 +766,15 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// one that failed in a way that may pass is asked again on the next warm poll, because until
     /// then the token's readings have no owner and are not used.
     ///
-    /// A profile 429 throws `rateLimited`, so the poll waits for the endpoint's `Retry-After`
-    /// under the same hold as a usage 429 (kept across a wake and a relaunch); asking again on
-    /// the next poll would go around it.
-    func fetchProfileIfNeeded(token: String) async throws {
+    /// A profile 429 ends the poll with the error `profile429` makes of it, under the same two
+    /// rules as a usage 429: a countdown near the token's expiry is the token, not a wait, and a
+    /// missing `Retry-After` is the plain retry with no stored hold. Asking again on the next poll
+    /// would go around a stated wait.
+    func fetchProfileIfNeeded(token: String, expiresAt: Double? = nil) async throws {
         guard profileFetchedForToken != token || tokenIdentity?.token != token else { return }
         profileFetchedForToken = token
 
-        switch await fetchProfile(token: token) {
+        switch await fetchProfile(token: token, expiresAt: expiresAt) {
         case .answered(let profile) where Self.accountKey(of: profile) != nil:
             applyProfile(profile, token: token)
         case .refused:
@@ -785,9 +786,13 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                         component: .claudeAccountAdapter)
         case .unavailable:
             break
-        case .rateLimited(let retryAfter, let details):
-            currentHealth = .rateLimited(retryAfter: retryAfter)
-            throw AccountAdapterError.rateLimited(retryAfter: retryAfter, details: details)
+        case .rejected(let error):
+            if case .rateLimited(let retryAfter, _) = error {
+                currentHealth = .rateLimited(retryAfter: retryAfter)
+            } else {
+                currentHealth = .credentialExpired
+            }
+            throw error
         }
     }
 
@@ -820,11 +825,37 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         /// Anything else that is not an answer: a network error, any other status, or a body
         /// that does not decode. It may pass.
         case unavailable
-        /// A 429: wait for the endpoint's `Retry-After` (120 s when absent, as for usage).
-        case rateLimited(retryAfter: Int, details: RateLimit429Details)
+        /// A 429, as `profile429` maps it: a wait, or the token near its expiry.
+        case rejected(AccountAdapterError)
     }
 
-    private func fetchProfile(token: String) async -> ProfileOutcome {
+    /// What a profile 429 means, by the usage call's two rules. A countdown landing near the
+    /// token's expiry is credential-shaped, not a wait the endpoint asked for (decision record
+    /// 0003). A 429 with no `Retry-After` is handled like `Retry-After: 0`: the plain retry and
+    /// the refused-recently floor, and no stored hold (polling, Decided 1). Otherwise the stated
+    /// wait. Shared by the adapter and the Claude app source, so a profile 429 means the same
+    /// wherever it is met.
+    static func profile429(_ response: HTTPURLResponse, data: Data, token: String,
+                           expiresAt: Double?, now: Date) -> AccountAdapterError {
+        let raw = retryAfterSeconds(response)
+        if isCredentialShaped429(expiresAt: expiresAt, rawRetryAfter: raw, now: now) {
+            Logger.info("Claude profile 429 reclassified credential-expired (countdown near expiry)",
+                        component: .claudeAccountAdapter)
+            return .credentialExpired(details: RateLimit429Details(
+                statusCode: 429, headers: forensicHeaders(response),
+                body: redactedBody(data, token: token), category: "credential_expired",
+                endpoint: .claudeProfile))
+        }
+        let retryAfter = raw ?? 0
+        Logger.warning("Claude profile 429", component: .claudeAccountAdapter,
+                       metadata: ["retry_after": raw.map { "\($0)s" } ?? "absent"])
+        return .rateLimited(retryAfter: retryAfter, details: RateLimit429Details(
+            statusCode: 429, headers: forensicHeaders(response),
+            body: redactedBody(data, token: token), category: classify429(rawRetryAfter: raw),
+            endpoint: .claudeProfile))
+    }
+
+    private func fetchProfile(token: String, expiresAt: Double?) async -> ProfileOutcome {
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -841,14 +872,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             return .unavailable
         }
         if response.statusCode == 429 {
-            let raw = Self.retryAfterSeconds(response)
-            let retryAfter = raw ?? 120
-            Logger.warning("Claude profile 429", component: .claudeAccountAdapter,
-                           metadata: ["retry_after": "\(retryAfter)s"])
-            return .rateLimited(retryAfter: retryAfter, details: RateLimit429Details(
-                statusCode: 429, headers: Self.forensicHeaders(response),
-                body: Self.redactedBody(data, token: token),
-                category: Self.classify429(rawRetryAfter: raw), endpoint: .claudeProfile))
+            return .rejected(Self.profile429(response, data: data, token: token,
+                                             expiresAt: expiresAt, now: now()))
         }
         guard (200...299).contains(response.statusCode) else {
             Logger.info("Claude profile endpoint non-2xx",

@@ -95,10 +95,12 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
 private final class SwitchableToken: ClaudeTokenProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var token: String
+    private var expiresAt: Double?
     init(_ token: String) { self.token = token }
     func set(_ value: String) { lock.withLock { token = value } }
+    func setExpiry(_ value: Double?) { lock.withLock { expiresAt = value } }
     func credential() throws -> ClaudeCredential? {
-        lock.withLock { ClaudeCredential(accessToken: token) }
+        lock.withLock { ClaudeCredential(accessToken: token, expiresAt: expiresAt) }
     }
 }
 
@@ -266,6 +268,38 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         fetcher.setProfileHeaders("tok-a", nil)
         let next = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(next.accountKey, key(accountA, orgOne))
+    }
+
+    /// A profile 429 with no `Retry-After` is handled like `Retry-After: 0`: the plain retry,
+    /// no stated wait for a hold to be made of (polling, Decided 1).
+    func testProfile429WithNoHeaderIsThePlainRetry() async throws {
+        let (adapter, fetcher, _, _) = make()
+        fetcher.setProfileStatus("tok-a", 429)
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, let details) {
+            XCTAssertEqual(retryAfter, 0)
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+            XCTAssertEqual(details?.category, "unknown")
+        }
+    }
+
+    /// A profile countdown landing at the token's expiry is the token, not a wait the endpoint
+    /// asked for: credential expired, as for usage (decision record 0003).
+    func testProfile429NearTokenExpiryIsCredentialShaped() async throws {
+        let (adapter, fetcher, provider, clock) = make()
+        provider.setExpiry((clock.now.timeIntervalSince1970 + 30) * 1000)
+        fetcher.setProfileStatus("tok-a", 429)
+        fetcher.setProfileHeaders("tok-a", ["Retry-After": "3000"])
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected credential expired")
+        } catch AccountAdapterError.credentialExpired(let details) {
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+        }
+        let health = await adapter.health
+        XCTAssertEqual(health, .credentialExpired)
     }
 
     func testRefusedProfileIsTheUnidentifiedModeAndIsNotAskedAgain() async throws {

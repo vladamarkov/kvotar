@@ -297,6 +297,31 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
     }
 
+    /// A profile 429 with no header (mapped to `Retry-After: 0`) sets no hold and stores no
+    /// deadline; a repeated profile countdown holds for its stated wait, not the burst floor.
+    func testProfile429HoldsNoLongerThanItStated() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        func profile429(_ retryAfter: Int) -> AccountAdapterError {
+            .rateLimited(retryAfter: retryAfter, details: RateLimit429Details(
+                statusCode: 429, headers: [:], body: nil, category: "unknown",
+                endpoint: .claudeProfile))
+        }
+        await claude.enqueue(error: profile429(0))
+        _ = await coordinator.pollThenRateLimitStepForTesting(tool: .claude)
+        XCTAssertEqual(coordinator.holdRemainingForTesting(tool: .claude), 0)
+        var stored = try await store.readSetting(key: "poll_cooldown_until.claude")
+        XCTAssertNil(stored, "no stated wait, nothing that outlives the process")
+
+        await claude.enqueue(error: profile429(30))
+        _ = await coordinator.pollThenRateLimitStepForTesting(tool: .claude)
+        await claude.enqueue(error: profile429(30))
+        let wait = await coordinator.pollThenRateLimitStepForTesting(tool: .claude)
+        XCTAssertEqual(wait ?? 0, 30, accuracy: 1)
+        XCTAssertLessThanOrEqual(coordinator.holdRemainingForTesting(tool: .claude), 30)
+        stored = try await store.readSetting(key: "poll_cooldown_until.claude")
+        XCTAssertNotNil(stored)
+    }
+
     /// A Claude app reconnect drops a local evaluation that began on the previous account:
     /// resumed after the reconnect, before the new account's first poll, it draws, records and
     /// sends nothing.

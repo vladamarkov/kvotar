@@ -422,4 +422,21 @@ final class PollBackoffPolicyTests: XCTestCase {
         skewed.seedHold(until: t(86_400), now: t0)
         XCTAssertEqual(skewed.holdUntil, t(PollBackoffPolicy.retryAfterAbsoluteCap))
     }
+
+    /// A repeated Claude profile 429 with a stated wait holds for that wait, not for the
+    /// usage endpoint's burst floor; with damping (the usage endpoint) the floor applies.
+    func testProfileRepeatHoldsOnlyForTheStatedWait() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var profile = PollBackoffPolicy()
+        _ = profile.rateLimited(retryAfter: 30, now: now, burstDamping: false)
+        let repeatStep = profile.rateLimited(retryAfter: 30, now: now.addingTimeInterval(30),
+                                             burstDamping: false)
+        XCTAssertEqual(repeatStep.waitSeconds, 30)
+        XCTAssertEqual(profile.holdRemaining(now: now.addingTimeInterval(30)), 30)
+
+        var usage = PollBackoffPolicy()
+        _ = usage.rateLimited(retryAfter: 30, now: now)
+        let usageRepeat = usage.rateLimited(retryAfter: 30, now: now.addingTimeInterval(30))
+        XCTAssertEqual(usageRepeat.waitSeconds, PollBackoffPolicy.retryCadence)
+    }
 }

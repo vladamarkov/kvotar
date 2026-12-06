@@ -704,8 +704,10 @@ final class PollCoordinator {
     /// hold, its health row, and the persisted deadline. Returns the wait.
     private func rateLimitedStep(tool: Tool, retryAfter: Int, details: RateLimit429Details?,
                                  now: Date) async -> TimeInterval {
-        let step = backoff[tool]!.rateLimited(retryAfter: retryAfter,
-                                              now: now)
+        // A profile 429 holds for exactly the wait it stated; burst damping is the usage
+        // endpoint's.
+        let step = backoff[tool]!.rateLimited(retryAfter: retryAfter, now: now,
+                                              burstDamping: details?.endpoint != .claudeProfile)
         await writePollHealthEvent(tool: tool, retryAfter: retryAfter, step: step,
                                    details: details)
         Logger.warning("Poll rate-limited", component: .pollEngine,
