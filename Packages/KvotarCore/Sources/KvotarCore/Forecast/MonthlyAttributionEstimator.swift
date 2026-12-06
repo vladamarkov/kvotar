@@ -124,9 +124,15 @@ public actor MonthlyAttributionEstimator {
     ///     (`AttributionEngine.localValuePerMin` over `now − idleGap … now`). Used only as the
     ///     idle-vs-active discriminator for *this* interval; the 8-minute lookback matches the
     ///     liveness gap so a long turn (which writes no JSONL mid-turn) isn't misread as idle.
+    ///
+    /// A reading belongs to the account the accumulator pointed at when `record` began. When a
+    /// `resetAccount` lands while it waits for the stored state, the reading is dropped and nil
+    /// returned: it is never folded into, or stored under, the next account.
     public func record(tool: Tool, cycleReset: Date?, usedAmount: Double?,
                        localValueLast8Min: Double?, now: Date = Date()) async -> MonthlyAttribution? {
+        let generation = generations[tool, default: 0]
         await loadIfNeeded(tool)
+        guard generations[tool, default: 0] == generation else { return nil }
 
         guard let usedAmount, let cycleReset else {
             return states[tool].map(Self.attribution(from:))

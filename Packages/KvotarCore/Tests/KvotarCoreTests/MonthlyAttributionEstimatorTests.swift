@@ -385,4 +385,30 @@ final class MonthlyAttributionEstimatorTests: XCTestCase {
         let underB = await late.current(for: .claude)
         XCTAssertNil(underB, "A's late read is not installed under B")
     }
+
+    /// A `record` of A's reading that waits for A's stored state while the accumulator is reset
+    /// to B is dropped: B's stored state holds nothing of A's meter.
+    func testSuspendedRecordIsNotStoredUnderTheNextAccount() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-monthly-gen-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-one")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-one")
+        let e = MonthlyAttributionEstimator(store: store)
+        await e.resetAccount(tool: .claude, account: a)
+        await e.setBeforeLoadLandsForTesting { [e] in
+            await e.setBeforeLoadLandsForTesting(nil)
+            await e.resetAccount(tool: .claude, account: b)
+        }
+        let dropped = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 900,
+                                     localValueLast8Min: 1.5, now: base)
+        XCTAssertNil(dropped, "A's reading is dropped")
+        let underB = await e.current(for: .claude)
+        XCTAssertNil(underB, "nothing of A's meter in B's accumulator")
+        let stored = try await store.readSetting(
+            key: AccountKey.settingsKey("monthly_attrib_accum_claude", account: b))
+        XCTAssertNil(stored, "nothing stored under B")
+    }
 }
