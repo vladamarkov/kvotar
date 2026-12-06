@@ -449,7 +449,8 @@ with no account proven yet read every session of the tool, as before accounts we
 the live account is the first is read once where the live account is learnt
 (`SQLiteStore.isFirstIdentifiedAccount`, at launch and at each activation in `PollCoordinator`;
 `historyOwner` for History, as `HistoryOwner.liveIsFirstAccount`), never per query; the first
-account stays the first. Every local reader takes the same `owner:` parameter, a `LocalOwner`
+account stays the first. A failed read is not kept as "not first": it stays unknown, the account
+reads its own sessions only meanwhile, and its next successful poll reads it again. Every local reader takes the same `owner:` parameter, a `LocalOwner`
 (left out = every session of the tool; `.only` = one account's; `.withUnowned` = the first
 account's), applied through the session row
 (`LocalOwnerFilter`): the token totals by model and by surface,
@@ -468,6 +469,7 @@ A past session has its real owner or none; nothing is rewritten for the first ac
 `SQLiteStoreAccountsTests.testFirstIdentifiedAccountIsTheIdentifiedRowWrittenFirst`,
 `PollCoordinatorAccountSwitchTests.testFirstAccountDayHoldsSessionsWithNoAccount`,
 `testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes`,
+`testFailedFirstAccountLookupRecoversAtTheNextPoll`,
 `testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase`)
 
 **An unassigned session is shown under the first identified account only.** A file that

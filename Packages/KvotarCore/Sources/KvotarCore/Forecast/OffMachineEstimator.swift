@@ -201,6 +201,13 @@ public actor OffMachineEstimator {
         memoryResetsAt[tool] = nil
     }
 
+    /// Whether `account`, still the tool's account, is its first identified account: a lookup
+    /// that failed at the reset and succeeded later. Nothing of the window is forgotten.
+    public func setFirstAccount(_ first: Bool, tool: Tool, account: AccountKey) {
+        guard accounts[tool] == account else { return }
+        firstAccount[tool] = first
+    }
+
     /// The one-time pass over past session files is now recorded as complete: the first
     /// account's local work includes the sessions with no owner from here on.
     public func setSessionOwnersAssigned() {

@@ -142,7 +142,9 @@ final class PollCoordinator {
     private(set) var liveAccount: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account, so its local reads also
     /// take the sessions that name no account. Read from the store where the live account is
-    /// learnt (launch, activation); the first account stays the first.
+    /// learnt (launch, activation); the first account stays the first. Absent while unknown: a
+    /// failed read is tried again at the account's next successful poll, and until then the
+    /// account reads its own sessions only.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
     /// The one-time pass over past Codex session files is recorded as complete: only then does
     /// the first account read the sessions with no owner (`AccountKey.localOwner`).
@@ -391,11 +393,11 @@ final class PollCoordinator {
             // The account the tool was last on. Everything restored below is that account's own.
             let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
             if let account {
-                // A failed read counts as not first: the account then reads its own sessions only.
-                let firstAccount = (try? await store.isFirstIdentifiedAccount(
-                    tool: tool, account: account)) ?? false
+                // A failed read leaves it unknown: own sessions only until the next poll reads it.
+                let lookup = try? await store.isFirstIdentifiedAccount(tool: tool, account: account)
+                let firstAccount = lookup ?? false
                 liveAccount[tool] = account
-                liveIsFirstAccount[tool] = firstAccount
+                liveIsFirstAccount[tool] = lookup
                 await notificationEngine.resetAccount(tool: tool, account: account)
                 await offMachine.reset(tool: tool, account: account, firstAccount: firstAccount)
                 await monthlyAttribution.resetAccount(tool: tool, account: account)
@@ -966,16 +968,17 @@ final class PollCoordinator {
             }
         }
         // Whether the incoming account is the tool's first identified account: the write above
-        // may just have made it so. A failed read counts as not first: the account reads its
-        // own sessions only.
-        let firstAccount = ((try? await store?.isFirstIdentifiedAccount(
-            tool: tool, account: incoming)) ?? nil) ?? false
+        // may just have made it so. A failed read leaves it unknown: the account reads its own
+        // sessions only until its next successful poll reads it again.
+        let lookup = (try? await store?.isFirstIdentifiedAccount(
+            tool: tool, account: incoming)) ?? nil
+        let firstAccount = lookup ?? false
         // Publish. From here every engine holds the incoming account's state and no other.
         // The generation and everything this object and the view model hold of the outgoing
         // account go in one step, before the first suspension: work that resumes in between
         // finds neither the old generation nor the old inputs.
         liveAccount[tool] = incoming
-        liveIsFirstAccount[tool] = firstAccount
+        liveIsFirstAccount[tool] = lookup
         activation[tool, default: 0] += 1
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
@@ -1096,6 +1099,8 @@ final class PollCoordinator {
             if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
                 arrival = try await activateAccount(tool: tool, incoming: incoming,
                                                     snapshot: snapshot)
+            } else if let account = snapshot.accountKey, liveIsFirstAccount[tool] == nil {
+                await lookUpFirstAccountAgain(tool: tool, account: account)
             }
             // One table set and one instant for this evaluation's forecast and its shadow row
             // (REV-105 — STEP_230): the blend the runway divided by is the blend the log keeps,
@@ -1770,6 +1775,18 @@ final class PollCoordinator {
             await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
         }
         onSessionOwnersAssigned?()
+    }
+
+    /// Reads again whether the live account is the tool's first identified account, after the
+    /// read at launch or activation failed. On success every reader that holds the rule learns
+    /// it; this poll's figures and its day report are then computed with it.
+    private func lookUpFirstAccountAgain(tool: Tool, account: AccountKey) async {
+        guard let store,
+              let first = try? await store.isFirstIdentifiedAccount(tool: tool, account: account),
+              liveAccount[tool] == account else { return }
+        liveIsFirstAccount[tool] = first
+        await offMachine.setFirstAccount(first, tool: tool, account: account)
+        await attribution?.setLiveAccount(tool: tool, account: account, firstAccount: first)
     }
 
     /// The one-time pass is recorded as complete: every reader that holds the rule learns it.

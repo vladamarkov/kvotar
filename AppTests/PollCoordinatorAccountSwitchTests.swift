@@ -1183,4 +1183,39 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         let history = try await store.historyOwner(tool: .codex)
         XCTAssertEqual(history.localOwner(tool: .codex), .withUnowned(personal))
     }
+
+    /// A failed read of "is this the first account" at launch is not kept as "no": the account
+    /// reads its own sessions only meanwhile, and its next successful poll, with no switch, reads
+    /// it again and the sessions with no owner come back.
+    func testFailedFirstAccountLookupRecoversAtTheNextPoll() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await todaysSession("rollout-u", account: nil, tokens: 7)
+        await coordinator.runCodexSessionOwnerPass()
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown)
+
+        // The relaunch reads with the account table out of reach: the lookup fails.
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE known_accounts RENAME TO known_accounts_away")
+            }
+        }
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        let tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "unknown: own sessions only")
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE known_accounts_away RENAME TO known_accounts")
+            }
+        }
+        let activations = coordinator.activation[.codex]
+        await poll(reading(personal, used: 10, plan: "prolite", email: "name@example.com"))
+        XCTAssertEqual(coordinator.activation[.codex], activations, "no switch")
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "read again at the next poll")
+    }
 }
