@@ -18,6 +18,9 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     private var profileBody: [String: Data] = [:]
     private var profileHeaders: [String: [String: String]] = [:]
     private var usageBody: [String: Data] = [:]
+    /// The prepaid call fails as the network would, with the failing URL (which holds the raw
+    /// organisation id) in the error.
+    var prepaidFailsWithURL = false
     func setUsageBody(_ token: String, _ body: Data?) {
         lock.withLock { usageBody[token] = body }
     }
@@ -45,10 +48,16 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
             calls.filter { $0.path.hasSuffix("profile") && (token == nil || $0.token == token) }.count
         }
     }
+    func prepaidCalls() -> Int { lock.withLock { calls.filter { $0.path.hasSuffix("credits") }.count } }
     func usageCalls() -> Int { lock.withLock { calls.filter { $0.path.hasSuffix("usage") }.count } }
 
     func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
         let token = (headers["Authorization"] ?? "").replacingOccurrences(of: "Bearer ", with: "")
+        if url.path.hasSuffix("credits"), lock.withLock({ prepaidFailsWithURL }) {
+            lock.withLock { calls.append((url.path, token)) }
+            throw URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: url,
+                                                 NSURLErrorFailingURLStringErrorKey: url.absoluteString])
+        }
         let headerFields = lock.withLock { profileHeaders[token] }
         let answer: (Data, Int)? = lock.withLock {
             calls.append((url.path, token))
@@ -398,7 +407,8 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         }
         let dbPath = root.appendingPathComponent("kvotar.db").path
         let store = try SQLiteStore(path: dbPath)
-        let (adapter, _, provider, clock) = make()
+        let (adapter, fetcher, provider, clock) = make()
+        fetcher.prepaidFailsWithURL = true
         for token in ["tok-a", "tok-b", "tok-a"] {
             provider.set(token)
             let snapshot = try await adapter.fetchQuotaSnapshot()
@@ -414,6 +424,8 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         }
         let log = try String(contentsOf: logURL, encoding: .utf8)
         XCTAssertTrue(log.contains(sentinel))
+        XCTAssertGreaterThan(fetcher.prepaidCalls(), 0, "the failing prepaid call was made")
+        XCTAssertTrue(log.contains("Claude prepaid fetch failed"))
         let cells = try allCells(dbPath)
         XCTAssertTrue(cells.contains(key(accountA, orgOne).rawValue), "the digest is stored")
         for id in [accountA, accountB, orgOne] {

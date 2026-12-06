@@ -836,8 +836,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 ]
             )
         } catch {
-            Logger.info("Claude profile fetch failed; will try local fallback",
-                        component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
+            Logger.info("Claude profile fetch failed",
+                        component: .claudeAccountAdapter, metadata: Self.errorTag(error))
             return .unavailable
         }
         if response.statusCode == 429 {
@@ -975,7 +975,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             )
         } catch {
             Logger.info("Claude prepaid fetch failed; keeping last-known wallet",
-                        component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
+                        component: .claudeAccountAdapter, metadata: Self.errorTag(error))
             return nil
         }
     }
@@ -1009,6 +1009,13 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         Logger.info("Claude email from local config fallback",
                     component: .claudeAccountAdapter, metadata: ["email": "<redacted>"])
         return email
+    }
+
+    /// A failed request's error for a log line: its domain and code only. A transport error's
+    /// text carries the failing URL, and the prepaid URL holds the raw organisation id.
+    static func errorTag(_ error: Error) -> [String: String] {
+        let ns = error as NSError
+        return ["error_domain": ns.domain, "error_code": "\(ns.code)"]
     }
 
     // MARK: - Header + value parsing
