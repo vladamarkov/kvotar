@@ -503,32 +503,35 @@ A past session has its real owner or none; nothing is rewritten for the first ac
 `PollCoordinatorClaudeAccountTests.testFirstClaudeAccountReadsNoUnownedSessionBeforeThePassCompletes`,
 `testFirstClaudeAccountDayHoldsSessionsWithNoOwner`; the account tests run for both tools)
 
-**While the pass runs, the first account's local figures wait.** From the start of a tool's pass
-until every reader knows it is done, when the live account is the tool's first identified
-account, a read would leave out the sessions the pass is about to open to it. So nothing from
-such a read is shown, stored or notified (`PollCoordinator.holdsLocalRead`):
+**While the pass runs, local reads are partial.** From the start of a tool's pass until every
+reader knows it is done, an identified live account's own sessions may still have no owner, and
+the first identified account's read would also leave out the sessions the pass is about to open
+to it. Two rules follow, both shared and keyed by tool, so they hold for Codex too; in practice
+they matter at the first launch after an update, when a pass runs.
 
-- The popover's local section shows its loading state (`Loading local activity…`) as soon as the
-  pass starts. A daily read that began on the other side of the pass's start or end is dropped
-  and read again (`localReadEpoch`).
-- An open History window drops its content and waits under its own loading state
-  ([History](history.md#the-30-day-report)).
-- The state, the forecast rows and the notifications get no local input: no activity time
+- **For any identified live account, first or not** (`PollCoordinator.localReadPartial`), the
+  state, the forecast rows, the window split on screen and the notification inputs, the Elsewhere
+  notification among them, take no local input: no activity time
   (`quota_series.last_local_activity_at` stays empty, so they see "unknown"), no recent local
-  tokens, no active surfaces, helpers, model or project. This holds for the poll, the re-evaluation
-  from the reading on screen and the launch restore.
-- A monthly-meter rise that spans a running pass is not filed to this Mac or elsewhere: the
-  high-water mark moves and the rise stays unattributed
+  tokens, no active surfaces, helpers, model or project, and no window split is shown. This holds
+  for the poll, the re-evaluation from the reading on screen and the launch restore. Reason:
+  missing local work must not read as Elsewhere.
+- **For the first identified account** (`holdsLocalRead`), nothing from the partial read is
+  shown either. The popover's local section shows its loading state (`Loading local activity…`)
+  as soon as the pass starts, and a daily read that began on the other side of the pass's start or
+  end is dropped and read again (`localReadEpoch`). An open History window drops its content and
+  waits under its own loading state ([History](history.md#the-30-day-report)). A monthly-meter
+  rise that spans the pass is not filed to this Mac or elsewhere: the high-water mark moves and the
+  rise stays unattributed
   ([credits and monthly limits](credits-and-monthly-limits.md#the-monthly-attribution-split),
   with its known gap).
-- The displayed window split and the Elsewhere notification get no partial local input either.
 
 The hold ends only after the pass's completion is written and every reader has been told; then
 the day's report is read again, whether the pass completed or not. A pass cancelled between files
-is not complete and runs again at the next launch. The code is shared and keyed by tool, so it
-holds for Codex too; in practice it matters at the first launch after an update, when a pass runs.
-(tests `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
-`testPollUsesNoLocalInputWhileThePassRuns`, `testMonthlyRiseAcrossThePassStaysUnattributed`,
+is not complete and runs again at the next launch. (tests
+`PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
+`testPollUsesNoLocalInputWhileThePassRuns`, `testSecondAccountTakesNoLocalInputWhileThePassRuns`,
+`testMonthlyRiseAcrossThePassStaysUnattributed`,
 `ClaudeSessionOwnerTests.testCancelledPassStopsBetweenFiles`; Claude only)
 
 **An unassigned session is shown under the first identified account only.** A file that
