@@ -181,7 +181,9 @@ public actor ClaudeLocalAdapter: LocalAdapter {
                 inFileAtPath: candidate, roots: [jsonlRoot]) else { continue }
             ownerScannedPaths.insert(candidate)
             sessionOwners.merge(found) { first, _ in first }
-            if candidate == path { fileSessions[path, default: []].formUnion(found.keys) }
+            // The file's own sessions, whichever file asked: a parent scanned for its child is
+            // not scanned again for its own lines.
+            fileSessions[candidate, default: []].formUnion(found.keys)
         }
     }
 

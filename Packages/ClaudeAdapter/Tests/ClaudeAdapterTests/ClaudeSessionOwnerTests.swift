@@ -360,6 +360,29 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(owners, [key(accountB)])
     }
 
+    /// A parent scanned first for its subagent keeps its own session: a later line with no
+    /// session id in the parent is that session's write, its owner B.
+    func testParentScannedForItsChildKeepsItsSession() async throws {
+        let parent = try write(ownerLine(accountB) + tokenLine("r1"), to: "proj/s1.jsonl")
+        let child = try write(tokenLine("r2", sidechain: true), to: "proj/s1/subagents/agent-a.jsonl")
+        let adapter = ClaudeLocalAdapter(root: projects, debounceInterval: .milliseconds(50))
+        let collector = Collector()
+        let writes = Task { for await write in adapter.localWrites { await collector.add(write) } }
+        defer { writes.cancel() }
+        await adapter.startWatching()
+        try append(tokenLine("r3", sidechain: true), to: child)
+        await adapter.flush()
+        var delivered = await waitFor { await collector.writes.count >= 1 }
+        XCTAssertTrue(delivered)
+        try append(#"{"type":"summary","summary":"x"}"# + "\n", to: parent)
+        await adapter.flush()
+        delivered = await waitFor { await collector.writes.count >= 2 }
+        await adapter.stopWatching()
+        XCTAssertTrue(delivered)
+        let owners = await collector.writes.map(\.accountKey)
+        XCTAssertEqual(owners.last, key(accountB))
+    }
+
     /// A file with no owner line leaves its session unassigned, and the pass is still complete.
     func testFileWithNoOwnerLineStaysUnassigned() async throws {
         try write(tokenLine("r1"), to: "proj/s1.jsonl")
