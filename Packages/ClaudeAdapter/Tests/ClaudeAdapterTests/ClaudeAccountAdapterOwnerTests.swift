@@ -16,6 +16,7 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     private var profiles: [String: Profile] = [:]
     private var profileStatus: [String: Int] = [:]
     private var profileBody: [String: Data] = [:]
+    private var profileHeaders: [String: [String: String]] = [:]
     private var unreachable: Set<String> = []
     private var calls: [(path: String, token: String)] = []
 
@@ -25,6 +26,9 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     }
     func setProfileStatus(_ token: String, _ status: Int?) {
         lock.withLock { profileStatus[token] = status }
+    }
+    func setProfileHeaders(_ token: String, _ headers: [String: String]?) {
+        lock.withLock { profileHeaders[token] = headers }
     }
     func setProfileBody(_ token: String, _ body: Data?) {
         lock.withLock { profileBody[token] = body }
@@ -41,6 +45,7 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
 
     func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
         let token = (headers["Authorization"] ?? "").replacingOccurrences(of: "Bearer ", with: "")
+        let headerFields = lock.withLock { profileHeaders[token] }
         let answer: (Data, Int)? = lock.withLock {
             calls.append((url.path, token))
             guard url.path.hasSuffix("profile") else {
@@ -58,7 +63,8 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
         }
         guard let answer else { throw URLError(.notConnectedToInternet) }
         return (answer.0, HTTPURLResponse(url: url, statusCode: answer.1, httpVersion: nil,
-                                          headerFields: nil)!)
+                                          headerFields: url.path.hasSuffix("profile")
+                                              ? headerFields : nil)!)
     }
 }
 
@@ -214,6 +220,29 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
             XCTAssertEqual(next.accountKey, key(accountA, orgOne), name)
             XCTAssertEqual(fetcher.profileCalls("tok-a"), 2, name)
         }
+    }
+
+    /// A profile 429 is a rate limit with the endpoint's own wait, recorded as the profile's:
+    /// the poll does not ask again before it.
+    func testProfile429CarriesItsRetryAfterAndEndpoint() async throws {
+        let (adapter, fetcher, _, clock) = make()
+        fetcher.setProfileStatus("tok-a", 429)
+        fetcher.setProfileHeaders("tok-a", ["Retry-After": "600"])
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, let details) {
+            XCTAssertEqual(retryAfter, 600)
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+        }
+        let health = await adapter.health
+        XCTAssertEqual(health, .rateLimited(retryAfter: 600))
+        // After the wait the same token's profile is asked again and proves the owner.
+        clock.advance(60)
+        fetcher.setProfileStatus("tok-a", nil)
+        fetcher.setProfileHeaders("tok-a", nil)
+        let next = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(next.accountKey, key(accountA, orgOne))
     }
 
     func testRefusedProfileIsTheUnidentifiedModeAndIsNotAskedAgain() async throws {

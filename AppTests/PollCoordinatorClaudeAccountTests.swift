@@ -203,6 +203,27 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertTrue(rows.isEmpty)
     }
 
+    /// A profile 429 holds polling for its `Retry-After`, keeps the deadline for the next
+    /// process, and records the profile as the endpoint.
+    func testProfile429HoldsForItsWaitAndRecordsTheProfile() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        let details = RateLimit429Details(statusCode: 429, headers: ["Retry-After": "600"],
+                                          body: nil, category: "rate_pressure",
+                                          endpoint: .claudeProfile)
+        await claude.enqueue(error: AccountAdapterError.rateLimited(retryAfter: 600,
+                                                                    details: details))
+        let wait = await coordinator.pollThenRateLimitStepForTesting(tool: .claude)
+
+        XCTAssertGreaterThanOrEqual(wait ?? 0, 590)
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .claude), 590)
+        let stored = try await store.readSetting(key: "poll_cooldown_until.claude")
+        XCTAssertNotNil(stored, "the deadline outlives the process")
+        let rows = try await count(
+            "SELECT COUNT(*) FROM poll_health_events WHERE tool = 'claude' AND endpoint = 'claude_profile'")
+        XCTAssertEqual(rows, 1)
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+    }
+
     /// The "account not identified" mode (a refused profile) is an account of its own: arriving
     /// at a named account from it is a switch, and their histories stay apart.
     func testUnidentifiedThenNamedIsASwitch() async throws {

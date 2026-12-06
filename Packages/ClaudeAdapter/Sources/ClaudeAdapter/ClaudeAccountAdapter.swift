@@ -335,7 +335,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         } else {
             // Fetch email + plan (and the org id) once per token (startup / token change), never
             // per poll (§8.0.3). Must precede the prepaid call — it supplies the org id.
-            await fetchProfileIfNeeded(token: token)
+            try await fetchProfileIfNeeded(token: token)
             // Second OAuth call (§7.1, REV-29): prepaid wallet + auto-reload, rate-limited to
             // `prepaidMinInterval`. Wrapped so no failure here can throw out of the quota poll or
             // touch `currentHealth` — the card degrades to its extra_usage-only shape (§2.4a.4).
@@ -751,7 +751,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// that answered or refused settles the token's owner and is not asked again for that token;
     /// one that failed in a way that may pass is asked again on the next warm poll, because until
     /// then the token's readings have no owner and are not used.
-    func fetchProfileIfNeeded(token: String) async {
+    ///
+    /// A profile 429 throws `rateLimited`, so the poll waits for the endpoint's `Retry-After`
+    /// under the same hold as a usage 429 (kept across a wake and a relaunch); asking again on
+    /// the next poll would go around it.
+    func fetchProfileIfNeeded(token: String) async throws {
         guard profileFetchedForToken != token || tokenOwner?.token != token else { return }
         profileFetchedForToken = token
 
@@ -770,6 +774,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                         component: .claudeAccountAdapter)
         case .unavailable:
             break
+        case .rateLimited(let retryAfter, let details):
+            currentHealth = .rateLimited(retryAfter: retryAfter)
+            throw AccountAdapterError.rateLimited(retryAfter: retryAfter, details: details)
         }
         if let email = readLocalConfigEmail() {
             cachedEmail = email
@@ -804,6 +811,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         /// Anything else that is not an answer: a network error, any other status, or a body
         /// that does not decode. It may pass.
         case unavailable
+        /// A 429: wait for the endpoint's `Retry-After` (120 s when absent, as for usage).
+        case rateLimited(retryAfter: Int, details: RateLimit429Details)
     }
 
     private func fetchProfile(token: String) async -> ProfileOutcome {
@@ -821,6 +830,16 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             Logger.info("Claude profile fetch failed; will try local fallback",
                         component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
             return .unavailable
+        }
+        if response.statusCode == 429 {
+            let raw = Self.retryAfterSeconds(response)
+            let retryAfter = raw ?? 120
+            Logger.warning("Claude profile 429", component: .claudeAccountAdapter,
+                           metadata: ["retry_after": "\(retryAfter)s"])
+            return .rateLimited(retryAfter: retryAfter, details: RateLimit429Details(
+                statusCode: 429, headers: Self.forensicHeaders(response),
+                body: Self.redactedBody(data, token: token),
+                category: Self.classify429(rawRetryAfter: raw), endpoint: .claudeProfile))
         }
         guard (200...299).contains(response.statusCode) else {
             Logger.info("Claude profile endpoint non-2xx",

@@ -157,12 +157,17 @@ public struct RateLimit429Details: Sendable, Equatable {
     public let body: String?
     /// `transient` (Retry-After ≤ floor) / `rate_pressure` (present, larger) / `unknown` (absent).
     public let category: String
+    /// The endpoint that answered 429 when it is not the tool's usage endpoint (the Claude
+    /// profile, read to prove a new token's owner). Nil: the usage endpoint.
+    public let endpoint: PollHealthEndpoint?
 
-    public init(statusCode: Int, headers: [String: String], body: String?, category: String) {
+    public init(statusCode: Int, headers: [String: String], body: String?, category: String,
+                endpoint: PollHealthEndpoint? = nil) {
         self.statusCode = statusCode
         self.headers = headers
         self.body = body
         self.category = category
+        self.endpoint = endpoint
     }
 }
 

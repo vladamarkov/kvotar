@@ -307,6 +307,15 @@ final class PollCoordinator {
         await forecast.utilDeltaLast2Polls(for: tool)
     }
 
+    /// One poll of `tool` that is refused with a 429, followed by the loop's own step for it.
+    /// Tests only. Returns the wait, or nil when the poll did not end that way.
+    func pollThenRateLimitStepForTesting(tool: Tool) async -> TimeInterval? {
+        guard case .rateLimited(let retryAfter, let details) = await pollOnce(
+            tool: tool, adapter: tool == .claude ? claude : codex) else { return nil }
+        return await rateLimitedStep(tool: tool, retryAfter: retryAfter, details: details,
+                                     now: Date())
+    }
+
     /// Seconds left of the tool's polling hold. Tests only.
     func holdRemainingForTesting(tool: Tool) -> TimeInterval {
         backoff[tool]!.holdRemaining(now: Date())
@@ -647,25 +656,8 @@ final class PollCoordinator {
                 }
                 interval = oneShots.min() ?? step.delay
             case .rateLimited(let retryAfter, let details):
-                let step = backoff[tool]!.rateLimited(retryAfter: retryAfter,
-                                                      now: pollCompletedAt)
-                await writePollHealthEvent(tool: tool, retryAfter: retryAfter, step: step,
-                                           details: details)
-                Logger.warning("Poll rate-limited", component: .pollEngine,
-                               metadata: ["tool": tool.rawValue,
-                                          "retry_after": "\(retryAfter)s",
-                                          "wait": "\(Int(step.waitSeconds))s",
-                                          "consecutive": "\(step.consecutiveCount)",
-                                          "base": "\(step.baseIntervalAtTime)s"])
-                // A countdown is a deadline the next process must honour too (STEP_168 / REV-88).
-                // A zero `Retry-After` sets no hold and writes nothing.
-                if let holdUntil = backoff[tool]!.holdUntil {
-                    cooldownPersisted.insert(tool)
-                    try? await store?.writeSetting(
-                        key: Self.cooldownKey(tool),
-                        value: String(Int(holdUntil.timeIntervalSince1970)))
-                }
-                interval = step.waitSeconds
+                interval = await rateLimitedStep(tool: tool, retryAfter: retryAfter,
+                                                 details: details, now: pollCompletedAt)
             case .credentialExpired(let details):
                 // Credential-shaped (§9.1/§9.2 rule 6 — REV-41, STEP_48): never touch the 429
                 // ladder — an expired token is token-scoped, not the endpoint's response to our
@@ -686,6 +678,31 @@ final class PollCoordinator {
             }
             await sleepRespectingHold(tool: tool, adapter: adapter, total: interval)
         }
+    }
+
+    /// The loop's step after a 429, from the usage endpoint or from the Claude profile: the
+    /// hold, its health row, and the persisted deadline. Returns the wait.
+    private func rateLimitedStep(tool: Tool, retryAfter: Int, details: RateLimit429Details?,
+                                 now: Date) async -> TimeInterval {
+        let step = backoff[tool]!.rateLimited(retryAfter: retryAfter,
+                                              now: now)
+        await writePollHealthEvent(tool: tool, retryAfter: retryAfter, step: step,
+                                   details: details)
+        Logger.warning("Poll rate-limited", component: .pollEngine,
+                       metadata: ["tool": tool.rawValue,
+                                  "retry_after": "\(retryAfter)s",
+                                  "wait": "\(Int(step.waitSeconds))s",
+                                  "consecutive": "\(step.consecutiveCount)",
+                                  "base": "\(step.baseIntervalAtTime)s"])
+        // A countdown is a deadline the next process must honour too (STEP_168 / REV-88).
+        // A zero `Retry-After` sets no hold and writes nothing.
+        if let holdUntil = backoff[tool]!.holdUntil {
+            cooldownPersisted.insert(tool)
+            try? await store?.writeSetting(
+                key: Self.cooldownKey(tool),
+                value: String(Int(holdUntil.timeIntervalSince1970)))
+        }
+        return step.waitSeconds
     }
 
     /// The loop's step after a failed poll: how long to wait before the next one.
@@ -2202,7 +2219,8 @@ final class PollCoordinator {
                                "util": "\(Int(util))%"])
     }
 
-    /// §9.5 — endpoint per tool: a Claude 429 comes from the OAuth usage endpoint; a *surfaced*
+    /// §9.5 — endpoint per tool, unless the 429 names its own (the Claude profile, read to prove
+    /// a new token's owner): a Claude 429 comes from the OAuth usage endpoint; a *surfaced*
     /// Codex 429 means the wham leg 429'd (an RPC 429 falls through to wham inside
     /// `CodexAccountAdapter` and only counts when wham also 429s — §9.3 Codex rule). An RPC 429
     /// rescued by a wham success is a successful poll and is not persisted; `"rpc"` stays
@@ -2211,7 +2229,8 @@ final class PollCoordinator {
                                       step: PollBackoffPolicy.RateLimitStep,
                                       details: RateLimit429Details?) async {
         guard let store else { return }
-        let endpoint: PollHealthEndpoint = tool == .claude ? .oauthUsage : .whamUsage
+        let endpoint: PollHealthEndpoint = details?.endpoint
+            ?? (tool == .claude ? .oauthUsage : .whamUsage)
         // Copy the last-good account context onto the row now (§9.5 — R31-4): `poll_snapshots`
         // retains only 2h, so it cannot be joined at read time. Before the first success of this
         // process the launch-restored snapshot stands in (R33-3) — the columns came back null on
