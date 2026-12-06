@@ -38,7 +38,7 @@ struct HistoryRollup {
     var monthlyExponentLast: Int?
     var planType: String?
     var lastPolledAt: Int
-    /// Whose hour this is; nil for rows recorded before accounts were tracked, and for Claude.
+    /// Whose hour this is; nil for rows recorded before accounts were tracked.
     /// Rows of different accounts, or with and without one, never merge.
     var accountKey: String? = nil
 
