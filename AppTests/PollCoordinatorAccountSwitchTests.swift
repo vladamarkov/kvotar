@@ -406,9 +406,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         let untagged = Quota429Observation(sourceFile: "c.jsonl", observedAt: at)
         let all = [mine, theirs, untagged]
 
-        XCTAssertEqual(PollCoordinator.limitEvents(all, live: personal), [mine])
-        XCTAssertEqual(PollCoordinator.limitEvents(all, live: nil), all)
-        XCTAssertEqual(PollCoordinator.limitEvents(all, live: .unidentified), all)
+        XCTAssertEqual(PollCoordinator.limitEvents(all, tool: .codex, live: personal), [mine])
+        XCTAssertEqual(PollCoordinator.limitEvents(all, tool: .codex, live: nil), all)
+        XCTAssertEqual(PollCoordinator.limitEvents(all, tool: .codex, live: .unidentified), all)
 
         // And what is written: one row, the live account's own session's, under its key.
         await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",

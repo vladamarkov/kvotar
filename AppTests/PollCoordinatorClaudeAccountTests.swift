@@ -409,4 +409,23 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .claude)
         XCTAssertEqual(delta, 2, "seeded from A's own 10 and 12")
     }
+    /// Claude's session lines name no account yet, so a limit event seen in them is kept for the
+    /// identified live Claude account and written under its key; it is not dropped as another
+    /// account's.
+    func testClaudeLimitEventsAreKeptWhileItsSessionsNameNoAccount() async throws {
+        let untagged = Quota429Observation(sourceFile: "s.jsonl", observedAt: Date())
+        XCTAssertEqual(PollCoordinator.limitEvents([untagged], tool: .claude, live: accountA),
+                       [untagged])
+
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true))
+        await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
+            tool: .claude, subagentCountChanged: false, surfaceBucketChanged: false,
+            quota429Observations: [untagged]))
+        let rows = try await count("""
+            SELECT COUNT(*) FROM quota_limit_events
+            WHERE tool = 'claude' AND account_key = '\(accountA.rawValue)'
+            """)
+        XCTAssertEqual(rows, 1)
+    }
 }

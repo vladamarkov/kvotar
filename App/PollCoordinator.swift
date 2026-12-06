@@ -2202,12 +2202,16 @@ final class PollCoordinator {
         refreshShadowTables(tool, anchor: anchor, reason: built ? "window_close" : "launch")
     }
 
-    /// The limit events that belong to the live account. With no identified account live, all of
-    /// them, as before accounts were tracked.
-    static func limitEvents(_ observations: [Quota429Observation],
+    /// The limit events that belong to the live account: those of its own sessions, decided by
+    /// the same rule as every local read (`AccountKey.localOwner`). Where that rule reads every
+    /// session of the tool (no identified account live, or a tool whose sessions are not yet
+    /// tagged with their account, Claude for now) all of them, as before accounts were tracked:
+    /// otherwise an identified Claude account would drop every event, its sessions naming none.
+    static func limitEvents(_ observations: [Quota429Observation], tool: Tool,
                             live: AccountKey?) -> [Quota429Observation] {
-        guard let live, !live.isUnidentified else { return observations }
-        return observations.filter { $0.accountKey == live }
+        guard let owner = AccountKey.localOwner(tool: tool, live: live, firstAccount: false,
+                                                ownersAssigned: false) else { return observations }
+        return observations.filter { $0.accountKey == owner.account }
     }
 
     /// §9.4 — joins JSONL quota-429 observations with poll-side context (utilization%,
@@ -2229,7 +2233,8 @@ final class PollCoordinator {
         // A session's limit event says something about the account that session ran under. For
         // an identified live account only its own sessions' events are kept: one from another
         // account's session, or from a file with no tag, would be joined to the wrong reading.
-        let observations = Self.limitEvents(signal.quota429Observations, live: liveAccount[tool])
+        let observations = Self.limitEvents(signal.quota429Observations, tool: tool,
+                                            live: liveAccount[tool])
         var recorded = 0
         for observation in observations {
             let written = (try? await store.writeQuotaLimitEvent(
