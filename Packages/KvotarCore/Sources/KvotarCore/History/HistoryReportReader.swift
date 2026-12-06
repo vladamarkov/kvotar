@@ -250,8 +250,9 @@ public struct HistoryReportReader: Sendable {
     ///
     /// A reconnect and the switch it led to tell one change: History shows the switch, which
     /// names the account. A reconnect records the account it verified (its key), and the switch
-    /// it led to is the first one after it, before any other reconnect, that arrives at that
-    /// account, however long after. A reconnect with no such switch keeps its own row. A
+    /// it led to is the first switch after it, before any other reconnect, when that switch
+    /// arrives at that account, however long after. A switch to another account first means the
+    /// reconnect led to none, and it keeps its own row, as one with no switch after it does. A
     /// reconnect recorded before it named its account is joined by time, as it was then: the
     /// first switch after it within `reboundFoldWindow`.
     func accountChanges(tool: Tool, from start: Date, until end: Date,
@@ -272,14 +273,13 @@ public struct HistoryReportReader: Sendable {
             .map(\.element)
         let rows = merged.enumerated().filter { index, row in
             guard row.eventType == rebound else { return true }
-            let following = merged[(index + 1)...].prefix { $0.eventType != rebound }
+            let next = merged[(index + 1)...].prefix { $0.eventType != rebound }
+                .first { $0.eventType == switched }
             let switchFollows: Bool
             if let account = row.newValue {
-                switchFollows = following.contains {
-                    $0.eventType == switched && $0.newValue == account
-                }
+                switchFollows = next?.newValue == account
             } else {
-                switchFollows = following.first { $0.eventType == switched }
+                switchFollows = next
                     .map { $0.at.timeIntervalSince(row.at) <= Self.reboundFoldWindow } ?? false
             }
             return !switchFollows

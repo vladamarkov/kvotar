@@ -180,7 +180,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
 
     /// A reconnect names the account it verified and folds into the switch arriving at that
     /// account however late it lands (lid closed for hours); a switch to another account soon
-    /// after does not hide it.
+    /// after does not hide it, nor does a later switch to its account after that one.
     func testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime() async throws {
         let a = AccountKey.identified(tool: .claude, userId: "aaaaaaaa-1111-4111-8111-111111111111",
                                       workspaceId: "cccccccc-3333-4333-8333-333333333333")
@@ -205,6 +205,13 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
         XCTAssertEqual(report.accountChanges.map(\.kind),
                        [.accountSwitched, .accountRebound, .accountSwitched])
+
+        // A later switch back to A is not the one the reconnect led to: the reconnect stays.
+        try await claudeReading(store, a, used: 40, day: 3)
+        full = await reader.report(now: now)
+        report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
+        XCTAssertEqual(report.accountChanges.map(\.kind),
+                       [.accountSwitched, .accountRebound, .accountSwitched, .accountSwitched])
     }
 
     /// The "Connected again to the Claude app" row stays visible under the account that is live,
