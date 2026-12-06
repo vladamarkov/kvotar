@@ -1107,6 +1107,8 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         try await todaysSession("rollout-a", account: personal, tokens: 700)
         try await todaysSession("rollout-b", account: business, tokens: 40)
         try await todaysSession("rollout-u", account: nil, tokens: 7)
+        // The owner pass over past files (none here) is complete.
+        await coordinator.runCodexSessionOwnerPass()
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
         let adopted = try await store.knownAccounts(tool: .codex)
             .contains { $0.adoptedHistoryBefore != nil }
@@ -1125,5 +1127,60 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         await coordinator.restoreForTesting()
         shown = await until { self.shownTokens == 707 }
         XCTAssertTrue(shown, "A after a relaunch")
+    }
+
+    /// One of today's events of a session stored by a build from before owners were recorded:
+    /// no owner in the database, and a session file that names `workspace` (nil: no tag).
+    private func legacyTodaysSession(_ name: String, workspace: String?,
+                                     tokens: Int) async throws {
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let tag = workspace.map {
+            #","creator_user_id":"\#(user)","creator_account_id":"\#($0)""#
+        } ?? ""
+        try Data((#"{"type":"session_meta","payload":{"originator":"codex_cli_rs","source":"cli"\#(tag)}}"#
+                  + "\n").utf8)
+            .write(to: sessions.appendingPathComponent("\(name).jsonl"))
+        try await todaysSession(name, account: nil, tokens: tokens)
+    }
+
+    /// Shows the day report read now and returns its tokens.
+    private func freshDayTokens() async -> Int? {
+        var applied: Int??
+        coordinator.onDailyReportAppliedForTesting = { _, state in applied = state.report?.totalTokens }
+        coordinator.refreshDailyReport(.codex, reason: "test")
+        _ = await until { applied != nil }
+        coordinator.onDailyReportAppliedForTesting = nil
+        return applied ?? nil
+    }
+
+    /// Before the owner pass is recorded as complete, a session with no owner may be one whose
+    /// file names another account: the first account reads neither it nor an untagged one. After
+    /// a pass that could not complete still neither, and the pass runs again; after a complete
+    /// pass the untagged session is the first account's and the other one is its account's.
+    func testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        try await legacyTodaysSession("rollout-b", workspace: businessWorkspace, tokens: 40)
+        try await legacyTodaysSession("rollout-u", workspace: nil, tokens: 7)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "before the pass: neither")
+
+        let file = directory.appendingPathComponent("sessions/rollout-b.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        var stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)
+        XCTAssertNil(stamp, "the pass could not complete")
+        tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "after a pass that could not complete: neither")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        await coordinator.runCodexSessionOwnerPass()
+        stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)
+        XCTAssertNotNil(stamp, "it ran again and completed")
+        let shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "after the pass: the untagged session only")
+        let history = try await store.historyOwner(tool: .codex)
+        XCTAssertEqual(history.localOwner(tool: .codex), .withUnowned(personal))
     }
 }

@@ -55,10 +55,14 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
     ///
     /// `firstAccount` is stored state that never changes (the first account stays the first):
     /// the caller reads it where it learns the live account, not per query.
-    public static func localOwner(tool: Tool, live: AccountKey?,
-                                  firstAccount: Bool) -> LocalOwner? {
+    ///
+    /// `ownersAssigned`: the one-time pass over past session files is recorded as complete
+    /// (`SQLiteStore.sessionOwnerPassKey`). Until then a session with no owner may be one whose
+    /// file names another account, so the first account reads only its own.
+    public static func localOwner(tool: Tool, live: AccountKey?, firstAccount: Bool,
+                                  ownersAssigned: Bool) -> LocalOwner? {
         guard tool == .codex, let live, !live.isUnidentified else { return nil }
-        return firstAccount ? .withUnowned(live) : .only(live)
+        return firstAccount && ownersAssigned ? .withUnowned(live) : .only(live)
     }
 }
 

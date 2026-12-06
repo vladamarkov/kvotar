@@ -439,7 +439,11 @@ live Codex account reads its own sessions; the tool's *first identified account*
 `known_accounts` row of kind `identified` with the earliest `first_seen_at`, the smallest rowid
 among equals) also reads every session with no owner, whatever its date. This is not the quota
 side's adoption mark (`adopted_history_before`): the first account reads them whether or not there
-were old quota rows to adopt, so a fresh install shows its past untagged session files too. Any
+were old quota rows to adopt, so a fresh install shows its past untagged session files too. It
+reads them only once the one-time pass below is recorded as complete
+(`jsonl_account_tag_done_codex`, `SQLiteStore.sessionOwnerPassKey`): before it, a session with no
+owner can be one whose file names another account, so until then the first account reads its own
+only; the pass's completion reloads the day's report, the popover's figures and History. Any
 other identified account reads its own only. Claude, the "account not identified" mode and a Codex
 with no account proven yet read every session of the tool, as before accounts were tracked. Whether
 the live account is the first is read once where the live account is learnt
@@ -463,6 +467,7 @@ A past session has its real owner or none; nothing is rewritten for the first ac
 `SQLiteStoreTokenEventsTests.testFirstAccountReadsItsOwnAndUnownedSessions`,
 `SQLiteStoreAccountsTests.testFirstIdentifiedAccountIsTheEarliestIdentifiedRow`,
 `PollCoordinatorAccountSwitchTests.testFirstAccountDayHoldsSessionsWithNoAccount`,
+`testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes`,
 `testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase`)
 
 **An unassigned session is shown under the first identified account only.** A file that

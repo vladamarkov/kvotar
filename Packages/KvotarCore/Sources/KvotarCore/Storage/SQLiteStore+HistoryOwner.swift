@@ -37,12 +37,16 @@ extension SQLiteStore {
         /// reads the sessions that name no account. Local only: the quota rows read above
         /// follow `includesRowsWithNoAccount`, the adoption mark, and nothing else.
         public let liveIsFirstAccount: Bool
+        /// The one-time pass over past session files is recorded as complete; until then the
+        /// first account reads its own sessions only (`AccountKey.localOwner`).
+        public let sessionOwnersAssigned: Bool
 
         public init(live: AccountKey?, includesRowsWithNoAccount: Bool,
-                    liveIsFirstAccount: Bool = false) {
+                    liveIsFirstAccount: Bool = false, sessionOwnersAssigned: Bool = false) {
             self.live = live
             self.includesRowsWithNoAccount = includesRowsWithNoAccount
             self.liveIsFirstAccount = liveIsFirstAccount
+            self.sessionOwnersAssigned = sessionOwnersAssigned
         }
 
         /// Whose sessions the History window's local side reads, as a local reader's `owner:`
@@ -52,8 +56,8 @@ extension SQLiteStore {
         /// stored `account_key` is never the empty string.
         public func localOwner(tool: Tool) -> LocalOwner? {
             if readsNothing { return .only(AccountKey(rawValue: "")) }
-            return AccountKey.localOwner(tool: tool, live: live,
-                                         firstAccount: liveIsFirstAccount)
+            return AccountKey.localOwner(tool: tool, live: live, firstAccount: liveIsFirstAccount,
+                                         ownersAssigned: sessionOwnersAssigned)
         }
 
         var filter: OwnerFilter {
@@ -81,9 +85,13 @@ extension SQLiteStore {
                     WHERE tool = ? AND account_key = ?
                     """, arguments: [tool.rawValue, live])
                 let first = try Self.firstIdentifiedAccount(db, tool: tool)
+                let assigned = try String.fetchOne(
+                    db, sql: "SELECT value FROM settings WHERE key = ?",
+                    arguments: [Self.sessionOwnerPassKey]) != nil
                 return HistoryOwner(live: AccountKey(rawValue: live),
                                     includesRowsWithNoAccount: adopted != nil,
-                                    liveIsFirstAccount: first?.rawValue == live)
+                                    liveIsFirstAccount: first?.rawValue == live,
+                                    sessionOwnersAssigned: assigned)
             }
         }
     }

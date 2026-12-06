@@ -130,6 +130,8 @@ public actor AttributionEngine {
     private var liveAccounts: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
+    /// The one-time pass over past session files is recorded as complete.
+    private var sessionOwnersAssigned = false
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -204,12 +206,19 @@ public actor AttributionEngine {
         lastWriteAt[tool] = nil
     }
 
+    /// The one-time pass over past session files is now recorded as complete: the first
+    /// account's reads take the sessions with no owner from here on.
+    public func setSessionOwnersAssigned() {
+        sessionOwnersAssigned = true
+    }
+
     /// Whose stored sessions the local reads of `tool` take (`AccountKey.localOwner`): an
     /// identified live account reads its own, and the sessions that name no account when it is
     /// the tool's first identified account; everything else reads every session of the tool.
     private func localOwner(_ tool: Tool) -> LocalOwner? {
         AccountKey.localOwner(tool: tool, live: liveAccounts[tool],
-                              firstAccount: liveIsFirstAccount[tool] ?? false)
+                              firstAccount: liveIsFirstAccount[tool] ?? false,
+                              ownersAssigned: sessionOwnersAssigned)
     }
 
     /// Whether a signal owned by `owner` counts as activity of the tool's live account: the same

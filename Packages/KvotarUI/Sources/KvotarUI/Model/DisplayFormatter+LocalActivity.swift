@@ -98,7 +98,8 @@ extension DisplayFormatter {
             // account only widens an account's read; whether the read is per account does not
             // depend on it.
             groupedByAccount: AccountKey.localOwner(tool: tool, live: snapshot?.accountKey,
-                                                    firstAccount: false) != nil)
+                                                    firstAccount: false,
+                                                    ownersAssigned: false) != nil)
     }
 
     /// The day's local apps as rows (STEP_197 — UI Spec §REV92 / D-118).

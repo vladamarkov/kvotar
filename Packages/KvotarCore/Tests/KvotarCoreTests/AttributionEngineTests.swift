@@ -669,6 +669,7 @@ final class AttributionEngineTests: XCTestCase {
         let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(), codex: codex,
                                        bundle: try pricingBundle())
         await engine.start()
+        await engine.setSessionOwnersAssigned()
         let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
                                              workspaceId: "00000000-0000-4000-8000-0000000000a1")
         let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",

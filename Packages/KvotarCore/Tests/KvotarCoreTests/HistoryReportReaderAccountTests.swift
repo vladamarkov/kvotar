@@ -275,6 +275,11 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         try await store.writeTokenEvents([event])
     }
 
+    /// Records the one-time pass over past session files as complete, as at the launch after it.
+    private func ownerPassDone(_ store: SQLiteStore) async throws {
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey, value: "1")
+    }
+
     private func localTotals(_ report: HistoryReport.ToolReport) -> [String: AnyHashable] {
         [
             "tokens": report.totalTokens,
@@ -295,6 +300,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     func testOtherAccountsSessionAddsNothingToTokensProjectsOrValue() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
+        try await ownerPassDone(store)
         try await write(store, personal, used: 30, day: 1)
         try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
         try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
@@ -321,6 +327,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     func testFirstAccountReadsItsOwnAndUnownedSessions() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
+        try await ownerPassDone(store)
         try await write(store, nil, used: 10, day: 0)
         try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
         try await write(store, personal, used: 30, day: 1)
@@ -362,6 +369,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     func testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows() async throws {
         let store = try SQLiteStore(path: dbPath)
         let reader = try await reader(store)
+        try await ownerPassDone(store)
         try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
         try await write(store, personal, used: 30, day: 1)
         try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
@@ -407,14 +415,21 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertEqual(unidentified.sessions, 3)
 
         for first in [false, true] {
-            XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil, firstAccount: first))
-            XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil, firstAccount: first))
-            XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified,
-                                               firstAccount: first))
+            for assigned in [false, true] {
+                XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil, firstAccount: first,
+                                                   ownersAssigned: assigned))
+                XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil, firstAccount: first,
+                                                   ownersAssigned: assigned))
+                XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified,
+                                                   firstAccount: first, ownersAssigned: assigned))
+            }
         }
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: false),
-                       .only(personal))
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: true),
-                       .withUnowned(personal))
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: false,
+                                             ownersAssigned: true), .only(personal))
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: true,
+                                             ownersAssigned: false), .only(personal),
+                       "before the owner pass, a session with no owner may be another account's")
+        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: true,
+                                             ownersAssigned: true), .withUnowned(personal))
     }
 }

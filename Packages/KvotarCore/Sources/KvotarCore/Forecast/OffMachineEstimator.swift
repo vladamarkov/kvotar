@@ -161,6 +161,8 @@ public actor OffMachineEstimator {
     /// Whether that account is the tool's first identified account: its local work then
     /// includes the sessions that name no account.
     private var firstAccount: [Tool: Bool] = [:]
+    /// The one-time pass over past session files is recorded as complete.
+    private var sessionOwnersAssigned = false
     /// Raised by every `reset`. A computation notes it at its start and keeps nothing it
     /// computed when it has moved: the account key alone would match again after A → B → A.
     private var resets: [Tool: Int] = [:]
@@ -197,6 +199,12 @@ public actor OffMachineEstimator {
         lastWindowSeconds[tool] = nil
         memorySeries[tool] = nil
         memoryResetsAt[tool] = nil
+    }
+
+    /// The one-time pass over past session files is now recorded as complete: the first
+    /// account's local work includes the sessions with no owner from here on.
+    public func setSessionOwnersAssigned() {
+        sessionOwnersAssigned = true
     }
 
     // MARK: - Record
@@ -341,7 +349,8 @@ public actor OffMachineEstimator {
                     tool: tool, since: windowStart,
                     until: now.addingTimeInterval(Self.inFlightGuard + 1),
                     owner: AccountKey.localOwner(tool: tool, live: account,
-                                                 firstAccount: firstAccount[tool] ?? false))
+                                                 firstAccount: firstAccount[tool] ?? false,
+                                                 ownersAssigned: sessionOwnersAssigned))
                 // App coverage over `[windowStart, t_first]`. The series row at `first.polledAt`
                 // is the liveness evidence `processRunningSince` requires — only a running
                 // process could have written it — so a launch at or before the window start

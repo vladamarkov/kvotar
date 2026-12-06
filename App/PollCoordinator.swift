@@ -144,6 +144,9 @@ final class PollCoordinator {
     /// take the sessions that name no account. Read from the store where the live account is
     /// learnt (launch, activation); the first account stays the first.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
+    /// The one-time pass over past Codex session files is recorded as complete: only then does
+    /// the first account read the sessions with no owner (`AccountKey.localOwner`).
+    private var sessionOwnersAssigned = false
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -381,6 +384,9 @@ final class PollCoordinator {
 
     private func restorePersistedSnapshots() async {
         guard let store else { return }
+        if ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)) ?? nil) != nil {
+            await noteSessionOwnersAssigned()
+        }
         for tool in [Tool.claude, .codex] {
             // The account the tool was last on. Everything restored below is that account's own.
             let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
@@ -1726,8 +1732,11 @@ final class PollCoordinator {
     /// the popover's local section and an open History window load again.
     func runCodexSessionOwnerPass() async {
         guard let store else { return }
-        let key = "jsonl_account_tag_done_codex"
-        guard ((try? await store.readSetting(key: key)) ?? nil) == nil else { return }
+        let key = SQLiteStore.sessionOwnerPassKey
+        guard ((try? await store.readSetting(key: key)) ?? nil) == nil else {
+            await noteSessionOwnersAssigned()
+            return
+        }
         let passStart = Date()
         let assigned = OSAllocatedUnfairLock(initialState: 0)
         let summary = await codexLocal.sessionOwners { owners in
@@ -1747,8 +1756,12 @@ final class PollCoordinator {
                                "complete": summary.complete ? "true" : "false",
                                "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
         guard summary.complete else { return }
-        try? await store.writeSetting(
-            key: key, value: String(Int(passStart.timeIntervalSince1970)))
+        // Recorded first, so the reloads below read the sessions with no owner under the first
+        // account. A completion that could not be written leaves them out until it is.
+        if (try? await store.writeSetting(
+            key: key, value: String(Int(passStart.timeIntervalSince1970)))) != nil {
+            await noteSessionOwnersAssigned()
+        }
         refreshDailyReport(.codex, reason: "session-owners")
         // The popover's local figures (the 7- and 30-day values among them) were computed
         // before these sessions had owners: computed again now from the reading on screen,
@@ -1757,6 +1770,13 @@ final class PollCoordinator {
             await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
         }
         onSessionOwnersAssigned?()
+    }
+
+    /// The one-time pass is recorded as complete: every reader that holds the rule learns it.
+    private func noteSessionOwnersAssigned() async {
+        sessionOwnersAssigned = true
+        await attribution?.setSessionOwnersAssigned()
+        await offMachine.setSessionOwnersAssigned()
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {
@@ -2004,7 +2024,8 @@ final class PollCoordinator {
         // The live account's own sessions only (decision record 0006): another account's work
         // must not choose which day this account's section shows.
         let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool],
-                                          firstAccount: liveIsFirstAccount[tool] ?? false)
+                                          firstAccount: liveIsFirstAccount[tool] ?? false,
+                                          ownersAssigned: sessionOwnersAssigned)
         let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
                                                              owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }
