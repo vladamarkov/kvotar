@@ -126,7 +126,7 @@ public actor AttributionEngine {
     /// carries meaningful deltas, and its "seen buckets" sets are cumulative). `tokenEvents` has a
     /// single consumer by construction, so the notice is a hook rather than a second stream.
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
-    /// The account each tool is on (decision record 0006); absent for a tool that names none.
+    /// The account each tool is on (decision record 0006); absent before the tool's account is proven.
     private var liveAccounts: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
@@ -361,7 +361,7 @@ public actor AttributionEngine {
     }
 
     /// The newest sign of local work on `tool` seen since launch: a token event or a file write,
-    /// of the live account's own sessions where the tool names its account. Unlike
+    /// of the sessions the live account reads (`AccountKey.localOwner`). Unlike
     /// `attribution(for:)` it does not need any stored token rows, so a session that has
     /// written lines and no token count yet still counts as active.
     public func lastLocalSignalAt(for tool: Tool) -> Date? {

@@ -126,7 +126,7 @@ public actor NotificationEngine {
     // MARK: Account boundary (decision record 0006)
 
     /// A `settings` key that holds one account's state gets the account key as a suffix, for
-    /// every account of a tool that names one, the unidentified one included. So an account
+    /// every account of either tool, the unidentified one included. So an account
     /// resumes its own episodes when it returns, and none starts from state recorded for another
     /// account or before accounts were tracked.
     private func scoped(_ key: String, _ tool: Tool) -> String {

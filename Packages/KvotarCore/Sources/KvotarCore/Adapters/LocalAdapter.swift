@@ -116,8 +116,9 @@ public struct TokenEvent: Sendable, Equatable {
     /// (§8.4).
     public let originator: String?
 
-    /// The account the event's session belongs to, from the session file's own tag (decision
-    /// record 0006). Nil when the file has no tag, and always for Claude. It decides whether the
+    /// The account the event's session belongs to, from the session file's own tag (Codex) or
+    /// owner line (Claude) (decision record 0006). Nil when the file names none, or a Claude
+    /// token line comes before its session's first owner line. It decides whether the
     /// event counts as activity of the live account, and is stored on the event's session row
     /// (`local_sessions.account_key`) when that row is first written.
     public var accountKey: AccountKey?

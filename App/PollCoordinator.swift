@@ -241,8 +241,8 @@ final class PollCoordinator {
     enum Dismissal: Equatable { case namedWindow(Int), currentWindow, none }
 
     /// A notice names the window it fired for. One with no window was delivered before that
-    /// was carried: for a tool that names no account it marks the current window, as before.
-    /// For a tool that names its account, whose row it is cannot be told, and marking the live
+    /// was carried: for a tool that named no account it marked the current window. Both tools
+    /// name their account now, so whose row it is cannot be told, and marking the live
     /// account's current one could re-arm a notice that was never dismissed, so nothing is
     /// marked.
     nonisolated static func dismissal(tool: Tool, window: Int?) -> Dismissal {

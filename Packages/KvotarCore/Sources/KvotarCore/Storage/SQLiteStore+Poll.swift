@@ -45,7 +45,7 @@ extension SQLiteStore {
                     outcome = try Self.writeAccount(
                         db, snapshot: snapshot, accountKey: accountKey, now: now)
                 } else if snapshot.email != nil || snapshot.planType != nil {
-                    // No account named (a reader that names none): identity is upserted only
+                    // No account named (rows from before accounts, or a test reader): identity is upserted only
                     // when the poll has it, and the live pointer is left alone.
                     try db.execute(sql: """
                         INSERT INTO accounts (tool, email, plan_type, updated_at)

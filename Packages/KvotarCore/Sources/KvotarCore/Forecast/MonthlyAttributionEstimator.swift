@@ -91,12 +91,12 @@ public actor MonthlyAttributionEstimator {
         self.store = store
     }
 
-    /// The account each tool's accumulator belongs to (decision record 0006); nil for a tool
-    /// that names none.
+    /// The account each tool's accumulator belongs to (decision record 0006); nil before the
+    /// tool's account is proven.
     private var accounts: [Tool: AccountKey] = [:]
 
     /// The accumulator's `settings` key. One account's running split is never another's, so a
-    /// tool that names its account gets the account key as a suffix.
+    /// proven account gets the account key as a suffix.
     private func key(_ tool: Tool) -> String {
         AccountKey.settingsKey("monthly_attrib_accum_\(tool.rawValue)", account: accounts[tool])
     }

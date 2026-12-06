@@ -274,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { [weak viewModel] in
                 for tool in Tool.allCases {
                     // One account's last look is not another's: the key carries the live account
-                    // for a tool that names one (decision record 0006).
+                    // once the tool's account is proven (decision record 0006).
                     let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
                     viewModel?.setAccount(tool: tool, account: account)
                     let key = AccountKey.settingsKey(LastOpenSnapshot.settingsKey(tool),

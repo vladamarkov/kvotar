@@ -368,7 +368,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             Logger.info("Claude cold poll — deferring secondary OAuth calls one cadence",
                         component: .claudeAccountAdapter)
         } else {
-            // Fetch email + plan (and the org id) once per token (startup / token change), never
+            // Fetch the owner, email + plan (and the org id) once per token (startup / token
+            // change; again only after a failure that may pass), never
             // per poll (§8.0.3). Must precede the prepaid call — it supplies the org id.
             try await fetchProfileIfNeeded(token: token, expiresAt: credential.expiresAt)
             // Second OAuth call (§7.1, REV-29): prepaid wallet + auto-reload, rate-limited to

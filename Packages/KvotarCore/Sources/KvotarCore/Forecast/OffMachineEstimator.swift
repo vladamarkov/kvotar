@@ -156,7 +156,7 @@ public actor OffMachineEstimator {
     private let store: SQLiteStore?
     private var lastAttribution: [Tool: WindowAttribution] = [:]
     /// The account each tool is on. Every series read below is of that account's own rows; for
-    /// a tool that names none it is the rows that name none.
+    /// a tool with no account proven yet it is the rows that name none.
     private var accounts: [Tool: AccountKey] = [:]
     /// Whether that account is the tool's first identified account: its local work then
     /// includes the sessions that name no account.

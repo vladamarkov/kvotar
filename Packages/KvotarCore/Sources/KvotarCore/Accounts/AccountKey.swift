@@ -39,7 +39,7 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
     }
 
     /// A `settings` key that holds one account's state: the plain key with the account key as a
-    /// suffix, and the plain key itself for a tool that names no account.
+    /// suffix, and the plain key itself with no account (before the tool's account is proven).
     public static func settingsKey(_ base: String, account: AccountKey?) -> String {
         account.map { "\(base).\($0.rawValue)" } ?? base
     }

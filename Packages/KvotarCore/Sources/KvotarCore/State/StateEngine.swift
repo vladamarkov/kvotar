@@ -634,8 +634,8 @@ public actor StateEngine {
     }
 }
 
-/// A primary window of `tool` reset, as seen on a reading of `account` (nil for a tool that
-/// names no account). The account travels with the event so a reset that is still queued when
+/// A primary window of `tool` reset, as seen on a reading of `account` (nil before the tool's
+/// account is proven). The account travels with the event so a reset that is still queued when
 /// the tool's account changes is applied to the account it came from, or not at all.
 public struct WindowReset: Sendable, Equatable {
     public let tool: Tool

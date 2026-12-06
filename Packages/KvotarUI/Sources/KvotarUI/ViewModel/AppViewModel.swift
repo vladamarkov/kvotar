@@ -157,8 +157,8 @@ public final class AppViewModel: ObservableObject {
         reminderEpisodes[.claude] = nil
         applyUnavailable(tool: .claude)
     }
-    /// The account each tool's display state belongs to (decision record 0006); absent for a tool
-    /// that names none. The composition root reads it to build the per-account `settings` keys.
+    /// The account each tool's display state belongs to (decision record 0006); absent before the
+    /// tool's account is proven. The composition root reads it to build the per-account `settings` keys.
     public private(set) var accountKeys: [Tool: AccountKey] = [:]
     /// A switch line waiting for the next display of the tool's tab.
     var pendingAccountChange: [Tool: String] = [:]
