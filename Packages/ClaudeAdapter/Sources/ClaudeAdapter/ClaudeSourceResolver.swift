@@ -30,13 +30,17 @@ public actor ClaudeSourceResolver {
     /// A profile 429 met during Connect, which has no poll to end, and when its wait ends. The
     /// next `resolve` throws it before sending anything, with only the wait still left, so the
     /// poll that follows the click waits until the deadline the endpoint asked for and no longer.
-    private var pendingProfile429: (error: AccountAdapterError, until: Date)?
+    /// A stated wait is capped once, here, by the policy's cap for a first refusal, so the
+    /// deadline the poll driver stores is the one every later step keeps. No deadline (`until`
+    /// nil) is a 429 with a zero or missing wait: the next poll still ends as that refusal, and
+    /// takes the plain retry with no hold stored.
+    private var pendingProfile429: (error: AccountAdapterError, until: Date?)?
 
     /// The end of the wait a profile 429 met during Connect asked for, while it has not ended.
     public var connectWaitUntil: Date? {
         guard let pending = pendingProfile429, case .rateLimited = pending.error,
-              pending.until > now() else { return nil }
-        return pending.until
+              let until = pending.until, until > now() else { return nil }
+        return until
     }
 
     public init(code: any ClaudeTokenProvider, fetcher: any HTTPFetcher,
@@ -137,9 +141,12 @@ public actor ClaudeSourceResolver {
             let checked: ClaudeProfileResponse?
             do { checked = try await verifiedProfile(selected.credential, source: .claudeApp) }
             catch let error as AccountAdapterError {
-                var wait = 0
-                if case .rateLimited(let retryAfter, _) = error { wait = retryAfter }
-                pendingProfile429 = (error, now().addingTimeInterval(TimeInterval(wait)))
+                var until: Date?
+                if case .rateLimited(let retryAfter, _) = error, retryAfter > 0 {
+                    let wait = min(TimeInterval(retryAfter), PollBackoffPolicy.retryAfterCap)
+                    until = now().addingTimeInterval(wait)
+                }
+                pendingProfile429 = (error, until)
                 throw error
             }
             guard let profile = checked,
@@ -166,7 +173,10 @@ public actor ClaudeSourceResolver {
         if let pending = pendingProfile429 {
             pendingProfile429 = nil
             guard case .rateLimited(_, let details) = pending.error else { throw pending.error }
-            let left = Int(pending.until.timeIntervalSince(now()).rounded(.up))
+            guard let until = pending.until else {
+                throw AccountAdapterError.rateLimited(retryAfter: 0, details: details)
+            }
+            let left = Int(until.timeIntervalSince(now()).rounded(.up))
             // A wait that has ended asks for nothing: the poll goes ahead.
             if left > 0 { throw AccountAdapterError.rateLimited(retryAfter: left, details: details) }
         }

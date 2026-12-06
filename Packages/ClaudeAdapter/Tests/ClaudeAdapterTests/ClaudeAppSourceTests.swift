@@ -62,8 +62,9 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         var changeDuringProfile = false
         var profileOrg = appOrg
         var cliOrg = appOrg
-        /// Tokens whose profile answers 429 with `Retry-After: 600`.
+        /// Tokens whose profile answers 429 with `Retry-After: retryAfter` (none when nil).
         var profile429: Set<String> = []
+        var retryAfter: String? = "600"
         /// Tokens whose usage call answers 401; on that answer Claude Code's credential becomes
         /// `rotateTo`, when set.
         var usage401: Set<String> = []
@@ -105,8 +106,9 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         if limited {
             return (Data(ClaudeAppSourceTests.bodySentinel.utf8),
                     HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil,
-                                    headerFields: ["Retry-After": "600",
-                                                   "X-Fixture": ClaudeAppSourceTests.headerSentinel])!)
+                                    headerFields: ["X-Fixture": ClaudeAppSourceTests.headerSentinel]
+                                        .merging(value(\.retryAfter).map { ["Retry-After": $0] } ?? [:])
+                                        { a, _ in a })!)
         }
         let bytes: Data = lock.withLock {
             let token = headers["Authorization"] ?? ""
@@ -412,6 +414,45 @@ final class ClaudeAppSourceTests: XCTestCase {
         do { _ = try await lateResolver.resolve() }
         catch AccountAdapterError.rateLimited { XCTFail("a wait that ended asks for nothing") }
         catch {}
+    }
+
+    /// A Connect 429 with no stated wait is not dropped as over: the next poll ends as that
+    /// refusal with a zero wait (the plain retry), and no deadline is handed over. A stated wait
+    /// is capped once, when it is kept.
+    func testConnectProfile429WithNoWaitIsStillTheNextPollsRefusal() async throws {
+        for header in [nil, "0"] as [String?] {
+            let fixture = AppFixture()
+            fixture.change {
+                $0.profile429 = ["synthetic-access"]; $0.retryAfter = header
+                $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+            }
+            let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                               sourceResolver: fixture.resolver(),
+                                               localConfigURL: isolatedConfigURL(), now: { appNow })
+            await adapter.connectClaudeApp()
+            let until = await adapter.connectWaitUntil
+            XCTAssertNil(until, "no hold for \(header ?? "no header")")
+            let sent = fixture.value { $0.requests.count }
+            do {
+                _ = try await adapter.fetchQuotaSnapshot()
+                XCTFail("expected the refusal")
+            } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+                XCTAssertEqual(retryAfter, 0)
+            }
+            XCTAssertEqual(fixture.value { $0.requests.count }, sent, "nothing sent at once")
+        }
+
+        let long = AppFixture()
+        long.change {
+            $0.profile429 = ["synthetic-access"]; $0.retryAfter = "5000"
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let adapter = ClaudeAccountAdapter(tokenProvider: long, fetcher: long,
+                                           sourceResolver: long.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let capped = await adapter.connectWaitUntil
+        XCTAssertEqual(capped, appNow.addingTimeInterval(PollBackoffPolicy.retryAfterCap))
     }
 
     /// With the app bound and Claude Code's matching credential in use, the hold compares
