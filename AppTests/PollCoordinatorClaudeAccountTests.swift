@@ -535,23 +535,174 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .claude)
         XCTAssertEqual(delta, 2, "seeded from A's own 10 and 12")
     }
-    /// Claude's session lines name no account yet, so a limit event seen in them is kept for the
-    /// identified live Claude account and written under its key; it is not dropped as another
-    /// account's.
-    func testClaudeLimitEventsAreKeptWhileItsSessionsNameNoAccount() async throws {
-        let untagged = Quota429Observation(sourceFile: "s.jsonl", observedAt: Date())
-        XCTAssertEqual(PollCoordinator.limitEvents([untagged], tool: .claude, live: accountA),
-                       [untagged])
+    /// A Claude session's limit event counts for the live account only when the session's own
+    /// owner names it: one from another account's session, or from a session with no owner, is
+    /// not joined to the live reading. With no account identified, or in the "account not
+    /// identified" mode, every event is kept, as before accounts were tracked.
+    func testClaudeLimitEventNeedsItsSessionsOwnerToNameTheLiveAccount() async throws {
+        let at = Date()
+        let mine = Quota429Observation(sourceFile: "a.jsonl", observedAt: at, accountKey: accountA)
+        let theirs = Quota429Observation(sourceFile: "b.jsonl", observedAt: at, accountKey: accountB)
+        let untagged = Quota429Observation(sourceFile: "c.jsonl", observedAt: at)
+        let all = [mine, theirs, untagged]
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: accountA), [mine])
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: nil), all)
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: .unidentified), all)
 
         await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
                            blocked: true))
         await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
             tool: .claude, subagentCountChanged: false, surfaceBucketChanged: false,
-            quota429Observations: [untagged]))
+            quota429Observations: all))
         let rows = try await count("""
             SELECT COUNT(*) FROM quota_limit_events
             WHERE tool = 'claude' AND account_key = '\(accountA.rawValue)'
             """)
         XCTAssertEqual(rows, 1)
+        let allRows = try await count("SELECT COUNT(*) FROM quota_limit_events")
+        XCTAssertEqual(allRows, 1, "only the live account's own session's event is written")
+    }
+
+    // MARK: Local activity per account
+
+    /// One of today's events of Claude session `name`, stored with `account` (nil: none).
+    private func todaysSession(_ name: String, account: AccountKey?, tokens: Int) async throws {
+        let at = Date().addingTimeInterval(-60)
+        var event = TokenEvent(
+            tool: .claude, sessionId: name, project: "/synthetic", model: "claude-synthetic",
+            surfaceBucket: "Claude Code", slug: nil, startedAt: at, inputTokens: tokens,
+            outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at,
+            dedupKey: "\(name)_1", legacyDedupKey: nil, originator: nil)
+        event.accountKey = account
+        try await store.writeTokenEvents([event])
+    }
+
+    /// A session stored by a build from before owners were read (no owner in the database),
+    /// whose file names `account` in an owner line after its first lines (nil: no owner line).
+    private func legacyTodaysSession(_ name: String, account: String?, tokens: Int) async throws {
+        let sessions = directory.appendingPathComponent("sessions/proj")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        var text = #"{"type":"user","sessionId":"\#(name)","message":{"role":"user"}}"# + "\n"
+        if let account {
+            text += #"{"type":"session-owner","accountUuid":"\#(account)","organizationUuid":"\#(organization)","sessionId":"\#(name)"}"# + "\n"
+        }
+        try Data(text.utf8).write(to: sessions.appendingPathComponent("\(name).jsonl"))
+        try await todaysSession(name, account: nil, tokens: tokens)
+    }
+
+    private let userA = "aaaaaaaa-1111-4111-8111-111111111111"
+    private let userB = "bbbbbbbb-2222-4222-8222-222222222222"
+    private let organization = "cccccccc-3333-4333-8333-333333333333"
+
+    private func owner(_ session: String) async throws -> String? {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT account_key FROM local_sessions WHERE session_id = ? AND tool = 'claude'
+                    """, arguments: [session])
+            }
+        }
+    }
+
+    private func until(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
+    }
+
+    private var shownTokens: Int? { viewModel.dailyReport(for: .claude)?.report?.totalTokens }
+
+    /// Shows the day report read now and returns its tokens.
+    private func freshDayTokens() async -> Int? {
+        var applied: Int??
+        coordinator.onDailyReportAppliedForTesting = { _, state in applied = state.report?.totalTokens }
+        coordinator.refreshDailyReport(.claude, reason: "test")
+        _ = await until { applied != nil }
+        coordinator.onDailyReportAppliedForTesting = nil
+        return applied ?? nil
+    }
+
+    /// The Claude pass runs with no live account, gives past sessions the owner their files
+    /// name, leaves a session with no owner line unassigned, and records its own completion
+    /// only: Codex's pass is its own.
+    func testClaudePassRunsWithNoLiveAccount() async throws {
+        try await legacyTodaysSession("s-a", account: userA, tokens: 1)
+        try await legacyTodaysSession("s-b", account: userB, tokens: 1)
+        try await legacyTodaysSession("s-u", account: nil, tokens: 1)
+        var refreshes = 0
+        coordinator.onSessionOwnersAssigned = { refreshes += 1 }
+        XCTAssertNil(coordinator.liveAccount[.claude])
+
+        await coordinator.runSessionOwnerPass(tool: .claude)
+
+        let ownerA = try await owner("s-a")
+        let ownerB = try await owner("s-b")
+        let ownerU = try await owner("s-u")
+        XCTAssertEqual(ownerA, accountA.rawValue)
+        XCTAssertEqual(ownerB, accountB.rawValue)
+        XCTAssertNil(ownerU)
+        let claudeStamp = try await store.readSetting(key: "jsonl_account_tag_done_claude")
+        let codexStamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        XCTAssertNotNil(claudeStamp)
+        XCTAssertNil(codexStamp)
+        XCTAssertEqual(refreshes, 1)
+    }
+
+    /// Before the Claude pass is complete the first account reads its own sessions only: a
+    /// session with no owner may be one whose file names another account. A pass stopped by a
+    /// file that cannot be read records nothing; run again, it completes, and the first account
+    /// reads the unassigned session beside its own while B's session is B's.
+    func testFirstClaudeAccountReadsNoUnownedSessionBeforeThePassCompletes() async throws {
+        try await todaysSession("s-a", account: accountA, tokens: 700)
+        try await legacyTodaysSession("s-b", account: userB, tokens: 40)
+        try await legacyTodaysSession("s-u", account: nil, tokens: 7)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        var tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700, "before the pass: its own only")
+
+        let file = directory.appendingPathComponent("sessions/proj/s-b.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        var stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude))
+        XCTAssertNil(stamp, "the pass could not complete")
+        tokens = await freshDayTokens()
+        XCTAssertEqual(tokens, 700)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude))
+        XCTAssertNotNil(stamp, "it ran again and completed")
+        let shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "after the pass: its own and the unassigned session")
+        let history = try await store.historyOwner(tool: .claude)
+        XCTAssertEqual(history.localOwner, .withUnowned(accountA))
+        let ownerB = try await owner("s-b")
+        XCTAssertEqual(ownerB, accountB.rawValue)
+    }
+
+    /// The first Claude account's day holds the sessions with no owner, at first proof, after
+    /// A → B → A and after a relaunch; the second account's day holds its own only.
+    func testFirstClaudeAccountDayHoldsSessionsWithNoOwner() async throws {
+        try await todaysSession("s-a", account: accountA, tokens: 700)
+        try await todaysSession("s-b", account: accountB, tokens: 40)
+        try await todaysSession("s-u", account: nil, tokens: 7)
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        var shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A, the first account: its own and the unowned session")
+        await poll(reading(accountB, used: 40, plan: "pro", email: "b@example.com"))
+        shown = await until { self.shownTokens == 40 }
+        XCTAssertTrue(shown, "B: its own only")
+        await poll(reading(accountA, used: 12, plan: "max", email: "a@example.com"))
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A again")
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+        shown = await until { self.shownTokens == 707 }
+        XCTAssertTrue(shown, "A after a relaunch")
     }
 }

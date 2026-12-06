@@ -45,7 +45,7 @@ public struct HistoryReportReader: Sendable {
         // account (not the quota side's adoption mark). With no
         // account proven yet every session of the tool is read; when the owner could not be
         // read, none is.
-        let local = owner.localOwner(tool: tool)
+        let local = owner.localOwner
         let modelTotals = (try? await store.tokenTotalsByModel(tool: tool, since: start, until: end,
                                                                owner: local)) ?? []
         // Each period model row priced on its own through the one engine (STEP_159 — REV-84

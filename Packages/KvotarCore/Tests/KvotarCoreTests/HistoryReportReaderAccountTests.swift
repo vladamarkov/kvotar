@@ -12,8 +12,8 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_786_881_600)
     private var base: Date { now.addingTimeInterval(-10 * 86_400) }
 
-    /// The tool under test. The quota-side tests run once for each tool, since History's owner
-    /// rule is shared code keyed by `Tool`; the local-session tests stay Codex's.
+    /// The tool under test. The quota-side and local-session tests run once for each tool, since
+    /// History's owner rule and the local owner rule are shared code keyed by `Tool`.
     private var tool: Tool = .codex
     private var personal: AccountKey {
         .identified(tool: tool, userId: "user-synthetic-0001",
@@ -42,8 +42,10 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     private func reader(_ store: SQLiteStore) async throws -> HistoryReportReader {
         let table = PricingTable(
             version: "1.0.0", updated: "2026-06-08", models: [:],
-            fallback: ["codex": ModelPricing(inputPerMtok: 2.00, outputPerMtok: 8.00,
-                                             cacheCreationPerMtok: 0.50, cacheReadPerMtok: 0.50)])
+            fallback: Dictionary(uniqueKeysWithValues: Tool.allCases.map {
+                ($0.rawValue, ModelPricing(inputPerMtok: 2.00, outputPerMtok: 8.00,
+                                           cacheCreationPerMtok: 0.50, cacheReadPerMtok: 0.50))
+            }))
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("history-accounts-pricing-\(UUID().uuidString).bundle")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -378,11 +380,12 @@ final class HistoryReportReaderAccountTests: XCTestCase {
 
     // MARK: Local activity per account
 
-    /// One Codex session of `account` (nil: no tag) with one event `day` days after `base`.
+    /// One session of the tool under test, of `account` (nil: no owner), with one event `day`
+    /// days after `base`.
     private func session(_ store: SQLiteStore, _ id: String, _ account: AccountKey?,
                          project: String, tokens: Int, day: Double) async throws {
         let at = base.addingTimeInterval(day * 86_400 + 600)
-        var event = TokenEvent(tool: .codex, sessionId: id, project: project,
+        var event = TokenEvent(tool: tool, sessionId: id, project: project,
                                model: "gpt-synthetic", surfaceBucket: "CLI", startedAt: at,
                                inputTokens: tokens, outputTokens: 0, cacheCreationTokens: 0,
                                cacheReadTokens: 0, recordedAt: at, dedupKey: "\(id)_1")
@@ -392,7 +395,7 @@ final class HistoryReportReaderAccountTests: XCTestCase {
 
     /// Records the one-time pass over past session files as complete, as at the launch after it.
     private func ownerPassDone(_ store: SQLiteStore) async throws {
-        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey, value: "1")
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: tool), value: "1")
     }
 
     private func localTotals(_ report: HistoryReport.ToolReport) -> [String: AnyHashable] {
@@ -413,26 +416,29 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     /// the same as if Business had never worked on this Mac. A session with no tag counts under
     /// Personal, the first identified account, and never under Business.
     func testOtherAccountsSessionAddsNothingToTokensProjectsOrValue() async throws {
-        let store = try SQLiteStore(path: dbPath)
-        let reader = try await reader(store)
-        try await ownerPassDone(store)
-        try await write(store, personal, used: 30, day: 1)
-        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
-        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
-        let alone = try toolReport(await reader.report(now: now))
+        for tool in Tool.allCases {
+            self.tool = tool
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let reader = try await reader(store)
+            try await ownerPassDone(store)
+            try await write(store, personal, used: 30, day: 1)
+            try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+            try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
+            let alone = try toolReport(await reader.report(now: now))
 
-        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
-        let beside = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(localTotals(beside), localTotals(alone))
-        XCTAssertEqual(beside.totalTokens, 8_000)
-        XCTAssertEqual(Set(beside.projects.map(\.name)), ["/work/p", "/work/u"])
-        XCTAssertEqual(beside.evidenceFrom, base.addingTimeInterval(2 * 86_400 + 600))
+            try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+            let beside = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(localTotals(beside), localTotals(alone))
+            XCTAssertEqual(beside.totalTokens, 8_000)
+            XCTAssertEqual(Set(beside.projects.map(\.name)), ["/work/p", "/work/u"])
+            XCTAssertEqual(beside.evidenceFrom, base.addingTimeInterval(2 * 86_400 + 600))
 
-        // Business live: its own session only, none with no tag.
-        try await write(store, business, used: 40, day: 5)
-        let underBusiness = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(underBusiness.totalTokens, 50_000)
-        XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+            // Business live: its own session only, none with no tag.
+            try await write(store, business, used: 40, day: 5)
+            let underBusiness = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(underBusiness.totalTokens, 50_000)
+            XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+        }
     }
 
     /// The first identified account reads every session with no tag beside its own, whatever
@@ -440,111 +446,151 @@ final class HistoryReportReaderAccountTests: XCTestCase {
     /// Business reads its own only, and Personal the same again after A → B → A. Here the first
     /// account also adopted old quota rows, the shape of a real update: one row is both.
     func testFirstAccountReadsItsOwnAndUnownedSessions() async throws {
-        let store = try SQLiteStore(path: dbPath)
-        let reader = try await reader(store)
-        try await ownerPassDone(store)
-        try await write(store, nil, used: 10, day: 0)
-        try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
-        try await write(store, personal, used: 30, day: 1)
-        let known = try await store.knownAccounts(tool: .codex)
-        XCTAssertEqual(known.filter { $0.adoptedHistoryBefore != nil }.map(\.key), [personal])
-        let personalIsFirst = try await store.isFirstIdentifiedAccount(tool: .codex,
-                                                                      account: personal)
-        XCTAssertTrue(personalIsFirst, "the adopter and the first account are one row")
-        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
-        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
-        try await session(store, "rollout-u", nil, project: "/work/u2", tokens: 7_000, day: 4)
+        for tool in Tool.allCases {
+            self.tool = tool
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let reader = try await reader(store)
+            try await ownerPassDone(store)
+            try await write(store, nil, used: 10, day: 0)
+            try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
+            try await write(store, personal, used: 30, day: 1)
+            let known = try await store.knownAccounts(tool: tool)
+            XCTAssertEqual(known.filter { $0.adoptedHistoryBefore != nil }.map(\.key), [personal])
+            let personalIsFirst = try await store.isFirstIdentifiedAccount(tool: tool,
+                                                                          account: personal)
+            XCTAssertTrue(personalIsFirst, "the adopter and the first account are one row")
+            try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+            try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+            try await session(store, "rollout-u", nil, project: "/work/u2", tokens: 7_000, day: 4)
 
-        let underPersonal = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(underPersonal.totalTokens, 13_000)
-        XCTAssertEqual(underPersonal.sessions, 3)
-        XCTAssertEqual(Set(underPersonal.projects.map(\.name)), ["/work/p", "/work/u", "/work/u2"])
-        XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
-                       ["rollout-p", "rollout-u", "rollout-u-old"])
-        XCTAssertEqual(underPersonal.weeks.reduce(0) { $0 + $1.tokens }, 13_000)
-        XCTAssertEqual(underPersonal.days.reduce(0) { $0 + $1.tokens }, 13_000)
-        // 13,000 input tokens at the synthetic $2.00 per million.
-        XCTAssertEqual(underPersonal.value, 0.026, accuracy: 1e-9)
-        XCTAssertEqual(underPersonal.evidenceFrom, base.addingTimeInterval(600))
+            let underPersonal = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(underPersonal.totalTokens, 13_000)
+            XCTAssertEqual(underPersonal.sessions, 3)
+            XCTAssertEqual(Set(underPersonal.projects.map(\.name)), ["/work/p", "/work/u", "/work/u2"])
+            XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
+                           ["rollout-p", "rollout-u", "rollout-u-old"])
+            XCTAssertEqual(underPersonal.weeks.reduce(0) { $0 + $1.tokens }, 13_000)
+            XCTAssertEqual(underPersonal.days.reduce(0) { $0 + $1.tokens }, 13_000)
+            // 13,000 input tokens at the synthetic $2.00 per million.
+            XCTAssertEqual(underPersonal.value, 0.026, accuracy: 1e-9)
+            XCTAssertEqual(underPersonal.evidenceFrom, base.addingTimeInterval(600))
 
-        try await write(store, business, used: 40, day: 5)
-        let underBusiness = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(underBusiness.totalTokens, 50_000)
-        XCTAssertEqual(underBusiness.sessions, 1)
-        XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+            try await write(store, business, used: 40, day: 5)
+            let underBusiness = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(underBusiness.totalTokens, 50_000)
+            XCTAssertEqual(underBusiness.sessions, 1)
+            XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
 
-        try await write(store, personal, used: 35, day: 6)
-        let again = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(localTotals(again), localTotals(underPersonal))
+            try await write(store, personal, used: 35, day: 6)
+            let again = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(localTotals(again), localTotals(underPersonal))
+        }
     }
 
     /// A database with no quota rows from before accounts were tracked: nothing is adopted and
     /// the quota side shows no old row, yet the first identified account still reads the
     /// sessions with no tag. Business does not, and Personal does again after A → B → A.
     func testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows() async throws {
-        let store = try SQLiteStore(path: dbPath)
-        let reader = try await reader(store)
-        try await ownerPassDone(store)
-        try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
-        try await write(store, personal, used: 30, day: 1)
-        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
-        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
-        let known = try await store.knownAccounts(tool: .codex)
-        XCTAssertTrue(known.allSatisfy { $0.adoptedHistoryBefore == nil }, "nothing adopted")
-        let owner = try await store.historyOwner(tool: .codex)
-        XCTAssertFalse(owner.includesRowsWithNoAccount, "the quota side is unchanged")
-        XCTAssertTrue(owner.liveIsFirstAccount)
+        for tool in Tool.allCases {
+            self.tool = tool
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let reader = try await reader(store)
+            try await ownerPassDone(store)
+            try await session(store, "rollout-u-old", nil, project: "/work/u", tokens: 5_000, day: 0)
+            try await write(store, personal, used: 30, day: 1)
+            try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+            try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+            let known = try await store.knownAccounts(tool: tool)
+            XCTAssertTrue(known.allSatisfy { $0.adoptedHistoryBefore == nil }, "nothing adopted")
+            let owner = try await store.historyOwner(tool: tool)
+            XCTAssertFalse(owner.includesRowsWithNoAccount, "the quota side is unchanged")
+            XCTAssertTrue(owner.liveIsFirstAccount)
 
-        let underPersonal = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(underPersonal.totalTokens, 6_000)
-        XCTAssertEqual(underPersonal.sessions, 2)
-        XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
-                       ["rollout-p", "rollout-u-old"])
-        XCTAssertEqual(underPersonal.quotaWindows.map(\.highWaterPct), [30])
+            let underPersonal = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(underPersonal.totalTokens, 6_000)
+            XCTAssertEqual(underPersonal.sessions, 2)
+            XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
+                           ["rollout-p", "rollout-u-old"])
+            XCTAssertEqual(underPersonal.quotaWindows.map(\.highWaterPct), [30])
 
-        try await write(store, business, used: 40, day: 5)
-        let underBusiness = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(underBusiness.totalTokens, 50_000)
-        XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+            try await write(store, business, used: 40, day: 5)
+            let underBusiness = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(underBusiness.totalTokens, 50_000)
+            XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
 
-        try await write(store, personal, used: 35, day: 6)
-        let again = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(localTotals(again), localTotals(underPersonal))
+            try await write(store, personal, used: 35, day: 6)
+            let again = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(localTotals(again), localTotals(underPersonal))
+        }
     }
 
-    /// The "account not identified" mode, a Codex with no account proven yet, and Claude read
-    /// every session of the tool, tagged or not.
-    func testUnidentifiedModeAndClaudeReadEverySession() async throws {
-        let store = try SQLiteStore(path: dbPath)
-        let reader = try await reader(store)
-        try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
-        try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
-        try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
+    /// The first account reads the sessions with no owner only once its own tool's pass is
+    /// recorded as complete: before it, its own sessions only; the other tool's pass does not
+    /// count.
+    func testFirstAccountWaitsForItsOwnToolsOwnerPass() async throws {
+        for tool in Tool.allCases {
+            self.tool = tool
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let reader = try await reader(store)
+            let other: Tool = tool == .claude ? .codex : .claude
+            try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: other),
+                                         value: "1")
+            try await write(store, personal, used: 30, day: 1)
+            try await session(store, "s-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+            try await session(store, "s-u", nil, project: "/work/u", tokens: 7_000, day: 3)
+            var owner = try await store.historyOwner(tool: tool)
+            XCTAssertFalse(owner.sessionOwnersAssigned, "\(tool)")
+            XCTAssertEqual(owner.localOwner, .only(personal))
+            let before = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(before.totalTokens, 1_000)
 
-        let unproven = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(unproven.totalTokens, 58_000)
-
-        try await write(store, .unidentified, used: 50, day: 5)
-        let unidentified = try toolReport(await reader.report(now: now))
-        XCTAssertEqual(unidentified.totalTokens, 58_000)
-        XCTAssertEqual(unidentified.sessions, 3)
-
-        for first in [false, true] {
-            for assigned in [false, true] {
-                XCTAssertNil(AccountKey.localOwner(tool: .claude, live: nil, firstAccount: first,
-                                                   ownersAssigned: assigned))
-                XCTAssertNil(AccountKey.localOwner(tool: .codex, live: nil, firstAccount: first,
-                                                   ownersAssigned: assigned))
-                XCTAssertNil(AccountKey.localOwner(tool: .codex, live: .unidentified,
-                                                   firstAccount: first, ownersAssigned: assigned))
-            }
+            try await ownerPassDone(store)
+            owner = try await store.historyOwner(tool: tool)
+            XCTAssertEqual(owner.localOwner, .withUnowned(personal))
+            let after = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(after.totalTokens, 8_000)
         }
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: false,
-                                             ownersAssigned: true), .only(personal))
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: true,
-                                             ownersAssigned: false), .only(personal),
-                       "before the owner pass, a session with no owner may be another account's")
-        XCTAssertEqual(AccountKey.localOwner(tool: .codex, live: personal, firstAccount: true,
-                                             ownersAssigned: true), .withUnowned(personal))
+        XCTAssertEqual(SQLiteStore.sessionOwnerPassKey(tool: .codex), "jsonl_account_tag_done_codex")
+        XCTAssertEqual(SQLiteStore.sessionOwnerPassKey(tool: .claude),
+                       "jsonl_account_tag_done_claude")
+    }
+
+    /// The "account not identified" mode and a tool with no account proven yet read every
+    /// session of the tool, tagged or not.
+    func testUnidentifiedModeAndUnprovenToolReadEverySession() async throws {
+        for tool in Tool.allCases {
+            self.tool = tool
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let reader = try await reader(store)
+            try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
+            try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
+            try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
+
+            let unproven = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(unproven.totalTokens, 58_000)
+
+            try await write(store, .unidentified, used: 50, day: 5)
+            let unidentified = try toolReport(await reader.report(now: now))
+            XCTAssertEqual(unidentified.totalTokens, 58_000)
+            XCTAssertEqual(unidentified.sessions, 3)
+
+            for first in [false, true] {
+                for assigned in [false, true] {
+                    XCTAssertNil(AccountKey.localOwner(live: nil, firstAccount: first,
+                                                       ownersAssigned: assigned))
+                    XCTAssertNil(AccountKey.localOwner(live: nil, firstAccount: first,
+                                                       ownersAssigned: assigned))
+                    XCTAssertNil(AccountKey.localOwner(live: .unidentified,
+                                                       firstAccount: first, ownersAssigned: assigned))
+                }
+            }
+            XCTAssertEqual(AccountKey.localOwner(live: personal, firstAccount: false,
+                                                 ownersAssigned: true), .only(personal))
+            XCTAssertEqual(AccountKey.localOwner(live: personal, firstAccount: true,
+                                                 ownersAssigned: false), .only(personal),
+                           "before the owner pass, a session with no owner may be another account's")
+            XCTAssertEqual(AccountKey.localOwner(live: personal, firstAccount: true,
+                                                 ownersAssigned: true), .withUnowned(personal))
+        }
     }
 }

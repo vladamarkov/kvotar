@@ -147,8 +147,7 @@ final class PollCoordinator {
     private var shadowTablesAnchor: [Tool: Date] = [:]
     private var shadowTablesBuilt: Set<Tool> = []
     /// The account each tool is on, as last committed (decision record 0006). Restored at launch
-    /// from the store. Absent for a tool that has named none: Claude, and Codex before its first
-    /// proven reading.
+    /// from the store. Absent for a tool before its first proven reading.
     private(set) var liveAccount: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account, so its local reads also
     /// take the sessions that name no account. Read from the store where the live account is
@@ -156,9 +155,9 @@ final class PollCoordinator {
     /// failed read is tried again at the account's next successful poll, and until then the
     /// account reads its own sessions only.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
-    /// The one-time pass over past Codex session files is recorded as complete: only then does
-    /// the first account read the sessions with no owner (`AccountKey.localOwner`).
-    private var sessionOwnersAssigned = false
+    /// The tools whose one-time pass over past session files is recorded as complete: only then
+    /// does the tool's first account read the sessions with no owner (`AccountKey.localOwner`).
+    private var sessionOwnersAssigned: Set<Tool> = []
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -421,8 +420,10 @@ final class PollCoordinator {
 
     private func restorePersistedSnapshots() async {
         guard let store else { return }
-        if ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)) ?? nil) != nil {
-            await noteSessionOwnersAssigned()
+        for tool in [Tool.claude, .codex]
+        where ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: tool)))
+               ?? nil) != nil {
+            await noteSessionOwnersAssigned(tool: tool)
         }
         for tool in [Tool.claude, .codex] {
             // The account the tool was last on. Everything restored below is that account's own.
@@ -1544,9 +1545,11 @@ final class PollCoordinator {
     private func startJSONLBackfill() {
         guard store != nil else { return }
         tasks.append(Task(priority: .utility) { [weak self] in
-            // Past Codex sessions get their account first: it reads one line per file, needs no
-            // live account and no poll, and the local totals of an account depend on it.
-            await self?.runCodexSessionOwnerPass()
+            // Past sessions get their account first: it needs no live account and no poll, and
+            // the local totals of an account depend on it. Codex reads one line per file; Claude
+            // searches each file for its owner lines.
+            await self?.runSessionOwnerPass(tool: .codex)
+            await self?.runSessionOwnerPass(tool: .claude)
             await self?.runBackfill(tool: .claude)
             await self?.refreshDailyReport(.claude, reason: "backfill")
             await self?.runBackfill(tool: .codex)
@@ -1794,32 +1797,44 @@ final class PollCoordinator {
             key: key, value: String(Int(sweepStart.timeIntervalSince1970)))
     }
 
-    /// The one-time pass that gives past Codex sessions their account (decision record 0006).
+    /// The one-time pass that gives a tool's past sessions their account (decision record 0006),
+    /// one per tool, each behind its own setting (`SQLiteStore.sessionOwnerPassKey(tool:)`).
     /// Sessions stored before the account was recorded have none, and a session whose events are
     /// all stored never passes through the token write again (its duplicates are skipped before
-    /// the session row is touched), so the owner comes from this pass over every session file's
-    /// first line instead. It ignores the backfill watermark, touches no token count, and sets an
-    /// owner only where none is stored, so an interrupted pass simply runs again at the next
-    /// launch. The completion setting is written only when every file was read or is gone from
-    /// both roots, every root was listed and every owner stored; a file with no tag, or one gone
-    /// from disk, leaves its session unassigned. When it finishes,
-    /// the popover's local section and an open History window load again.
-    func runCodexSessionOwnerPass() async {
+    /// the session row is touched), so the owner comes from this pass over every session file
+    /// instead: a Codex file's first line, a Claude file's owner lines wherever they are. It
+    /// ignores the backfill watermark, touches no token count, and sets an owner only where none
+    /// is stored, so an interrupted pass simply runs again at the next launch. The completion
+    /// setting is written only when every file was read or is gone, every root was listed and
+    /// every owner stored; a file with no owner, or one gone from disk, leaves its sessions
+    /// unassigned. When it finishes, the popover's local section and an open History window load
+    /// again.
+    func runSessionOwnerPass(tool: Tool) async {
         guard let store else { return }
-        let key = SQLiteStore.sessionOwnerPassKey
+        let key = SQLiteStore.sessionOwnerPassKey(tool: tool)
         guard ((try? await store.readSetting(key: key)) ?? nil) == nil else {
-            await noteSessionOwnersAssigned()
+            await noteSessionOwnersAssigned(tool: tool)
             return
         }
         let passStart = Date()
         let assigned = OSAllocatedUnfairLock(initialState: 0)
-        let summary = await codexLocal.sessionOwners { owners in
-            guard let updated = try? await store.setSessionOwners(tool: .codex, owners: owners)
+        let write: @Sendable ([String: AccountKey]) async -> Bool = { owners in
+            guard let updated = try? await store.setSessionOwners(tool: tool, owners: owners)
             else { return false }
             assigned.withLock { $0 += updated }
             return true
         }
-        Logger.info("Session owner pass finished", component: .codexLocalAdapter,
+        let summary: SessionOwnerSummary
+        let component: LogComponent
+        switch tool {
+        case .claude:
+            summary = await claudeLocal.sessionOwners(write: write)
+            component = .claudeLocalAdapter
+        case .codex:
+            summary = await codexLocal.sessionOwners(write: write)
+            component = .codexLocalAdapter
+        }
+        Logger.info("Session owner pass finished", component: component,
                     metadata: ["files": "\(summary.filesScanned)",
                                "unreadable": "\(summary.filesUnreadable)",
                                "empty": "\(summary.filesEmpty)",
@@ -1834,14 +1849,14 @@ final class PollCoordinator {
         // account. A completion that could not be written leaves them out until it is.
         if (try? await store.writeSetting(
             key: key, value: String(Int(passStart.timeIntervalSince1970)))) != nil {
-            await noteSessionOwnersAssigned()
+            await noteSessionOwnersAssigned(tool: tool)
         }
-        refreshDailyReport(.codex, reason: "session-owners")
+        refreshDailyReport(tool, reason: "session-owners")
         // The popover's local figures (the 7- and 30-day values among them) were computed
         // before these sessions had owners: computed again now from the reading on screen,
         // not at the next poll, which may be far off while polling is on hold.
-        if lastSnapshot[.codex] ?? restoredSnapshot[.codex] != nil {
-            await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
+        if lastSnapshot[tool] ?? restoredSnapshot[tool] != nil {
+            await reevaluateFromCache(tool: tool, startedUnder: activation[tool])
         }
         onSessionOwnersAssigned?()
     }
@@ -1858,11 +1873,12 @@ final class PollCoordinator {
         await attribution?.setLiveAccount(tool: tool, account: account, firstAccount: first)
     }
 
-    /// The one-time pass is recorded as complete: every reader that holds the rule learns it.
-    private func noteSessionOwnersAssigned() async {
-        sessionOwnersAssigned = true
-        await attribution?.setSessionOwnersAssigned()
-        await offMachine.setSessionOwnersAssigned()
+    /// The tool's one-time pass is recorded as complete: every reader that holds the rule
+    /// learns it.
+    private func noteSessionOwnersAssigned(tool: Tool) async {
+        sessionOwnersAssigned.insert(tool)
+        await attribution?.setSessionOwnersAssigned(tool: tool)
+        await offMachine.setSessionOwnersAssigned(tool: tool)
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {
@@ -2108,9 +2124,9 @@ final class PollCoordinator {
         }
         // The live account's own sessions only (decision record 0006): another account's work
         // must not choose which day this account's section shows.
-        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool],
+        let owner = AccountKey.localOwner(live: liveAccount[tool],
                                           firstAccount: liveIsFirstAccount[tool] ?? false,
-                                          ownersAssigned: sessionOwnersAssigned)
+                                          ownersAssigned: sessionOwnersAssigned.contains(tool))
         let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
                                                              owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }
@@ -2221,14 +2237,14 @@ final class PollCoordinator {
         refreshShadowTables(tool, anchor: anchor, reason: built ? "window_close" : "launch")
     }
 
-    /// The limit events that belong to the live account: those of its own sessions, decided by
-    /// the same rule as every local read (`AccountKey.localOwner`). Where that rule reads every
-    /// session of the tool (no identified account live, or a tool whose sessions are not yet
-    /// tagged with their account, Claude for now) all of them, as before accounts were tracked:
-    /// otherwise an identified Claude account would drop every event, its sessions naming none.
-    static func limitEvents(_ observations: [Quota429Observation], tool: Tool,
+    /// The limit events that belong to the live account: those whose own session names it as
+    /// its owner, for either tool. A session with no owner gives none under any identified
+    /// account, the first included: its limit cannot be told to be this account's. With no
+    /// identified account live (none proven yet, or the "account not identified" mode) all of
+    /// them, as before accounts were tracked.
+    static func limitEvents(_ observations: [Quota429Observation],
                             live: AccountKey?) -> [Quota429Observation] {
-        guard let owner = AccountKey.localOwner(tool: tool, live: live, firstAccount: false,
+        guard let owner = AccountKey.localOwner(live: live, firstAccount: false,
                                                 ownersAssigned: false) else { return observations }
         return observations.filter { $0.accountKey == owner.account }
     }
@@ -2252,7 +2268,7 @@ final class PollCoordinator {
         // A session's limit event says something about the account that session ran under. For
         // an identified live account only its own sessions' events are kept: one from another
         // account's session, or from a file with no tag, would be joined to the wrong reading.
-        let observations = Self.limitEvents(signal.quota429Observations, tool: tool,
+        let observations = Self.limitEvents(signal.quota429Observations,
                                             live: liveAccount[tool])
         var recorded = 0
         for observation in observations {

@@ -406,9 +406,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         let untagged = Quota429Observation(sourceFile: "c.jsonl", observedAt: at)
         let all = [mine, theirs, untagged]
 
-        XCTAssertEqual(PollCoordinator.limitEvents(all, tool: .codex, live: personal), [mine])
-        XCTAssertEqual(PollCoordinator.limitEvents(all, tool: .codex, live: nil), all)
-        XCTAssertEqual(PollCoordinator.limitEvents(all, tool: .codex, live: .unidentified), all)
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: personal), [mine])
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: nil), all)
+        XCTAssertEqual(PollCoordinator.limitEvents(all, live: .unidentified), all)
 
         // And what is written: one row, the live account's own session's, under its key.
         await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
@@ -898,7 +898,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         coordinator.onAccountActivated = { switches += 1 }
         XCTAssertNil(coordinator.liveAccount[.codex])
 
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
 
         let ownerOfPersonal = try await owner("rollout-personal")
         let ownerOfBusiness = try await owner("rollout-business")
@@ -924,7 +924,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                     """)
             }
         }
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
         var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
         XCTAssertNil(stamp)
         var ownerOfPersonal = try await owner("rollout-personal")
@@ -933,7 +933,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         try await store.withPool { pool in
             try pool.write { db in try db.execute(sql: "DROP TRIGGER refuse_owner") }
         }
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
         stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
         XCTAssertNotNil(stamp)
         ownerOfPersonal = try await owner("rollout-personal")
@@ -946,12 +946,12 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         try await pastSession("rollout-personal", workspace: personalWorkspace)
         let file = directory.appendingPathComponent("sessions/rollout-personal.jsonl")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
         var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
         XCTAssertNil(stamp)
 
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
         stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
         XCTAssertNotNil(stamp)
         let ownerOfPersonal = try await owner("rollout-personal")
@@ -977,7 +977,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
 
         var redrawn: [LocalAttribution?] = []
         coordinator.onCachedRedrawForTesting = { _, local in redrawn.append(local) }
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
 
         XCTAssertEqual(redrawn.count, 1, "one redraw from the reading on screen")
         let local = try XCTUnwrap(redrawn.first ?? nil)
@@ -1137,7 +1137,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         try await todaysSession("rollout-b", account: business, tokens: 40)
         try await todaysSession("rollout-u", account: nil, tokens: 7)
         // The owner pass over past files (none here) is complete.
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
         let adopted = try await store.knownAccounts(tool: .codex)
             .contains { $0.adoptedHistoryBefore != nil }
@@ -1197,20 +1197,20 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
 
         let file = directory.appendingPathComponent("sessions/rollout-b.jsonl")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
-        await coordinator.runCodexSessionOwnerPass()
-        var stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        var stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .codex))
         XCTAssertNil(stamp, "the pass could not complete")
         tokens = await freshDayTokens()
         XCTAssertEqual(tokens, 700, "after a pass that could not complete: neither")
 
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
-        await coordinator.runCodexSessionOwnerPass()
-        stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        stamp = try await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .codex))
         XCTAssertNotNil(stamp, "it ran again and completed")
         let shown = await until { self.shownTokens == 707 }
         XCTAssertTrue(shown, "after the pass: the untagged session only")
         let history = try await store.historyOwner(tool: .codex)
-        XCTAssertEqual(history.localOwner(tool: .codex), .withUnowned(personal))
+        XCTAssertEqual(history.localOwner, .withUnowned(personal))
     }
 
     /// A failed read of "is this the first account" at launch is not kept as "no": the account
@@ -1219,7 +1219,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
     func testFailedFirstAccountLookupRecoversAtTheNextPoll() async throws {
         try await todaysSession("rollout-a", account: personal, tokens: 700)
         try await todaysSession("rollout-u", account: nil, tokens: 7)
-        await coordinator.runCodexSessionOwnerPass()
+        await coordinator.runSessionOwnerPass(tool: .codex)
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
         var shown = await until { self.shownTokens == 707 }
         XCTAssertTrue(shown)

@@ -161,8 +161,8 @@ public actor OffMachineEstimator {
     /// Whether that account is the tool's first identified account: its local work then
     /// includes the sessions that name no account.
     private var firstAccount: [Tool: Bool] = [:]
-    /// The one-time pass over past session files is recorded as complete.
-    private var sessionOwnersAssigned = false
+    /// The tools whose one-time pass over past session files is recorded as complete.
+    private var sessionOwnersAssigned: Set<Tool> = []
     /// Raised by every `reset`. A computation notes it at its start and keeps nothing it
     /// computed when it has moved: the account key alone would match again after A → B → A.
     private var resets: [Tool: Int] = [:]
@@ -208,10 +208,10 @@ public actor OffMachineEstimator {
         firstAccount[tool] = first
     }
 
-    /// The one-time pass over past session files is now recorded as complete: the first
-    /// account's local work includes the sessions with no owner from here on.
-    public func setSessionOwnersAssigned() {
-        sessionOwnersAssigned = true
+    /// The tool's one-time pass over past session files is now recorded as complete: its
+    /// first account's local work includes the sessions with no owner from here on.
+    public func setSessionOwnersAssigned(tool: Tool) {
+        sessionOwnersAssigned.insert(tool)
     }
 
     // MARK: - Record
@@ -355,9 +355,9 @@ public actor OffMachineEstimator {
                 tokens = try? await store.tokenEventTimestamps(
                     tool: tool, since: windowStart,
                     until: now.addingTimeInterval(Self.inFlightGuard + 1),
-                    owner: AccountKey.localOwner(tool: tool, live: account,
+                    owner: AccountKey.localOwner(live: account,
                                                  firstAccount: firstAccount[tool] ?? false,
-                                                 ownersAssigned: sessionOwnersAssigned))
+                                                 ownersAssigned: sessionOwnersAssigned.contains(tool)))
                 // App coverage over `[windowStart, t_first]`. The series row at `first.polledAt`
                 // is the liveness evidence `processRunningSince` requires — only a running
                 // process could have written it — so a launch at or before the window start

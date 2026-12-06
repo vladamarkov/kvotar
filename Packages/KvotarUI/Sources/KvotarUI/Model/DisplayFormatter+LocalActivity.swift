@@ -37,7 +37,7 @@ extension DisplayFormatter {
         // the status line says so, so `0 tokens · 0 sessions` is never printed as an observation.
         // The same rule that decides whose sessions the report read. Being the first account
         // only widens an account's read; whether the read is per account does not depend on it.
-        let groupedByAccount = AccountKey.localOwner(tool: tool, live: snapshot?.accountKey,
+        let groupedByAccount = AccountKey.localOwner(live: snapshot?.accountKey,
                                                      firstAccount: false,
                                                      ownersAssigned: false) != nil
         var summary: LabeledRow?

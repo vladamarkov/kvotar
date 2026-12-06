@@ -69,9 +69,12 @@ extension SQLiteStore {
         }
     }
 
-    /// The `settings` key the one-time pass over past Codex session files writes when it is
-    /// complete. Before it, a session with no owner may still be another account's.
-    public static let sessionOwnerPassKey = "jsonl_account_tag_done_codex"
+    /// The `settings` key the tool's one-time pass over its past session files writes when it
+    /// is complete (`jsonl_account_tag_done_codex`, `jsonl_account_tag_done_claude`). Before it,
+    /// a session with no owner may still be another account's.
+    public static func sessionOwnerPassKey(tool: Tool) -> String {
+        "jsonl_account_tag_done_\(tool.rawValue)"
+    }
 
     /// The tool's first identified account: the `known_accounts` row of kind `identified` written
     /// first (the smallest rowid). Not by `first_seen_at`, a wall-clock time: a clock set back

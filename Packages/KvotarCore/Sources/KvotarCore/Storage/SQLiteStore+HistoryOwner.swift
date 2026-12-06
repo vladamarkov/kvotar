@@ -37,8 +37,8 @@ extension SQLiteStore {
         /// reads the sessions that name no account. Local only: the quota rows read above
         /// follow `includesRowsWithNoAccount`, the adoption mark, and nothing else.
         public let liveIsFirstAccount: Bool
-        /// The one-time pass over past session files is recorded as complete; until then the
-        /// first account reads its own sessions only (`AccountKey.localOwner`).
+        /// The tool's one-time pass over past session files is recorded as complete; until then
+        /// the first account reads its own sessions only (`AccountKey.localOwner`).
         public let sessionOwnersAssigned: Bool
 
         public init(live: AccountKey?, includesRowsWithNoAccount: Bool,
@@ -54,9 +54,9 @@ extension SQLiteStore {
         /// name no account when it is the first identified account; when the owner could not be
         /// decided, no session, as on the quota side: an owner no session carries, because a
         /// stored `account_key` is never the empty string.
-        public func localOwner(tool: Tool) -> LocalOwner? {
+        public var localOwner: LocalOwner? {
             if readsNothing { return .only(AccountKey(rawValue: "")) }
-            return AccountKey.localOwner(tool: tool, live: live, firstAccount: liveIsFirstAccount,
+            return AccountKey.localOwner(live: live, firstAccount: liveIsFirstAccount,
                                          ownersAssigned: sessionOwnersAssigned)
         }
 
@@ -87,7 +87,7 @@ extension SQLiteStore {
                 let first = try Self.firstIdentifiedAccount(db, tool: tool)
                 let assigned = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = ?",
-                    arguments: [Self.sessionOwnerPassKey]) != nil
+                    arguments: [Self.sessionOwnerPassKey(tool: tool)]) != nil
                 return HistoryOwner(live: AccountKey(rawValue: live),
                                     includesRowsWithNoAccount: adopted != nil,
                                     liveIsFirstAccount: first?.rawValue == live,
