@@ -341,4 +341,72 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(rows.map(\.eventType), ["account_switched"])
         XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
     }
+    // MARK: Quota history, forecast and notifications per account
+
+    /// Every row a Claude poll writes names the account it was read for.
+    func testNewClaudeRowsCarryTheirAccount() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true))
+        for table in ["forecast_log", "state_transitions", "poll_snapshots", "quota_series",
+                      "notification_events"] {
+            let all = try await count("SELECT COUNT(*) FROM \(table) WHERE tool = 'claude'")
+            let owned = try await count("""
+                SELECT COUNT(*) FROM \(table)
+                WHERE tool = 'claude' AND account_key = '\(accountA.rawValue)'
+                """)
+            XCTAssertGreaterThan(all, 0, table)
+            XCTAssertEqual(owned, all, table)
+        }
+    }
+
+    /// A returning Claude account resumes its own forecast, compared with its own last reading
+    /// only, and its own notification state: a block it already told is not told again on the
+    /// return, while what changed while it was away sends nothing.
+    func testReturningAccountResumesItsOwnForecastAndNotifications() async throws {
+        let resets = Date().addingTimeInterval(3 * 3600)
+        await poll(reading(accountA, used: 90, plan: "max", email: "a@example.com",
+                           resetsAt: resets))
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true, resetsAt: resets))
+        XCTAssertEqual(presenter.presented, [.overQuota])
+
+        await poll(reading(accountB, used: 30, plan: "pro", email: "b@example.com"))
+        await poll(reading(accountB, used: 31, plan: "pro", email: "b@example.com"))
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true, resetsAt: resets))
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true, resetsAt: resets))
+
+        XCTAssertEqual(presenter.presented, [.overQuota], "A's block was told once, as A's")
+        let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .claude)
+        XCTAssertEqual(delta, 0, "from A's own 100, not from B's 31")
+        let rowsA = try await count("""
+            SELECT COUNT(*) FROM notification_events WHERE account_key = '\(accountA.rawValue)'
+            """)
+        XCTAssertEqual(rowsA, 1)
+        let rowsB = try await count("""
+            SELECT COUNT(*) FROM notification_events WHERE account_key = '\(accountB.rawValue)'
+            """)
+        XCTAssertEqual(rowsB, 0)
+    }
+
+    /// After a relaunch the live Claude account's forecast is seeded from its own readings
+    /// only, not from another account's or from the rows recorded before accounts were tracked.
+    func testRelaunchSeedsTheForecastFromTheLiveAccountsOwnReadings() async throws {
+        try await store.writePoll(snapshot: reading(nil, used: 70, plan: "max",
+                                                    email: "a@example.com"),
+                                  lastLocalActivityAt: nil, now: Date().addingTimeInterval(-900))
+        await poll(reading(accountB, used: 50, plan: "pro", email: "b@example.com"))
+        await poll(reading(accountA, used: 10, plan: "max", email: "a@example.com"))
+        await poll(reading(accountA, used: 12, plan: "max", email: "a@example.com"))
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+        let delta = await coordinator.lastTwoPollDeltaForTesting(tool: .claude)
+        XCTAssertEqual(delta, 2, "seeded from A's own 10 and 12")
+    }
 }
