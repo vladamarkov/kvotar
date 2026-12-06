@@ -317,7 +317,7 @@ final class SQLiteStoreAccountsTests: XCTestCase {
                 tool: tool, since: base.addingTimeInterval(-1), account: personal)
             XCTAssertTrue(seed.isEmpty)
 
-            // And the rows with no account are still read as such (Claude's ordinary history).
+            // And the rows with no account are still read as such (the history from before accounts).
             let unnamed = try await store.readLatestPollSnapshot(tool: tool)
             XCTAssertEqual(unnamed?.snapshot.primaryUsedPct, 77)
         }

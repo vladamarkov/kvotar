@@ -74,8 +74,9 @@ public actor NotificationEngine {
     private var wasInWarningThisWindow: [Tool: Bool] = [:]
     private var hadOpenWindowLastPoll: [Tool: Bool] = [:]
 
-    /// The account each tool's notification state belongs to (decision record 0006). Nil for a
-    /// tool that names none: its `settings` keys are the plain per-tool ones, as always.
+    /// The account each tool's notification state belongs to (decision record 0006). Nil while
+    /// the engine is pointed at no account: its `settings` keys are then the plain per-tool ones,
+    /// which the store carries to the tool's first identified account once.
     private var accounts: [Tool: AccountKey] = [:]
     /// Whether the tool's account still owes its silent baseline; nil until read from the store.
     private var baselinePending: [Tool: Bool] = [:]

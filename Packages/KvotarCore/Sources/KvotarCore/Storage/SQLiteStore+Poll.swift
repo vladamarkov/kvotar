@@ -45,8 +45,8 @@ extension SQLiteStore {
                     outcome = try Self.writeAccount(
                         db, snapshot: snapshot, accountKey: accountKey, now: now)
                 } else if snapshot.email != nil || snapshot.planType != nil {
-                    // No account named (Claude): identity is upserted only when the poll has it,
-                    // and the live pointer is left alone.
+                    // No account named (a reader that names none): identity is upserted only
+                    // when the poll has it, and the live pointer is left alone.
                     try db.execute(sql: """
                         INSERT INTO accounts (tool, email, plan_type, updated_at)
                         VALUES (?, ?, ?, ?)
@@ -104,7 +104,7 @@ extension SQLiteStore {
                         // which reports none, and on any Codex payload that omits it.
                         snapshot.primaryWindowSeconds,
                         // Whose reading this is, and the plan it was read under (decision record
-                        // 0006). Both NULL on Claude's rows until Claude names its account.
+                        // 0006). Both NULL on rows recorded before accounts were tracked.
                         accountKey,
                         snapshot.planType,
                     ])
@@ -238,8 +238,8 @@ extension SQLiteStore {
     /// Returns nil when no poll has ever been persisted.
     ///
     /// **An exact-owner read (decision record 0006).** It returns the newest row of `account` and
-    /// of nothing else; `nil` means the rows with no account, which is Claude's ordinary history
-    /// and what Codex recorded before accounts were tracked. The email comes from that account's
+    /// of nothing else; `nil` means the rows with no account: what either tool recorded before
+    /// accounts were tracked. The email comes from that account's
     /// own row and the plan from the reading itself, never from another account. The restored
     /// snapshot carries `account` as its key.
     public func readLatestPollSnapshot(
