@@ -597,6 +597,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
             historyWindow?.refreshIfOpen()
         }
+        // A pass that starts holding local reads takes the window's content away, as an account
+        // change does; the load that follows waits for the pass.
+        coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
+            historyWindow?.accountChanged()
+        }
         // The status-item menu item keeps the ordinary opening — Summary · All.
         menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }
         // The popover's footer passes nil (ordinary opening); `N more projects ›` passes a

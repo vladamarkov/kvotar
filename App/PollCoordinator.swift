@@ -162,6 +162,12 @@ final class PollCoordinator {
     /// owner are not read yet, so its local figures would be partial: none is shown, stored or
     /// notified (`holdsLocalRead`).
     private var ownerPassRunning: Set<Tool> = []
+    /// Raised when a tool's owner pass starts and when its hold ends: a local read begun under
+    /// another value read the other side of that change and is not published.
+    private var localReadEpoch: [Tool: Int] = [:]
+    /// Called when an owner pass starts holding the live account's local reads (an open History
+    /// then leaves its content and waits).
+    var onOwnerPassHoldStarted: (() -> Void)?
     /// Tests only: sees the inputs a poll hands the state engine.
     var onStateInputsForTesting: ((StateInputs) -> Void)?
     /// Tests only: runs after a session limit event's stored-owner lookup, before its write.
@@ -913,6 +919,7 @@ final class PollCoordinator {
         }
         dailyRefreshInFlight.insert(tool)
         let startedUnder = activation[tool]
+        let epoch = localReadEpoch[tool, default: 0]
         Task(priority: .utility) { [weak self] in
             let now = Date()
             let calendar = Calendar.current
@@ -925,15 +932,18 @@ final class PollCoordinator {
             }
             await MainActor.run { self?.finishDailyRefresh(tool: tool, reason: reason,
                                                             result: result, now: now,
-                                                            startedUnder: startedUnder) }
+                                                            startedUnder: startedUnder,
+                                                            epoch: epoch) }
         }
     }
 
     func finishDailyRefresh(tool: Tool, reason: String,
                                     result: Result<DailyLocalReport, Error>, now: Date,
-                                    startedUnder: Int?) {
-        // A report read while another account was live is dropped and read again.
-        guard activation[tool] == startedUnder else {
+                                    startedUnder: Int?, epoch: Int? = nil) {
+        // A report read while another account was live, or across the start or end of the
+        // tool's owner pass, is dropped and read again.
+        guard activation[tool] == startedUnder,
+              epoch.map({ $0 == localReadEpoch[tool, default: 0] }) ?? true else {
             dailyRefreshInFlight.remove(tool)
             dailyRefreshPending.remove(tool)
             refreshDailyReport(tool, reason: "account")
@@ -1875,6 +1885,13 @@ final class PollCoordinator {
         }
         let passStart = Date()
         ownerPassRunning.insert(tool)
+        localReadEpoch[tool, default: 0] += 1
+        if holdsLocalRead(tool) {
+            // What is on screen was read with the narrower rule: the loading state replaces it
+            // now, not at the next read.
+            viewModel.applyDailyReport(tool: tool, .loading)
+            onOwnerPassHoldStarted?()
+        }
         await whileOwnerPassRunsForTesting?(tool)
         let assigned = OSAllocatedUnfairLock(initialState: 0)
         let write: @Sendable ([String: AccountKey]) async -> Bool = { owners in
@@ -1903,19 +1920,21 @@ final class PollCoordinator {
                                "sessions_assigned": "\(assigned.withLock { $0 })",
                                "complete": summary.complete ? "true" : "false",
                                "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
+        // Recorded first, so the reloads below read the sessions with no owner under the first
+        // account. A completion that could not be written leaves them out until it is. The hold
+        // lasts until every reader has learned it.
+        if summary.complete, (try? await store.writeSetting(
+            key: key, value: String(Int(passStart.timeIntervalSince1970)))) != nil {
+            await noteSessionOwnersAssigned(tool: tool)
+        }
         ownerPassRunning.remove(tool)
+        localReadEpoch[tool, default: 0] += 1
         guard summary.complete else {
             // Ended incomplete: the section shows what the existing rule gives, and a History
             // load that waited reads now.
             refreshDailyReport(tool, reason: "session-owners")
             onSessionOwnersAssigned?()
             return
-        }
-        // Recorded first, so the reloads below read the sessions with no owner under the first
-        // account. A completion that could not be written leaves them out until it is.
-        if (try? await store.writeSetting(
-            key: key, value: String(Int(passStart.timeIntervalSince1970)))) != nil {
-            await noteSessionOwnersAssigned(tool: tool)
         }
         refreshDailyReport(tool, reason: "session-owners")
         // The popover's local figures (the 7- and 30-day values among them) were computed

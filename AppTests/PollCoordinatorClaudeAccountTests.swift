@@ -786,6 +786,10 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         try await legacyTodaysSession("s-2", account: nil, tokens: 7)
         await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
         _ = await coordinator.historyReport()   // the window's first load, before the pass
+        let before = await freshDayTokens()
+        XCTAssertNotNil(before, "a day report is on screen before the pass")
+        var holdStarted = 0
+        coordinator.onOwnerPassHoldStarted = { holdStarted += 1 }
 
         var duringPass: DailyLocalReportState?
         var historyBeforeEnd = false
@@ -794,8 +798,17 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         var storedActivity: Double?? = .none
         coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
             XCTAssertTrue(self.coordinator.holdsLocalRead(.claude))
-            self.coordinator.refreshDailyReport(.claude, reason: "test")
+            // Nothing asks for a read: the pass's own start puts the section into loading.
             duringPass = self.viewModel.dailyReport(for: .claude)
+            // A read begun before the pass started lands now: it is not published.
+            let early = DailyLocalReport(
+                tool: .claude, dayStart: Calendar.current.startOfDay(for: Date()),
+                readUntil: Date(), totalTokens: 999, sessionCount: 1, cacheHitRatio: nil,
+                projects: [], lastEventAt: nil, value: 0, surfaces: [])
+            self.coordinator.finishDailyRefresh(
+                tool: .claude, reason: "test", result: .success(early), now: Date(),
+                startedUnder: self.coordinator.activation[.claude], epoch: 0)
+            XCTAssertNotEqual(self.shownTokens, 999, "a read from before the pass is dropped")
             let history = Task { [coordinator = self.coordinator!] in
                 _ = await coordinator.historyReport()
                 historyDone.value = true
@@ -818,6 +831,7 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         coordinator.whileOwnerPassRunsForTesting = nil
 
         XCTAssertEqual(duringPass, .loading, "the loading state, not an empty day")
+        XCTAssertEqual(holdStarted, 1, "an open History is told at the pass's start")
         XCTAssertFalse(historyBeforeEnd, "History waits for the pass")
         let historyRead = await until { historyDone.value }
         XCTAssertTrue(historyRead, "and reads once it has ended")
