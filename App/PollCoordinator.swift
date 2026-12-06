@@ -162,6 +162,8 @@ final class PollCoordinator {
     /// owner are not read yet, so its local figures would be partial: none is shown, stored or
     /// notified (`holdsLocalRead`).
     private var ownerPassRunning: Set<Tool> = []
+    /// Tests only: sees the inputs a poll hands the state engine.
+    var onStateInputsForTesting: ((StateInputs) -> Void)?
     /// Tests only: runs after a session limit event's stored-owner lookup, before its write.
     var afterQuota429LookupForTesting: (() async -> Void)?
     /// Tests only: runs once the owner pass counts as running, before it reads any file.
@@ -535,7 +537,7 @@ final class PollCoordinator {
                 tool: tool, snapshot: snapshot, health: .unknown,
                 forecast: restoredForecast,
                 trigger: .restore, now: now,
-                lastLocalActivityAt: local?.lastActivityAt)
+                lastLocalActivityAt: holdsLocalRead(tool) ? nil : local?.lastActivityAt)
             let evaluation = await stateEngine.evaluate(inputs)
             await logForecast(tool: tool, snapshot: snapshot, forecast: restoredForecast,
                               evaluation: evaluation, now: now)
@@ -1277,7 +1279,10 @@ final class PollCoordinator {
             // `activeSurfaces(now:)` — buckets with a token event inside the 8-minute idle gap —
             // not `surfaces`, which is the whole window's split (A28: a surface used once on
             // Monday held the Codex tab amber all week).
-            let work = SurfaceWorkSplit(local?.surfaceShares ?? [])
+            // While the tool's owner pass runs the local read is partial: none of it feeds the
+            // state, the forecast row or a notice (`holdsLocalRead`).
+            let localInputs = holdsLocalRead(tool) ? nil : local
+            let work = SurfaceWorkSplit(localInputs?.surfaceShares ?? [])
             let activeSurfaces = work.activeSurfaces(now: now)
             let inputs = StateInputs(tool: tool, snapshot: snapshot, health: health,
                                      forecast: forecastResult, trigger: .poll, now: now,
@@ -1285,8 +1290,9 @@ final class PollCoordinator {
                                      utilDeltaLast2Polls: twoPollDelta,
                                      localTokensLast2Min: localTokens,
                                      activeSurfaceBucketCount: activeSurfaces.count,
-                                     subagentCount: local?.subagentCount ?? 0,
+                                     subagentCount: localInputs?.subagentCount ?? 0,
                                      lastLocalActivityAt: localActivityAt)
+            onStateInputsForTesting?(inputs)
             let evaluation = await stateEngine.evaluate(inputs)
             let state = evaluation.state
             // `now:` threaded so the `quota_series` row's `polled_at` and the recompute's clock
@@ -1450,7 +1456,7 @@ final class PollCoordinator {
                 localTokensLast2Min: localTokens,
                 lastLocalActivityAt: localActivityAt,
                 activeSurfaceBucketCount: activeSurfaces.count,
-                model: local?.model, project: local?.project,
+                model: localInputs?.model, project: localInputs?.project,
                 surfaces: activeSurfaces.map(\.label), now: now)
             if arrival == .switched {
                 // The first poll after a switch sends nothing; what it shows becomes the
@@ -2067,7 +2073,10 @@ final class PollCoordinator {
         // surfaces and held §13 rule 8 on. Split once, here, and hand the engines the same
         // definition `DisplayFormatter` names from — the recency-filtered `activeSurfaces(now:)`
         // since STEP_192, as in `pollOnceInner`.
-        let activeSurfaces = SurfaceWorkSplit(local?.surfaceShares ?? []).activeSurfaces(now: now)
+        // While the tool's owner pass runs the local read is partial (`holdsLocalRead`).
+        let localInputs = holdsLocalRead(tool) ? nil : local
+        let activeSurfaces = SurfaceWorkSplit(localInputs?.surfaceShares ?? [])
+            .activeSurfaces(now: now)
         let adapter = tool == .claude ? claude : codex
         let health = await adapter.health
         let inputs = StateInputs(tool: tool, snapshot: cached, health: health,
@@ -2076,7 +2085,7 @@ final class PollCoordinator {
                                  utilDeltaLast2Polls: twoPollDelta,
                                  localTokensLast2Min: localTokens,
                                  activeSurfaceBucketCount: activeSurfaces.count,
-                                 subagentCount: local?.subagentCount ?? 0,
+                                 subagentCount: localInputs?.subagentCount ?? 0,
                                  lastLocalActivityAt: await localActivityAt(tool, local))
         guard activation[tool] == startedUnder else { return nil }
         let evaluation = await stateEngine.evaluate(inputs)

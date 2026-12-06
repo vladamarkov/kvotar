@@ -827,6 +827,33 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertTrue(shown, "after the pass: every session of the day")
     }
 
+    /// While the pass runs, a poll for the first account hands the state engine no local
+    /// input: no active surface, no subagent, no activity time, no recent tokens. After the pass
+    /// the same work counts.
+    func testPollUsesNoLocalInputWhileThePassRuns() async throws {
+        try await todaysSession("s-a", account: accountA, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        var during: StateInputs?
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            self.coordinator.onStateInputsForTesting = { during = $0 }
+            _ = await self.poll(self.reading(accountA, used: 10, plan: "max",
+                                             email: "a@example.com"))
+            self.coordinator.onStateInputsForTesting = nil
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        let held = try XCTUnwrap(during)
+        XCTAssertEqual(held.activeSurfaceBucketCount, 0)
+        XCTAssertEqual(held.subagentCount, 0)
+        XCTAssertNil(held.lastLocalActivityAt)
+        XCTAssertNil(held.localTokensLast2Min)
+
+        var after: StateInputs?
+        coordinator.onStateInputsForTesting = { after = $0 }
+        await poll(reading(accountA, used: 11, plan: "max", email: "a@example.com"))
+        XCTAssertEqual(after?.activeSurfaceBucketCount, 1, "the same work counts after the pass")
+    }
+
     /// The first Claude account's day holds the sessions with no owner, at first proof, after
     /// A → B → A and after a relaunch; the second account's day holds its own only.
     func testFirstClaudeAccountDayHoldsSessionsWithNoOwner() async throws {
