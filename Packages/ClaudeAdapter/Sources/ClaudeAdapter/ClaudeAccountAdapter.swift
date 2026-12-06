@@ -271,7 +271,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             prepaidSkipLogged = false
             cachedIsEnterprise = false
         }
-        if let verified = resolved?.profile {
+        if let verified = resolved?.profile, Self.accountKey(of: verified) != nil {
             applyProfile(verified, token: token)
         }
         // Collapse the endpoint's sub-second `resets_at` wobble to one stable value per window so
@@ -756,7 +756,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         profileFetchedForToken = token
 
         switch await fetchProfile(token: token) {
-        case .answered(let profile):
+        case .answered(let profile) where Self.accountKey(of: profile) != nil:
             applyProfile(profile, token: token)
             if cachedEmail != nil { return }
         case .refused:
@@ -765,6 +765,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             tokenOwner = (token, .unidentified)
             cachedEmail = nil
             cachedPlanType = nil
+        case .answered:
+            Logger.info("Claude profile names no usable account — owner not proven yet",
+                        component: .claudeAccountAdapter)
         case .unavailable:
             break
         }
@@ -783,7 +786,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func applyProfile(_ profile: ClaudeProfileResponse, token: String) {
         profileFetchedForToken = token
-        tokenOwner = (token, Self.accountKey(of: profile))
+        if let owner = Self.accountKey(of: profile) { tokenOwner = (token, owner) }
         cachedEmail = profile.account.email
         cachedPlanType = Self.planType(from: profile)
         cachedOrgId = profile.organization?.uuid
@@ -795,11 +798,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     enum ProfileOutcome {
         /// The profile answered.
         case answered(ClaudeProfileResponse)
-        /// The token may not read its profile (401 or 403, for example a token without the
-        /// profile scope; any other refusal), or the answer cannot be read: asking again will
-        /// not change it.
+        /// The token may not read its profile: 401 or 403, for example a token without the
+        /// profile scope. Asking again will not change it.
         case refused
-        /// A network error, a 429 or a 5xx: it may pass.
+        /// Anything else that is not an answer: a network error, any other status, or a body
+        /// that does not decode. It may pass.
         case unavailable
     }
 
@@ -823,33 +826,32 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             Logger.info("Claude profile endpoint non-2xx",
                         component: .claudeAccountAdapter,
                         metadata: ["status": "\(response.statusCode)"])
-            let mayPass = response.statusCode == 429 || response.statusCode >= 500
-            return mayPass ? .unavailable : .refused
+            return response.statusCode == 401 || response.statusCode == 403
+                ? .refused : .unavailable
         }
         guard let profile = try? JSONDecoder().decode(ClaudeProfileResponse.self, from: data) else {
             Logger.info("Claude profile answer could not be read",
                         component: .claudeAccountAdapter)
-            return .refused
+            return .unavailable
         }
         return .answered(profile)
     }
 
-    /// The account a profile names: one login in one organisation (decision record 0006). A
-    /// profile that names no usable login or organisation gives the "account not identified"
-    /// mode. The raw ids exist only inside this call.
-    static func accountKey(of profile: ClaudeProfileResponse) -> AccountKey {
-        accountKey(accountUuid: profile.account.uuid,
-                   organizationUuid: profile.organization?.uuid) ?? .unidentified
+    /// The account a profile names: one login in one organisation (decision record 0006), or
+    /// nil when it names no usable login or organisation: then the owner is not proven. The raw
+    /// ids exist only inside this call.
+    static func accountKey(of profile: ClaudeProfileResponse) -> AccountKey? {
+        accountKey(accountUuid: profile.account.uuid, organizationUuid: profile.organization?.uuid)
     }
 
-    /// The key of a Claude login in an organisation, or nil when either id is missing. The ids
-    /// are compared in lower case, so the same account gives the same key whichever source
-    /// spells it.
+    /// The key of a Claude login in an organisation, or nil when either id is missing or is not
+    /// a UUID (the check the Claude app source makes). The ids are hashed in their lower-case
+    /// UUID form, so the same account gives the same key whichever source spells it.
     static func accountKey(accountUuid: String?, organizationUuid: String?) -> AccountKey? {
-        guard let account = AccountKey.usableId(accountUuid),
-              let organization = AccountKey.usableId(organizationUuid) else { return nil }
-        return .identified(tool: .claude, userId: account.lowercased(),
-                           workspaceId: organization.lowercased())
+        guard let account = accountUuid.flatMap(UUID.init(uuidString:)),
+              let organization = organizationUuid.flatMap(UUID.init(uuidString:)) else { return nil }
+        return .identified(tool: .claude, userId: account.uuidString.lowercased(),
+                           workspaceId: organization.uuidString.lowercased())
     }
 
     // MARK: - Credential change during an advertised cooldown (Baseline §9.3, STEP_168)

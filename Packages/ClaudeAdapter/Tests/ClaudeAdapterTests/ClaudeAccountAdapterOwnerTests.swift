@@ -15,6 +15,7 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     private let lock = NSLock()
     private var profiles: [String: Profile] = [:]
     private var profileStatus: [String: Int] = [:]
+    private var profileBody: [String: Data] = [:]
     private var unreachable: Set<String> = []
     private var calls: [(path: String, token: String)] = []
 
@@ -22,8 +23,11 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
         lock.withLock { profiles[token] = Profile(account: account, organization: organization,
                                                   email: email) }
     }
-    func setProfileStatus(_ token: String, _ status: Int) {
+    func setProfileStatus(_ token: String, _ status: Int?) {
         lock.withLock { profileStatus[token] = status }
+    }
+    func setProfileBody(_ token: String, _ body: Data?) {
+        lock.withLock { profileBody[token] = body }
     }
     func setProfileUnreachable(_ token: String, _ value: Bool) {
         lock.withLock { if value { unreachable.insert(token) } else { unreachable.remove(token) } }
@@ -44,6 +48,7 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
             }
             if unreachable.contains(token) { return nil }
             if let status = profileStatus[token] { return (Data("{}".utf8), status) }
+            if let body = profileBody[token] { return (body, 200) }
             guard let profile = profiles[token] else { return (Data("{}".utf8), 403) }
             var account: [String: Any] = ["email": profile.email, "has_claude_max": true]
             account["uuid"] = profile.account
@@ -127,6 +132,7 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
             key(accountA, orgOne))
         XCTAssertNil(ClaudeAccountAdapter.accountKey(accountUuid: accountA, organizationUuid: " "))
         XCTAssertNil(ClaudeAccountAdapter.accountKey(accountUuid: nil, organizationUuid: orgOne))
+        XCTAssertNil(ClaudeAccountAdapter.accountKey(accountUuid: "user-1", organizationUuid: orgOne))
     }
 
     func testOneLoginInTwoOrganisationsGivesTwoKeys() async throws {
@@ -180,11 +186,33 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(fetcher.profileCalls("tok-a"), 2)
     }
 
-    func testServerErrorOnTheProfileWaits() async throws {
-        for status in [500, 503, 429] {
-            let (adapter, fetcher, _, _) = make()
-            fetcher.setProfileStatus("tok-a", status)
+    /// Only 401 and 403 are a refusal. Any other answer that is not a usable profile leaves the
+    /// owner unproven: no reading is returned, so none can be stored or compared, and the same
+    /// token recovers on the next warm poll with no switch in between.
+    func testAnswerThatIsNotAUsableProfileWaitsAndTheSameTokenRecovers() async throws {
+        let garbage = Data("not json".utf8)
+        let noIds = Data(#"{"account":{"email":"a@example.com"}}"#.utf8)
+        let notUuids = Data(#"{"account":{"uuid":"user-1"},"organization":{"uuid":"org-1"}}"#.utf8)
+        let cases: [(String, (AccountsFetcher) -> Void)] = [
+            ("404", { $0.setProfileStatus("tok-a", 404) }),
+            ("400", { $0.setProfileStatus("tok-a", 400) }),
+            ("408", { $0.setProfileStatus("tok-a", 408) }),
+            ("500", { $0.setProfileStatus("tok-a", 500) }),
+            ("503", { $0.setProfileStatus("tok-a", 503) }),
+            ("garbage", { $0.setProfileBody("tok-a", garbage) }),
+            ("no ids", { $0.setProfileBody("tok-a", noIds) }),
+            ("not uuids", { $0.setProfileBody("tok-a", notUuids) }),
+        ]
+        for (name, breakIt) in cases {
+            let (adapter, fetcher, _, clock) = make()
+            breakIt(fetcher)
             await assertOwnerNotEstablished(adapter)
+            clock.advance(60)
+            fetcher.setProfileStatus("tok-a", nil)
+            fetcher.setProfileBody("tok-a", nil)
+            let next = try await adapter.fetchQuotaSnapshot()
+            XCTAssertEqual(next.accountKey, key(accountA, orgOne), name)
+            XCTAssertEqual(fetcher.profileCalls("tok-a"), 2, name)
         }
     }
 
@@ -201,11 +229,10 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         }
     }
 
-    func testProfileWithNoOrganisationIsTheUnidentifiedMode() async throws {
+    func testProfileWithNoOrganisationIsNotProven() async throws {
         let (adapter, fetcher, _, _) = make()
         fetcher.setProfile("tok-a", account: accountA, organization: nil, email: "a@example.com")
-        let snapshot = try await adapter.fetchQuotaSnapshot()
-        XCTAssertEqual(snapshot.accountKey, .unidentified)
+        await assertOwnerNotEstablished(adapter)
     }
 
     /// Claude Code rotates its token often. A rotation on one account keeps the key, so the
