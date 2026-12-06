@@ -451,6 +451,14 @@ by design.
 - A reset that moves by more than 60 s is a new cycle and starts the buckets at zero.
 - The running totals are saved per tool under `monthly_attrib_accum_<tool>`
   ([storage](storage.md#the-settings-table)) because a month outlives many launches.
+- While a tool's one-time pass over past sessions runs for its first account, local activity is
+  not known ([local usage](local-usage.md#sessions-by-account)): a rise measured across the pass,
+  or by the first poll after it, moves the high-water mark and stays in the residual
+  (`record(attributes: false)`; test
+  `PollCoordinatorClaudeAccountTests.testMonthlyRiseAcrossThePassStaysUnattributed`). That a rise
+  spans the pass is held in memory, per tool, until that account's next monthly reading: if Kvotar
+  quits first, or another monthly account of the same tool polls first, the outstanding rise can be
+  booked as Elsewhere for the rest of the cycle (Known gaps). The monthly total stays correct.
 - It runs on every successful poll whose reading has a monthly limit, windows or not. Between polls
   the stored split is read without advancing (`current(for:)`), so nothing is filed to an
   interval no poll measured.
@@ -485,6 +493,7 @@ rows do not return (Decided 1). `offMachine` and `unattributed` are internal nam
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| A rise across an owner pass can be booked as Elsewhere | The note that a monthly rise spans a running owner pass is kept in memory, per tool. If Kvotar quits, or another monthly account of the same tool polls, before that account's next monthly reading, the outstanding rise can be booked as Elsewhere for the rest of the cycle. The monthly total is unaffected | Accept (once, at the first launch after an update), or keep the note per account and across a relaunch |
 | No credits or monthly limit for a Codex Business account | A Business workspace reports plan `team`, which falls under "other plans": no credits section, and no observed monthly limit to show ([decision 0006](../decisions/0006-accounts.md)) | Proposal: decide credits and the monthly limit for a Business account once one has real usage to read |
 | Orphan split cards | `ExplanationElement.thisMachine` and `.unattributed` have cards but no row uses them, and the `.monthlyOffMachine` registry body never renders (the `Not seen locally` fact passes its own body). `MonthlyAttribution`'s doc still describes rows on a Monthly card | (Decided 1) Delete the `This machine` and `Unattributed` cards and the unused `Elsewhere` text, keeping the element id; fix the doc |
 | An internal name as user copy | The `.unattributed` card text opens `**Unattributed.**` (`ExplanationRegistry`), the internal name the maintainer ruled out of copy | (Decided 1) Deleted with the card |

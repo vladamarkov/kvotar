@@ -17,7 +17,8 @@ has a row in *Known gaps* below, which a later agreed issue closes.
 1. **A 429 with no `Retry-After` header is handled like `Retry-After: 0`:** the plain 120 s retry
    and the refused-recently floor, and no stored hold. Reason: a missing header is not a deadline
    the server stated, and only a stated deadline should create a hold that survives a relaunch.
-   Today the adapters turn a missing header into 120, so it becomes a stored 120 s hold.
+   Today the usage call still turns a missing header into 120, so it becomes a stored 120 s hold;
+   a Claude profile 429 already follows this ruling.
 2. **The plain 120 s retry gets positive jitter only:** a random wait of 120–125 s after a
    `Retry-After: 0` refusal (and, by Decided 1, after a refusal with no header). Reason: two Macs on
    one account should not retry in lock-step, and a retry earlier than the roughly 120 s refill
@@ -86,18 +87,26 @@ it is stale is [quota readings](quota-readings.md); which state a tool is in is
   − age)`, where `age` is the time since the newest stored poll for that tool; no stored poll, or an
   age of 120 s or more, polls at once; a negative age (clock skew) waits the full 120 s. Reason: a
   relaunch once polled 4 s after the outgoing process and collected more refusals. The restored
-  reading is already on screen, so the wait costs nothing. (`PollBackoffPolicy.firstPollDelay`;
-  `PollCoordinator.runLoop`; `testFirstPollDelay*`)
+  reading is already on screen, so the wait costs nothing. The newest stored poll counts whichever
+  account it was for, also a row that names no account and is not restored as the live reading
+  (the first launch after accounts were tracked). (`PollBackoffPolicy.firstPollDelay`;
+  `PollCoordinator.runLoop`, `SQLiteStore.readLatestPollTime`; `testFirstPollDelay*`,
+  `PollCoordinatorClaudeAccountTests.testUnownedRowsStillSetThePollClock`)
 - **A restored hold extends that delay** to the hold's deadline (see *The hold* below).
 - **Sleep.** After a system sleep, the wake refresh (next bullet) ends the wait. The sleeper's
   `Date` deadline is re-checked only between the 120 s slices of a held sleep, so do not rely on
   it to end an ordinary wait at wake. (`sleepRespectingHold`)
 - **Wake.** On `NSWorkspace.didWakeNotification` each tool polls at once, unless it is under a hold
-  or its last poll is younger than the floor. (`PollCoordinator.wakeRefresh`; wired in
-  `AppDelegate`)
+  or its last poll is younger than the floor. Wake, turn alignment and the session tripwire measure
+  "last poll" the same way: this process's last poll, else the restored reading's time, else the
+  previous process's newest stored poll. (`PollCoordinator.wakeRefresh`, `lastPollTime`; wired in
+  `AppDelegate`; test `testUnownedRowsPollClockHoldsWakeAndTripwire`)
 - **Cold poll on Claude.** A Claude poll more than 330 s after the last success makes only the usage
   call; the profile and prepaid calls wait one cadence. The first poll of a launch is never cold
-  (the last-success time is kept in memory only), so it fetches everything. Reason: the moment after
+  (the last-success time is kept in memory only), so it fetches everything. A new token met on a
+  cold poll has no proven owner, so that poll fails as "owner not established" and the next warm
+  poll reads its profile ([Claude account](claude-account.md#whose-reading-it-is)); a usage answer
+  advances the last-success time even then, so the next poll is warm. Reason: the moment after
   a wake is the most contended moment on a shared credential.
   (`ClaudeAccountAdapter.coldPollThreshold`; `testColdStartFetchesSecondariesThenSteadyState`)
 - **Startup network retry.** Until the first success of the launch, a network-shaped failure
@@ -161,8 +170,9 @@ Constants: `retryCadence` 120, `retryAfterFloor` 5, `retryAfterCap` 600, `retryA
 `testRepeat429StillBoundedByTheAbsoluteCeiling`,
 `testZeroRetryAfterEntersTheCadenceRungAndNeverClimbsPastIt`)
 
-A 429 with no `Retry-After` header becomes 120, so today it follows the countdown rows; it is ruled
-to follow the `0` row (Decided 1). The 429 wait is not jittered today; it is ruled to wait
+A usage 429 with no `Retry-After` header becomes 120, so today it follows the countdown rows; it is
+ruled to follow the `0` row (Decided 1). A Claude profile 429 is mapped differently: see
+[Claude's secondary calls](#claudes-secondary-calls). The 429 wait is not jittered today; it is ruled to wait
 120–125 s (Decided 2).
 
 Reasons:
@@ -220,7 +230,12 @@ pending hold binds the next account's polls too (same test).
   (`credentialProbeSlice`) and re-reads the Claude credential, read only, no network. If the token
   differs from the one the last request carried and is not expired, the hold is dropped and Kvotar
   polls at once. With no request made yet this launch (a hold restored at launch), the first re-read
-  only records the token. (`ClaudeAccountAdapter.credentialChanged`; `testCredentialChanged*`)
+  only records the token. With the Claude app connected, each source's fresh token is compared only
+  with the token that source last handed to a poll, and only the source the last poll used is
+  read; a token a profile 429 refused becomes its source's baseline. The baselines live in memory
+  only. (`ClaudeAccountAdapter.credentialChanged`, `ClaudeSourceResolver.credentialChanged`;
+  `testCredentialChanged*`, `ClaudeAppSourceTests.testHoldComparesTheSelectedSourceWithItself`,
+  `testHoldSeesARotationAfterARelaunch`)
   Reason: the only early recoveries observed followed a token rotation.
 
 Reason for the hold: around each long lockout, wake and local-activity polls each probed into the
@@ -231,8 +246,25 @@ cooldown and were refused with the same countdown; a relaunch did the same.
 The profile call and the prepaid-balance call share the usage endpoint's account. They are kept
 off the hot path:
 
-- **Profile:** once per token. (`ClaudeAccountAdapter.fetchProfileIfNeeded`;
-  `testProfileFetchedOncePerToken`)
+- **Profile:** once per token, until it answers or is refused (401 or 403). A failure that may
+  pass (a network error, another status, an answer that does not decode) is asked again on the
+  next warm poll, because until then the token's readings have no owner
+  ([Claude account](claude-account.md#whose-reading-it-is)). (`ClaudeAccountAdapter.fetchProfileIfNeeded`;
+  `testProfileFetchedOncePerToken`, `testUnreachableProfileWaitsAndIsAskedAgain`)
+- **A profile 429 ends the poll as a refused poll**, met by the adapter or by the Claude app source
+  (`ClaudeAccountAdapter.profile429`, the one mapping), under the usage call's two rules: a
+  countdown near the token's expiry is the token, not a wait, and a missing `Retry-After` is the
+  plain retry with no stored hold (Decided 1). A non-zero countdown takes the tool's hold and its
+  stored deadline, recorded with the endpoint `claude_profile`; a repeated one is held for exactly
+  the stated wait, not raised to the ladder's 120 s (`burstDamping: false`). A 429 met during the
+  user's Connect is held and stored as a deadline as soon as Connect returns, its wait capped once
+  at 600 s, and the next poll waits only what is left; one with a zero or missing wait stores no
+  deadline, and the next poll still ends as that refusal, with the plain retry. (`PollCoordinator.rateLimitedStep`; tests
+  `testProfile429HoldsForItsWaitAndRecordsTheProfile`, `testProfile429HoldsNoLongerThanItStated`,
+  `testProfile429InTheSourceEndsThePollAsItsWait`, `testConnectWaitIsStoredAtConnect`,
+  `PollBackoffPolicyTests.testProfileRepeatHoldsOnlyForTheStatedWait`) Reason: asking again on
+  the next poll would go around a stated wait, and a reading under an unproven token is not
+  usable anyway.
 - **Prepaid balance:** only when the profile says Pro or Max, at most one attempt per 15 minutes
   (`prepaidMinInterval` = 900 s), and never again for that token after a 401 or 403. A token change
   reopens the gate. (`refreshPrepaidIfStale`, `fetchPrepaid`; `testTeamProfileNeverCallsPrepaid`,
@@ -350,7 +382,7 @@ Rejected after measurement or incidents; don't re-propose without new evidence.
 |---|---|---|
 | Session-start poll ignores the refused-recently floor | `JSONLTripwirePolicy.deltaArrived` compares only against 45 s. The `PollBackoffPolicy.isElevated` doc comment says this floor exists so a session start cannot poll 45 s after a refusal, as wake and turn end already cannot | Pass `PollCoordinator.pollFloor` into the tripwire, with a test |
 | A `Retry-After: 0` refusal leaves the stored hold | It clears the hold in memory, but `runLoop` writes `poll_cooldown_until.<tool>` only when a hold exists and never clears it on this path. A relaunch inside the old deadline restores a hold the previous process had dropped | Clear the row in the `Retry-After: 0` branch, with a test |
-| A missing `Retry-After` becomes a stored hold | The adapters turn a missing header into 120, so `PollBackoffPolicy.rateLimited` treats it as a countdown: a stored hold and no refused-recently flag | Decided 1: treat it like `Retry-After: 0` (120 s retry, refused-recently floor, no stored hold), with a test; fix the policy's doc comment |
+| A missing `Retry-After` becomes a stored hold | The usage call turns a missing header into 120 (a Claude profile 429 already follows Decided 1), so `PollBackoffPolicy.rateLimited` treats it as a countdown: a stored hold and no refused-recently flag | Decided 1: treat it like `Retry-After: 0` (120 s retry, refused-recently floor, no stored hold), with a test; fix the policy's doc comment |
 | The plain 429 retry is not jittered | `runLoop` sleeps exactly `waitSeconds`, 120 s for `Retry-After: 0` | Decided 2: wait a random 120–125 s on the plain retry only; never alter a non-zero server wait; with a test |
 | Stale code comments | `NullWindowExpeditePolicy` ("base now fixed at 60s"), `TurnBoundaryPolicy` ("60s base"), `PollCoordinator` (`backoff` "starts at 60s", `wakeRefresh` "300s ladder wait", type doc "persisted/decaying base"), `ClaudeAccountAdapter.credentialChanged` ("60 s credential cadence"), `SQLiteStore+PollHealth.swift` ("7-day retention"); `sleepRespectingHold` (says a system sleep ends the wait at the deadline); `TurnBoundaryPolicy` cites a private polling document that is not public | Fix with the next change to each file |
 | `PATTERNS.md` says the poll role includes "proactive slowdown" | That rule was deleted; nothing slows down ahead of a refusal | Remove the words with the next PATTERNS.md edit |

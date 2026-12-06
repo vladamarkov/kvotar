@@ -127,7 +127,7 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         let summary = await adapter.sessionOwners(batchSize: 1) { await collector.add($0) }
 
         XCTAssertEqual(summary.filesScanned, 4)
-        XCTAssertEqual(summary.filesWithoutFirstLine, 1)
+        XCTAssertEqual(summary.filesEmpty, 1)
         XCTAssertEqual(summary.filesUnreadable, 0)
         XCTAssertEqual(summary.filesTagged, 2)
         XCTAssertTrue(summary.allWritten)
@@ -192,6 +192,24 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         let adapter = CodexLocalAdapter(roots: [sessions, archived], metadataReader: .isolated())
         let summary = await adapter.sessionOwners { _ in true }
 
+        XCTAssertEqual(summary.filesUnreadable, 1)
+        XCTAssertFalse(summary.complete)
+    }
+
+    /// A rollout still in its place and unreadable is not stood in for by a copy of the same
+    /// name under the other root: the pass stays open.
+    func testUnreadableFileStillInPlaceKeepsThePassOpenBesideACopy() async throws {
+        let file = try place("codex_local_tagged_personal", as: "rollout-p")
+        try FileManager.default.createDirectory(at: archived, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: file,
+                                         to: archived.appendingPathComponent("rollout-p.jsonl"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: file.path)
+        }
+        let adapter = CodexLocalAdapter(roots: [sessions, archived], metadataReader: .isolated())
+        let summary = await adapter.sessionOwners { _ in true }
         XCTAssertEqual(summary.filesUnreadable, 1)
         XCTAssertFalse(summary.complete)
     }

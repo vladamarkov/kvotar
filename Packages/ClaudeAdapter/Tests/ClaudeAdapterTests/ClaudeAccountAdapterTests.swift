@@ -10,15 +10,15 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     // MARK: - Helpers
 
     /// Builds an adapter whose usage endpoint returns the given fixture, with optional headers.
-    /// The profile endpoint is left unrouted unless `profileFixture` is provided.
+    /// The profile answer is the test's to state; `~/.claude.json` is a missing temporary file
+    /// unless the test passes a fixture.
     private func makeAdapter(
         token: String? = "tok",
         subscriptionType: String? = nil,
         usageFixture: String? = nil,
         usageStatus: Int = 200,
         usageHeaders: [String: String] = [:],
-        profileFixture: String? = nil,
-        profileStatus: Int = 200,
+        profile: MockProfile,
         localConfigURL: URL? = nil
     ) throws -> (ClaudeAccountAdapter, MockFetcher) {
         let fetcher = MockFetcher()
@@ -29,14 +29,11 @@ final class ClaudeAccountAdapterTests: XCTestCase {
             fetcher.setRoute(usageURL, StubResponse(
                 data: Data("{}".utf8), status: usageStatus, headers: usageHeaders))
         }
-        if let profileFixture {
-            fetcher.setRoute(profileURL, StubResponse(
-                data: try fixtureData(profileFixture), status: profileStatus))
-        }
+        try fetcher.setProfile(profile)
         let adapter = ClaudeAccountAdapter(
             tokenProvider: MockTokenProvider(token: token, subscriptionType: subscriptionType),
             fetcher: fetcher,
-            localConfigURL: localConfigURL
+            localConfigURL: localConfigURL ?? isolatedConfigURL()
         )
         return (adapter, fetcher)
     }
@@ -44,7 +41,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     // MARK: - Normalization
 
     func testHealthyNormalization() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
 
         XCTAssertEqual(snap.tool, .claude)
@@ -59,7 +56,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testResetTimestampsParsed() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         let expected = ISO8601DateFormatter().date(from: "2026-06-15T21:00:00Z")
         XCTAssertEqual(snap.primaryResetsAt, expected)
@@ -69,8 +66,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// collapse that to one stable value per window, but still adopt a genuine window rollover.
     func testResetsAtDeJitteredAcrossPolls() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
 
         func usage(reset: String) -> Data {
             Data("""
@@ -104,17 +102,17 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testElevatedAndAtRisk() async throws {
-        let (elevated, _) = try makeAdapter(usageFixture: "usage_elevated")
+        let (elevated, _) = try makeAdapter(usageFixture: "usage_elevated", profile: .refused)
         let elevatedPct = try await elevated.fetchQuotaSnapshot().primaryUsedPct
         XCTAssertEqual(elevatedPct, 62.0)
 
-        let (atRisk, _) = try makeAdapter(usageFixture: "usage_at_risk")
+        let (atRisk, _) = try makeAdapter(usageFixture: "usage_at_risk", profile: .refused)
         let atRiskPct = try await atRisk.fetchQuotaSnapshot().primaryUsedPct
         XCTAssertEqual(atRiskPct, 88.0)
     }
 
     func testBadTiming() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_bad_timing")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_bad_timing", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.primaryUsedPct, 96.0)
         let primary = try XCTUnwrap(snap.primaryUsedPct)
@@ -125,7 +123,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     // MARK: - rate_limit_reached (task line 11)
 
     func testRateLimitReachedWhenOverHundred() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_over_quota_case1")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_over_quota_case1", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.rateLimitReached, true)
     }
@@ -133,7 +131,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     // MARK: - extra_usage cases (Baseline §7.1)
 
     func testExtraUsageEnabledShape() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_extra_enabled")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_extra_enabled", profile: .refused)
         let euSnap = try await adapter.fetchQuotaSnapshot()
         let eu = try XCTUnwrap(euSnap.extraUsage)
         XCTAssertTrue(eu.isEnabled)
@@ -143,7 +141,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testExtraUsageDisabledAllNull() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_extra_disabled")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_extra_disabled", profile: .refused)
         let euSnap = try await adapter.fetchQuotaSnapshot()
         let eu = try XCTUnwrap(euSnap.extraUsage)
         XCTAssertFalse(eu.isEnabled)
@@ -153,7 +151,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testOverQuotaCase1CreditsActive() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_over_quota_case1")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_over_quota_case1", profile: .refused)
         let euSnap = try await adapter.fetchQuotaSnapshot()
         let eu = try XCTUnwrap(euSnap.extraUsage)
         XCTAssertTrue(eu.isEnabled)
@@ -161,7 +159,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testOverQuotaCase3HardBlock() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_over_quota_case3")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_over_quota_case3", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.rateLimitReached, true)
         XCTAssertEqual(snap.extraUsage?.isEnabled, false)
@@ -172,8 +170,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
 
     func testCase2CachedCreditsSurfacedThenInvalidatedOnReset() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
 
         func usage(enabled: Bool, credits: String?, reset: String) -> Data {
             let creditsJSON = credits.map { $0 } ?? "null"
@@ -227,7 +226,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// folds `amount`/`auto_reload_settings` into `snapshot.prepaid`. `amount` is cents (live shape).
     func testPrepaidSuccessFoldsWalletIntoSnapshot() async throws {
         let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_extra_enabled",
-                                                 profileFixture: "profile")
+                                                 profile: .identified("profile"))
         fetcher.setRoute(prepaidURL, StubResponse(data: try fixtureData("prepaid_credits")))
         let snap = try await adapter.fetchQuotaSnapshot()
         let prepaid = try XCTUnwrap(snap.prepaid)
@@ -241,7 +240,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// (the REV-91 rule: only what the app acts on may fail).
     func testPrepaidCurrencyOfAnUnexpectedShapeDegradesToNil() async throws {
         let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_extra_enabled",
-                                                 profileFixture: "profile")
+                                                 profile: .identified("profile"))
         fetcher.setRoute(prepaidURL, StubResponse(data: Data(
             #"{"amount": 3024, "currency": {"code": "EUR"}, "auto_reload_settings": null}"#.utf8)))
         let snap = try await adapter.fetchQuotaSnapshot()
@@ -254,7 +253,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// with `prepaid == nil` (the §2.4a card then drops balance/auto-reload, keeps extra_usage).
     func testPrepaidFailureDoesNotBlockQuotaPoll() async throws {
         let (adapter, _) = try makeAdapter(usageFixture: "usage_extra_enabled",
-                                           profileFixture: "profile")   // prepaid URL unrouted → throws internally
+                                           profile: .identified("profile"))   // prepaid URL unrouted → throws internally
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.primaryUsedPct, 20.0)                // quota poll unaffected
         XCTAssertNil(snap.prepaid)                               // degrade to nil
@@ -272,7 +271,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         // Frozen clock — both polls land at the same instant, well inside the 15-min interval.
         let frozen = Date(timeIntervalSince1970: 1_700_000_000)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { frozen })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
         _ = try await adapter.fetchQuotaSnapshot()
         _ = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(fetcher.requestCount(for: prepaidURL), 1,
@@ -291,7 +290,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(prepaidURL, StubResponse(data: try fixtureData("prepaid_credits")))
         let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { clock.now })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
         _ = try await adapter.fetchQuotaSnapshot()                       // poll 1 — fetches (count 1)
         clock.now = clock.now.addingTimeInterval(ClaudeAccountAdapter.prepaidMinInterval + 1)
         _ = try await adapter.fetchQuotaSnapshot()                       // poll 2 — cold wake, deferred
@@ -338,7 +337,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(teamPrepaidURL, StubResponse(data: try fixtureData("prepaid_credits")))
         let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { clock.now })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
         let snap = try await adapter.fetchQuotaSnapshot()
         try await pollWarm(adapter, clock: clock, ticks: 4)        // 20 min — past prepaidMinInterval
         XCTAssertEqual(fetcher.requestCount(for: teamPrepaidURL), 0,
@@ -353,7 +352,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// still makes the call and folds the wallet.
     func testMaxProfileStillCallsPrepaid() async throws {
         let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_extra_enabled",
-                                                 profileFixture: "profile_max")
+                                                 profile: .identified("profile_max"))
         fetcher.setRoute(prepaidURL, StubResponse(data: try fixtureData("prepaid_credits")))
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(fetcher.requestCount(for: prepaidURL), 1)
@@ -369,7 +368,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(prepaidURL, StubResponse(data: Data("{}".utf8), status: 403))
         let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { clock.now })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(fetcher.requestCount(for: prepaidURL), 1, "the first call is made")
         XCTAssertNil(snap.prepaid)
@@ -388,7 +387,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(prepaidURL, StubResponse(data: Data("{}".utf8), status: 401))
         let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { clock.now })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
         _ = try await adapter.fetchQuotaSnapshot()
         try await pollWarm(adapter, clock: clock, ticks: 4)
         XCTAssertEqual(fetcher.requestCount(for: prepaidURL), 1)
@@ -405,7 +404,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         ])
         let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: SequenceTokenProvider(["A", "A", "B"]), fetcher: fetcher,
+            tokenProvider: SequenceTokenProvider(["A", "A", "B"]), fetcher: fetcher, localConfigURL: isolatedConfigURL(),
             now: { clock.now })
         _ = try await adapter.fetchQuotaSnapshot()                       // A — 403, latched
         try await pollWarm(adapter, clock: clock, ticks: 1)              // A — no call
@@ -422,8 +421,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// later read of a different token answers true. No request is made at any point.
     func testCredentialChangedRecordsABaselineWhenNoneExists() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: SequenceTokenProvider(["A", "B"]), fetcher: fetcher)
+            tokenProvider: SequenceTokenProvider(["A", "B"]), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         let first = await adapter.credentialChanged()
         XCTAssertFalse(first, "no baseline yet — the fresh token becomes it")
         let second = await adapter.credentialChanged()
@@ -433,7 +433,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
 
     /// After a poll the baseline is the token that poll sent; the same token on disk is not a change.
     func testCredentialChangedIsFalseForTheSameToken() async throws {
-        let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_healthy")
+        let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_healthy", profile: .refused)
         _ = try await adapter.fetchQuotaSnapshot()
         let changed = await adapter.credentialChanged()
         XCTAssertFalse(changed)
@@ -443,9 +443,10 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// A rotation after the poll is the sanctioned early probe.
     func testCredentialChangedIsTrueAfterARotation() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: SequenceTokenProvider(["A", "B"]), fetcher: fetcher)
+            tokenProvider: SequenceTokenProvider(["A", "B"]), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         _ = try await adapter.fetchQuotaSnapshot()                       // sent A
         let changed = await adapter.credentialChanged()                  // reads B
         XCTAssertTrue(changed)
@@ -454,10 +455,11 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// The baseline is the token *sent*, so a 429'd request still sets it.
     func testCredentialChangedBaselineIsSetOnA429Too() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: Data("{}".utf8), status: 429,
                                                 headers: ["Retry-After": "3600"]))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: SequenceTokenProvider(["A", "B"]), fetcher: fetcher)
+            tokenProvider: SequenceTokenProvider(["A", "B"]), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { _ in }
         let changed = await adapter.credentialChanged()
         XCTAssertTrue(changed, "A was sent and refused; B on disk is a change")
@@ -467,12 +469,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// hit the pre-poll expiry gate.
     func testCredentialChangedIgnoresAnExpiredReplacement() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
         let frozen = Date(timeIntervalSince1970: 1_700_000_000)
         let adapter = ClaudeAccountAdapter(
             tokenProvider: SequenceTokenProvider(["A", "B"],
                                                  expiresAt: [nil, (frozen.timeIntervalSince1970 - 60) * 1000]),
-            fetcher: fetcher, now: { frozen })
+            fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
         _ = try await adapter.fetchQuotaSnapshot()
         let changed = await adapter.credentialChanged()
         XCTAssertFalse(changed, "expired replacement ⇒ no probe")
@@ -481,9 +484,10 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// A Keychain read that fails answers false — never a probe, never a dialog.
     func testCredentialChangedIsFalseWhenTheReadFails() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
         let provider = ToggleThrowingTokenProvider(token: "tok")
-        let adapter = ClaudeAccountAdapter(tokenProvider: provider, fetcher: fetcher)
+        let adapter = ClaudeAccountAdapter(tokenProvider: provider, fetcher: fetcher, localConfigURL: isolatedConfigURL())
         _ = try await adapter.fetchQuotaSnapshot()
         provider.throwing = true
         let changed = await adapter.credentialChanged()
@@ -503,7 +507,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(prepaidURL, StubResponse(data: try fixtureData("prepaid_credits")))
         let frozen = Date(timeIntervalSince1970: 1_700_000_000)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { frozen })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
 
         let snap = try await adapter.fetchQuotaSnapshot()               // cold start — not a wake
         XCTAssertEqual(fetcher.requestCount(for: profileURL), 1, "cold start fetches profile")
@@ -528,7 +532,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(prepaidURL, StubResponse(data: try fixtureData("prepaid_credits")))
         let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { clock.now })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
 
         _ = try await adapter.fetchQuotaSnapshot()                      // poll 1 — anchors, fetches all
         // Past coldPollThreshold AND past prepaidMinInterval: the prepaid gate is open, so a
@@ -546,12 +550,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// surfaces `extraUsage == nil` (the §2.4a card is then suppressed entirely).
     func testMissingExtraUsageObjectDecodesAsNil() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: Data("""
         { "five_hour": { "resets_at": "2026-06-15T21:00:00Z", "utilization": 12.0 },
           "seven_day": { "resets_at": "2026-06-20T00:00:00Z", "utilization": 8.0 } }
         """.utf8)))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.primaryUsedPct, 12.0)                // poll succeeds
         XCTAssertNil(snap.extraUsage)                           // card suppressed
@@ -565,7 +570,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// its placeholder: `0%`, no reset, the 18 000 s width, `primaryWindowIsUnanchored` — not a
     /// nil percent (the 2026-07-07 drop this test used to pin). The live weekly values stay intact.
     func testNullFiveHourWindowDecodesWithLiveWeekly() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_null_five_hour")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_null_five_hour", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
 
         XCTAssertEqual(snap.primaryUsedPct, 0, "the payload's 0 is kept (REV-80 reverses the drop)")
@@ -585,8 +590,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// The same shape with no weekly at all still reads not-started, never null.
     func testPresentFiveHourWithNullResetIsNotStarted() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         fetcher.setRoute(usageURL, StubResponse(data: Data("""
         { "five_hour": { "resets_at": null, "utilization": 0 }, "seven_day": null }
         """.utf8)))
@@ -601,7 +607,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// normalisation — provider-origin null window, §13 item 12, the monthly layout. Nothing on
     /// that path moved with REV-80.
     func testAbsentFiveHourStaysNullWindow() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_null_both")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_null_both", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.primaryUsedPct)
         XCTAssertNil(snap.primaryResetsAt)
@@ -611,7 +617,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testBothWindowsNullDecodes() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_null_both")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_null_both", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.primaryUsedPct)
         XCTAssertNil(snap.secondaryUsedPct)
@@ -622,8 +628,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// the poll — the other window's live data must survive.
     func testUnparseableResetDegradesWindowInsteadOfFailing() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         fetcher.setRoute(usageURL, StubResponse(data: Data("""
         {
           "five_hour": { "resets_at": "not-a-timestamp", "utilization": 12.0 },
@@ -644,8 +651,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// belonged to is gone, so the disabled shape must render Case 3, not a stale cached value.
     func testNullWindowInvalidatesCreditsCache() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
 
         func usage(enabled: Bool, credits: String?, reset: String?) -> Data {
             let creditsJSON = credits ?? "null"
@@ -682,7 +690,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     // MARK: - Auth / health states
 
     func testSetupRequiredWhenNoToken() async throws {
-        let (adapter, _) = try makeAdapter(token: nil, usageFixture: "usage_healthy")
+        let (adapter, _) = try makeAdapter(token: nil, usageFixture: "usage_healthy", profile: .refused)
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             XCTAssertEqual(error as? AccountAdapterError, .setupRequired)
         }
@@ -691,7 +699,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testReauthRequiredOn401() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", usageStatus: 401)
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", usageStatus: 401, profile: .refused)
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             XCTAssertEqual(error as? AccountAdapterError, .reauthRequired)
         }
@@ -706,12 +714,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// is not thrown, the snapshot returns, and exactly one extra usage GET was made.
     func test401RotationSelfHeals() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRouteSequence(usageURL, [
             StubResponse(data: Data("{}".utf8), status: 401),               // stale token rejected
             StubResponse(data: try fixtureData("usage_healthy"), status: 200),  // rotated token OK
         ])
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: SequenceTokenProvider(["stale", "rotated"]), fetcher: fetcher)
+            tokenProvider: SequenceTokenProvider(["stale", "rotated"]), fetcher: fetcher, localConfigURL: isolatedConfigURL())
 
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.primaryUsedPct, 12.0, "the retry's 200 body is used")
@@ -724,12 +733,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// `.reauthRequired` surfaces immediately (unchanged behaviour), after a single usage GET.
     func test401SameTokenStillReauths() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRouteSequence(usageURL, [
             StubResponse(data: Data("{}".utf8), status: 401),
             StubResponse(data: try fixtureData("usage_healthy"), status: 200),  // would succeed IF retried
         ])
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)   // same token each read
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())   // same token each read
 
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             XCTAssertEqual(error as? AccountAdapterError, .reauthRequired)
@@ -743,12 +753,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// surfaces, and only one retry was attempted — one retry, never a loop.
     func test401PersistsThrowsAfterOneRetry() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRouteSequence(usageURL, [
             StubResponse(data: Data("{}".utf8), status: 401),
             StubResponse(data: Data("{}".utf8), status: 401),
         ])
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: SequenceTokenProvider(["stale", "rotated"]), fetcher: fetcher)
+            tokenProvider: SequenceTokenProvider(["stale", "rotated"]), fetcher: fetcher, localConfigURL: isolatedConfigURL())
 
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             XCTAssertEqual(error as? AccountAdapterError, .reauthRequired)
@@ -761,7 +772,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testRateLimitedWithRetryAfter() async throws {
         let (adapter, _) = try makeAdapter(
             usageFixture: "usage_healthy", usageStatus: 429,
-            usageHeaders: ["Retry-After": "90"])
+            usageHeaders: ["Retry-After": "90"], profile: .refused)
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             guard case .rateLimited(let retryAfter, let details)? = error as? AccountAdapterError else {
                 return XCTFail("expected rateLimited, got \(String(describing: error))")
@@ -775,7 +786,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     }
 
     func testRateLimitedDefaultRetryAfterWhenAbsent() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", usageStatus: 429)
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", usageStatus: 429, profile: .refused)
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             guard case .rateLimited(let retryAfter, let details)? = error as? AccountAdapterError else {
                 return XCTFail("expected rateLimited, got \(String(describing: error))")
@@ -789,11 +800,12 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testRateLimited429BodyRedactsBearerToken() async throws {
         let secret = "SECRET-ACCESS-TOKEN-abc123"
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(
             data: Data("{\"error\":\"rate_limited\",\"leaked\":\"Bearer \(secret)\"}".utf8),
             status: 429, headers: ["Retry-After": "0"]))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: secret), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: secret), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             guard case .rateLimited(_, let details)? = error as? AccountAdapterError,
                   let body = details?.body else {
@@ -815,7 +827,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
                 "X-RateLimit-Limit": "1000",
                 "X-RateLimit-Remaining": "640",
                 "X-RateLimit-Reset": "1800000000",
-            ])
+            ], profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.rateLimitLimit, 1000)
         XCTAssertEqual(snap.rateLimitRemaining, 640)
@@ -826,23 +838,36 @@ final class ClaudeAccountAdapterTests: XCTestCase {
 
     func testEmailFromProfileEndpoint() async throws {
         let (adapter, _) = try makeAdapter(
-            usageFixture: "usage_healthy", profileFixture: "profile")
+            usageFixture: "usage_healthy", profile: .identified("profile"))
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.email, "dev@example.com")
     }
 
-    func testEmailFallsBackToLocalConfigWhenProfileFails() async throws {
-        let (adapter, _) = try makeAdapter(
-            usageFixture: "usage_healthy",
-            profileFixture: "profile", profileStatus: 500,
+    /// A profile with no email takes the one in `~/.claude.json` only when the file names the
+    /// same account; otherwise, and with a refused profile, the reading carries none.
+    func testLocalConfigEmailOnlyForTheAccountItNames() async throws {
+        let (same, _) = try makeAdapter(
+            usageFixture: "usage_healthy", profile: .identified("profile_no_email"),
             localConfigURL: try fixtureURL("local_claude_config"))
-        let snap = try await adapter.fetchQuotaSnapshot()
-        XCTAssertEqual(snap.email, "fallback@example.com")
+        let sameSnap = try await same.fetchQuotaSnapshot()
+        XCTAssertEqual(sameSnap.email, "fallback@example.com")
+
+        let (other, _) = try makeAdapter(
+            usageFixture: "usage_healthy", profile: .identified("profile_no_email"),
+            localConfigURL: try fixtureURL("local_claude_config_other"))
+        let otherSnap = try await other.fetchQuotaSnapshot()
+        XCTAssertNil(otherSnap.email)
+
+        let (refused, _) = try makeAdapter(
+            usageFixture: "usage_healthy", profile: .refused,
+            localConfigURL: try fixtureURL("local_claude_config"))
+        let refusedSnap = try await refused.fetchQuotaSnapshot()
+        XCTAssertNil(refusedSnap.email)
     }
 
     func testProfileFetchedOncePerToken() async throws {
         let (adapter, fetcher) = try makeAdapter(
-            usageFixture: "usage_healthy", profileFixture: "profile")
+            usageFixture: "usage_healthy", profile: .identified("profile"))
         _ = try await adapter.fetchQuotaSnapshot()
         _ = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(fetcher.requestCount(for: profileURL), 1)
@@ -853,14 +878,14 @@ final class ClaudeAccountAdapterTests: XCTestCase {
 
     func testPlanFromProfileProBoolean() async throws {
         let (adapter, _) = try makeAdapter(
-            usageFixture: "usage_healthy", profileFixture: "profile")
+            usageFixture: "usage_healthy", profile: .identified("profile"))
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.planType, "pro")
     }
 
     func testPlanFromProfileMaxBoolean() async throws {
         let (adapter, _) = try makeAdapter(
-            usageFixture: "usage_healthy", profileFixture: "profile_max")
+            usageFixture: "usage_healthy", profile: .identified("profile_max"))
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.planType, "max")
     }
@@ -868,21 +893,21 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testPlanFromKeychainSubscriptionWhenNoProfile() async throws {
         // No profile routed → profile fetch fails → Keychain subscriptionType is used.
         let (adapter, _) = try makeAdapter(
-            subscriptionType: "max", usageFixture: "usage_healthy")
+            subscriptionType: "max", usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.planType, "max")
     }
 
     func testPlanNormalizesOddKeychainValue() async throws {
         let (adapter, _) = try makeAdapter(
-            subscriptionType: "claude_pro_monthly", usageFixture: "usage_healthy")
+            subscriptionType: "claude_pro_monthly", usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.planType, "pro")
     }
 
     func testPlanRetainsRawUnrecognizedKeychainValue() async throws {
         let (adapter, _) = try makeAdapter(
-            subscriptionType: "team_enterprise", usageFixture: "usage_healthy")
+            subscriptionType: "team_enterprise", usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.planType, "team_enterprise")
     }
@@ -890,13 +915,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testProfilePlanTakesPrecedenceOverKeychain() async throws {
         // Keychain says pro, profile authoritatively says max → profile wins.
         let (adapter, _) = try makeAdapter(
-            subscriptionType: "pro", usageFixture: "usage_healthy", profileFixture: "profile_max")
+            subscriptionType: "pro", usageFixture: "usage_healthy", profile: .identified("profile_max"))
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.planType, "max")
     }
 
     func testPlanNilWhenNoSource() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.planType)
     }
@@ -918,7 +943,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(profileURL,
                          StubResponse(data: try fixtureData("profile_enterprise_usage_based")))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, now: { frozen })
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
         let snap = try await adapter.fetchQuotaSnapshot()
 
         let monthly = try XCTUnwrap(snap.monthlyLimit)
@@ -953,7 +978,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         fetcher.setRoute(enterprisePrepaidURL,
                          StubResponse(data: try fixtureData("prepaid_credits")))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(fetcher.requestCount(for: enterprisePrepaidURL), 0,
                        "the prepaid endpoint must never be hit on an Enterprise seat")
@@ -966,7 +991,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// **model**-scoped one becomes a sub-bucket, and the two window fields are untouched by it —
     /// `weekly_all` restates `seven_day` and is read by nothing.
     func testScopedWeeklyLimitMapped() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_scoped_limits")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_scoped_limits", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
 
         XCTAssertEqual(snap.primaryUsedPct, 38.0, "five_hour still drives the primary window")
@@ -1000,7 +1025,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// An account with no `limits[]` at all (every fixture predating 2026-08-22) reports no
     /// sub-buckets — absence renders nothing, never a placeholder row.
     func testNoLimitsArrayYieldsNoScopedLimits() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertTrue(snap.additionalRateLimits.isEmpty)
     }
@@ -1008,7 +1033,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// The F4 lesson applied to the newest field: `limits` arriving as an object of strings
     /// degrades to no sub-buckets and leaves the rest of the poll — windows, health — intact.
     func testLimitsUnexpectedShapeDegradesNeverFailsPoll() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_limits_unexpected_shape")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_limits_unexpected_shape", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertTrue(snap.additionalRateLimits.isEmpty)
         XCTAssertEqual(snap.primaryUsedPct, 38.0, "the rest of the body still decodes")
@@ -1020,7 +1045,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// The F4 lesson generalized: an unexpected future `spend` shape (here: a string) degrades
     /// the field to nil — never a failed poll, never polluted health.
     func testSpendUnexpectedShapeDegradesToNilNeverFailsPoll() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_spend_unexpected_shape")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_spend_unexpected_shape", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.monthlyLimit)
         let health = await adapter.health
@@ -1032,7 +1057,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// suppressed because the spend meter is still *active* (enabled, limit present): a corrupt
     /// Enterprise payload must not leak minor units into the decimal pipeline via the fallback.
     func testSpendCurrencyMismatchDropsMonthlyKeepsMirrorSuppressed() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_spend_currency_mismatch")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_spend_currency_mismatch", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.monthlyLimit)
         XCTAssertNil(snap.extraUsage, "an active spend meter suppresses the mirror even when mapping fails")
@@ -1044,7 +1069,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// card. The mirror flows and the decimal-dollar pipeline is untouched (the named
     /// regression's values ride this fixture too: `used_credits: 3.25` → `$3.25`).
     func testProMaxDisabledSpendStubKeepsExtraUsageFlowing() async throws {
-        let (adapter, _) = try makeAdapter(usageFixture: "usage_spend_promax_disabled")
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_spend_promax_disabled", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.monthlyLimit, "a disabled null-limit stub builds no monthly model")
         let eu = try XCTUnwrap(snap.extraUsage,
@@ -1066,7 +1091,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testWindowedSeatSpendMapsToOrgManagedCredits() async throws {
         for (fixture, used) in [("normal", "16.8"), ("warning", "57.4"), ("critical", "70.25")] {
             let (adapter, fetcher) = try makeAdapter(
-                usageFixture: "usage_team_windowed_spend_\(fixture)", profileFixture: "profile_team")
+                usageFixture: "usage_team_windowed_spend_\(fixture)", profile: .identified("profile_team"))
             let snap = try await adapter.fetchQuotaSnapshot()
 
             XCTAssertNil(snap.monthlyLimit, "\(fixture): a windowed seat has no monthly quota")
@@ -1099,7 +1124,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// `MoneyModel` and never for display.
     func testSwitchedOffTeamCreditsStayOrgManaged() async throws {
         let (adapter, fetcher) = try makeAdapter(
-            usageFixture: "usage_team_windowed_spend_out_of_credits", profileFixture: "profile_team")
+            usageFixture: "usage_team_windowed_spend_out_of_credits", profile: .identified("profile_team"))
         let snap = try await adapter.fetchQuotaSnapshot()
 
         XCTAssertNil(snap.monthlyLimit)
@@ -1121,7 +1146,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testSwitchedOffShapeNeedsANonProMaxProfile() async throws {
         for profile in ["profile_max", nil] {
             let (adapter, _) = try makeAdapter(
-                usageFixture: "usage_team_windowed_spend_out_of_credits", profileFixture: profile)
+                usageFixture: "usage_team_windowed_spend_out_of_credits", profile: profile.map { .identified($0) } ?? .refused)
             let snap = try await adapter.fetchQuotaSnapshot()
             let eu = try XCTUnwrap(snap.extraUsage, "\(profile ?? "no profile")")
             XCTAssertFalse(eu.managedByOrganization, "\(profile ?? "no profile")")
@@ -1135,7 +1160,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testProMaxDisabledStubIsUnchangedUnderEveryProfile() async throws {
         for profile in ["profile_team", "profile_max", nil] {
             let (adapter, _) = try makeAdapter(
-                usageFixture: "usage_spend_promax_disabled", profileFixture: profile)
+                usageFixture: "usage_spend_promax_disabled", profile: profile.map { .identified($0) } ?? .refused)
             let snap = try await adapter.fetchQuotaSnapshot()
             let eu = try XCTUnwrap(snap.extraUsage)
             XCTAssertFalse(eu.managedByOrganization, "\(profile ?? "no profile")")
@@ -1149,6 +1174,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// and still no fall-through to the minor-unit mirror (D-37).
     func testWindowedSeatSpendMismatchDropsCredits() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: Data("""
             {
               "five_hour": { "utilization": 0.0, "resets_at": null },
@@ -1163,7 +1189,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
             }
             """.utf8)))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.extraUsage)
         XCTAssertNil(snap.monthlyLimit)
@@ -1172,6 +1198,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// `enabled: false` builds no monthly model (§8.0.4: build only when `enabled != false`).
     func testSpendDisabledBuildsNoMonthly() async throws {
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: Data("""
             {
               "five_hour": null,
@@ -1185,7 +1212,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
             }
             """.utf8)))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher)
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher, localConfigURL: isolatedConfigURL())
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertNil(snap.monthlyLimit)
     }
@@ -1197,7 +1224,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let (adapter, _) = try makeAdapter(
             usageFixture: "usage_429_retry_after_2009",
             usageStatus: 429,
-            usageHeaders: ["Retry-After": "2009"])
+            usageHeaders: ["Retry-After": "2009"], profile: .refused)
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             guard case .rateLimited(let retryAfter, let details)? = error as? AccountAdapterError else {
                 return XCTFail("expected rateLimited, got \(String(describing: error))")
@@ -1253,10 +1280,11 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let frozen = Date(timeIntervalSince1970: 1_000_000)
         let expiredMs = (frozen.timeIntervalSince1970 - 60) * 1000   // expired 60s ago
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
         let adapter = ClaudeAccountAdapter(
             tokenProvider: MockTokenProvider(token: "tok", expiresAt: expiredMs),
-            fetcher: fetcher, now: { frozen })
+            fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
 
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             XCTAssertEqual(error as? AccountAdapterError, .credentialExpired(details: nil),
@@ -1272,7 +1300,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     /// future expiry likewise polls normally.
     func testAbsentOrFutureExpiryDoesNotGate() async throws {
         // Absent expiry (MockTokenProvider default) → healthy poll.
-        let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_healthy")
+        let (adapter, fetcher) = try makeAdapter(usageFixture: "usage_healthy", profile: .refused)
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.primaryUsedPct, 12.0)
         XCTAssertEqual(fetcher.requestCount(for: usageURL), 1)
@@ -1283,10 +1311,11 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let frozen = Date(timeIntervalSince1970: 1_000_000)
         let futureMs = (frozen.timeIntervalSince1970 + 8 * 3600) * 1000
         let fetcher2 = MockFetcher()
+        try fetcher2.setProfile(.refused)
         fetcher2.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
         let adapter2 = ClaudeAccountAdapter(
             tokenProvider: MockTokenProvider(token: "tok", expiresAt: futureMs),
-            fetcher: fetcher2, now: { frozen })
+            fetcher: fetcher2, localConfigURL: isolatedConfigURL(), now: { frozen })
         _ = try await adapter2.fetchQuotaSnapshot()
         XCTAssertEqual(fetcher2.requestCount(for: usageURL), 1)
         let health2 = await adapter2.health
@@ -1300,12 +1329,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let frozen = Date(timeIntervalSince1970: 2_000_000)
         let expMs = (frozen.timeIntervalSince1970 + 30) * 1000   // 30s ahead — inside the 120s band
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(
             data: try fixtureData("usage_429_expired_token"), status: 429,
             headers: ["Retry-After": "3600"]))
         let adapter = ClaudeAccountAdapter(
             tokenProvider: MockTokenProvider(token: "tok", expiresAt: expMs),
-            fetcher: fetcher, now: { frozen })
+            fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
 
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             guard case .credentialExpired(let details)? = error as? AccountAdapterError else {
@@ -1327,12 +1357,13 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let frozen = Date(timeIntervalSince1970: 3_000_000)
         let expMs = (frozen.timeIntervalSince1970 + 3600) * 1000   // 1h out — well beyond skew
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(
             data: try fixtureData("usage_429_expired_token"), status: 429,
             headers: ["Retry-After": "3600"]))
         let adapter = ClaudeAccountAdapter(
             tokenProvider: MockTokenProvider(token: "tok", expiresAt: expMs),
-            fetcher: fetcher, now: { frozen })
+            fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
 
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             guard case .rateLimited(let ra, let details)? = error as? AccountAdapterError else {
@@ -1354,8 +1385,9 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let provider = MutableExpiryTokenProvider(
             token: "tok", expiresAt: (frozen.timeIntervalSince1970 - 60) * 1000)  // expired
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
-        let adapter = ClaudeAccountAdapter(tokenProvider: provider, fetcher: fetcher, now: { frozen })
+        let adapter = ClaudeAccountAdapter(tokenProvider: provider, fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
 
         // Tick 1 — expired → gated, no request.
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
@@ -1383,10 +1415,11 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let frozen = Date(timeIntervalSince1970: 10_000_000)
         let expiredMs = (frozen.timeIntervalSince1970 - 60) * 1000
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy")))
         let adapter = ClaudeAccountAdapter(
             tokenProvider: MockTokenProvider(token: "tok", expiresAt: expiredMs),
-            fetcher: fetcher, now: { frozen })
+            fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { frozen })
 
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in
             XCTAssertEqual(error as? AccountAdapterError, .credentialExpired(details: nil))
@@ -1407,10 +1440,11 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         let futureMs = (clock.now.timeIntervalSince1970 + 8 * 3600) * 1000
         let provider = MutableExpiryTokenProvider(token: "tok", expiresAt: expiredMs)
         let fetcher = MockFetcher()
+        try fetcher.setProfile(.refused)
         // Every poll that gets past the gate fails with a server error — transport, not auth.
         fetcher.setRoute(usageURL, StubResponse(data: try fixtureData("usage_healthy"), status: 500))
         let adapter = ClaudeAccountAdapter(
-            tokenProvider: provider, fetcher: fetcher, now: { clock.now })
+            tokenProvider: provider, fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
 
         // Expired: gated, nothing sent.
         await XCTAssertThrowsErrorAsync(try await adapter.fetchQuotaSnapshot()) { error in

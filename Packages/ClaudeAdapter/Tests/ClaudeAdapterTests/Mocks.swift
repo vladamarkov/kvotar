@@ -90,6 +90,22 @@ final class ToggleThrowingTokenProvider: ClaudeTokenProvider, @unchecked Sendabl
     }
 }
 
+/// The profile answer a test sets: a named account from a fixture, a refusal (403, the
+/// "account not identified" mode), another status, or no answer at all.
+enum MockProfile {
+    case identified(String)
+    case refused
+    case status(Int)
+    case unreachable
+}
+
+/// A path to a `~/.claude.json` stand-in that does not exist, in a new temporary folder: a test
+/// never reads the real file, which the adapter's default reads.
+func isolatedConfigURL() -> URL {
+    FileManager.default.temporaryDirectory
+        .appendingPathComponent("kvotar-claude-config-\(UUID().uuidString)/claude.json")
+}
+
 /// A stubbed HTTP response for one URL.
 struct StubResponse {
     let data: Data
@@ -110,6 +126,24 @@ final class MockFetcher: HTTPFetcher, @unchecked Sendable {
     private var routes: [String: StubResponse] = [:]
     private var sequences: [String: [StubResponse]] = [:]
     private var recordedRequests: [URL] = []
+    private var unreachable: Set<String> = []
+
+    /// Makes `url` fail as the network would (no response at all), whatever route it has.
+    func setUnreachable(_ url: URL) {
+        lock.withLock { _ = unreachable.insert(url.absoluteString) }
+    }
+
+    /// What the profile endpoint answers. Every test that polls says it: an unrouted profile is
+    /// unreachable, so a reading's owner is never left to a default.
+    func setProfile(_ profile: MockProfile) throws {
+        let url = ClaudeAccountAdapter.profileURL
+        switch profile {
+        case .identified(let fixture): setRoute(url, StubResponse(data: try fixtureData(fixture)))
+        case .refused: setRoute(url, StubResponse(data: Data("{}".utf8), status: 403))
+        case .status(let status): setRoute(url, StubResponse(data: Data("{}".utf8), status: status))
+        case .unreachable: setUnreachable(url)
+        }
+    }
 
     func setRoute(_ url: URL, _ stub: StubResponse) {
         lock.withLock { routes[url.absoluteString] = stub }
@@ -137,6 +171,7 @@ final class MockFetcher: HTTPFetcher, @unchecked Sendable {
                 sequences[key] = queue
                 return next
             }
+            if unreachable.contains(key) { return nil }
             return routes[key]
         }
 

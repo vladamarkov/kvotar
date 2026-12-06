@@ -64,17 +64,22 @@ final class ClaudeAppPresenceTests: XCTestCase {
     func testConnectionAndReboundAreWrittenTogetherWithoutIdentityPayloadInEvent() async throws {
         let store = try SQLiteStore(path: root.appendingPathComponent("fixture.sqlite").path)
         let binding = ClaudeAppBinding(identityDigest: String(repeating: "a", count: 64), connectionRequested: true)
-        try await store.writeSetting(key: "last_open_snapshot_claude", value: "synthetic-old-snapshot")
-        try await store.writeClaudeAppBinding(binding, rebound: true)
-        let oldSnapshot = try await store.readSetting(key: "last_open_snapshot_claude")
-        XCTAssertNil(oldSnapshot)
+        let account = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                            workspaceId: "org-synthetic-one")
+        // Snapshots are kept per account: a rebind clears none of them.
+        let snapshotKey = AccountKey.settingsKey("last_open_snapshot_claude", account: account)
+        try await store.writeSetting(key: snapshotKey, value: "synthetic-own-snapshot")
+        try await store.writeClaudeAppBinding(binding, reboundTo: account)
+        let kept = try await store.readSetting(key: snapshotKey)
+        XCTAssertEqual(kept, "synthetic-own-snapshot")
         let restored = try await store.readClaudeAppBinding()
         XCTAssertEqual(restored, binding)
-        try await store.writeClaudeAppBinding(binding, rebound: true)
+        try await store.writeClaudeAppBinding(binding, reboundTo: account)
         let events = try await store.discontinuityEvents(tool: .claude, since: .distantPast,
             until: .distantFuture, types: ["account_rebound"])
         XCTAssertEqual(events.count, 1)
         XCTAssertNil(events.first?.oldValue)
-        XCTAssertNil(events.first?.newValue)
+        XCTAssertEqual(events.first?.newValue, account.rawValue,
+                       "the account key only, never the connection's identity digest")
     }
 }

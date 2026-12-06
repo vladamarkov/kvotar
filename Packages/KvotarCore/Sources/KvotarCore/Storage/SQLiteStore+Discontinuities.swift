@@ -14,8 +14,8 @@ extension SQLiteStore {
     /// Appends one `discontinuity_events` row per observation, all in one transaction —
     /// a single poll can reveal several moments (e.g. a limit change and a rollover).
     ///
-    /// `account` is the account the moments belong to (decision record 0006); nil for a tool that
-    /// names none.
+    /// `account` is the account the moments belong to (decision record 0006); nil before the tool's
+    /// account is proven.
     public func writeDiscontinuityEvents(tool: Tool, observedAt: Date,
                                          events: [DiscontinuityObservation],
                                          account: AccountKey? = nil) throws {

@@ -75,8 +75,8 @@ struct CodexJSONLParser {
     /// observed), so chunks are accumulated until the first newline. The scan is capped so a file
     /// with no newline cannot drive an unbounded read. Nil when the file cannot be opened or has
     /// no complete first line.
-    static func firstLine(ofFileAtPath path: String) -> Data? {
-        if case .line(let line) = readFirstLine(ofFileAtPath: path) { return line }
+    static func firstLine(ofFileAtPath path: String, roots: [URL]?) -> Data? {
+        if case .line(let line) = readFirstLine(ofFileAtPath: path, roots: roots) { return line }
         return nil
     }
 
@@ -92,11 +92,13 @@ struct CodexJSONLParser {
     }
 
     /// `read` is the one read call, replaceable by tests to make a read fail after the open.
+    /// Only a session file under `roots` is read (`SessionFile`); `roots` nil applies the
+    /// regular-file rule alone, for a path handed over by Codex's own database.
     static func readFirstLine(
-        ofFileAtPath path: String,
+        ofFileAtPath path: String, roots: [URL]?,
         read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
     ) -> FirstLine {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return .notOpened }
+        guard let handle = SessionFile.open(path, roots: roots) else { return .notOpened }
         defer { try? handle.close() }
         var buffer = Data()
         let chunkSize = 64 * 1024
@@ -115,7 +117,7 @@ struct CodexJSONLParser {
     /// The owner of the session file at `path`, from its first line; nil when the file is
     /// missing, unreadable or carries no tag.
     func sessionOwner(ofFileAtPath path: String) -> AccountKey? {
-        Self.firstLine(ofFileAtPath: path).flatMap(parseSessionMeta)?.account
+        Self.firstLine(ofFileAtPath: path, roots: nil).flatMap(parseSessionMeta)?.account
     }
 
     /// One parsed blob: its token events plus the per-file carry values the adapter keeps
@@ -352,7 +354,8 @@ struct CodexJSONLParser {
     /// content is never decoded (§8.4 confirmed field set / §10.6 privacy boundary). Isolated
     /// here so the shape can be corrected in one place once a real capture lands.
     func detectQuota429(_ data: Data, sourceFile: String, recordedAt: Date = Date(),
-                        account: AccountKey? = nil) -> [Quota429Observation] {
+                        account: AccountKey? = nil,
+                        sessionId: String? = nil) -> [Quota429Observation] {
         guard let text = String(data: data, encoding: .utf8) else { return [] }
         var observations: [Quota429Observation] = []
         for line in text.split(whereSeparator: \.isNewline) {
@@ -362,7 +365,7 @@ struct CodexJSONLParser {
                   raw.payload?.type == "error" || raw.type == "error",
                   Quota429Observation.lineContainsQuotaLimitMarker(trimmed) else { continue }
             observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: recordedAt,
-                                                    accountKey: account))
+                                                    accountKey: account, sessionId: sessionId))
         }
         return observations
     }

@@ -280,14 +280,23 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
 - **One account per tool** ([decision 0006](../decisions/0006-accounts.md)). Every quota-side
   section of a tool reads one owner, decided once per report (`SQLiteStore.historyOwner`): the live
   account's own rows, plus the rows recorded before accounts were tracked when that account adopted
-  them. Another account's rows are never shown; Claude reads as before. When the owner cannot be
+  them. Another account's rows are never shown. This holds for both tools. When the owner cannot be
   read, no quota-side row is shown, because rows that name no account could be another account's
   adopted history. In the "account not identified" mode the history is its own and is never
   merged into a named account. Local figures read the live account's sessions, plus the sessions
   that name no account when it is the tool's first identified account, whether or not it adopted
   older rows
   ([local usage](local-usage.md#sessions-by-account)); with no account proven yet every session of
-  the tool. (`HistoryReportReader.toolReport`; tests
+  the tool. While a tool's one-time pass over past sessions runs and its live account is the
+  tool's first identified account, the report is not read: when the pass starts an open window
+  drops its content, and the load waits under the window's own loading state
+  (`Reading local records…`) until the pass is done. A report read while a pass started or ended
+  is read again before it is published, and a load cancelled while waiting reads nothing. So a
+  partial local side is never shown ([local usage](local-usage.md#sessions-by-account)).
+  (`PollCoordinator.historyReport`, `holdsLocalRead`; tests
+  `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
+  `testHistoryReadsAgainAcrossAPassAndStopsWhenCancelled`)
+  (`HistoryReportReader.toolReport`; tests
   `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
   `testHistoryOwnerFollowsTheAdoptionMark`, `testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
   `testFailedOwnerLookupShowsNoQuotaRows`, `testUnidentifiedHistoryIsNeverAdopted`,
@@ -298,8 +307,9 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
   that adopted them like its own: no note in any view, and the charts' lines run through the
   moment of adoption without a break. (test
   `HistoryExperienceAccountTests.testAdoptedHistoryIsDrawnThroughWithNoMark`)
-- **`Account not identified`** is the caption under Codex's title in Explore quota in the
-  "account not identified" mode; nowhere else. (test `testUnidentifiedModeIsCaptioned`)
+- **`Account not identified`** is the caption under the tool's title in Explore quota in the
+  "account not identified" mode (Codex with no sign-in file, Claude with a refused profile);
+  nowhere else. (test `testUnidentifiedModeIsCaptioned`)
 - **Never throws.** A failed read empties that part of that tool's section; the window degrades
   to fewer rows, never a blank page, and never invents a zero or a project. (type comment; test
   `HistoryReportReaderTests.testEmptyCorpusYieldsEmptyReportNotZeros`)
@@ -349,11 +359,15 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
 - **Account changes** are the `discontinuity_events` of five kinds (`plan_changed`,
   `window_added`, `window_removed`, `window_width_changed`, `early_reset`), plus `account_rebound`
   (the Claude app, below) and `account_switched`. The rows are the shown owner's, except
-  `account_switched`, which is read for the whole tool: a switch belongs to both accounts it joins
-  and shows under either. Plan rows are collapsed
+  `account_switched` and `account_rebound`, which are read for the whole tool: a switch belongs to
+  both accounts it joins and shows under either. A Claude app reconnect is folded into the switch
+  it led to: dropped when the first switch after it, before any other reconnect, arrives at the
+  account the reconnect names; a reconnect recorded before it named an account folds into the
+  first switch within an hour (`reboundFoldWindow`). Otherwise it keeps its own row. Plan rows are collapsed
   on the way out by `PlanChangeStability.settled`: a pair of plan names trading places three times
   or more is two sources disagreeing, not an account changing. Stored rows are untouched.
-  (`accountChanges`; test `testAccountChangesCarryWindowFactsAndCollapseAFlappingPlanPair`)
+  (`accountChanges`; tests `testAccountChangesCarryWindowFactsAndCollapseAFlappingPlanPair`,
+  `HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`)
 - **Critical observations** are `state_transitions` entries into At risk, Bad timing, Over quota
   or Spend control: an instant and the stored utilization, never an interval, and never why.
   (`SQLiteStore.criticalStateEntries`; test `testCriticalObservationsAreTypedBoundedAndOldestFirst`)
@@ -838,7 +852,8 @@ recorded account changes. It is context near an event, never a claimed cause.
 
 - **Change rows** are newest first: `Plan changed · <date>` → `go → plus` (plan names as the
   provider wrote them, except Codex `team`, which reads `Business`, the badge's rule;
-  `DisplayFormatter.planChangeName`), `Codex account changed` → the arrived account's email and plan
+  `DisplayFormatter.planChangeName`), `Claude account changed` or `Codex account changed` → the
+  arrived account's email and plan (a Claude `team` stays `Team`)
   joined with ` · ` (`—` when neither is known; the hover line is the lead alone; the name is read
   from the account's current row, so a later plan change shows there), `Window added`,
   `Window removed`, `Window changed`, `Reset early` → `weekly window`. A width change and a window
@@ -962,6 +977,7 @@ Tests. Core (`Packages/KvotarCore/Tests/KvotarCoreTests/`): `HistoryReportReader
 `HistoryExperienceRecapTests`, `HistoryExperienceQuotaTests`, `HistoryExperienceExploreTests`,
 `HistoryExperienceHardBlocksTests`, `HistoryExperienceAllowanceTests`,
 `HistoryExperienceChartTests`, `HistoryExperienceAccountTests`, `CodexAccountChangedCopyTests`,
+`ClaudeAccountChangedCopyTests`,
 `HistoryViewModelReloadAfterChangeTests`, `HistoryDayHoverTests`, `HistoryWeeksTests`,
 `HistoryViewModelDestinationTests`, `HistoryViewModelNavigationTests`,
 `HistoryViewModelSelectionTests`, fixtures in `HistoryExperienceFixtures`. App:
@@ -981,7 +997,10 @@ tests share the fallback (see Known gaps).
 
 An explicit reconnection to a different verified Claude app account/organization adds an
 `account_rebound` fact to the existing account-change markers and recap: “Claude account changed”.
-Its detail is “Connected again to the Claude app”. No identity is printed or stored in that event.
-Old quota history remains stored, with the change marked; Claude's series are not partitioned by
-account (Codex's are: *One account per tool* above). A stopped source produces no new quota readings before reconnection. Tests:
-`ClaudeAppDisplayTests.testHistoricalSourceAndChangedAccountFact` and `ClaudeAppSourceTests`.
+Its detail is “Connected again to the Claude app”. No binding identity is printed or stored in
+that event; its `new_value` is the arrived account's key, the digest a switch row holds. When the
+switch to that account follows, the two are one row, the switch's (*Account changes* above).
+Claude's series are kept per account like Codex's (*One account per tool* above). A stopped
+source produces no new quota readings before reconnection. Tests:
+`ClaudeAppDisplayTests.testHistoricalSourceAndChangedAccountFact`, `ClaudeAppSourceTests`, and
+`HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`.

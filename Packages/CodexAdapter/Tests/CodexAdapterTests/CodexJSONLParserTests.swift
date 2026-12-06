@@ -690,10 +690,10 @@ final class CodexJSONLParserTests: XCTestCase {
         try Data(#"{"type":"session_meta","payload":{}}"#.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         struct ReadFailed: Error {}
-        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path,
+        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path, roots: nil,
                                                       read: { _, _ in throw ReadFailed() }),
                        .readFailed)
-        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path), .noLine,
+        XCTAssertEqual(CodexJSONLParser.readFirstLine(ofFileAtPath: file.path, roots: nil), .noLine,
                        "the same file read normally has no complete first line")
     }
 

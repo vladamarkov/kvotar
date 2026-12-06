@@ -332,5 +332,7 @@ final class CodexLocalAdapterWatcherTests: XCTestCase {
         XCTAssertTrue(delivered)
         let written = await collector.writes
         XCTAssertEqual(written.map(\.accountKey), [nil])
+        XCTAssertEqual(written.map(\.sessionId), [CodexLocalAdapter.sessionId(forFilePath: file.path)],
+                       "the write names its session, so the reader can take the stored owner")
     }
 }

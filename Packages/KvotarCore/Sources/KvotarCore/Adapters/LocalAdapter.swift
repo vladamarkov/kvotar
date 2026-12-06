@@ -44,10 +44,14 @@ public struct LocalWrite: Sendable, Equatable {
     public let at: Date
     /// The account the file's session belongs to, from the file's own tag; nil when it has none.
     public let accountKey: AccountKey?
+    /// The session written to, when the adapter knows it. The reader then takes the account the
+    /// store keeps for that session, which wins over `accountKey`.
+    public let sessionId: String?
 
-    public init(at: Date, accountKey: AccountKey? = nil) {
+    public init(at: Date, accountKey: AccountKey? = nil, sessionId: String? = nil) {
         self.at = at
         self.accountKey = accountKey
+        self.sessionId = sessionId
     }
 }
 
@@ -112,8 +116,9 @@ public struct TokenEvent: Sendable, Equatable {
     /// (§8.4).
     public let originator: String?
 
-    /// The account the event's session belongs to, from the session file's own tag (decision
-    /// record 0006). Nil when the file has no tag, and always for Claude. It decides whether the
+    /// The account the event's session belongs to, from the session file's own tag (Codex) or
+    /// owner line (Claude) (decision record 0006). Nil when the file names none, or a Claude
+    /// token line comes before its session's first owner line. It decides whether the
     /// event counts as activity of the live account, and is stored on the event's session row
     /// (`local_sessions.account_key`) when that row is first written.
     public var accountKey: AccountKey?
@@ -211,11 +216,22 @@ public struct Quota429Observation: Sendable, Equatable {
     /// The account of the session the event was observed in, from the session file's tag; nil
     /// when the file has none. An observation is used only for the account it belongs to.
     public let accountKey: AccountKey?
+    /// The session the event was observed in, when the adapter knows it. The reader then takes
+    /// the account the store keeps for that session, which wins over `accountKey`.
+    public let sessionId: String?
 
-    public init(sourceFile: String, observedAt: Date, accountKey: AccountKey? = nil) {
+    public init(sourceFile: String, observedAt: Date, accountKey: AccountKey? = nil,
+                sessionId: String? = nil) {
         self.sourceFile = sourceFile
         self.observedAt = observedAt
         self.accountKey = accountKey
+        self.sessionId = sessionId
+    }
+
+    /// The same observation under `account`.
+    public func owned(by account: AccountKey?) -> Quota429Observation {
+        Quota429Observation(sourceFile: sourceFile, observedAt: observedAt, accountKey: account,
+                            sessionId: sessionId)
     }
 
     /// Shared marker test for the parsers' quota-429 detectors (WORKING ASSUMPTION — no real

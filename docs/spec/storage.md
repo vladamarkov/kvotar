@@ -49,7 +49,7 @@ What this page does **not** own:
 | What happens when a second copy starts, and the message an AgentPilot conflict shows | [App lifecycle](app-lifecycle.md) |
 | The `kvotar` CLI's commands | [CLI](cli.md) |
 | Finding and parsing session logs, the backfill and its one-time repairs, the session-owner pass | [Local usage](local-usage.md) |
-| What an account is and how a Codex reading's owner is proven | [decision 0006](../decisions/0006-accounts.md), [Codex account](codex-account.md#whose-reading-it-is) |
+| What an account is and how a reading's owner is proven | [decision 0006](../decisions/0006-accounts.md), [Codex account](codex-account.md#whose-reading-it-is), [Claude account](claude-account.md#whose-reading-it-is) |
 
 ## Where the data lives
 
@@ -122,7 +122,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | | `accounts` | One tool's live account: its key, email (plain text) and plan | Permanent, overwritten in place | [Accounts](#accounts) |
 | | `known_accounts` | One account ever proven for a tool: key, kind, email, plan, first and last seen, the adoption mark, the owed-baseline mark | Permanent | [Accounts](#accounts) |
 | | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover, an account switch | Permanent | [Quota readings](quota-readings.md#resets) |
-| Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account that started it | Permanent | [Local usage](local-usage.md) |
+| Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account it belongs to | Permanent | [Local usage](local-usage.md) |
 | | `local_usage_events` | One request's token counts | Permanent | [Local usage](local-usage.md) |
 | | `session_summaries` | One session's totals, written once it has been idle 24 hours | Permanent | [Local usage](local-usage.md) |
 | | `unpriced_models` | One model the price table did not know | Permanent | [Estimated value](estimated-value.md) |
@@ -166,9 +166,11 @@ every successful poll that reports one, whether or not a five-hour window runs).
 
 ## Accounts
 
-An account is one login in one workspace ([decision 0006](../decisions/0006-accounts.md)). Its key
-is `AccountKey`: the SHA-256 hex of `"<tool>|<user id>|<workspace id>"`, or the fixed value
-`unidentified` for Codex's "no sign-in file" mode. **The account tables, the account columns and
+An account is one login in one workspace, for Claude one organisation
+([decision 0006](../decisions/0006-accounts.md)). Its key is `AccountKey`: the SHA-256 hex of
+`"<tool>|<user id>|<workspace id>"`, or the fixed value `unidentified` for the "account not
+identified" mode (Codex with no sign-in file, Claude with a refused profile). The same rules hold
+for both tools. **The account tables, the account columns and
 ordinary account data hold no raw id and no workspace name;** a reply captured under the
 extended-diagnostics consent window (`raw_payloads`) is the one place raw ids are kept
 ([diagnostics](diagnostics.md#redaction-before-storage)).
@@ -180,13 +182,12 @@ extended-diagnostics consent window (`raw_payloads`) is the one place raw ids ar
   keeps what that account had.
 - **`accounts.account_key`** is the live account per tool. While the account is the same, a poll
   that omits the email or plan keeps the stored one; when it differs both are replaced, also by
-  nothing, so the previous account's label is never borrowed. Claude's polls name no account and
-  leave the pointer alone.
+  nothing, so the previous account's label is never borrowed.
 - **A nullable `account_key`** on `poll_snapshots`, `quota_series`, `model_limit_series`,
   `discontinuity_events`, `notification_events`, `state_transitions`, `forecast_log`,
   `quota_limit_events` and `history_rollups` says whose row it is; on `local_sessions` it is the
-  account that started the session ([local usage](local-usage.md)). NULL is Claude's one ordinary
-  history, and what Codex recorded before accounts were tracked.
+  account the session belongs to ([local usage](local-usage.md#sessions-by-account)). NULL is what
+  a tool recorded before accounts were tracked for it.
 - **`poll_snapshots.plan_type`** is the plan at poll time, so an hour keeps the plan it was
   recorded under.
 
@@ -205,7 +206,8 @@ switched). (Tests `testSwitchAccountAndFirstReadingWrittenTogether`, `testFirstP
 account (in `quota_series`, `poll_snapshots` or `history_rollups`), its `adopted_history_before` is
 set to that moment. At most one account per tool carries it, and the unidentified account never
 does. Old rows are never rewritten; the mark is what shows them under the adopter, so it cannot be
-lost in compaction. (Tests `testOnlyOneAdopterPerToolAndNeverUnidentified`,
+lost in compaction. The same transaction carries the tool's plain notification state to that
+account once ([notifications](notifications.md#accounts)). (Tests `testOnlyOneAdopterPerToolAndNeverUnidentified`,
 `testNoAdoptionWithoutOlderHistory`, `testHourlySummariesAloneAreAdopted`,
 `testSummariesOfTheNoSignInFileModeAreNotAdopted`)
 
@@ -232,16 +234,17 @@ it at launch ([notifications](notifications.md)).
 `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
 `testHistoryOwnerFollowsTheAdoptionMark`, `testFailedOwnerLookupShowsNoQuotaRows`)
 
-Local reads have one kind only: a session's stored owner, from its tag, or none, read through one
+Local reads have one kind only: a session's stored owner, from its tag or owner line, or none, read through one
 rule (`AccountKey.localOwner`, `LocalOwnerFilter`). The tool's first identified account (the
 `known_accounts` row of kind `identified` written first, by rowid) also reads the sessions with no
 owner, as its own, whether or not it carries the adoption mark; `local_sessions.account_key` stays
 NULL for them ([local usage](local-usage.md#sessions-by-account)). The adoption mark decides quota
 rows only.
 
-**Settings that hold one account's state** take the account key as a suffix for every Codex
-account, the unidentified one included, so no account starts from state recorded for another or
-before accounts were tracked (`AccountKey.settingsKey`). Claude's keys are unchanged. See
+**Settings that hold one account's state** take the account key as a suffix for every account of
+either tool, the unidentified one included, so no account starts from state recorded for another
+or before accounts were tracked (`AccountKey.settingsKey`). The one exception is the update's
+carry of notification state to a tool's first identified account. See
 [The settings table](#the-settings-table).
 
 ## Store observations, not conclusions
@@ -359,15 +362,17 @@ The keys in use, by owner:
 | `poll_cooldown_until.<tool>` (per tool, never per account) | [Polling](polling.md#the-hold) |
 | `onboarding_completed` | [First-run window](first-run-window.md) |
 | `notification_<group>_enabled` (`at_risk`, `fast_burn`, `over_quota`, `window_reset`), `notification_project_name_enabled` | [First-run window](first-run-window.md); [notifications](notifications.md) |
-| `block_episode.<tool>`, `nearly_spent.<tool>.<limit>`, `ladder.<tool>.<limit>`, `prereset_seen.<tool>`; each `.<account key>` for Codex | [notifications](notifications.md) |
-| `menu_bar_display_mode`, `reminder_episode.<tool>.<limit>` (`.<account key>` for Codex) | [menu bar](menu-bar.md) |
-| `last_open_snapshot_<tool>` (`.<account key>` for Codex) | [explanations](explanations.md) |
-| `monthly_attrib_accum_<tool>` (`.<account key>` for Codex) | [Credits and monthly limits](credits-and-monthly-limits.md) |
-| `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_codex` | [Local usage](local-usage.md) |
+| `block_episode.<tool>`, `nearly_spent.<tool>.<limit>`, `ladder.<tool>.<limit>`, `prereset_seen.<tool>`; each `.<account key>` | [notifications](notifications.md) |
+| `menu_bar_display_mode`, `reminder_episode.<tool>.<limit>` (`.<account key>`) | [menu bar](menu-bar.md) |
+| `last_open_snapshot_<tool>` (`.<account key>`) | [explanations](explanations.md) |
+| `monthly_attrib_accum_<tool>` (`.<account key>`) | [Credits and monthly limits](credits-and-monthly-limits.md) |
+| `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_<tool>` | [Local usage](local-usage.md) |
 
 The notification preferences and `poll_cooldown_until.<tool>` stay per tool. A key written before
-accounts were tracked keeps its plain name and is read by no Codex account
-(test `NotificationEngineAccountTests.testUnidentifiedStartsWithFreshSettingsState`).
+accounts were tracked keeps its plain name and is read by no account; the four notification keys
+are copied once to the tool's first identified account, and the plain keys stay as they are
+(tests `NotificationEngineAccountTests.testUnidentifiedStartsWithFreshSettingsState`,
+`SQLiteStoreAccountsTests.testFirstIdentifiedAccountInheritsThePlainNotificationState`).
 
 ## Migrations
 
@@ -555,10 +560,13 @@ and organization joined), `connectionRequested`, `permissionDenied`, and `requir
 It never holds account IDs, access tokens, refresh material or decryption keys. Reads fail closed
 on malformed or unavailable storage. Effective writes retain the normal `settings_changes` audit.
 An explicit rebind to a different identity writes one `account_rebound` discontinuity in the same
-transaction, with only tool/time/type and no identity payload. It also clears the prior
-`last_open_snapshot_claude` setting, retaining its settings-change audit, so a delta line cannot
-compare the new account with the previous account. Existing quota rows are retained; Claude's
-rows carry no account and are not partitioned by account ([Accounts](#accounts) applies to Codex
-only today).
+transaction, with tool, time and type, and as `new_value` the arrived account's key (the digest a
+switch row holds, computed from the verified ids; never the binding's identity digest), so History
+can fold it into the switch it led to ([History](history.md#claude-app-account-reconnection)). It
+clears no "since you last looked" key: each Claude account reads its own suffixed
+`last_open_snapshot_claude.<account key>`, so the delta line cannot compare the new account with
+the previous one. Existing quota rows are retained
+and kept per account like every tool's ([Accounts](#accounts)).
 
-Tests: `ClaudeAppPresenceTests.testConnectionAndReboundAreWrittenTogetherWithoutIdentityPayloadInEvent`.
+Tests: `ClaudeAppPresenceTests.testConnectionAndReboundAreWrittenTogetherWithoutIdentityPayloadInEvent`
+(the event's `new_value` is the account key, never the identity digest).

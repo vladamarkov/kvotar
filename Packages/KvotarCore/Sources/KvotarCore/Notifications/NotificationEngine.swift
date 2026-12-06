@@ -74,8 +74,9 @@ public actor NotificationEngine {
     private var wasInWarningThisWindow: [Tool: Bool] = [:]
     private var hadOpenWindowLastPoll: [Tool: Bool] = [:]
 
-    /// The account each tool's notification state belongs to (decision record 0006). Nil for a
-    /// tool that names none: its `settings` keys are the plain per-tool ones, as always.
+    /// The account each tool's notification state belongs to (decision record 0006). Nil while
+    /// the engine is pointed at no account: its `settings` keys are then the plain per-tool ones,
+    /// which the store carries to the tool's first identified account once.
     private var accounts: [Tool: AccountKey] = [:]
     /// Whether the tool's account still owes its silent baseline; nil until read from the store.
     private var baselinePending: [Tool: Bool] = [:]
@@ -125,11 +126,18 @@ public actor NotificationEngine {
     // MARK: Account boundary (decision record 0006)
 
     /// A `settings` key that holds one account's state gets the account key as a suffix, for
-    /// every account of a tool that names one, the unidentified one included. So an account
+    /// every account of either tool, the unidentified one included. So an account
     /// resumes its own episodes when it returns, and none starts from state recorded for another
     /// account or before accounts were tracked.
     private func scoped(_ key: String, _ tool: Tool) -> String {
         AccountKey.settingsKey(key, account: accounts[tool])
+    }
+
+    /// The tool's account may have changed and is not known yet (a Claude app reconnect, before
+    /// the new source's first reading): a cycle or a notice already in flight sends nothing. The
+    /// account and its state stay; the next reading points the engine at its account.
+    public func invalidateDelivery(tool: Tool) {
+        accountGeneration[tool, default: 0] += 1
     }
 
     /// Points the tool's notification state at `account` and forgets what was held in memory for
@@ -167,7 +175,20 @@ public actor NotificationEngine {
 
     /// `settings` key for "the pre-reset notice of this window counts as sent": the reset and
     /// the width of the window it was true in on arrival.
-    private static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
+    static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
+
+    /// Every plain `settings` key of the tool that holds one account's notification state: the
+    /// block episode, each nearly-spent instance, each weekly step and the pre-reset mark. The
+    /// account's own keys are these with its key as a suffix. The store carries the plain values
+    /// to the tool's first identified account once, so a notice sent before accounts were
+    /// tracked is not sent again after the update.
+    static func accountSettingsKeys(for tool: Tool) -> [String] {
+        [BlockEpisode.settingsKey(for: tool), preResetSeenKey(tool)]
+            + BlockEpisode.Limit.allCases.flatMap { limit in
+                [LongLimitAssessment.nearlySpentSettingsKey(tool: tool, limit: limit),
+                 WeeklyLadder.settingsKey(tool: tool, limit: limit)]
+            }
+    }
 
     /// The window a pre-reset mark stands for. The reset is compared within the provider's
     /// jitter, since it wobbles by a second inside one window, and the width must be the same:

@@ -1,6 +1,6 @@
 ---
 summary: How Kvotar reads a Claude account — the three calls it makes and what each sends, how the usage response becomes a reading (the five-hour and weekly windows, reset de-jitter, unreadable resets, model-scoped weekly limits), how Pro/Max, Team and Enterprise seats are told apart, and how extra usage, monthly spend and the prepaid wallet are decoded.
-read_when: Changing ClaudeAccountAdapter or ClaudeResponses (ClaudeUsageResponse, ClaudeProfileResponse, PrepaidCreditsResponse); what a Claude field maps to in QuotaSnapshot; the five_hour / seven_day / limits[] / extra_usage / spend decoding; reset de-jitter; the plan string; prepaid eligibility or the 401/403 latch; the headers sent to api.anthropic.com; or adding a Claude fixture.
+read_when: Changing ClaudeAccountAdapter or ClaudeResponses (ClaudeUsageResponse, ClaudeProfileResponse, PrepaidCreditsResponse); what a Claude field maps to in QuotaSnapshot; whose account a Claude reading is and how the profile proves it; the five_hour / seven_day / limits[] / extra_usage / spend decoding; reset de-jitter; the plan string; prepaid eligibility or the 401/403 latch; the headers sent to api.anthropic.com; or adding a Claude fixture.
 ---
 
 # Claude account
@@ -84,6 +84,55 @@ profile-checked against the bound identity before taking precedence; expired CLI
 profile-checked. These requests use the existing profile endpoint and headers. The source resolver
 serializes connection and selection; a connection change invalidates an in-flight quota result.
 Selection, consent and persistence are specified in [credentials](credentials.md#the-claude-app-connection).
+
+## Whose reading it is
+
+**A reading is returned only with a proven owner** ([decision 0006](../decisions/0006-accounts.md)).
+Every Claude snapshot carries `accountKey`; a reading whose owner is not proven is never returned,
+the poll fails with `ownerNotEstablished` instead, and nothing of it is stored or compared
+([quota readings](quota-readings.md#a-reading-has-an-owner)). A Claude account is one login in one
+organisation. Reason: one login can belong to several organisations, and a switch would otherwise
+land in one history and forecast.
+
+**The owner is the account the profile of the reading's token names**: `account.uuid` and
+`organization.uuid`, as `AccountKey.identified(tool: .claude, …)` of their lower-case UUID form
+(`ClaudeAccountAdapter.accountKey(accountUuid:organizationUuid:)`). The adapter keeps one pair in
+memory, the current token and its owner, email and plan (`TokenIdentity`); nothing about the token
+is stored. The Claude app source hands over the profile it verified
+([Claude app profile proof](#claude-app-profile-proof)), so its readings carry that owner with no
+call of their own. (Tests `testOwnerComesFromTheProfile`, `testKeyIsTheSameWhateverTheCaseOfTheIds`,
+`testOneLoginInTwoOrganisationsGivesTwoKeys`, `testSameTokenKeepsItsOwnerWithNoCall`,
+`testTokenRotationOnOneAccountKeepsTheKey`, `testAToBToAEachReadingNamesItsOwnAccount`,
+`ClaudeAppSourceTests.testAppSourceReadingCarriesTheVerifiedOwner`)
+
+**What one profile call settles about its token** (`fetchProfileIfNeeded`, `ProfileOutcome`):
+
+| Profile answer | The token's readings | Asked again |
+|---|---|---|
+| 2xx naming a valid account and organisation UUID | That account's | No, while the token stays the current one |
+| 401 or 403 (for example a token without the profile scope) | The "account not identified" mode (`AccountKey.unidentified`): one unnamed account, one history, no email | No, for that token |
+| 429 | A refused poll under the polling rules, recorded for the profile endpoint ([polling](polling.md#claudes-secondary-calls)) | After the wait |
+| Network error, any other status, a body that does not decode, missing or non-UUID ids | Not proven: the poll fails as "owner not established" | Yes, on the next warm poll |
+
+A new token on a cold poll has no owner yet either: the profile waits one cadence, and the next
+warm poll reads it. The cold-poll clock advances on such a poll, so the next one is warm.
+(Tests `testNewTokenOnAColdPollWaitsForTheNextPoll`, `testUnreachableProfileWaitsAndIsAskedAgain`,
+`testAnswerThatIsNotAUsableProfileWaitsAndTheSameTokenRecovers`,
+`testRefusedProfileIsTheUnidentifiedModeAndIsNotAskedAgain`, `testProfileWithNoOrganisationIsNotProven`)
+Reason for the refused mode: a token that may never read its profile would otherwise lose the
+Claude reading entirely. Reason for asking again after a failure that may pass: until it answers,
+the token's readings have no owner and are not used.
+
+**Labels and money follow the owner.** The email and plan shown are the owner's own; the email in
+`~/.claude.json` is used only when that file names the same account and organisation. The owner
+check runs before the credits cache is touched, and the credits cache and the prepaid wallet
+belong to the owner they were read for, so another account's amount is never shown. (Tests
+`testNameTravelsWithItsOwner`, `testRefusedProfileAfterANamedAccountBorrowsNoName`,
+`testLocalConfigEmailOnlyForTheAccountItNames`, `testUnprovenReadingLeavesTheCreditsCacheAlone`,
+`testPrepaidWalletIsTheOwnersOwn`, `testCachedCreditsAreTheOwnersOwn`)
+
+**No raw id is stored or logged.** Only the digest reaches the database; a failed profile or
+prepaid request is logged by error domain and code only. (Test `testNoRawIdInTheLogOrAnyTable`)
 
 ## From the usage response to a reading
 
@@ -181,14 +230,16 @@ Expiry of model windows is [quota-readings.md](quota-readings.md)'s.
 
 ### The profile
 
-**Read once per token**, before the prepaid call, which needs its organization id. A failed or
-non-2xx call is not retried for that token. Timing is [polling.md](polling.md)'s.
+**Read once per token**, before the prepaid call, which needs its organization id, until it
+answers or is refused; a failure that may pass is asked again on the next warm poll
+([Whose reading it is](#whose-reading-it-is)). Timing is [polling.md](polling.md)'s.
 (`fetchProfileIfNeeded`; tests `testProfileFetchedOncePerToken`, `testEmailFromProfileEndpoint`,
-`testEmailFallsBackToLocalConfigWhenProfileFails`)
+`testLocalConfigEmailOnlyForTheAccountItNames`)
 
 | Field | Used for |
 |---|---|
-| `account.email` | The email shown. Fallback: `oauthAccount.emailAddress` in `~/.claude.json` |
+| `account.uuid`, `organization.uuid` | The reading's owner ([Whose reading it is](#whose-reading-it-is)) |
+| `account.email` | The email shown. Fallback: `oauthAccount.emailAddress` in `~/.claude.json`, only when that file's `accountUuid` and `organizationUuid` name the same owner |
 | `account.has_claude_pro`, `has_claude_max` | The plan; prepaid eligibility |
 | `organization.uuid` | The prepaid call's path |
 | `organization.organization_type == "claude_enterprise"` or `seat_tier == "enterprise_usage_based"` | Either marks Enterprise |
@@ -235,11 +286,15 @@ plan signal (`spend` means Enterprise) turned out to be on Pro and Max payloads 
 
 ### A token change is treated as a possible new account
 
-A rotated token cannot be told from a different account. When the token differs from the one the
-profile was last read for, the adapter clears the reset anchors, organization id, cached wallet and
-its fetch time, prepaid eligibility, the prepaid latch and its log flag, and the Enterprise flag,
-then reads the profile again. (`fetchQuotaSnapshot`, the token-transition block; test
-`testTokenChangeReopensThePrepaidGate`) The plan and email are not cleared (Known gaps).
+The adapter's own per-token state does not wait for the profile. When the token differs from the
+one the profile was last read for, the adapter clears the reset anchors, organization id, cached
+wallet and its fetch time, prepaid eligibility, the prepaid latch and its log flag, and the
+Enterprise flag, then reads the profile again, also when the token is an earlier one coming back.
+The email and plan go with the owner they were read for. Whether the token belongs to another
+account is the profile's answer ([Whose reading it is](#whose-reading-it-is)); a rotation on one
+account keeps the key and resets nothing kept per account. (`fetchQuotaSnapshot`, the
+token-transition block; tests `testTokenChangeReopensThePrepaidGate`,
+`testWalletComesBackAfterAColdPollUnderAnotherToken`)
 
 ## Money fields: decoding only
 
@@ -378,7 +433,6 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Scoped resets: no de-jitter, silent parse failure | `scopedLimits` parses raw; failure gives `nil` with no log | De-jitter keyed by name; log a failure. Low risk: readers use the 60 s tolerance |
 | Unreadable reset at 0 % reads not started | Same shape as not started; the warning says "treating window as null" though the percent is kept | Fix the log text; tell a malformed reset from a missing one (as for scoped limits, Question 1) so a malformed one reads unknown |
 | Cookies kept in memory | The ephemeral session accepts and returns host cookies until quit | If wanted: `httpShouldSetCookies = false`, `httpCookieAcceptPolicy = .never`, `urlCache = nil` |
-| Plan and email survive a token change | Not cleared with the other per-token caches; a failed profile call keeps the previous account's plan | Clear them too |
 | Money unit guessed | `monthlyLimit(from:)` falls back to `USD` and exponent 2; `orgManagedExtraUsage` falls back to exponent 2 and passes a missing currency as `nil`. Two missing currencies pass the coherence check | Build nothing when the currency is missing |
 | Enterprise flag written, never read | `cachedIsEnterprise`; its comment says it drives the prepaid skip and badge | Remove it, or fix the comment |
 | Stale code comments | Adapter type doc names `PollEngine` (it is `PollCoordinator`); `coldPollThreshold` cites a 300 s cadence (120 s); `ClaudeUsageResponse.limits` cites a private polling document; `QuotaSnapshot.primaryWindowSeconds` says `nil` on Claude (always 18,000); `HTTPFetcher` and the `ClaudeResponses` header say two endpoints (three); `ExtraUsageResponse.usedCredits` cites a nonexistent `decimalUsedCredits` (it is `decimal(from:)`) | Fix with the next change to each file |
@@ -391,5 +445,5 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Response shapes | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift` |
 | Fetch seam, headers, timeout | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/Seams.swift`, `Packages/ClaudeAdapter/Sources/ClaudeAdapter/URLSessionFetcher.swift` |
 | Reading fields | `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift` |
-| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
+| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
 | Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` |

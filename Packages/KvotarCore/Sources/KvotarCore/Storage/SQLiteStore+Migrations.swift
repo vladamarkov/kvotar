@@ -1199,8 +1199,8 @@ extension SQLiteStore {
         // never rewritten.
         //
         // `accounts.account_key` is the live account per tool. The nullable `account_key` on the
-        // quota tables says whose row it is. Rows written before this migration keep NULL, and
-        // NULL stays Claude's one ordinary history. `poll_snapshots.plan_type` is the plan at
+        // quota tables says whose row it is. Rows written before this migration keep NULL, as
+        // did Claude's rows until Claude named its account. `poll_snapshots.plan_type` is the plan at
         // poll time, so an hour keeps the plan it was recorded under.
         //
         // Additive: nothing is rebuilt and nothing is backfilled.

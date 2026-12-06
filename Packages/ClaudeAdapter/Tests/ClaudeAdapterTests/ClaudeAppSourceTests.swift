@@ -57,10 +57,20 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         var binding = ClaudeAppBinding()
         var saves = 0
         var rebounds = 0
+        var reboundTo: AccountKey?
         var saveFails = false
         var changeDuringProfile = false
         var profileOrg = appOrg
         var cliOrg = appOrg
+        /// Tokens whose profile answers 429 with `Retry-After: retryAfter` (none when nil).
+        var profile429: Set<String> = []
+        var retryAfter: String? = "600"
+        /// Tokens whose usage call answers 401; on that answer Claude Code's credential becomes
+        /// `rotateTo`, when set.
+        var usage401: Set<String> = []
+        var rotateTo: ClaudeCredential?
+        /// Seconds the resolver's clock runs past `appNow`.
+        var clockOffset: TimeInterval = 0
     }
     private var state = State()
     func change(_ body: (inout State) -> Void) { lock.withLock { body(&state) } }
@@ -75,6 +85,31 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         }
     }
     func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+        let limited: Bool = lock.withLock {
+            let token = headers["Authorization"] ?? ""
+            guard url.path.hasSuffix("profile"),
+                  state.profile429.contains(where: { token.hasSuffix($0) }) else { return false }
+            state.requests.append((url.path, token)); return true
+        }
+        let refused: Bool = lock.withLock {
+            let token = headers["Authorization"] ?? ""
+            guard url.path.hasSuffix("usage"),
+                  state.usage401.contains(where: { token.hasSuffix($0) }) else { return false }
+            state.requests.append((url.path, token))
+            if let next = state.rotateTo { state.cli = .available(next) }
+            return true
+        }
+        if refused {
+            return (Data(), HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil,
+                                            headerFields: nil)!)
+        }
+        if limited {
+            return (Data(ClaudeAppSourceTests.bodySentinel.utf8),
+                    HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil,
+                                    headerFields: ["X-Fixture": ClaudeAppSourceTests.headerSentinel]
+                                        .merging(value(\.retryAfter).map { ["Retry-After": $0] } ?? [:])
+                                        { a, _ in a })!)
+        }
         let bytes: Data = lock.withLock {
             let token = headers["Authorization"] ?? ""
             state.requests.append((url.path, token))
@@ -101,14 +136,51 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
                   try self.lock.withLock {
                       if self.state.saveFails { throw AccountAdapterError.credentialUnreadable("fixture persistence failure") }
                       self.state.binding = binding; self.state.saves += 1
-                      if rebound { self.state.rebounds += 1 }
+                      if let rebound { self.state.rebounds += 1; self.state.reboundTo = rebound }
                   }
-              }, now: { appNow })
+              }, now: { appNow.addingTimeInterval(self.value(\.clockOffset)) })
     }
 }
 
 final class ClaudeAppSourceTests: XCTestCase {
     fileprivate static let defaultConfig = config([cacheKey(): entry()])
+    fileprivate static let headerSentinel = "header-sentinel-7f3a"
+    fileprivate static let bodySentinel = "body-sentinel-9c2e"
+
+    /// The profile 429 met while reading the credential is logged by its category, status and
+    /// endpoint only: none of its headers or body reach the ordinary log.
+    func testProfile429OnTheCredentialReadLogsNoHeaderOrBody() async throws {
+        let logBasename = "claude-app-source-\(UUID().uuidString.prefix(8))"
+        Logger.useLogFile(basename: logBasename)
+        Logger.setDebugModeEnabled(true)
+        defer {
+            Logger.setDebugModeEnabled(false)
+            Logger.useLogFile(basename: ProductIdentity.logBasename)
+            try? FileManager.default.removeItem(at: Logger.logFileURL(basename: logBasename))
+        }
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let cli = ClaudeCredential(accessToken: "synthetic-cli",
+                                   expiresAt: appNow.timeIntervalSince1970 * 1000 + 3_600_000)
+        fixture.change { $0.cli = .available(cli); $0.profile429 = ["synthetic-cli"] }
+        _ = try? await adapter.fetchQuotaSnapshot()
+
+        let logURL = Logger.logFileURL(basename: logBasename)
+        let marker = "profile-429-probe-\(UUID().uuidString)"
+        Logger.info(marker, component: .claudeAccountAdapter)
+        for _ in 0..<100 where !(((try? String(contentsOf: logURL, encoding: .utf8)) ?? "")
+            .contains(marker)) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let log = try String(contentsOf: logURL, encoding: .utf8)
+        XCTAssertTrue(log.contains("claude_profile"), "the endpoint is named")
+        XCTAssertTrue(log.contains("429"), "the status is named")
+        XCTAssertFalse(log.contains(Self.headerSentinel), "a header in the log")
+        XCTAssertFalse(log.contains(Self.bodySentinel), "the body in the log")
+    }
 
     func testTypedDecodeEligibilityAndV2Shadowing() throws {
         func select(_ v2: [String: Any], legacy: [String: Any]? = nil) -> ClaudeAppSelection {
@@ -207,7 +279,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         let fixture = AppFixture()
         let source = fixture.resolver()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture, sourceResolver: source,
-                                           localConfigURL: URL(fileURLWithPath: "/unused-fixture"), now: { appNow })
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
         await adapter.connectClaudeApp()
         let snapshot = try await adapter.fetchQuotaSnapshot()
         _ = try await adapter.fetchQuotaSnapshot()
@@ -216,6 +288,232 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertEqual(fixture.value(\.keyReads), [true])
         XCTAssertEqual(fixture.value { $0.requests.map(\.0) }, ["/api/oauth/profile", "/api/oauth/usage", "/api/oauth/usage"])
         XCTAssertNotNil(fixture.value { $0.binding.identityDigest })
+    }
+
+    /// The Claude app source hands over the profile it verified; the reading carries that
+    /// account's key with no profile call of the adapter's own.
+    func testAppSourceReadingCarriesTheVerifiedOwner() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(),
+                                           now: { appNow })
+        await adapter.connectClaudeApp()
+        let first = try await adapter.fetchQuotaSnapshot()
+        let second = try await adapter.fetchQuotaSnapshot()
+        let expected = AccountKey.identified(tool: .claude, userId: appAccount.uuidString.lowercased(),
+                                             workspaceId: appOrg.uuidString.lowercased())
+        XCTAssertEqual(first.accountKey, expected)
+        XCTAssertEqual(second.accountKey, expected)
+        XCTAssertEqual(fixture.value { $0.requests.filter { $0.0.hasSuffix("profile") }.count }, 1)
+    }
+
+    /// With the app bound, a profile 429 on Claude Code's credential ends the poll as that
+    /// wait: the Claude app's credential is not read and nothing more is asked.
+    func testCodeProfile429EndsThePollBeforeTheApp() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let cli = ClaudeCredential(accessToken: "synthetic-cli",
+                                   expiresAt: appNow.timeIntervalSince1970 * 1000 + 3_600_000)
+        fixture.change { $0.cli = .available(cli); $0.profile429 = ["synthetic-cli"]; $0.requests = [] }
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, let details) {
+            XCTAssertEqual(retryAfter, 600)
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+        }
+        XCTAssertEqual(fixture.value { $0.requests.map(\.0) }, ["/api/oauth/profile"])
+        let health = await adapter.health
+        XCTAssertEqual(health, .rateLimited(retryAfter: 600))
+    }
+
+    /// A usage 401 whose re-read finds a rotated token, and that token's profile answers a 429
+    /// near its expiry: the poll ends as that expiry, named for the profile endpoint.
+    func testRereadKeepsTheProfilesExpiry() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change {
+            $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry))
+            $0.usage401 = ["synthetic-cli"]
+            $0.rotateTo = .init(accessToken: "synthetic-cli-2",
+                                expiresAt: appNow.timeIntervalSince1970 * 1000 + 60_000)
+            $0.profile429 = ["synthetic-cli-2"]
+        }
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected the token's expiry")
+        } catch AccountAdapterError.credentialExpired(let details) {
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+        }
+        let health = await adapter.health
+        XCTAssertEqual(health, .credentialExpired)
+    }
+
+    /// A profile 429 during Connect is kept: the next poll ends as that wait and sends nothing.
+    func testConnectProfile429IsTheNextPollsWait() async throws {
+        let fixture = AppFixture()
+        fixture.change {
+            $0.profile429 = ["synthetic-access"]
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        XCTAssertEqual(fixture.value { $0.requests.count }, 1)
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+            XCTAssertEqual(retryAfter, 600)
+        }
+        XCTAssertEqual(fixture.value { $0.requests.count }, 1, "the poll sent nothing")
+    }
+
+    /// A Connect-time wait is a deadline: Connect hands it over at once, and a poll that comes
+    /// late waits only for what is left of it; one after the deadline goes ahead.
+    func testConnectProfile429IsADeadline() async throws {
+        let fixture = AppFixture()
+        fixture.change {
+            $0.profile429 = ["synthetic-access"]
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let resolver = fixture.resolver()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: resolver,
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let until = await adapter.connectWaitUntil
+        XCTAssertEqual(until, appNow.addingTimeInterval(600))
+        fixture.change { $0.clockOffset = 400 }
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected a rate limit")
+        } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+            XCTAssertEqual(retryAfter, 200, "only the wait still left")
+        }
+        let after = await adapter.connectWaitUntil
+        XCTAssertNil(after, "handed to the poll")
+
+        let late = AppFixture()
+        late.change {
+            $0.profile429 = ["synthetic-access"]
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let lateResolver = late.resolver()
+        await lateResolver.connect()
+        late.change { $0.clockOffset = 700 }
+        do { _ = try await lateResolver.resolve() }
+        catch AccountAdapterError.rateLimited { XCTFail("a wait that ended asks for nothing") }
+        catch {}
+    }
+
+    /// A Connect 429 with no stated wait is not dropped as over: the next poll ends as that
+    /// refusal with a zero wait (the plain retry), and no deadline is handed over. A stated wait
+    /// is capped once, when it is kept.
+    func testConnectProfile429WithNoWaitIsStillTheNextPollsRefusal() async throws {
+        for header in [nil, "0"] as [String?] {
+            let fixture = AppFixture()
+            fixture.change {
+                $0.profile429 = ["synthetic-access"]; $0.retryAfter = header
+                $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+            }
+            let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                               sourceResolver: fixture.resolver(),
+                                               localConfigURL: isolatedConfigURL(), now: { appNow })
+            await adapter.connectClaudeApp()
+            let until = await adapter.connectWaitUntil
+            XCTAssertNil(until, "no hold for \(header ?? "no header")")
+            let sent = fixture.value { $0.requests.count }
+            do {
+                _ = try await adapter.fetchQuotaSnapshot()
+                XCTFail("expected the refusal")
+            } catch AccountAdapterError.rateLimited(let retryAfter, _) {
+                XCTAssertEqual(retryAfter, 0)
+            }
+            XCTAssertEqual(fixture.value { $0.requests.count }, sent, "nothing sent at once")
+        }
+
+        let long = AppFixture()
+        long.change {
+            $0.profile429 = ["synthetic-access"]; $0.retryAfter = "5000"
+            $0.config = config([cacheKey(): entry(expiry: appNow.timeIntervalSince1970 * 1000 + 3_600_000)])
+        }
+        let adapter = ClaudeAccountAdapter(tokenProvider: long, fetcher: long,
+                                           sourceResolver: long.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let capped = await adapter.connectWaitUntil
+        XCTAssertEqual(capped, appNow.addingTimeInterval(PollBackoffPolicy.retryAfterCap))
+    }
+
+    /// With the app bound and Claude Code's matching credential in use, the hold compares
+    /// Claude Code's token with its own: the app's different token is no rotation, a new Claude
+    /// Code token is.
+    func testHoldComparesTheSelectedSourceWithItself() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry)) }
+        let snapshot = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(snapshot.source, .oauth)
+        let unchanged = await adapter.credentialChanged()
+        XCTAssertFalse(unchanged, "the app's token is not Claude Code's")
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: expiry)) }
+        let rotated = await adapter.credentialChanged()
+        XCTAssertTrue(rotated)
+    }
+
+    /// A rotation whose new token's profile answers 429: the refused token is the baseline, so
+    /// when the wait ends the unchanged token is no rotation; a later new token is.
+    func testRefusedTokenIsTheHoldsBaseline() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry)) }
+        _ = try await adapter.fetchQuotaSnapshot()
+        fixture.change {
+            $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: expiry))
+            $0.profile429 = ["synthetic-cli-2"]
+        }
+        do { _ = try await adapter.fetchQuotaSnapshot(); XCTFail("expected a rate limit") }
+        catch AccountAdapterError.rateLimited {}
+        let unchanged = await adapter.credentialChanged()
+        XCTAssertFalse(unchanged, "the refused token is not a rotation")
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli-3", expiresAt: expiry)) }
+        let rotated = await adapter.credentialChanged()
+        XCTAssertTrue(rotated)
+    }
+
+    /// After a relaunch no poll has run: the first look takes each source's token as its
+    /// baseline, and a later rotation is seen.
+    func testHoldSeesARotationAfterARelaunch() async throws {
+        let fixture = AppFixture()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry)) }
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        let first = await adapter.credentialChanged()
+        XCTAssertFalse(first)
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: expiry)) }
+        let rotated = await adapter.credentialChanged()
+        XCTAssertTrue(rotated)
+        XCTAssertTrue(fixture.value(\.requests).isEmpty, "zero network")
     }
 
     func testDeniedPermissionRememberedAcrossRelaunchUntilClick() async throws {
@@ -281,6 +579,10 @@ final class ClaudeAppSourceTests: XCTestCase {
         let rebound = try await resolver.resolve()
         XCTAssertEqual(rebound?.source, .claudeApp)
         XCTAssertEqual(fixture.value(\.rebounds), 1)
+        XCTAssertEqual(fixture.value(\.reboundTo),
+                       ClaudeAccountAdapter.accountKey(accountUuid: appAccount.uuidString,
+                                                       organizationUuid: otherOrg.uuidString),
+                       "the reconnect names the account it verified, by its key")
     }
 
     func testProfileMismatchConfigChangeAndPersistenceFailureNeverUseCandidate() async {
@@ -316,7 +618,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         }
         let resolver = fixture.resolver()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture, sourceResolver: resolver,
-            localConfigURL: URL(fileURLWithPath: "/unused-fixture"), now: { appNow })
+            localConfigURL: isolatedConfigURL(), now: { appNow })
         _ = try await adapter.fetchQuotaSnapshot()
         _ = await adapter.credentialChanged()
         _ = try await adapter.fetchQuotaSnapshot()
@@ -352,7 +654,7 @@ final class ClaudeAppSourceTests: XCTestCase {
         let fixture = AppFixture()
         let resolver = fixture.resolver()
         let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
-            sourceResolver: resolver, now: { appNow })
+            sourceResolver: resolver, localConfigURL: isolatedConfigURL(), now: { appNow })
         await adapter.connectClaudeApp()
         fixture.change { $0.config = config([cacheKey(): entry(expiry: 0)]) }
         do { _ = try await adapter.fetchQuotaSnapshot(); XCTFail("expired token used") }

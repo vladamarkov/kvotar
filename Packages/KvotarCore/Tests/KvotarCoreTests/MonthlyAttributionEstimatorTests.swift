@@ -303,4 +303,112 @@ final class MonthlyAttributionEstimatorTests: XCTestCase {
         XCTAssertEqual(resumed?.offMachineAmount ?? -1, 60, accuracy: 1e-9)
         XCTAssertEqual(resumed?.usedAmount ?? -1, 3460, accuracy: 1e-9)
     }
+    // MARK: Per account (decision record 0006)
+
+    /// Each Claude account keeps its own running split of the monthly meter: B starts with
+    /// nothing attributed, and A resumes its own after B, also in a new process.
+    func testEachClaudeAccountKeepsItsOwnAccumulator() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-monthly-account-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-one")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-one")
+
+        let e = MonthlyAttributionEstimator(store: store)
+        await e.resetAccount(tool: .claude, account: a)
+        _ = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 0,
+                           localValueLast8Min: 0, now: base)
+        let ownA = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 600,
+                                  localValueLast8Min: 1.5, now: base.addingTimeInterval(60))
+        XCTAssertEqual(ownA?.localAmount ?? -1, 600, accuracy: 1e-9)
+
+        await e.resetAccount(tool: .claude, account: b)
+        let firstB = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 9_000,
+                                    localValueLast8Min: 1.5, now: base.addingTimeInterval(120))
+        XCTAssertEqual(firstB?.localAmount ?? -1, 0, accuracy: 1e-9, "nothing of A's under B")
+        XCTAssertEqual(firstB?.unattributedAmount ?? -1, 9_000, accuracy: 1e-9)
+
+        let relaunched = MonthlyAttributionEstimator(store: store)
+        await relaunched.resetAccount(tool: .claude, account: a)
+        let backA = await relaunched.record(tool: .claude, cycleReset: cycleReset, usedAmount: 700,
+                                            localValueLast8Min: 0,
+                                            now: base.addingTimeInterval(180))
+        XCTAssertEqual(backA?.localAmount ?? -1, 600, accuracy: 1e-9, "A resumes its own")
+        XCTAssertEqual(backA?.offMachineAmount ?? -1, 100, accuracy: 1e-9)
+    }
+
+    /// A `record` arriving while the first read from storage is in flight waits for that read:
+    /// it continues A's stored split rather than starting from an empty one. A read that lands
+    /// after a reset to B is not installed: B shows nothing of A's.
+    func testLoadIsSharedAndALateReadAfterAResetIsDropped() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-monthly-load-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-one")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-one")
+        let seed = MonthlyAttributionEstimator(store: store)
+        await seed.resetAccount(tool: .claude, account: a)
+        _ = await seed.record(tool: .claude, cycleReset: cycleReset, usedAmount: 0,
+                              localValueLast8Min: 0, now: base)
+        _ = await seed.record(tool: .claude, cycleReset: cycleReset, usedAmount: 600,
+                              localValueLast8Min: 1.5, now: base.addingTimeInterval(60))
+
+        // Shared load: a second record arrives while the first read is in flight.
+        let e = MonthlyAttributionEstimator(store: store)
+        await e.resetAccount(tool: .claude, account: a)
+        let cycleReset = self.cycleReset, base = self.base
+        final class Box: @unchecked Sendable { var value: MonthlyAttribution? }
+        let concurrent = Box()
+        await e.setBeforeLoadLandsForTesting { [e] in
+            await e.setBeforeLoadLandsForTesting(nil)
+            concurrent.value = await e.record(tool: .claude, cycleReset: cycleReset,
+                                              usedAmount: 650, localValueLast8Min: 1.5,
+                                              now: base.addingTimeInterval(120))
+        }
+        let first = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 700,
+                                   localValueLast8Min: 1.5, now: base.addingTimeInterval(180))
+        XCTAssertEqual(concurrent.value?.localAmount ?? -1, 650, accuracy: 1e-9,
+                       "the waiting record continues A's stored split")
+        XCTAssertEqual(first?.localAmount ?? -1, 700, accuracy: 1e-9)
+
+        // A late read: the reset to B lands while A's read is in flight.
+        let late = MonthlyAttributionEstimator(store: store)
+        await late.resetAccount(tool: .claude, account: a)
+        await late.setBeforeLoadLandsForTesting { [late] in
+            await late.setBeforeLoadLandsForTesting(nil)
+            await late.resetAccount(tool: .claude, account: b)
+        }
+        let underB = await late.current(for: .claude)
+        XCTAssertNil(underB, "A's late read is not installed under B")
+    }
+
+    /// A `record` of A's reading that waits for A's stored state while the accumulator is reset
+    /// to B is dropped: B's stored state holds nothing of A's meter.
+    func testSuspendedRecordIsNotStoredUnderTheNextAccount() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-monthly-gen-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-one")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-one")
+        let e = MonthlyAttributionEstimator(store: store)
+        await e.resetAccount(tool: .claude, account: a)
+        await e.setBeforeLoadLandsForTesting { [e] in
+            await e.setBeforeLoadLandsForTesting(nil)
+            await e.resetAccount(tool: .claude, account: b)
+        }
+        let dropped = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 900,
+                                     localValueLast8Min: 1.5, now: base)
+        XCTAssertNil(dropped, "A's reading is dropped")
+        let underB = await e.current(for: .claude)
+        XCTAssertNil(underB, "nothing of A's meter in B's accumulator")
+        let stored = try await store.readSetting(
+            key: AccountKey.settingsKey("monthly_attrib_accum_claude", account: b))
+        XCTAssertNil(stored, "nothing stored under B")
+    }
 }

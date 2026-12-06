@@ -104,10 +104,11 @@ public struct JSONLBackfillReader: Sendable {
         var found: [(URL, Date)] = []
         for root in roots {
             guard let enumerator = FileManager.default.enumerator(
-                at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+                at: SessionFile.walkRoot(root), includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in enumerator {
-                guard url.pathExtension == "jsonl" else { continue }
+                guard url.pathExtension == "jsonl",
+                      SessionFile.isSessionFile(url.path, roots: [root]) else { continue }
                 let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
                 let mtime = values?.contentModificationDate ?? .distantPast
                 if mtime > cutoff { found.append((url, mtime)) }
@@ -124,7 +125,7 @@ public struct JSONLBackfillReader: Sendable {
         write: @Sendable ([TokenEvent]) async -> WriteCounts?,
         into summary: inout Summary
     ) async {
-        guard let handle = FileHandle(forReadingAtPath: path) else {
+        guard let handle = SessionFile.open(path, roots: roots) else {
             summary.filesVanished += 1
             return
         }

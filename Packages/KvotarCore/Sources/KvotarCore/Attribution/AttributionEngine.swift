@@ -126,12 +126,12 @@ public actor AttributionEngine {
     /// carries meaningful deltas, and its "seen buckets" sets are cumulative). `tokenEvents` has a
     /// single consumer by construction, so the notice is a hook rather than a second stream.
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
-    /// The account each tool is on (decision record 0006); absent for a tool that names none.
+    /// The account each tool is on (decision record 0006); absent before the tool's account is proven.
     private var liveAccounts: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
-    /// The one-time pass over past session files is recorded as complete.
-    private var sessionOwnersAssigned = false
+    /// The tools whose one-time pass over past session files is recorded as complete.
+    private var sessionOwnersAssigned: Set<Tool> = []
 
     /// Last-resort span when **no** window start could be supplied — null windows and cold start,
     /// where no width is known either. **Not a window length** (REV-60): it is a floor for an
@@ -206,19 +206,19 @@ public actor AttributionEngine {
         lastWriteAt[tool] = nil
     }
 
-    /// The one-time pass over past session files is now recorded as complete: the first
-    /// account's reads take the sessions with no owner from here on.
-    public func setSessionOwnersAssigned() {
-        sessionOwnersAssigned = true
+    /// The tool's one-time pass over past session files is now recorded as complete: its
+    /// first account's reads take the sessions with no owner from here on.
+    public func setSessionOwnersAssigned(tool: Tool) {
+        sessionOwnersAssigned.insert(tool)
     }
 
     /// Whose stored sessions the local reads of `tool` take (`AccountKey.localOwner`): an
     /// identified live account reads its own, and the sessions that name no account when it is
     /// the tool's first identified account; everything else reads every session of the tool.
     private func localOwner(_ tool: Tool) -> LocalOwner? {
-        AccountKey.localOwner(tool: tool, live: liveAccounts[tool],
+        AccountKey.localOwner(live: liveAccounts[tool],
                               firstAccount: liveIsFirstAccount[tool] ?? false,
-                              ownersAssigned: sessionOwnersAssigned)
+                              ownersAssigned: sessionOwnersAssigned.contains(tool))
     }
 
     /// Whether a signal owned by `owner` counts as activity of the tool's live account: the same
@@ -235,8 +235,19 @@ public actor AttributionEngine {
     ///
     /// Monotone: a rescan re-draining an already-seen file cannot walk the timestamp backwards.
     /// Nothing else is touched — the caller's whole contract is "a local surface is alive".
-    private func noteLocalWrite(tool: Tool, write: LocalWrite) {
-        guard countsForLiveAccount(write.accountKey, tool: tool) else { return }
+    /// The write's account is the one the store keeps for its session when there is one: that
+    /// owner is never replaced, so a later owner line naming another account does not move it.
+    private func noteLocalWrite(tool: Tool, write: LocalWrite) async {
+        var owner = write.accountKey
+        if let session = write.sessionId {
+            // A lookup that failed says nothing about the session's owner: the write is left
+            // out this round rather than counted under the account its file names.
+            guard let stored = try? await store.storedSessionOwners(tool: tool,
+                                                                    sessionIds: [session])
+            else { return }
+            if let kept = stored[session] { owner = kept }
+        }
+        guard countsForLiveAccount(owner, tool: tool) else { return }
         let at = write.at
         if at > (lastWriteAt[tool] ?? .distantPast) { lastWriteAt[tool] = at }
     }
@@ -255,8 +266,15 @@ public actor AttributionEngine {
                                     "events": "\(events.count)"])
         }
 
-        // Every event was stored above. Only the live account's count as its activity.
-        let events = events.filter { countsForLiveAccount($0.accountKey, tool: tool) }
+        // Every event was stored above. Only the live account's count as its activity, each by
+        // the account the store keeps for its session, which wins over the one it carried.
+        // A lookup that failed leaves the batch out of this account's activity: the events are
+        // stored, and their owner is not known well enough to count them here.
+        guard let stored = try? await store.storedSessionOwners(
+            tool: tool, sessionIds: Set(events.map(\.sessionId))) else { return }
+        let events = events.filter {
+            countsForLiveAccount(stored[$0.sessionId] ?? $0.accountKey, tool: tool)
+        }
         guard !events.isEmpty else { return }
         var tokens = recentTokens[tool] ?? []
         for event in events {
@@ -348,7 +366,7 @@ public actor AttributionEngine {
     }
 
     /// The newest sign of local work on `tool` seen since launch: a token event or a file write,
-    /// of the live account's own sessions where the tool names its account. Unlike
+    /// of the sessions the live account reads (`AccountKey.localOwner`). Unlike
     /// `attribution(for:)` it does not need any stored token rows, so a session that has
     /// written lines and no token count yet still counts as active.
     public func lastLocalSignalAt(for tool: Tool) -> Date? {

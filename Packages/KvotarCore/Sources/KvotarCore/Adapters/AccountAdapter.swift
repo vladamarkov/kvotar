@@ -20,12 +20,16 @@ public protocol AccountAdapter: Sendable {
     func credentialChanged() async -> Bool
     var claudeAppConnection: ClaudeAppConnection? { get async }
     func connectClaudeApp() async
+    /// When the wait asked by a profile 429 met during the last Connect ends, while it has not
+    /// ended; nil otherwise. The poll driver stores it as soon as Connect returns.
+    var connectWaitUntil: Date? { get async }
 }
 
 public extension AccountAdapter {
     func credentialChanged() async -> Bool { false }
     var claudeAppConnection: ClaudeAppConnection? { get async { nil } }
     func connectClaudeApp() async {}
+    var connectWaitUntil: Date? { get async { nil } }
 }
 
 /// Adapter health after the most recent fetch attempt (ARCHITECTURE.md §Data source map,
@@ -157,12 +161,17 @@ public struct RateLimit429Details: Sendable, Equatable {
     public let body: String?
     /// `transient` (Retry-After ≤ floor) / `rate_pressure` (present, larger) / `unknown` (absent).
     public let category: String
+    /// The endpoint that answered 429 when it is not the tool's usage endpoint (the Claude
+    /// profile, read to prove a new token's owner). Nil: the usage endpoint.
+    public let endpoint: PollHealthEndpoint?
 
-    public init(statusCode: Int, headers: [String: String], body: String?, category: String) {
+    public init(statusCode: Int, headers: [String: String], body: String?, category: String,
+                endpoint: PollHealthEndpoint? = nil) {
         self.statusCode = statusCode
         self.headers = headers
         self.body = body
         self.category = category
+        self.endpoint = endpoint
     }
 }
 
@@ -371,9 +380,10 @@ public struct QuotaSnapshot: Sendable, Equatable {
     public let email: String?
     /// Raw plan string, never a Swift enum (PATTERNS.md §Naming conventions).
     public let planType: String?
-    /// The account this reading belongs to (decision record 0006). Codex sets it on every
-    /// snapshot it returns: a reading whose owner is not established is never returned, the poll
-    /// fails instead. Claude leaves it nil, which every reader takes as "one unnamed account".
+    /// The account this reading belongs to (decision record 0006). Codex and Claude set it on
+    /// every snapshot they return: a reading whose owner is not established is never returned,
+    /// the poll fails instead. Nil, which every reader takes as "one unnamed account", is what
+    /// rows recorded before accounts were tracked hold, and what a test reader may return.
     public let accountKey: AccountKey?
 
     public init(

@@ -128,7 +128,7 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// When the shown report was read.
     public let readAt: Date?
     /// The figures are the live account's own sessions (decision record 0006): true for an
-    /// identified Codex account, so the summary's card says how activity is grouped.
+    /// identified account of either tool, so the summary's card says how activity is grouped.
     public let groupedByAccount: Bool
 
     public init(availability: Availability, statusCopy: String?, summary: LabeledRow?,

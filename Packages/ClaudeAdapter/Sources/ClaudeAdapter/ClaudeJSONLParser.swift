@@ -27,25 +27,66 @@ struct ClaudeJSONLParser {
     /// chunk, not the whole file, so any index here would be chunk-relative — a number that looks
     /// absolute and is not is worse in a bundle than an honest NULL.
     func parse(_ data: Data, recordedAt: Date = Date(), sourceFile: String? = nil) -> [TokenEvent] {
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        var owners: [String: AccountKey] = [:]
+        return parse(data, recordedAt: recordedAt, sourceFile: sourceFile, owners: &owners).events
+    }
+
+    /// What one blob held, read in file order.
+    struct ParsedBlob {
+        let events: [TokenEvent]
+        /// Every session id named by a line of the blob, token line or not, first seen first.
+        let sessionIds: [String]
+    }
+
+    /// Parses a blob in file order, keeping the owner of each session (decision record 0006).
+    /// A `session-owner` line names its session's account; `owners` keeps the first account
+    /// named for each session id and is never changed by a later line naming another. A token
+    /// event is tagged with its session's owner when one is known by the time its line is read:
+    /// token lines before the first owner line stay untagged.
+    func parse(_ data: Data, recordedAt: Date = Date(), sourceFile: String? = nil,
+               owners: inout [String: AccountKey]) -> ParsedBlob {
+        guard let text = String(data: data, encoding: .utf8) else {
+            return ParsedBlob(events: [], sessionIds: [])
+        }
         var events: [TokenEvent] = []
+        var sessionIds: [String] = []
+        var seen: Set<String> = []
         for line in text.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, let lineData = trimmed.data(using: .utf8) else { continue }
-            if let event = parseLine(lineData, recordedAt: recordedAt, sourceFile: sourceFile) {
+            // An owner line is decoded on its own shape, so a field it does not use cannot
+            // reject it, and its fields never reach the token decode.
+            if lineData.range(of: Self.sessionOwnerMarker) != nil,
+               let owner = parseSessionOwner(lineData) {
+                if seen.insert(owner.sessionId).inserted { sessionIds.append(owner.sessionId) }
+                if owners[owner.sessionId] == nil { owners[owner.sessionId] = owner.account }
+                continue
+            }
+            guard let raw = decode(lineData, sourceFile: sourceFile) else { continue }
+            if let sessionId = raw.sessionId, !sessionId.isEmpty, seen.insert(sessionId).inserted {
+                sessionIds.append(sessionId)
+            }
+            if var event = tokenEvent(from: raw, recordedAt: recordedAt) {
+                event.accountKey = owners[event.sessionId]
                 events.append(event)
             }
         }
-        return events
+        return ParsedBlob(events: events, sessionIds: sessionIds)
     }
 
     /// Parses a single JSONL line into a `TokenEvent`, or `nil` when the event is not an
     /// `assistant` event, is malformed, or lacks the identifiers needed to key it.
     func parseLine(_ data: Data, recordedAt: Date = Date(),
                    sourceFile: String? = nil) -> TokenEvent? {
-        // Only a **decode failure** is an anomaly. The `type != "assistant"` return below is
-        // ordinary filtering — it fires on every user message, tool result and summary line in the
-        // transcript, so reporting it would write millions of rows and drown the real signal.
+        decode(data, sourceFile: sourceFile).flatMap { tokenEvent(from: $0, recordedAt: recordedAt) }
+    }
+
+    /// One line decoded, or nil when it is not JSON of the expected shape.
+    private func decode(_ data: Data, sourceFile: String?) -> RawEvent? {
+        // Only a **decode failure** is an anomaly. The `type != "assistant"` return in
+        // `tokenEvent` is ordinary filtering — it fires on every user message, tool result and
+        // summary line in the transcript, so reporting it would write millions of rows and drown
+        // the real signal.
         guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data) else {
             if let onAnomaly, let sourceFile {
                 onAnomaly(ParseAnomaly(
@@ -55,6 +96,91 @@ struct ClaudeJSONLParser {
             }
             return nil
         }
+        return raw
+    }
+
+    // MARK: Session owner (decision record 0006)
+
+    /// The bytes every `session-owner` line holds. The whole-file scan looks for them before it
+    /// decodes a line, so a session file is not parsed line by line as JSON.
+    static let sessionOwnerMarker = Data("session-owner".utf8)
+
+    /// The session and account a `session-owner` line names: its `sessionId`, and the key of its
+    /// `accountUuid` and `organizationUuid` (`ClaudeAccountAdapter.accountKey`, the same key a
+    /// reading of that login gets). Nil for any other line, and for an owner line with a missing
+    /// session id or an id that is missing or not a UUID: "no owner", never an error. Only these
+    /// three fields are read; the raw ids go no further.
+    func parseSessionOwner(_ data: Data) -> (sessionId: String, account: AccountKey)? {
+        guard let raw = try? JSONDecoder().decode(RawOwnerLine.self, from: data),
+              raw.type == "session-owner",
+              let sessionId = AccountKey.usableId(raw.sessionId),
+              let account = ClaudeAccountAdapter.accountKey(
+                accountUuid: raw.accountUuid, organizationUuid: raw.organizationUuid)
+        else { return nil }
+        return (sessionId, account)
+    }
+
+    /// The owner of every session named by a `session-owner` line anywhere in the file at `path`,
+    /// the first line naming a session winning. Only lines holding `sessionOwnerMarker` are
+    /// decoded; every other line is skipped unread. A line longer than `longLineLimit` is skipped
+    /// without being kept whole (an owner line is short). Only a session file under `roots` is
+    /// read (`SessionFile`). `read` is the one read call, replaceable by tests to make a read
+    /// fail after the open.
+    static func sessionOwners(
+        inFileAtPath path: String, roots: [URL],
+        read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
+    ) -> SessionOwnerRead {
+        guard let handle = SessionFile.open(path, roots: roots) else { return .notOpened }
+        defer { try? handle.close() }
+        let parser = ClaudeJSONLParser()
+        var owners: [String: AccountKey] = [:]
+        var carry = Data()
+        var skippingLongLine = false
+        func scan(_ lines: Data) {
+            var searchFrom = lines.startIndex
+            while let hit = lines.range(of: sessionOwnerMarker, in: searchFrom..<lines.endIndex) {
+                let start = lines[lines.startIndex..<hit.lowerBound].lastIndex(of: 0x0A)
+                    .map { $0 + 1 } ?? lines.startIndex
+                let end = lines[hit.upperBound...].firstIndex(of: 0x0A) ?? lines.endIndex
+                if let owner = parser.parseSessionOwner(Data(lines[start..<end])),
+                   owners[owner.sessionId] == nil {
+                    owners[owner.sessionId] = owner.account
+                }
+                searchFrom = end
+            }
+        }
+        while true {
+            let chunk: Data?
+            do { chunk = try read(handle, 1 << 20) } catch { return .readFailed }
+            guard let chunk, !chunk.isEmpty else { break }
+            var block = chunk
+            if skippingLongLine {
+                guard let newline = block.firstIndex(of: 0x0A) else { continue }
+                block = Data(block[(newline + 1)...])
+                skippingLongLine = false
+            }
+            carry.append(block)
+            guard let lastNewline = carry.lastIndex(of: 0x0A) else {
+                if carry.count > longLineLimit {
+                    carry.removeAll()
+                    skippingLongLine = true
+                }
+                continue
+            }
+            scan(Data(carry[carry.startIndex..<lastNewline]))
+            carry = Data(carry[(lastNewline + 1)...])
+        }
+        // A last line with no newline yet is still being written: read at the next pass or by
+        // the live watcher when it completes.
+        return .owners(owners)
+    }
+
+    /// Lines longer than this are not kept whole by the owner scan.
+    static let longLineLimit = 1 << 20
+
+    /// The token event an `assistant` line holds; nil for any other line or one that lacks the
+    /// identifiers needed to key it.
+    private func tokenEvent(from raw: RawEvent, recordedAt: Date) -> TokenEvent? {
         guard raw.type == "assistant" else { return nil }
         guard let sessionId = raw.sessionId else { return nil }
 
@@ -117,8 +243,11 @@ struct ClaudeJSONLParser {
     /// limit or a 429/529 status. The marker scan runs on the raw line so message content is
     /// never decoded (§7.2 ignore list / §10.6 privacy boundary). Isolated here so the shape can
     /// be corrected in one place once a real capture lands.
-    func detectQuota429(_ data: Data, sourceFile: String,
-                        recordedAt: Date = Date()) -> [Quota429Observation] {
+    ///
+    /// `owners`: the owner of each session known so far (decision record 0006); an observation
+    /// carries its session's owner, nil when none is known.
+    func detectQuota429(_ data: Data, sourceFile: String, recordedAt: Date = Date(),
+                        owners: [String: AccountKey] = [:]) -> [Quota429Observation] {
         guard let text = String(data: data, encoding: .utf8) else { return [] }
         var observations: [Quota429Observation] = []
         for line in text.split(whereSeparator: \.isNewline) {
@@ -128,7 +257,9 @@ struct ClaudeJSONLParser {
                   probe.isApiErrorMessage == true,
                   Quota429Observation.lineContainsQuotaLimitMarker(trimmed) else { continue }
             let observedAt = probe.timestamp.flatMap(Self.parseISOTimestamp) ?? recordedAt
-            observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: observedAt))
+            observations.append(Quota429Observation(
+                sourceFile: sourceFile, observedAt: observedAt,
+                accountKey: probe.sessionId.flatMap { owners[$0] }, sessionId: probe.sessionId))
         }
         return observations
     }
@@ -167,10 +298,20 @@ private struct RawEvent: Decodable {
     let message: RawMessage?
 }
 
-/// Minimal decode for the quota-429 detector — error flag + event time only (see
+/// A `session-owner` line (decision record 0006): its type and the three fields it names, and
+/// nothing else, so no other field can reject it.
+private struct RawOwnerLine: Decodable {
+    let type: String?
+    let sessionId: String?
+    let accountUuid: String?
+    let organizationUuid: String?
+}
+
+/// Minimal decode for the quota-429 detector — error flag, session id and event time only (see
 /// `detectQuota429`; the marker test runs on the raw line, never on decoded content).
 private struct RawErrorProbe: Decodable {
     let isApiErrorMessage: Bool?
+    let sessionId: String?
     let timestamp: String?
 }
 

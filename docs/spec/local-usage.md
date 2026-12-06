@@ -52,7 +52,7 @@ What this page does **not** own:
 | **Helper** | A subagent thread. It runs inside a surface and is never a surface itself |
 | **Local write** | Any completed line appended to a watched log, with or without tokens |
 | **Liveness timestamp** | The newest of: the newest request seen since launch, the newest stored request, the last local write (`LocalAttribution.lastActivityAt`), each of the sessions the live account reads where the tool names its account ([Sessions by account](#sessions-by-account)) |
-| **Session owner** | The account that started a Codex session, from its file's tag (`creator_user_id`, `creator_account_id` in `session_meta`), stored on `local_sessions.account_key`. A session whose file has no tag has none and is *unassigned* |
+| **Session owner** | The account a session belongs to, stored on `local_sessions.account_key`: for Codex the account that started it, from its file's tag (`creator_user_id`, `creator_account_id` in `session_meta`); for Claude the account its file's `session-owner` lines name (`accountUuid`, `organizationUuid`, `sessionId`). A session whose file has no tag or owner line has none and is *unassigned* |
 
 ## Where the session logs are
 
@@ -164,7 +164,8 @@ A line is a request when it decodes with `type == "assistant"` and has a `sessio
 message id or request id. Every other line is ignored, silently; only a line that will not decode
 at all is reported as a parse anomaly. (`ClaudeJSONLParser.parseLine`; tests
 `testNormalSessionParsesAssistantEventOnly`, `testMalformedAndNonAssistantLinesIgnored`,
-`ClaudeParseAnomalyTests`)
+`ClaudeParseAnomalyTests`) A `session-owner` line is the one other line read: it gives the
+session's owner ([Sessions by account](#sessions-by-account)).
 
 | Kept | From |
 |---|---|
@@ -427,25 +428,52 @@ One flush, one transaction (`SQLiteStore.writeTokenEvents`):
 
 ## Sessions by account
 
-Codex local activity is kept per account ([decision 0006](../decisions/0006-accounts.md)): tokens,
-projects and estimated value count under the account in each session's tag, also when that is not
-the live account. Reason: after a switch in the Codex desktop app, terminal sessions kept running on
+Local activity is kept per account for both tools ([decision 0006](../decisions/0006-accounts.md)):
+tokens, projects and estimated value count under each session's owner, also when that is not the
+live account. Reason: after a switch in the Codex desktop app, terminal sessions kept running on
 the previous account (they go through a shared Codex background process that keeps its sign-in),
 and an open session stays on the account that started it; the tag and the plan in the session's
 own replies agreed in every case, so the tag records the account that did the work.
 
-**One rule decides whose sessions a local read takes** (`AccountKey.localOwner`): an identified
-live Codex account reads its own sessions; the tool's *first identified account* (the
+**Claude's owner lines.** Claude Code writes `session-owner` lines into its session files, with
+`accountUuid`, `organizationUuid` and `sessionId`; the key is made from the two ids the way a
+reading's is ([Claude account](claude-account.md#whose-reading-it-is)). The parser decodes such a
+line on its own shape and reads nothing else from it; a missing, odd or non-UUID line means "no
+owner", never an error, and its ids are never logged. Reason: the line is new and undocumented
+and may change. In file order the first owner line for a session wins. Token lines before the
+first owner line are stored without an owner, and the session takes its owner from the first
+tagged token line, because the store fills an empty owner and never replaces one. A subagent file
+has no owner line; its token lines carry the parent session's id (checked on real files), so
+they fall under the parent's owner. A line with no session id in a file of one
+known session (a subagent file's parent folder names it) counts as that session's; otherwise it
+stays unowned. The backfill reads a subagent's parent file for owner lines first, so a parent
+older than the cutoff still gives the owner. The live watcher starts at the end of each file, past
+owner lines already in it, so the first time a file is written after launch its whole file (and
+its parent's, for a subagent) is scanned once for owner lines; a failed scan is tried again.
+What a session file is, is one rule for every reader, both tools (`SessionFile`): a regular file,
+links resolved, whose resolved path lies under a resolved root. The watcher, the backfill, the
+owner pass and the owner scans use it, and a file is opened without following a link and checked
+to be a regular file once open. A subagent's parent is taken only from the
+`<root>/<project>/<session>/subagents/` layout. The one exception is Codex's over-quota check, which
+reads a rollout path from Codex's own database with no watched root: it keeps only the
+regular-file rule. A link inside the sessions folder, under another name, that points at another
+session file is read as a second session, and its tokens count twice (Known gaps; this predates
+accounts). (`ClaudeJSONLParser.sessionOwners(inFileAtPath:)`,
+`ClaudeLocalAdapter`; tests `ClaudeSessionOwnerTests`)
+
+**One rule decides whose sessions a local read takes** (`AccountKey.localOwner`, the same for both
+tools): an identified live account reads its own sessions; the tool's *first identified account* (the
 `known_accounts` row of kind `identified` written first, by rowid; not by `first_seen_at`, a
 wall-clock time that a clock set back would reorder) also reads every session with no owner, whatever its date. This is not the quota
 side's adoption mark (`adopted_history_before`): the first account reads them whether or not there
 were old quota rows to adopt, so a fresh install shows its past untagged session files too. It
-reads them only once the one-time pass below is recorded as complete
-(`jsonl_account_tag_done_codex`, `SQLiteStore.sessionOwnerPassKey`): before it, a session with no
+reads them only once the tool's one-time pass below is recorded as complete
+(`jsonl_account_tag_done_<tool>`, `SQLiteStore.sessionOwnerPassKey(tool:)`); the other tool's pass
+does not count. Before it, a session with no
 owner can be one whose file names another account, so until then the first account reads its own
 only; the pass's completion reloads the day's report, the popover's figures and History. Any
-other identified account reads its own only. Claude, the "account not identified" mode and a Codex
-with no account proven yet read every session of the tool, as before accounts were tracked. Whether
+other identified account reads its own only. The "account not identified" mode and a tool with no
+account proven yet read every session of the tool, as before accounts were tracked. Whether
 the live account is the first is read once where the live account is learnt
 (`SQLiteStore.isFirstIdentifiedAccount`, at launch and at each activation in `PollCoordinator`;
 `historyOwner` for History, as `HistoryOwner.liveIsFirstAccount`), never per query; the first
@@ -460,7 +488,8 @@ it: `AttributionEngine`, `DailyLocalReportReader`, `HistoryReportReader`, `OffMa
 and `PollCoordinator` (the day grain's session counts, the monthly attribution's local value).
 A past session has its real owner or none; nothing is rewritten for the first account.
 (tests `HistoryReportReaderAccountTests.testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`,
-`testUnidentifiedModeAndClaudeReadEverySession`, `testFirstAccountReadsItsOwnAndUnownedSessions`,
+`testUnidentifiedModeAndUnprovenToolReadEverySession`, `testFirstAccountReadsItsOwnAndUnownedSessions`,
+`testFirstAccountWaitsForItsOwnToolsOwnerPass`,
 `testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows`,
 `testFailedOwnerLookupShowsNoQuotaRows`,
 `AttributionEngineTests.testOtherAccountsSessionAddsNothingToPopoverOrDailyReport`,
@@ -470,7 +499,40 @@ A past session has its real owner or none; nothing is rewritten for the first ac
 `PollCoordinatorAccountSwitchTests.testFirstAccountDayHoldsSessionsWithNoAccount`,
 `testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes`,
 `testFailedFirstAccountLookupRecoversAtTheNextPoll`,
-`testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase`)
+`testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase`,
+`PollCoordinatorClaudeAccountTests.testFirstClaudeAccountReadsNoUnownedSessionBeforeThePassCompletes`,
+`testFirstClaudeAccountDayHoldsSessionsWithNoOwner`; the account tests run for both tools)
+
+**While the pass runs, local reads are partial.** From the start of a tool's pass until every
+reader knows it is done, an identified live account's own sessions may still have no owner, and
+the first identified account's read would also leave out the sessions the pass is about to open
+to it. Two rules follow, both shared and keyed by tool, so they hold for Codex too; in practice
+they matter at the first launch after an update, when a pass runs.
+
+- **For any identified live account, first or not** (`PollCoordinator.localReadPartial`), the
+  state, the forecast rows, the window split on screen and the notification inputs, the Elsewhere
+  notification among them, take no local input: no activity time
+  (`quota_series.last_local_activity_at` stays empty, so they see "unknown"), no recent local
+  tokens, no active surfaces, helpers, model or project, and no window split is shown. This holds
+  for the poll, the re-evaluation from the reading on screen and the launch restore. Reason:
+  missing local work must not read as Elsewhere.
+- **For the first identified account** (`holdsLocalRead`), nothing from the partial read is
+  shown either. The popover's local section shows its loading state (`Loading local activity…`)
+  as soon as the pass starts, and a daily read that began on the other side of the pass's start or
+  end is dropped and read again (`localReadEpoch`). An open History window drops its content and
+  waits under its own loading state ([History](history.md#the-30-day-report)). A monthly-meter
+  rise that spans the pass is not filed to this Mac or elsewhere: the high-water mark moves and the
+  rise stays unattributed
+  ([credits and monthly limits](credits-and-monthly-limits.md#the-monthly-attribution-split),
+  with its known gap).
+
+The hold ends only after the pass's completion is written and every reader has been told; then
+the day's report is read again, whether the pass completed or not. A pass cancelled between files
+is not complete and runs again at the next launch. (tests
+`PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
+`testPollUsesNoLocalInputWhileThePassRuns`, `testSecondAccountTakesNoLocalInputWhileThePassRuns`,
+`testMonthlyRiseAcrossThePassStaysUnattributed`,
+`ClaudeSessionOwnerTests.testCancelledPassStopsBetweenFiles`; Claude only)
 
 **An unassigned session is shown under the first identified account only.** A file that
 carries no tag, or one gone from disk before the pass below, leaves its session unassigned: kept
@@ -486,35 +548,60 @@ for quota-limit lines.
 
 - *Activity.* A request and a local write count as the live account's activity (liveness, recent
   rate, helper count, active surfaces) only when the live account reads their session by the rule
-  above: its own, and for the first identified account a file with no tag too. A signal from
+  above: its own, and for the first identified account a file with no tag too. The session's owner
+  is the one the store keeps for it when there is one, which wins over the owner the signal
+  carries (`SQLiteStore.storedSessionOwners`); writes and quota-limit lines of both tools carry
+  their session id for this. When the stored owner cannot be read, a signal that names a session
+  is left out of live activity (its events are still stored). (test
+  `AttributionEngineTests.testFailedOwnerLookupLeavesTheSignalOut`) A signal from
   another account's session, or from a file with no tag under any other identified account, is
   stored and counts for nothing live. The in-memory signals are dropped at a switch and the stored
   newest-event time is read for the live account, so liveness survives a relaunch.
   (`AttributionEngine.setLiveAccount`; tests
   `AttributionEngineTests.testOtherAccountsSessionDoesNotKeepLiveAccountActive`,
   `testLivenessOfLiveAccountSurvivesRelaunch`, `testMatchedWriteWithNoTokenRowsIsLocalWork`,
-  `testFirstAccountReadsSessionsWithNoAccount`)
+  `testFirstAccountReadsSessionsWithNoAccount`, each for both tools)
 - *Quota-limit lines.* A quota-limit observation (a late 429) is written to `quota_limit_events`
-  only when its session file's own tag names the live account. It does not follow the first
-  account's rule: under any identified account, an observation from a session with no tag is
-  dropped, the first account included. With no identified account live, every observation is
-  kept. (`PollCoordinator.limitEvents`, `writeQuota429Events`; test
-  `PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`)
+  only when its session's owner names the live account: the owner the store keeps for the
+  session, else the one its file names. It does not follow the first account's rule: under any
+  identified account, an observation from a session with no owner is dropped, the first account
+  included. With no identified account live, or in the "account not identified" mode, every
+  observation is kept. When the stored owner cannot be read, an observation of a known session
+  is left out; when the account changes during that lookup, nothing is written.
+  (`PollCoordinator.limitEvents`, `writeQuota429Events`; tests
+  `testClaudeLimitEventIsLeftOutWhenTheOwnerLookupFails`,
+  `testLimitEventIsDroppedWhenTheAccountChangesDuringItsLookup`,
+  `PollCoordinatorAccountSwitchTests.testLate429FromAnotherAccountIgnored`,
+  `PollCoordinatorClaudeAccountTests.testClaudeLimitEventNeedsItsSessionsOwnerToNameTheLiveAccount`,
+  `testClaudeLimitEventTakesTheStoredOwnerOfItsSession`)
 
-**The one-time pass over past sessions** (`PollCoordinator.runCodexSessionOwnerPass`,
-`CodexLocalAdapter.sessionOwners`, `SQLiteStore.setSessionOwners`). Sessions stored before owners
-were recorded have none, and a session whose requests are all stored never passes through the
-token write again (its duplicates are skipped before the session row is touched). So at launch,
-before the backfill, one pass walks every Codex session file under the roots, whatever its
-modification time and the backfill watermark, reads only its first line, and sets
-`account_key` by session id where it is NULL. It touches no token count, needs no live account and
+**The one-time pass over past sessions** (`PollCoordinator.runSessionOwnerPass(tool:)`,
+`SessionOwnerPass`, `CodexLocalAdapter.sessionOwners`, `ClaudeLocalAdapter.sessionOwners`,
+`SQLiteStore.setSessionOwners`). Sessions stored before owners were recorded have none, and a
+session whose requests are all stored never passes through the token write again (its duplicates
+are skipped before the session row is touched). So at launch, before the backfills, each tool has
+one pass, Codex's then Claude's, sharing the listing, re-find, batching and completion logic
+(`SessionOwnerPass`). It walks every session file of the tool under its roots, whatever its
+modification time and the backfill watermark, and sets `account_key` by session id where it is
+NULL. Codex reads only each file's first line. Claude scans each whole file for owner lines,
+decoding only the lines that hold the marker and skipping a line over 1 MiB; where two files name
+the same session, the first read wins. On a large Claude folder this first pass delays the launch
+backfill once. It touches no token count, needs no live account and
 no poll, and can be interrupted and run again. A file that cannot be opened is looked for again
 under both roots (a rollout archived meanwhile); a file that opened and then failed to read is
-unreadable, not a file with no first line. A root counts as absent only when the lookup says it
+unreadable, not a file with no first line. Only Codex looks a gone file up again by name (a
+rollout name is unique and rollouts move to the archive); a Claude file of the same name in
+another project is a different file, so a Claude file that is gone counts as gone, and one that
+could not be opened and still exists is unreadable. A root counts as absent only when the lookup says it
 does not exist; any other answer (a parent folder that cannot be entered, a root that is not a
 folder or cannot be listed in full) is a failed listing. The setting
 `jsonl_account_tag_done_codex` is written only when every file was read or is gone, every root was
-listed and every owner stored; otherwise the pass runs again at the next launch. When it finishes, the day's report is read
+listed and every owner stored (for Claude, `jsonl_account_tag_done_claude` the same way). A
+listed path that could not be looked up, or a file gone from its place that may have come back
+under a name the pass did not read, also leaves the pass incomplete (`SessionFile.kind`). A file
+moved while the pass is listing files can still be missed; its session then shows under the
+first account (Known gaps);
+otherwise the pass runs again at the next launch. When it finishes, the day's report is read
 again, the popover's local figures are recomputed from the reading on screen, and an open History
 window loads again. Session ids follow the file name (`sessionId(forFilePath:)`); a row stored
 under another session-id convention does not match and stays unassigned. (tests
@@ -527,7 +614,17 @@ under another session-id convention does not match and stays unassigned. (tests
 `SQLiteStoreTokenEventsTests.testSweepIsRestartableAndCountsOnce`,
 `PollCoordinatorAccountSwitchTests.testPassRunsWithNoLiveAccount`,
 `testPassWithAFailedWriteRunsAgain`, `testPassWithAnUnreadableFileRunsAgain`,
-`testPassRecomputesTheLocalFiguresFromTheReadingOnScreen`)
+`testPassRecomputesTheLocalFiguresFromTheReadingOnScreen`,
+`PollCoordinatorClaudeAccountTests.testClaudePassRunsWithNoLiveAccount`,
+`ClaudeSessionOwnerTests.testPassInterruptedAndRunAgain`, `testFileWithNoOwnerLineStaysUnassigned`,
+`testUnreadableFileIsNotReplacedBySameNameElsewhere`)
+
+**Known gaps of Claude's owners**, stated where they apply: a session keeps the first owner it was
+stored with, also when a later owner line in the same file names another account; a session whose
+only token lines come before its owner line, and that gets no later token line after the pass has
+run, stays unassigned; Claude session files from before about November 2026 carry no owner line,
+so their sessions are unassigned and count under the first account. A Claude account switch was
+tested with synthetic data only (Known gaps).
 
 **Known and accepted:** after a switch in the desktop app, terminal sessions can keep spending
 the previous account, so the live account's local section can be empty while the user is working.
@@ -678,7 +775,8 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   `testReportStateExposesRetainedReportOnFailure`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
-  after the session-owner pass; at an account switch;
+  after each session-owner pass, also while it runs (the loading state; see
+  [Sessions by account](#sessions-by-account)); at an account switch;
   2 seconds after local midnight; on wake; when the time zone or clock changes. One read per tool
   at a time; a request during a read runs once after it. A read is local only and never causes a
   poll. (`PollCoordinator.refreshDailyReports`, `pollOnce`)
@@ -689,8 +787,9 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 - The summary names the collector (`Claude Code` or `Codex`), not "all local apps", and gives the
   day's tokens and sessions or threads. On a day with nothing it says so instead of printing zeros.
 - Codex lists the day's apps only when there are two or more; Claude never does.
-- For an identified Codex account the section's hover card ends with `Activity is grouped by the
-  account that started each session.` ([explanations](explanations.md)).
+- For an identified account of either tool the section's hover card ends with
+  `Activity is grouped by Claude account.` or `Activity is grouped by Codex account.`
+  ([explanations](explanations.md)).
 - The recent rate shows only while the figures it came from are under 2 minutes old; otherwise `—`.
 - The source tag dates the newest request today: how fresh the evidence is, not whether the read
   worked.
@@ -698,8 +797,8 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 
 ## The one-time repairs
 
-The session-owner pass ([Sessions by account](#sessions-by-account)) runs first, before the
-backfill. The four repairs below each run once, after the backfill, on the same background task, behind a `settings` key written
+The session-owner passes ([Sessions by account](#sessions-by-account)), Codex's then Claude's, run
+first, before the backfill. The four repairs below each run once, after the backfill, on the same background task, behind a `settings` key written
 when it finishes. Each re-parses the logs with today's parser and changes only rows a clean parse
 disagrees with. Why these are allowed to change permanent rows:
 [storage](storage.md#permanent-means-permanent). (`PollCoordinator`)
@@ -765,6 +864,8 @@ From the private records; reopening any needs the maintainer's approval.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| A link to a session file counts twice | A link inside the sessions folder, under another name, that points at another session file passes the session-file rule and is read as a second session, so its tokens count twice. This predates accounts | Read each resolved file once, keyed by its resolved path or file identity |
+| A file moved during the pass's listing can be missed | A session file moved while the one-time owner pass is listing files can be missed without the pass noticing; its session then has no owner and shows under the first account | Accept (rare, once), or list again until two listings agree |
 | Comments and records still say "zero backfill" | `OffMachineEstimator` (type and `unattributedPct` docs, leading-slice comment) says logs written while the app was quit are never read; the launch backfill reads them | Correct the comments only (the coverage rule stays) with the next change to that file |
 | A failed backfill write is not retried | `JSONLBackfillReader` says a failed write is retried free next launch, but `runBackfill` moves the watermark after every sweep, so an unchanged file is not read again. The repairs write their key the same way | Count failed writes in the sweep summary and keep the old watermark (or skip the key) when any failed; a test |
 | Directory change sources are unbounded | One file handle per directory under the roots, forever; Codex's `sessions` gains a folder per day | One file-system event stream per root, or bound directory sources the way file sources are |
@@ -773,10 +874,11 @@ From the private records; reopening any needs the maintainer's approval.
 | Yesterday's midnight is computed as midnight − 86,400 s | `PollCoordinator.localDayGrain`, on the monthly layout; wrong by an hour on the day after a 23- or 25-hour day | Use `Calendar` arithmetic, as `LocalDayPolicy` does |
 | Two render paths skip the day anchor and the recap | The launch restore and the stale render (`PollCoordinator`, the restore loop and `evaluateStaleness`) pass only the window start, so on a monthly layout or an empty window their local figures can cover a different span from the next poll's | Use `localDayGrain` and the recap on both paths, as the poll and between-poll paths do |
 | The last-resort span can be days long | With no window, no day anchor and no recap, the span starts at the most recently seen session's start | Bound it (for example to local midnight), with evidence first |
-| A session keeps its first stored owner | A session already stored under one account keeps that account even if a later event of the same session file is tagged with another; in memory that event counts for the account in its own tag. A session file is not known to change its creator, so this is a gap, not a rule (left in the code on purpose) | Revisit only on evidence that a file changes its creator |
+| A session keeps its first stored owner | A session already stored under one account keeps that account even if a later event of the same session file is tagged with another (for Claude, a later `session-owner` line naming another account); token events, Claude writes and quota-limit lines then count for the stored owner, in memory too. A session file is not known to change its owner, so this is a gap, not a rule (left in the code on purpose) | Revisit only on evidence that a file changes its owner; splitting a session at the change would need more than one owner per session |
+| A Claude session whose owner line comes last | A session whose only token lines come before its owner line, and that gets no later token line after the pass has run, stays unassigned | Revisit on evidence |
+| A Claude switch is untested on a real account | A Claude account switch, the per-account local activity and the reconnect fold were tested with synthetic data only; the maintainer has one Claude organisation | Check on a real second organisation when one is available |
 | Unassigned sessions have no owner of their own | Sessions with no tag, or whose file was gone before the one-time pass, are shown under the first identified account as its own, also when another account did the work | Proposal: a line or view for local activity that has no account |
 | Activity on another account goes unsaid | Work under an account other than the live one (terminal sessions after a switch in the desktop app) counts under that account and nothing on screen mentions it | Proposal, with the account picker and "last seen": a line when recent activity belongs to an account other than the one shown |
-| Claude's sessions name no account | Claude reads every session; Claude's logs were not checked for an account tag | Proposal: the same boundary for Claude, with Claude's own identity |
 | A new Codex field is dropped unseen | `cache_write_input_tokens` appears on some lines (zero so far) and is not decoded; nothing would notice if it became non-zero | Record a parse anomaly when it is non-zero |
 | No app-level test for the watermark and repair order | `runBackfill`, the repair order and their keys in `PollCoordinator` are untested; the parts below them are tested | A test with an injected store and adapters |
 | `session_summaries` has no reader | Written by the retention job, read nowhere in the app | Keep (permanent, small); give it a reader or retire the writer in an agreed issue |
@@ -787,8 +889,8 @@ From the private records; reopening any needs the maintainer's approval.
 Code:
 
 - Watching and backfill: `Packages/KvotarCore/Sources/KvotarCore/Adapters/` (`LocalAdapter.swift`,
-  `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`); `App/PollCoordinator.swift`
-  (`startJSONLBackfill`, `runBackfill`, `runCodexSessionOwnerPass`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
+  `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`, `SessionOwnerPass.swift`); `App/PollCoordinator.swift`
+  (`startJSONLBackfill`, `runBackfill`, `runSessionOwnerPass`, `holdsLocalRead`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
   `localDayGrain`, the daily report refresh).
 - Parsing: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/` (`ClaudeJSONLParser.swift`,
   `ClaudeLocalAdapter.swift`); `Packages/CodexAdapter/Sources/CodexAdapter/`
@@ -811,9 +913,11 @@ Tests:
   `LocalDayPolicyTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
   `HistoryReportReaderAccountTests`.
 - `AppTests/PollCoordinatorAccountSwitchTests.swift`: the pass, late daily reports, local signals
-  across a switch.
+  across a switch. `AppTests/PollCoordinatorClaudeAccountTests.swift`: the same for Claude, and the
+  loading state while a pass runs.
 - `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/`: `ClaudeJSONLParserTests`,
   `ClaudeLocalAdapterWatcherTests`, `ClaudeLocalAdapterBackfillTests`, `ClaudeParseAnomalyTests`,
+  `ClaudeSessionOwnerTests`,
   `NoContentStoredTests`.
 - `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexJSONLParserTests`,
   `CodexLocalAdapterWatcherTests`, `CodexLocalAdapterBackfillTests`, `CodexParseAnomalyTests`,

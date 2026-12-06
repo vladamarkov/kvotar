@@ -73,16 +73,19 @@ Every page uses these words with these meanings.
 
 ## A reading has an owner
 
-**Every reading belongs to one account** ([decision 0006](../decisions/0006-accounts.md)). Codex
-sets `QuotaSnapshot.accountKey` on every reading it returns. Claude leaves it nil, which every
-reader takes as "one unnamed account", as before accounts were tracked.
+**Every reading belongs to one account** ([decision 0006](../decisions/0006-accounts.md)). Both
+adapters set `QuotaSnapshot.accountKey` on every reading they return. A nil key is what rows
+recorded before accounts were tracked hold; readers take it as "one unnamed account".
 
 **A reading whose owner is not established is a failed poll.** The adapter does not return it
 (`AccountAdapterError.ownerNotEstablished`), so it is neither stored under an account nor compared
 with the previous reading. The retained numbers stay, labelled as their own account's last reading
 with its own time, and a polling hold in force is kept ([polling](polling.md)). One account's block
-is never shown as another's. When Codex decides the owner is [Codex account](codex-account.md#whose-reading-it-is)'s.
-(Test `PollCoordinatorAccountSwitchTests.testUnprovenPollKeepsLastVerifiedReadingAndHold`)
+is never shown as another's. When each tool decides the owner is
+[Codex account](codex-account.md#whose-reading-it-is)'s and
+[Claude account](claude-account.md#whose-reading-it-is)'s.
+(Tests `PollCoordinatorAccountSwitchTests.testUnprovenPollKeepsLastVerifiedReadingAndHold`,
+`PollCoordinatorClaudeAccountTests.testUnprovenPollKeepsTheAccount`)
 
 **Comparisons stay inside one account.** Window facts, plan changes, resets and the forecast
 compare a reading only with an earlier reading of the same account. A reading of another account
@@ -301,14 +304,16 @@ Reason: wiping blanked the popover for hours overnight and during runs of refuse
 `StateEngineTests.testStaleHardBlockSurvivesTTLOnPollFailure`)
 
 **A restored reading is never a live one.** At launch the newest stored reading of each tool's
-live account is loaded (an exact-owner read: for Claude, its rows with no account) and goes through
-the stale path. A Codex with no account proven yet restores nothing: its stored rows have no owner,
-so no card, forecast seed or notification comes from them until the first proven reading; History
-still shows them. It seeds the reset anchor (when still live) and the block it
+live account is loaded (an exact-owner read) and goes through the stale path. A tool with no
+account proven yet restores nothing, as at the first launch after accounts were tracked for it:
+its stored rows have no owner, so no card, forecast seed or notification comes from them until
+the first proven reading; History still shows them, and the newest stored poll's time still delays
+the first poll ([polling](polling.md#launch-sleep-and-wake)). It seeds the reset anchor (when still live) and the block it
 proves, but never the poll clock, the success flag or the forecast shown with it.
 (`SQLiteStore.readLatestPollSnapshot`; `PollCoordinator`, the restore block; tests
 `SQLiteStoreAccountsTests.testRestoreAndSeedReadOnlyTheLiveAccount`,
-`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`) A restored not-started
+`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`,
+`PollCoordinatorClaudeAccountTests.testRelaunchRestoresTheLiveClaudeAccount`) A restored not-started
 reading keeps its width, so it still reads not started; the first live poll corrects it either way.
 
 Other sources keep their own clocks: the local collector ages from its newest local event, and the

@@ -156,16 +156,21 @@ public enum ExplanationRegistry {
 
     // MARK: Concept cards (rules 1–3, 5, 7)
 
-    /// The Codex local-activity card's last sentence for an identified account: the figures are
-    /// that account's sessions, and for the first account also the sessions that name none
-    /// (decision record 0006), so the sentence names the grouping, not who started each session.
-    public static let accountGroupingSentence = "Activity is grouped by Codex account."
+    /// The local-activity card's last sentence for an identified account: the figures are that
+    /// account's sessions, and for the first account also the sessions that name none (decision
+    /// record 0006), so the sentence names the grouping, not who started each session.
+    public static func accountGroupingSentence(tool: Tool) -> String {
+        switch tool {
+        case .claude: return "Activity is grouped by Claude account."
+        case .codex: return "Activity is grouped by Codex account."
+        }
+    }
 
     /// The card for `element` on `tool`, or `nil` where the spec cell reads "—" (inert) and for
     /// E-08, which has no fixed cell (D-90). `grain` is the D-58 window-grain word (`5-hour` /
     /// `Weekly` / `Monthly`) that fills the Codex placeholders — the tab's primary row is
     /// width-named, so the three cells that name it are too. `groupedByAccount` adds one
-    /// sentence to the Codex local-activity card when its figures are one account's own
+    /// sentence to either tool's local-activity card when its figures are one account's own
     /// sessions (decision record 0006); every other card ignores it.
     public static func card(_ element: ExplanationElement, tool: Tool, grain: String? = nil,
                             groupedByAccount: Bool = false) -> String? {
@@ -271,10 +276,11 @@ public enum ExplanationRegistry {
             return "**Model limit.** A separate cap on this model alone, with its own windows. Use it all and that model stops until its reset. Everything else keeps running on the account's own limit."
 
         case (.localActivity, .claude):
-            return "**Today on this Mac.** Work Claude Code logged here since midnight, grouped by project. Anything else on your account — Claude Desktop, the web, another computer — isn't in it. These are grouped folders, not a list of open repositories."
+            let card = "**Today on this Mac.** Work Claude Code logged here since midnight, grouped by project. Anything else on your account — Claude Desktop, the web, another computer — isn't in it. These are grouped folders, not a list of open repositories."
+            return groupedByAccount ? card + " " + accountGroupingSentence(tool: tool) : card
         case (.localActivity, .codex):
             let card = "**Today on this Mac.** Work the Codex apps logged here since midnight, grouped by project. Anything else on your account — the web app, your phone, another computer — isn't in it. These are grouped folders, not a list of open repositories."
-            return groupedByAccount ? card + " " + accountGroupingSentence : card
+            return groupedByAccount ? card + " " + accountGroupingSentence(tool: tool) : card
 
         case (.projectRecency, .claude), (.projectRecency, .codex):
             return "**Most recent.** This project has the newest logged activity today. It doesn't mean the window is open or anything is running now."

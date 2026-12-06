@@ -30,6 +30,24 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     /// privately). Immutable and Sendable, so the nonisolated sweep can read it.
     private let jsonlRoot: URL
 
+    /// The owner of each session id seen so far (decision record 0006), from its `session-owner`
+    /// lines; the first account named for a session is kept, a later line naming another changes
+    /// nothing. Shared by the live path and the backfill: a session's lines can sit in several
+    /// files (a subagent's file carries its parent's session id).
+    private var sessionOwners: [String: AccountKey] = [:]
+    /// Files whose owner lines were read in the whole file, once each: the live watcher starts
+    /// reading a file at its end, past the owner lines already in it. A file whose read failed
+    /// is not in it, so it is tried again at its next write. Cleared on evict.
+    private var ownerScannedPaths: Set<String> = []
+    /// The session ids each file was seen to hold: named by its lines or its owner lines, or, for
+    /// a subagent's file, its parent session's folder. A line naming no session is taken as the
+    /// file's when the file holds exactly one. Cleared on evict.
+    private var fileSessions: [String: Set<String>] = [:]
+    /// The sessions written since the last flush, with the owner known for each (nil: none
+    /// known); a nil session stands for lines whose session is not known. One write is
+    /// reported per session, so the reader can take the owner the store keeps for it.
+    private var pendingWrites: [(session: String?, owner: AccountKey?)] = []
+
     // Delta tracking (cumulative for the adapter's lifetime).
     private var seenSurfaceBuckets: Set<String> = []
     private var seenSubagentBuckets: Set<String> = []
@@ -66,7 +84,7 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     public func startWatching() async {
         await watcher.start(
             onNewFile: { _ in },
-            onEvict: { _ in },
+            onEvict: { [weak self] path in await self?.dropCaches(path) },
             parse: { [weak self] data, path in await self?.parseEvents(data, path: path) ?? [] },
             onFlush: { [weak self] batch in await self?.emit(batch) }
         )
@@ -108,24 +126,133 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         )
     }
 
-    /// Token events only — no 429 detection, no `pendingQuota429s`, no delta bookkeeping.
+    /// Token events only — no 429 detection, no `pendingQuota429s`, no delta bookkeeping. The
+    /// file is read from its start, in order, so its owner lines tag the token lines after them.
+    /// A subagent's file holds no owner line, and its parent's file may be older than the sweep's
+    /// cutoff and not read by it: the parent's owner lines are read first, so the subagent's
+    /// session is stored with its owner.
     private func backfillParse(_ data: Data, path: String) -> [TokenEvent] {
-        parser.parse(data, sourceFile: (path as NSString).lastPathComponent)
+        if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
+            scanOwners(parent)
+        }
+        return parser.parse(data, sourceFile: (path as NSString).lastPathComponent,
+                     owners: &sessionOwners).events
+    }
+
+    // MARK: - Session owners (decision record 0006)
+
+    /// The account of every session named in a session file under the root, for the one-time
+    /// pass that gives past sessions their owner (`SessionOwnerPass`, shared with Codex). The
+    /// whole file is searched for `session-owner` lines, and only those lines are decoded. A
+    /// file with no owner line yields nothing: its sessions stay unassigned. Touches no adapter
+    /// state, so it can run beside the live watcher, and it can be stopped and run again.
+    public nonisolated func sessionOwners(
+        batchSize: Int = 500,
+        write: @Sendable ([String: AccountKey]) async -> Bool
+    ) async -> SessionOwnerSummary {
+        await sessionOwners(batchSize: batchSize, beforeRead: nil, write: write)
+    }
+
+    /// `beforeRead`, for tests only, runs before each file's first listed read.
+    nonisolated func sessionOwners(
+        batchSize: Int = 500,
+        beforeRead: (@Sendable (String) -> Void)?,
+        write: @Sendable ([String: AccountKey]) async -> Bool
+    ) async -> SessionOwnerSummary {
+        await SessionOwnerPass.run(
+            roots: [jsonlRoot], batchSize: batchSize, beforeRead: beforeRead,
+            read: { [jsonlRoot] in
+                ClaudeJSONLParser.sessionOwners(inFileAtPath: $0, roots: [jsonlRoot])
+            }, write: write)
+    }
+
+    /// Looks for owner lines in the whole file at `path`, once per file, so a session written
+    /// before launch is known by its owner when the live watcher reads its new lines. A
+    /// subagent's file holds no owner line: its parent session's file is searched too, with a
+    /// state of its own. A file is recorded as read only when its read succeeded, so one that
+    /// could not be read for a moment is tried again.
+    private func scanOwners(_ path: String) {
+        var paths = [path]
+        if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
+            paths.append(parent)
+        }
+        for candidate in paths where !ownerScannedPaths.contains(candidate) {
+            guard case .owners(let found) = ClaudeJSONLParser.sessionOwners(
+                inFileAtPath: candidate, roots: [jsonlRoot]) else { continue }
+            ownerScannedPaths.insert(candidate)
+            sessionOwners.merge(found) { first, _ in first }
+            // The file's own sessions, whichever file asked: a parent scanned for its child is
+            // not scanned again for its own lines.
+            fileSessions[candidate, default: []].formUnion(found.keys)
+        }
+    }
+
+    /// The parent session's file of a subagent file in the expected layout under `root`,
+    /// `<root>/<project>/<session>/subagents/<name>.jsonl` → `<root>/<project>/<session>.jsonl`;
+    /// nil for any other path. The layout is checked with links resolved, so a linked folder
+    /// cannot lead outside the root; the parent is named with the same prefix as `path`, the way
+    /// the watcher and the pass name it, so one file has one name. Reading it still goes through
+    /// the session-file rule.
+    static func parentSessionFile(ofSubagentFile path: String, root: URL) -> String? {
+        let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+        let folder = URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent()
+            .resolvingSymlinksInPath().path
+        guard folder.hasPrefix(rootPath + "/") else { return nil }
+        let parts = folder.dropFirst(rootPath.count + 1).split(separator: "/").map(String.init)
+        guard parts.count == 3, parts[2] == "subagents",
+              !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        let sessionFolder = ((path as NSString).deletingLastPathComponent as NSString)
+            .deletingLastPathComponent
+        guard (sessionFolder as NSString).lastPathComponent == parts[1] else { return nil }
+        return sessionFolder + ".jsonl"
+    }
+
+    private func dropCaches(_ path: String) {
+        ownerScannedPaths.remove(path)
+        fileSessions[path] = nil
+    }
+
+    /// The sessions a blob of the file at `path` wrote to: those its lines name, or else the
+    /// file's one known session; none when the file holds no session or several.
+    private func writtenSessions(_ blob: ClaudeJSONLParser.ParsedBlob, path: String) -> [String] {
+        if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
+            let session = ((parent as NSString).lastPathComponent as NSString).deletingPathExtension
+            fileSessions[path, default: []].insert(session)
+        }
+        fileSessions[path, default: []].formUnion(blob.sessionIds)
+        if !blob.sessionIds.isEmpty { return blob.sessionIds }
+        guard let known = fileSessions[path], known.count == 1 else { return [] }
+        return Array(known)
     }
 
     // MARK: - Parsing + emission (Claude-specific)
 
     private func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
+        let sourceFile = (path as NSString).lastPathComponent
+        scanOwners(path)
+        let blob = parser.parse(data, sourceFile: sourceFile, owners: &sessionOwners)
+        let sessions: [String?] = writtenSessions(blob, path: path)
+        for session in sessions.isEmpty ? [nil] : sessions
+        where !pendingWrites.contains(where: { $0.session == session }) {
+            pendingWrites.append((session, session.flatMap { sessionOwners[$0] }))
+        }
         pendingQuota429s.append(contentsOf: parser.detectQuota429(
-            data, sourceFile: (path as NSString).lastPathComponent))
-        return parser.parse(data, sourceFile: (path as NSString).lastPathComponent)
+            data, sourceFile: sourceFile, owners: sessionOwners))
+        return blob.events
     }
 
     private func emit(_ batch: [TokenEvent]) {
         // The watcher calls this only when a watched file gained completed lines (`sawData`), so
         // reaching here *is* the local-write fact — token-bearing or not (STEP_170). Liveness
         // only: no tokens, no tripwire, no turn-boundary hook.
-        writeContinuation.yield(LocalWrite(at: Date()))
+        // One write per session that grew; the reader decides whose liveness it is.
+        let at = Date()
+        let writes = pendingWrites.isEmpty ? [(session: nil, owner: nil)] : pendingWrites
+        pendingWrites.removeAll()
+        for write in writes {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: write.owner,
+                                               sessionId: write.session))
+        }
         if !batch.isEmpty { tokenContinuation.yield(batch) }
         emitDelta(for: batch)
     }

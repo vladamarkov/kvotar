@@ -274,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { [weak viewModel] in
                 for tool in Tool.allCases {
                     // One account's last look is not another's: the key carries the live account
-                    // for a tool that names one (decision record 0006).
+                    // once the tool's account is proven (decision record 0006).
                     let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
                     viewModel?.setAccount(tool: tool, account: account)
                     let key = AccountKey.settingsKey(LastOpenSnapshot.settingsKey(tool),
@@ -550,9 +550,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             load: {
                 guard let store else { throw AccountAdapterError.credentialUnreadable("connection storage unavailable") }
                 return try await store.readClaudeAppBinding()
-            }, save: { binding, rebound in
+            }, save: { binding, reboundTo in
                 guard let store else { throw AccountAdapterError.credentialUnreadable("connection storage unavailable") }
-                try await store.writeClaudeAppBinding(binding, rebound: rebound)
+                try await store.writeClaudeAppBinding(binding, reboundTo: reboundTo)
             })
         let claudeAdapter = ClaudeAccountAdapter(
             tokenProvider: codeProvider, fetcher: claudeFetcher, sourceResolver: claudeResolver)
@@ -596,6 +596,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
             historyWindow?.refreshIfOpen()
+        }
+        // A pass that starts holding local reads takes the window's content away, as an account
+        // change does; the load that follows waits for the pass.
+        coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
+            historyWindow?.accountChanged()
         }
         // The status-item menu item keeps the ordinary opening — Summary · All.
         menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }

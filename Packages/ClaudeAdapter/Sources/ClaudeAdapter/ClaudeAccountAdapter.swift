@@ -56,11 +56,22 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private var currentHealth: AdapterHealth = .unknown
 
-    /// Cached account email + plan tier + the token they were fetched for (re-fetch only on
-    /// token change, §8.0.3). `cachedPlanType` holds the authoritative profile-derived value.
-    private var cachedEmail: String?
-    private var cachedPlanType: String?
+    /// The token the profile was last asked for (re-fetch only on token change, §8.0.3).
     private var profileFetchedForToken: String?
+    /// Whose readings a token fetches, with that owner's own name (decision record 0006).
+    private struct TokenIdentity {
+        let token: String
+        /// The account the token's profile names, or the "account not identified" mode when the
+        /// profile refused the token.
+        let owner: AccountKey
+        /// The email and plan read for this owner, and only for it: a reading shows its own
+        /// owner's name or none, never one read for another token.
+        let email: String?
+        let planType: String?
+    }
+    /// One entry, for the last token whose owner was settled; a new token has none until its
+    /// profile is read. Memory only: never stored, never logged.
+    private var tokenIdentity: TokenIdentity?
     /// Enterprise identity from the profile (§8.0.3 REV-40: `organization_type` or `seat_tier`).
     /// Drives only the `/prepaid/credits` skip (hard-403 for Enterprise) and the plan badge —
     /// never the monthly-layout detection, which is `usage.spend != nil` (D-34 discipline).
@@ -91,6 +102,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// Case 2 mid-window cache: last non-zero credits observed while `extra_usage` was enabled,
     /// scoped to the 5-hour window it belongs to. Invalidated on window reset (Baseline §7.1).
     private struct CreditsCache {
+        /// The account the credits were observed for: another account's never stand in.
+        let owner: AccountKey
         let usedCredits: Decimal
         let monthlyLimit: Int?
         let currency: String?
@@ -136,16 +149,37 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     public var claudeAppConnection: ClaudeAppConnection? {
         get async { await sourceResolver?.connection }
     }
+    public var connectWaitUntil: Date? {
+        get async { await sourceResolver?.connectWaitUntil }
+    }
     public func connectClaudeApp() async {
         sourceGeneration += 1
         await sourceResolver?.connect()
         if await sourceResolver?.connection.state == .connected {
-            profileFetchedForToken = nil; lastPrimaryReset = nil; lastSecondaryReset = nil
-            cachedEmail = nil; cachedPlanType = nil; cachedOrgId = nil
+            profileFetchedForToken = nil; tokenIdentity = nil
+            lastPrimaryReset = nil; lastSecondaryReset = nil
+            cachedOrgId = nil
             cachedPrepaid = nil; prepaidFetchedAt = nil; cachedPrepaidEligible = nil
             prepaidForbiddenForToken = false; prepaidSkipLogged = false; cachedIsEnterprise = false
             creditsCache = nil; lastFetchAt = nil
         }
+    }
+
+    /// The Change C re-read: any failure is "no rotated token", except a profile 429, which ends
+    /// the poll so its wait is kept, or so its token is reported expired, as the profile said.
+    private func rereadAfterRefusal() async throws -> ClaudeSourceResolver.Resolved? {
+        do { return try await resolveCredential() }
+        catch let error as AccountAdapterError {
+            if case .rateLimited(let retryAfter, _) = error {
+                currentHealth = .rateLimited(retryAfter: retryAfter)
+                throw error
+            }
+            if case .credentialExpired(let details?) = error, details.endpoint == .claudeProfile {
+                currentHealth = .credentialExpired
+                throw error
+            }
+            return nil
+        } catch { return nil }
     }
 
     private func resolveCredential() async throws -> ClaudeSourceResolver.Resolved? {
@@ -169,9 +203,12 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             read = resolved?.credential
         } catch {
             if case AccountAdapterError.credentialExpired = error { currentHealth = .credentialExpired }
-            else { currentHealth = .unknown }
+            else if case AccountAdapterError.rateLimited(let retryAfter, _) = error {
+                // A profile 429 met by the Claude app source: the poll waits as asked.
+                currentHealth = .rateLimited(retryAfter: retryAfter)
+            } else { currentHealth = .unknown }
             Logger.warning("Claude credential could not be read — not treating as setup required",
-                           component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
+                           component: .claudeAccountAdapter, metadata: Self.readErrorTag(error))
             throw error
         }
         guard var credential = read else {
@@ -209,7 +246,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         // re-auth (checkUsageStatus throws below, as today). One retry, not a loop. Read-only: we
         // never write, delete, or refresh the item.
         if (response.statusCode == 401 || response.statusCode == 403),
-           let fresh = try? await resolveCredential(),
+           let fresh = try await rereadAfterRefusal(),
            fresh.credential.accessToken != token {
             resolved = fresh
             credential = fresh.credential
@@ -264,8 +301,12 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             prepaidForbiddenForToken = false
             prepaidSkipLogged = false
             cachedIsEnterprise = false
+            // The state just dropped is reloaded from the profile of whichever token comes next,
+            // even the previous one again: a cold poll under an unproven token cleared it without
+            // reading a profile, and a return to that token must read its profile anew.
+            profileFetchedForToken = nil
         }
-        if let verified = resolved?.profile {
+        if let verified = resolved?.profile, Self.accountKey(of: verified) != nil {
             applyProfile(verified, token: token)
         }
         // Collapse the endpoint's sub-second `resets_at` wobble to one stable value per window so
@@ -327,14 +368,41 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             Logger.info("Claude cold poll — deferring secondary OAuth calls one cadence",
                         component: .claudeAccountAdapter)
         } else {
-            // Fetch email + plan (and the org id) once per token (startup / token change), never
+            // Fetch the owner, email + plan (and the org id) once per token (startup / token
+            // change; again only after a failure that may pass), never
             // per poll (§8.0.3). Must precede the prepaid call — it supplies the org id.
-            await fetchProfileIfNeeded(token: token)
+            try await fetchProfileIfNeeded(token: token, expiresAt: credential.expiresAt)
             // Second OAuth call (§7.1, REV-29): prepaid wallet + auto-reload, rate-limited to
             // `prepaidMinInterval`. Wrapped so no failure here can throw out of the quota poll or
             // touch `currentHealth` — the card degrades to its extra_usage-only shape (§2.4a.4).
             prepaid = await refreshPrepaidIfStale(token: token)
         }
+
+        let headers = Self.parseRateLimitHeaders(response)
+
+        // Anchor the wake-stagger gap on this success (Change B). Only a successful poll advances
+        // it, so a stretch of failures widens the gap and the recovery poll counts as cold. A
+        // usage answer whose owner is not known yet advances it too: otherwise every following
+        // poll would stay cold and the profile would never be read.
+        lastFetchAt = nowTime
+
+        // Decision record 0006: a reading is returned only under the account its token belongs
+        // to. A new token whose profile has not answered yet (a cold poll deferred it, or the
+        // call failed in a way that may pass) is a failed poll; the next warm poll reads it.
+        // Decided before anything kept per account (the credits cache below) is touched.
+        guard let owner = tokenIdentity, owner.token == token else {
+            currentHealth = .unknown
+            Logger.info("Claude reading has no proven owner yet — not used",
+                        component: .claudeAccountAdapter)
+            throw AccountAdapterError.ownerNotEstablished("profile not read for this token yet")
+        }
+        // Plan precedence: the owner's profile value, else normalized Keychain subscriptionType,
+        // else the raw Keychain string (still recorded even if it misses the limits-DB key). The
+        // Keychain value is the same token's, so it is the owner's too.
+        let planType = owner.planType
+            ?? Self.normalizePlan(credential.subscriptionType)
+            ?? credential.subscriptionType
+        currentHealth = .healthy
 
         // Decided **after** the profile fetch (STEP_222): the switched-off arm below reads the
         // plan signal, and deciding first showed the wrong card for one cadence after every launch.
@@ -361,22 +429,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         } else {
             extraUsage = spendIsActiveMeter
                 ? nil
-                : resolveExtraUsage(usage.extraUsage, primaryReset: primaryReset)
+                : resolveExtraUsage(usage.extraUsage, primaryReset: primaryReset,
+                                    owner: owner.owner)
             monthlyLimit = Self.monthlyLimit(from: usage.spend, now: now())
         }
 
-        // Plan precedence: authoritative profile value, else normalized Keychain subscriptionType,
-        // else the raw Keychain string (still recorded even if it misses the limits-DB key).
-        let planType = cachedPlanType
-            ?? Self.normalizePlan(credential.subscriptionType)
-            ?? credential.subscriptionType
-
-        let headers = Self.parseRateLimitHeaders(response)
-
-        // Anchor the wake-stagger gap on this success (Change B). Only a successful poll advances
-        // it, so a stretch of failures widens the gap and the recovery poll counts as cold.
-        lastFetchAt = nowTime
-        currentHealth = .healthy
 
         // Model-scoped weekly limits (§8.0.2 — STEP_134): the third bar claude.ai draws, from the
         // same response body, at no extra request cost.
@@ -412,8 +469,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             // §8.0.2) — the endpoint itself reports no such window → provider-origin (§9.5). A
             // present object with `resets_at: null` is not-started, not null (REV-80 / D-101).
             nullWindowSource: usage.fiveHour == nil ? .provider : nil,
-            email: cachedEmail,
-            planType: planType
+            email: owner.email,
+            planType: planType,
+            accountKey: owner.owner
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,
@@ -434,7 +492,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                         "prepaid": prepaid?.amountCents.map { "\($0)¢" } ?? "—",
                         "plan": planType ?? "unknown",
                         "ratelimit_remaining": headers.remaining.map { "\($0)" } ?? "n/a",
-                        "email": cachedEmail == nil ? "none" : "<redacted>",
+                        "email": owner.email == nil ? "none" : "<redacted>",
                         // P1-16 forensics (§8.0.4): logged only, never branched on — over-limit
                         // spend semantics are unobserved ("normal" is the only captured severity).
                         "spend_severity": usage.spend?.severity ?? "absent",
@@ -567,7 +625,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func resolveExtraUsage(
         _ raw: ClaudeUsageResponse.ExtraUsageResponse?,
-        primaryReset: Date?
+        primaryReset: Date?,
+        owner: AccountKey
     ) -> ExtraUsage? {
         // No `extra_usage` object at all (Enterprise / no pay-as-you-go): the card is suppressed.
         // Distinct from a present-but-disabled object below (NO-BACKSTOP, which renders).
@@ -575,7 +634,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
         // Invalidate the cache when the 5-hour window resets — a reset makes credits stale.
         // A nil reset (null window) also invalidates: the window the credits belonged to is gone.
-        if let cache = creditsCache, cache.windowReset != primaryReset {
+        // So does another account: its credits are never this one's.
+        if let cache = creditsCache, cache.windowReset != primaryReset || cache.owner != owner {
             creditsCache = nil
         }
 
@@ -585,6 +645,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             // Case 1 — credits active. Cache the last non-zero value for the current window.
             if let credits = liveCredits, credits > 0, let primaryReset {
                 creditsCache = CreditsCache(
+                    owner: owner,
                     usedCredits: credits,
                     monthlyLimit: raw.monthlyLimit,
                     currency: raw.currency,
@@ -727,21 +788,39 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     // MARK: - Profile: email + plan (Baseline §8.0.3)
 
-    /// Fetches account email + plan tier once per access token. On profile-endpoint failure,
-    /// falls back to `~/.claude.json` for email (plan is left to the Keychain source). Marks the
-    /// token as attempted either way to avoid per-poll requests.
-    func fetchProfileIfNeeded(token: String) async {
-        guard profileFetchedForToken != token else { return }
+    /// Fetches account email + plan tier once per access token. A profile with no email takes
+    /// the one in `~/.claude.json` only when that file names the same account. A profile
+    /// that answered or refused settles the token's owner and is not asked again for that token;
+    /// one that failed in a way that may pass is asked again on the next warm poll, because until
+    /// then the token's readings have no owner and are not used.
+    ///
+    /// A profile 429 ends the poll with the error `profile429` makes of it, under the same two
+    /// rules as a usage 429: a countdown near the token's expiry is the token, not a wait, and a
+    /// missing `Retry-After` is the plain retry with no stored hold. Asking again on the next poll
+    /// would go around a stated wait.
+    func fetchProfileIfNeeded(token: String, expiresAt: Double? = nil) async throws {
+        guard profileFetchedForToken != token || tokenIdentity?.token != token else { return }
         profileFetchedForToken = token
 
-        if let profile = await fetchProfile(token: token) {
+        switch await fetchProfile(token: token, expiresAt: expiresAt) {
+        case .answered(let profile) where Self.accountKey(of: profile) != nil:
             applyProfile(profile, token: token)
-            if cachedEmail != nil { return }
-        }
-        if let email = readLocalConfigEmail() {
-            cachedEmail = email
-            Logger.info("Claude email from local config fallback",
-                        component: .claudeAccountAdapter, metadata: ["email": "<redacted>"])
+        case .refused:
+            // No owner to check a name against: the reading carries none.
+            tokenIdentity = TokenIdentity(token: token, owner: .unidentified, email: nil,
+                                          planType: nil)
+        case .answered:
+            Logger.info("Claude profile names no usable account — owner not proven yet",
+                        component: .claudeAccountAdapter)
+        case .unavailable:
+            break
+        case .rejected(let error):
+            if case .rateLimited(let retryAfter, _) = error {
+                currentHealth = .rateLimited(retryAfter: retryAfter)
+            } else {
+                currentHealth = .credentialExpired
+            }
+            throw error
         }
     }
 
@@ -753,34 +832,107 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func applyProfile(_ profile: ClaudeProfileResponse, token: String) {
         profileFetchedForToken = token
-        cachedEmail = profile.account.email
-        cachedPlanType = Self.planType(from: profile)
+        if let owner = Self.accountKey(of: profile) {
+            tokenIdentity = TokenIdentity(
+                token: token, owner: owner,
+                email: AccountKey.usableId(profile.account.email) ?? localConfigEmail(for: owner),
+                planType: Self.planType(from: profile))
+        }
         cachedOrgId = profile.organization?.uuid
         cachedIsEnterprise = Self.isEnterprise(profile)
         cachedPrepaidEligible = profile.account.hasClaudePro == true || profile.account.hasClaudeMax == true
     }
 
-    private func fetchProfile(token: String) async -> ClaudeProfileResponse? {
+    /// What one profile call settled about its token.
+    enum ProfileOutcome {
+        /// The profile answered.
+        case answered(ClaudeProfileResponse)
+        /// The token may not read its profile: 401 or 403, for example a token without the
+        /// profile scope. Asking again will not change it.
+        case refused
+        /// Anything else that is not an answer: a network error, any other status, or a body
+        /// that does not decode. It may pass.
+        case unavailable
+        /// A 429, as `profile429` maps it: a wait, or the token near its expiry.
+        case rejected(AccountAdapterError)
+    }
+
+    /// What a profile 429 means, by the usage call's two rules. A countdown landing near the
+    /// token's expiry is credential-shaped, not a wait the endpoint asked for (decision record
+    /// 0003). A 429 with no `Retry-After` is handled like `Retry-After: 0`: the plain retry and
+    /// the refused-recently floor, and no stored hold (polling, Decided 1). Otherwise the stated
+    /// wait. Shared by the adapter and the Claude app source, so a profile 429 means the same
+    /// wherever it is met.
+    static func profile429(_ response: HTTPURLResponse, data: Data, token: String,
+                           expiresAt: Double?, now: Date) -> AccountAdapterError {
+        let raw = retryAfterSeconds(response)
+        if isCredentialShaped429(expiresAt: expiresAt, rawRetryAfter: raw, now: now) {
+            Logger.info("Claude profile 429 reclassified credential-expired (countdown near expiry)",
+                        component: .claudeAccountAdapter)
+            return .credentialExpired(details: RateLimit429Details(
+                statusCode: 429, headers: forensicHeaders(response),
+                body: redactedBody(data, token: token), category: "credential_expired",
+                endpoint: .claudeProfile))
+        }
+        let retryAfter = raw ?? 0
+        Logger.warning("Claude profile 429", component: .claudeAccountAdapter,
+                       metadata: ["retry_after": raw.map { "\($0)s" } ?? "absent"])
+        return .rateLimited(retryAfter: retryAfter, details: RateLimit429Details(
+            statusCode: 429, headers: forensicHeaders(response),
+            body: redactedBody(data, token: token), category: classify429(rawRetryAfter: raw),
+            endpoint: .claudeProfile))
+    }
+
+    private func fetchProfile(token: String, expiresAt: Double?) async -> ProfileOutcome {
+        let data: Data
+        let response: HTTPURLResponse
         do {
-            let (data, response) = try await fetcher.get(
+            (data, response) = try await fetcher.get(
                 Self.profileURL,
                 headers: [
                     "Authorization": "Bearer \(token)",
                     "anthropic-beta": Self.profileBetaHeader,
                 ]
             )
-            guard (200...299).contains(response.statusCode) else {
-                Logger.info("Claude profile endpoint non-2xx",
-                            component: .claudeAccountAdapter,
-                            metadata: ["status": "\(response.statusCode)"])
-                return nil
-            }
-            return try JSONDecoder().decode(ClaudeProfileResponse.self, from: data)
         } catch {
-            Logger.info("Claude profile fetch failed; will try local fallback",
-                        component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
-            return nil
+            Logger.info("Claude profile fetch failed",
+                        component: .claudeAccountAdapter, metadata: Self.errorTag(error))
+            return .unavailable
         }
+        if response.statusCode == 429 {
+            return .rejected(Self.profile429(response, data: data, token: token,
+                                             expiresAt: expiresAt, now: now()))
+        }
+        guard (200...299).contains(response.statusCode) else {
+            Logger.info("Claude profile endpoint non-2xx",
+                        component: .claudeAccountAdapter,
+                        metadata: ["status": "\(response.statusCode)"])
+            return response.statusCode == 401 || response.statusCode == 403
+                ? .refused : .unavailable
+        }
+        guard let profile = try? JSONDecoder().decode(ClaudeProfileResponse.self, from: data) else {
+            Logger.info("Claude profile answer could not be read",
+                        component: .claudeAccountAdapter)
+            return .unavailable
+        }
+        return .answered(profile)
+    }
+
+    /// The account a profile names: one login in one organisation (decision record 0006), or
+    /// nil when it names no usable login or organisation: then the owner is not proven. The raw
+    /// ids exist only inside this call.
+    static func accountKey(of profile: ClaudeProfileResponse) -> AccountKey? {
+        accountKey(accountUuid: profile.account.uuid, organizationUuid: profile.organization?.uuid)
+    }
+
+    /// The key of a Claude login in an organisation, or nil when either id is missing or is not
+    /// a UUID (the check the Claude app source makes). The ids are hashed in their lower-case
+    /// UUID form, so the same account gives the same key whichever source spells it.
+    static func accountKey(accountUuid: String?, organizationUuid: String?) -> AccountKey? {
+        guard let account = accountUuid.flatMap(UUID.init(uuidString:)),
+              let organization = organizationUuid.flatMap(UUID.init(uuidString:)) else { return nil }
+        return .identified(tool: .claude, userId: account.uuidString.lowercased(),
+                           workspaceId: organization.uuidString.lowercased())
     }
 
     // MARK: - Credential change during an advertised cooldown (Baseline §9.3, STEP_168)
@@ -794,7 +946,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// a reason to probe — the request would only hit the pre-poll expiry gate and trade a long
     /// hold for the 60 s credential cadence. A read that throws or finds nothing is `false`.
     public func credentialChanged() async -> Bool {
-        if let sourceResolver { return await sourceResolver.credentialChanged(baseline: lastPolledToken) }
+        if let sourceResolver { return await sourceResolver.credentialChanged() }
         guard let fresh = try? tokenProvider.credential() else { return false }
         guard let baseline = lastPolledToken else {
             lastPolledToken = fresh.accessToken
@@ -820,7 +972,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 prepaidSkipLogged = true
                 Logger.info("Claude prepaid endpoint skipped — plan is not Pro/Max",
                             component: .claudeAccountAdapter,
-                            metadata: ["plan": cachedPlanType ?? "unknown"])
+                            metadata: ["plan": tokenIdentity?.planType ?? "unknown"])
             }
             return nil
         }
@@ -876,7 +1028,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             )
         } catch {
             Logger.info("Claude prepaid fetch failed; keeping last-known wallet",
-                        component: .claudeAccountAdapter, metadata: ["error": "\(error)"])
+                        component: .claudeAccountAdapter, metadata: Self.errorTag(error))
             return nil
         }
     }
@@ -898,10 +1050,40 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             || profile.organization?.seatTier == "enterprise_usage_based"
     }
 
-    private func readLocalConfigEmail() -> String? {
-        guard let data = try? Data(contentsOf: localConfigURL) else { return nil }
-        let config = try? JSONDecoder().decode(ClaudeLocalConfig.self, from: data)
-        return config?.oauthAccount?.emailAddress
+    /// The email in `~/.claude.json`, only when the file names `owner` itself: an unverified
+    /// label from another account is never shown.
+    private func localConfigEmail(for owner: AccountKey) -> String? {
+        guard let data = try? Data(contentsOf: localConfigURL),
+              let account = (try? JSONDecoder().decode(ClaudeLocalConfig.self, from: data))?
+                .oauthAccount,
+              Self.accountKey(accountUuid: account.accountUuid,
+                              organizationUuid: account.organizationUuid) == owner,
+              let email = account.emailAddress else { return nil }
+        Logger.info("Claude email from local config fallback",
+                    component: .claudeAccountAdapter, metadata: ["email": "<redacted>"])
+        return email
+    }
+
+    /// A failed request's error for a log line: its domain and code only. A transport error's
+    /// text carries the failing URL, and the prepaid URL holds the raw organisation id.
+    /// A credential read's error for the ordinary log: its category and, for an HTTP answer,
+    /// the status and the endpoint. A profile 429 carries the response's headers and body,
+    /// which are never logged.
+    static func readErrorTag(_ error: Error) -> [String: String] {
+        guard let error = error as? AccountAdapterError else { return errorTag(error) }
+        var tag = ["error": error.errorDescription ?? "unknown"]
+        switch error {
+        case .rateLimited(_, let details?), .credentialExpired(let details?):
+            tag["status"] = "\(details.statusCode)"
+            tag["endpoint"] = details.endpoint?.rawValue ?? "usage"
+        default: break
+        }
+        return tag
+    }
+
+    static func errorTag(_ error: Error) -> [String: String] {
+        let ns = error as NSError
+        return ["error_domain": ns.domain, "error_code": "\(ns.code)"]
     }
 
     // MARK: - Header + value parsing
