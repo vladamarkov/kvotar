@@ -128,8 +128,13 @@ public actor MonthlyAttributionEstimator {
     /// A reading belongs to the account the accumulator pointed at when `record` began. When a
     /// `resetAccount` lands while it waits for the stored state, the reading is dropped and nil
     /// returned: it is never folded into, or stored under, the next account.
+    ///
+    /// `attributes` false advances the high-water mark without classifying the rise: it stays
+    /// in Unattributed (an interval whose local burn is not known, such as one a running owner
+    /// pass spans).
     public func record(tool: Tool, cycleReset: Date?, usedAmount: Double?,
-                       localValueLast8Min: Double?, now: Date = Date()) async -> MonthlyAttribution? {
+                       localValueLast8Min: Double?, attributes: Bool = true,
+                       now: Date = Date()) async -> MonthlyAttribution? {
         let generation = generations[tool, default: 0]
         await loadIfNeeded(tool)
         guard generations[tool, default: 0] == generation else { return nil }
@@ -145,7 +150,7 @@ public actor MonthlyAttributionEstimator {
         if var state = states[tool],
            abs(state.cycleResetUnix - resetUnix) <= Self.resetJitterToleranceUnix {
             let delta = max(0, usedAmount - state.lastUsedAmount)
-            if delta > 0 {
+            if delta > 0, attributes {
                 if (localValueLast8Min ?? 0) > 0 {
                     state.localCumAmount += delta    // local active this interval
                 } else {

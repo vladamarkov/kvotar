@@ -873,6 +873,47 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(readWhileHeld, 0, "and reads nothing")
     }
 
+    /// A monthly reading of the first account taken with the meter.
+    private func monthlyReading(used: Double) -> QuotaSnapshot {
+        QuotaSnapshot(
+            tool: .claude, primaryUsedPct: 9, primaryResetsAt: nil, primaryWindowSeconds: nil,
+            secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: false,
+            monthlyLimit: MonthlyLimit(limitAmount: 1000, usedAmount: used, remainingPercent: 50,
+                                       resetsAt: Date().addingTimeInterval(10 * 86_400),
+                                       unit: .money(currency: "USD", exponent: 2)),
+            source: .oauth, email: "a@example.com", planType: "max", accountKey: accountA)
+    }
+
+    /// A rise in the monthly meter over intervals a running owner pass spans stays
+    /// unattributed, local burn or not: the poll during the pass and the first one after it.
+    /// The next interval is classified again.
+    func testMonthlyRiseAcrossThePassStaysUnattributed() async throws {
+        try await todaysSession("s-a", account: accountA, tokens: 50_000)
+        await poll(monthlyReading(used: 100))
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            _ = await self.poll(self.monthlyReading(used: 200))
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        await poll(monthlyReading(used: 300))
+
+        func split() async throws -> (local: Double, off: Double) {
+            let raw = try await store.readSetting(
+                key: AccountKey.settingsKey("monthly_attrib_accum_claude", account: accountA))
+            let json = try XCTUnwrap(raw.flatMap { $0.data(using: .utf8) })
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            return ((object["localCumAmount"] as? Double) ?? -1,
+                    (object["offCumAmount"] as? Double) ?? -1)
+        }
+        var shares = try await split()
+        XCTAssertEqual(shares.local, 0, "nothing classified across the pass")
+        XCTAssertEqual(shares.off, 0)
+
+        await poll(monthlyReading(used: 350))
+        shares = try await split()
+        XCTAssertEqual(shares.local + shares.off, 50, "the next interval is classified")
+    }
+
     /// While the pass runs, a poll for the first account hands the state engine no local
     /// input: no active surface, no subagent, no activity time, no recent tokens. After the pass
     /// the same work counts.

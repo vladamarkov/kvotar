@@ -165,6 +165,8 @@ final class PollCoordinator {
     /// Raised when a tool's owner pass starts and when its hold ends: a local read begun under
     /// another value read the other side of that change and is not published.
     private var localReadEpoch: [Tool: Int] = [:]
+    /// Tools whose next monthly rise spans a running owner pass, and stays unattributed.
+    private var monthlyPassSpanned: Set<Tool> = []
     /// Called when an owner pass starts holding the live account's local reads (an open History
     /// then leaves its content and waits).
     var onOwnerPassHoldStarted: (() -> Void)?
@@ -1418,15 +1420,20 @@ final class PollCoordinator {
             var monthlyAttributionResult: MonthlyAttribution?
             var monthlyRatePerHour: Double?
             if isMonthlyLayout, let limit = snapshot.monthlyLimit {
+                let epoch = localReadEpoch[tool, default: 0]
                 let localValueLast8Min = await attribution?.localValuePerMin(
                     for: tool, from: now.addingTimeInterval(-LocalAttribution.idleGap), until: now)
-                // While the owner pass runs, the local burn is a partial read: the meter's delta
-                // waits in the high-water mark for the first poll after it.
-                monthlyAttributionResult = holdsLocalRead(tool)
-                    ? await monthlyAttribution.current(for: tool)
-                    : await monthlyAttribution.record(
-                        tool: tool, cycleReset: limit.resetsAt, usedAmount: limit.usedAmount,
-                        localValueLast8Min: localValueLast8Min, now: now)
+                // A rise in the meter over an interval a running owner pass spans, or whose burn
+                // read was awaited across the pass's start or end, has no whole local burn to be
+                // classified by: it stays unattributed.
+                if holdsLocalRead(tool) || localReadEpoch[tool, default: 0] != epoch {
+                    monthlyPassSpanned.insert(tool)
+                }
+                let spanned = monthlyPassSpanned.contains(tool)
+                if spanned, !holdsLocalRead(tool) { monthlyPassSpanned.remove(tool) }
+                monthlyAttributionResult = await monthlyAttribution.record(
+                    tool: tool, cycleReset: limit.resetsAt, usedAmount: limit.usedAmount,
+                    localValueLast8Min: localValueLast8Min, attributes: !spanned, now: now)
                 let samples = ((try? await store?.readMonthlyUsedSamples(
                     tool: tool, since: now.addingTimeInterval(-3_900),
                     owner: .some(snapshot.accountKey))) ?? nil) ?? []
@@ -1902,6 +1909,7 @@ final class PollCoordinator {
         ownerPassRunning.insert(tool)
         localReadEpoch[tool, default: 0] += 1
         if holdsLocalRead(tool) {
+            monthlyPassSpanned.insert(tool)
             // What is on screen was read with the narrower rule: the loading state replaces it
             // now, not at the next read.
             viewModel.applyDailyReport(tool: tool, .loading)
