@@ -841,6 +841,38 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertTrue(shown, "after the pass: every session of the day")
     }
 
+    /// A pass that starts and ends while a History report is read makes it read again; a
+    /// History load cancelled while it waits for a pass returns nothing and reads nothing.
+    func testHistoryReadsAgainAcrossAPassAndStopsWhenCancelled() async throws {
+        try await legacyTodaysSession("s-1", account: userA, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        var reads = 0
+        coordinator.afterHistoryReadForTesting = { [unowned self] in
+            reads += 1
+            if reads == 1 { await self.coordinator.runSessionOwnerPass(tool: .claude) }
+        }
+        let report = await coordinator.historyReport()
+        XCTAssertNotNil(report)
+        XCTAssertEqual(reads, 2, "the read across the pass is not published")
+        coordinator.afterHistoryReadForTesting = nil
+
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var cancelled: HistoryReport??
+        var readWhileHeld = 0
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            self.coordinator.afterHistoryReadForTesting = { readWhileHeld += 1 }
+            let load = Task { [coordinator = self.coordinator!] in await coordinator.historyReport() }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            load.cancel()
+            cancelled = await load.value
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        coordinator.afterHistoryReadForTesting = nil
+        XCTAssertEqual(cancelled, .some(nil), "a cancelled wait returns nothing")
+        XCTAssertEqual(readWhileHeld, 0, "and reads nothing")
+    }
+
     /// While the pass runs, a poll for the first account hands the state engine no local
     /// input: no active surface, no subagent, no activity time, no recent tokens. After the pass
     /// the same work counts.

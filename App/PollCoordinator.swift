@@ -168,6 +168,8 @@ final class PollCoordinator {
     /// Called when an owner pass starts holding the live account's local reads (an open History
     /// then leaves its content and waits).
     var onOwnerPassHoldStarted: (() -> Void)?
+    /// Tests only: runs after a History report is read, before it is checked and returned.
+    var afterHistoryReadForTesting: (() async -> Void)?
     /// Tests only: sees the inputs a poll hands the state engine.
     var onStateInputsForTesting: ((StateInputs) -> Void)?
     /// Tests only: runs after a session limit event's stored-owner lookup, before its write.
@@ -1022,11 +1024,24 @@ final class PollCoordinator {
     /// the same table the popover does. `nil` when there is no store — the window then says so.
     func historyReport() async -> HistoryReport? {
         // A tool whose owner pass runs for its first account would show a partial local side:
-        // the load waits for the pass, under the window's own loading state.
-        while Tool.allCases.contains(where: holdsLocalRead), !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 200_000_000)
+        // the load waits for the pass, under the window's own loading state. A pass that starts
+        // or ends while the report is read makes it read again; a cancelled wait reads nothing.
+        while !Task.isCancelled {
+            while Tool.allCases.contains(where: holdsLocalRead) {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if Task.isCancelled { return nil }
+            }
+            let epochs = localReadEpoch
+            let report = await loadUnderOneAccount { [attribution] in
+                await attribution?.historyReport()
+            }
+            await afterHistoryReadForTesting?()
+            if Task.isCancelled { return nil }
+            if localReadEpoch == epochs, !Tool.allCases.contains(where: holdsLocalRead) {
+                return report
+            }
         }
-        return await loadUnderOneAccount { [attribution] in await attribution?.historyReport() }
+        return nil
     }
 
     /// How often a load is repeated when an account changed under it.
@@ -1916,6 +1931,7 @@ final class PollCoordinator {
                                "empty": "\(summary.filesEmpty)",
                                "gone": "\(summary.filesGone)",
                                "listing_failed": summary.listingFailed ? "true" : "false",
+                               "stopped": summary.stopped ? "true" : "false",
                                "tagged": "\(summary.filesTagged)",
                                "sessions_assigned": "\(assigned.withLock { $0 })",
                                "complete": summary.complete ? "true" : "false",

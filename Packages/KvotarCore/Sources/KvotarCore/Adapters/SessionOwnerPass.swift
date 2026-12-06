@@ -31,11 +31,15 @@ public struct SessionOwnerSummary: Sendable {
     /// looked up, or a file gone from its place may have come back under a name the pass did not
     /// read. A root that does not exist holds nothing and is fine.
     public var listingFailed = false
+    /// True when the task running the pass was cancelled and the pass stopped between files.
+    public var stopped = false
     public init() {}
 
     /// Every file was read or is gone, every root was listed and every owner was stored: only
     /// then is the pass done. Otherwise it runs again at the next launch.
-    public var complete: Bool { allWritten && !listingFailed && filesUnreadable == 0 }
+    public var complete: Bool {
+        allWritten && !listingFailed && !stopped && filesUnreadable == 0
+    }
 }
 
 /// The one-time pass that gives past local sessions their account (decision record 0006),
@@ -83,6 +87,8 @@ public enum SessionOwnerPass {
         let listing = sessionFiles(under: roots)
         summary.listingFailed = listing.failed
         for path in listing.paths {
+            // A cancelled task stops between files, so whoever waits for the pass is released.
+            if Task.isCancelled { summary.stopped = true; break }
             summary.filesScanned += 1
             beforeRead?(path)
             switch read(path) {
@@ -92,7 +98,7 @@ public enum SessionOwnerPass {
             case .readFailed: summary.filesUnreadable += 1
             }
         }
-        if !notOpened.isEmpty {
+        if !notOpened.isEmpty, !summary.stopped {
             // Where each of those file names is now, under any root.
             let again = sessionFiles(under: roots)
             if again.failed { summary.listingFailed = true }

@@ -360,6 +360,26 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(owners, [key(accountB)])
     }
 
+    /// A pass whose task is cancelled stops between files and is not complete.
+    func testCancelledPassStopsBetweenFiles() async throws {
+        try write(ownerLine(accountA), to: "proj/s1.jsonl")
+        try write(ownerLine(accountB, session: "s2"), to: "proj/s2.jsonl")
+        let adapter = ClaudeLocalAdapter(root: projects)
+        final class Holder: @unchecked Sendable { var task: Task<SessionOwnerSummary, Never>? }
+        let holder = Holder()
+        holder.task = Task {
+            // Let the handle be stored before the first file is read.
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            return await adapter.sessionOwners(batchSize: 500, beforeRead: { _ in
+                holder.task?.cancel()
+            }) { _ in true }
+        }
+        let summary = await holder.task!.value
+        XCTAssertTrue(summary.stopped)
+        XCTAssertFalse(summary.complete)
+        XCTAssertEqual(summary.filesScanned, 1, "stopped before the second file")
+    }
+
     /// A file renamed inside the root while the pass runs was not read under its new name: the
     /// pass is not complete. A listed path that cannot be looked up keeps it open too.
     func testDoubtLeavesThePassIncomplete() async throws {
