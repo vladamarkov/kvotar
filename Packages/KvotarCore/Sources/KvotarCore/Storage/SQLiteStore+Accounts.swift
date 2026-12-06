@@ -74,13 +74,14 @@ extension SQLiteStore {
     /// complete. Before it, a session with no owner may still be another account's.
     public static let sessionOwnerPassKey = "jsonl_account_tag_done_codex"
 
-    /// The tool's first identified account: the `known_accounts` row of kind `identified` with
-    /// the earliest `first_seen_at`, the smallest rowid among equals. Nil before one is proven.
+    /// The tool's first identified account: the `known_accounts` row of kind `identified` written
+    /// first (the smallest rowid). Not by `first_seen_at`, a wall-clock time: a clock set back
+    /// would make a later account first. Nil before one is proven.
     static func firstIdentifiedAccount(_ db: Database, tool: Tool) throws -> AccountKey? {
         try String.fetchOne(db, sql: """
             SELECT account_key FROM known_accounts
             WHERE tool = ? AND kind = 'identified'
-            ORDER BY first_seen_at ASC, rowid ASC LIMIT 1
+            ORDER BY rowid ASC LIMIT 1
             """, arguments: [tool.rawValue]).map(AccountKey.init(rawValue:))
     }
 

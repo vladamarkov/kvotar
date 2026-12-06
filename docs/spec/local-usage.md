@@ -436,8 +436,8 @@ own replies agreed in every case, so the tag records the account that did the wo
 
 **One rule decides whose sessions a local read takes** (`AccountKey.localOwner`): an identified
 live Codex account reads its own sessions; the tool's *first identified account* (the
-`known_accounts` row of kind `identified` with the earliest `first_seen_at`, the smallest rowid
-among equals) also reads every session with no owner, whatever its date. This is not the quota
+`known_accounts` row of kind `identified` written first, by rowid; not by `first_seen_at`, a
+wall-clock time that a clock set back would reorder) also reads every session with no owner, whatever its date. This is not the quota
 side's adoption mark (`adopted_history_before`): the first account reads them whether or not there
 were old quota rows to adopt, so a fresh install shows its past untagged session files too. It
 reads them only once the one-time pass below is recorded as complete
@@ -465,7 +465,7 @@ A past session has its real owner or none; nothing is rewritten for the first ac
 `AttributionEngineTests.testOtherAccountsSessionAddsNothingToPopoverOrDailyReport`,
 `testFirstAccountReadsSessionsWithNoAccount`,
 `SQLiteStoreTokenEventsTests.testFirstAccountReadsItsOwnAndUnownedSessions`,
-`SQLiteStoreAccountsTests.testFirstIdentifiedAccountIsTheEarliestIdentifiedRow`,
+`SQLiteStoreAccountsTests.testFirstIdentifiedAccountIsTheIdentifiedRowWrittenFirst`,
 `PollCoordinatorAccountSwitchTests.testFirstAccountDayHoldsSessionsWithNoAccount`,
 `testFirstAccountReadsNoUnownedSessionBeforeTheOwnerPassCompletes`,
 `testFirstAccountDayHoldsSessionsWithNoAccountOnAFreshDatabase`)

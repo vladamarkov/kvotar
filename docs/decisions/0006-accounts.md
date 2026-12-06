@@ -47,8 +47,8 @@ and that Codex session files are tagged with the account that started them.
   whole History window shows those older rows under it as its own, with no mark. They are never
   used for the forecast, notifications, the popover or the first comparison. A past local session
   with a tag goes to the account that started it, which can be a later account. A session with
-  no tag goes to the first identified account of the tool (the earliest `known_accounts` row of
-  kind `identified`), whether or not it adopted any quota rows: it reads them beside its own,
+  no tag goes to the first identified account of the tool (the `known_accounts` row of kind
+  `identified` written first), whether or not it adopted any quota rows: it reads them beside its own,
   whatever their date, and no other identified account reads them. Their stored owner stays
   empty. The quota side's adoption is unchanged and separate.
 
