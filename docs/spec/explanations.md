@@ -325,17 +325,17 @@ line each, with cells separated by ` | `; a ` | ` inside a cell would break the 
 
 ### Cards built outside the table
 
-**The Codex E-23 card for an identified account** is the table's cell followed by one sentence,
-`Activity is grouped by Codex account.`
-(`ExplanationRegistry.accountGroupingSentence`), because the figures are then that account's own
-sessions, and for the first identified account also the sessions that name no account
-([local usage](local-usage.md#sessions-by-account)). Not for Claude, not in the "account
-not identified" mode, not before an account is proven. The fixture row stays the plain cell.
+**The E-23 card for an identified account**, on either tab, is the table's cell followed by one
+sentence naming the tool: `Activity is grouped by Claude account.` or
+`Activity is grouped by Codex account.` (`ExplanationRegistry.accountGroupingSentence(tool:)`),
+because the figures are then that account's own sessions, and for the first identified account
+also the sessions that name no account ([local usage](local-usage.md#sessions-by-account)). Not
+in the "account not identified" mode, not before an account is proven. The fixture row stays the plain cell.
 `DisplayFormatter.localActivitySection` marks the summary row (`LabeledRow.explanationGroupedByAccount`),
 and the row's card comes from one place, `LabeledRow.explanationCard`, which both the popover's
 `RowView` and the explanation snapshot use, so the card shown and the card recorded are the same.
 (tests
-`DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingOnlyForAnIdentifiedCodexAccount`,
+`DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingForAnIdentifiedAccount`,
 `testSummaryRowShowsTheCardTheSnapshotRecords`)
 
 **The source-tag card (E-09)** is assembled from what the tag shows right now, so it can never
@@ -621,16 +621,20 @@ each only when its trigger fired (`testTokenOrderWithDeltaAsContext`, `testClock
 
 ### The account switch
 
-**A Codex account switch is the whole news of the next display.** After a verified switch the next
-display of the Codex tab shows `Codex account changed`, followed by ` · ` and the arrived account's
-email and plan badge name where known (`Codex account changed · name@example.com · Business`). It
+**An account switch is the whole news of the next display**, on either tab. After a verified
+switch the next display of the tool's tab shows `Claude account changed` or `Codex account changed`,
+followed by ` · ` and the arrived account's email and plan badge name where known
+(`Codex account changed · name@example.com · Business`; a Claude `team` plan stays `Team`). It
 never names the previous account, and it shows even when the arrived account was never looked at
 before. Nothing is compared across a switch: the look before belongs to another account.
 (`DeltaLine.accountChangedLine`, `AppViewModel.noteAccountChanged`; tests
 `CodexAccountChangedCopyTests.testCodexAccountChangedLines`, `testNoPollingWordInAnyForm`,
-`PollCoordinatorAccountSwitchTests.testSwitchLineShownWithoutEarlierLook`)
+`ClaudeAccountChangedCopyTests.testClaudeAccountChangedLines`, `testClaudeAppReboundIsUnchanged`,
+`PollCoordinatorAccountSwitchTests.testSwitchLineShownWithoutEarlierLook`) A Claude app reconnect
+followed by the switch to the account it verified is one change: the reconnect's own fact, also
+`Claude account changed`, is folded into the switch ([History](history.md#claude-app-account-reconnection)).
 
-- **The last look is kept per account.** `last_open_snapshot_codex` takes the account key as a
+- **The last look is kept per account.** `last_open_snapshot_<tool>` takes the account key as a
   suffix ([storage](storage.md#the-settings-table)), and a switch drops what the tab remembered of the
   previous account. A returning account compares with its own last look.
 - **A render drawn mid-switch is not a look.** While the tab still draws the previous account's
