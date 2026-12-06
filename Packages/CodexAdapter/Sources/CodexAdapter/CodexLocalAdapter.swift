@@ -180,7 +180,7 @@ public actor CodexLocalAdapter: LocalAdapter {
     ) async -> SessionOwnerSummary {
         let parser = CodexJSONLParser()
         return await SessionOwnerPass.run(
-            roots: jsonlRoots, batchSize: batchSize, beforeRead: beforeRead,
+            roots: jsonlRoots, batchSize: batchSize, refindsByName: true, beforeRead: beforeRead,
             read: { path in
                 switch CodexJSONLParser.readFirstLine(ofFileAtPath: path) {
                 case .line(let line):

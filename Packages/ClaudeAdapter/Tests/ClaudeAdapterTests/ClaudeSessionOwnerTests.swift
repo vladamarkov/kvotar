@@ -186,6 +186,26 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(owners, ["s1": key(accountA)])
     }
 
+    /// A Claude file that cannot be read is not replaced by a readable file of the same name in
+    /// another project: the pass stays open, and that other file gives only its own sessions.
+    func testUnreadableFileIsNotReplacedBySameNameElsewhere() async throws {
+        let locked = try write(ownerLine(accountA, session: "s1"), to: "proj/agent-x.jsonl")
+        try write(ownerLine(accountB, session: "s2"), to: "other/agent-x.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: locked.path)
+        }
+        let adapter = ClaudeLocalAdapter(root: projects)
+        let found = OwnerBox()
+        let summary = await adapter.sessionOwners { await found.add($0); return true }
+        XCTAssertEqual(summary.filesUnreadable, 1)
+        XCTAssertFalse(summary.complete)
+        XCTAssertEqual(summary.filesTagged, 1, "the other file is read once, as itself")
+        let owners = await found.owners
+        XCTAssertEqual(owners, ["s2": key(accountB)])
+    }
+
     private actor OwnerBox {
         private(set) var owners: [String: AccountKey] = [:]
         func add(_ batch: [String: AccountKey]) { owners.merge(batch) { first, _ in first } }

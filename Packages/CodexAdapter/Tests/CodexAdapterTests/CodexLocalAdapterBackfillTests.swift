@@ -196,6 +196,24 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         XCTAssertFalse(summary.complete)
     }
 
+    /// A rollout still in its place and unreadable is not stood in for by a copy of the same
+    /// name under the other root: the pass stays open.
+    func testUnreadableFileStillInPlaceKeepsThePassOpenBesideACopy() async throws {
+        let file = try place("codex_local_tagged_personal", as: "rollout-p")
+        try FileManager.default.createDirectory(at: archived, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: file,
+                                         to: archived.appendingPathComponent("rollout-p.jsonl"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: file.path)
+        }
+        let adapter = CodexLocalAdapter(roots: [sessions, archived], metadataReader: .isolated())
+        let summary = await adapter.sessionOwners { _ in true }
+        XCTAssertEqual(summary.filesUnreadable, 1)
+        XCTAssertFalse(summary.complete)
+    }
+
     /// A root that does not exist holds nothing and is fine; one that exists and cannot be listed
     /// leaves the pass to run again.
     func testMissingRootIsFineUnlistableRootIsNot() async throws {

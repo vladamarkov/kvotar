@@ -46,15 +46,19 @@ public struct SessionOwnerSummary: Sendable {
 /// the first file read gives its owner (the store never replaces a stored owner either). Touches
 /// no token count, so it can run beside the live watcher, and it can be stopped and run again.
 ///
-/// A file that cannot be opened may have moved between the listing and the read (a Codex
-/// rollout archived meanwhile): the roots are listed again and the same file name is read
-/// wherever it now is. See `SessionOwnerSummary.complete` for when the pass counts as done.
+/// A file that cannot be opened and is still in its place is unreadable, and the pass stays open.
+/// One that is gone may have moved between the listing and the read: with `refindsByName` (a
+/// Codex rollout archived meanwhile, whose name is unique) the roots are listed again and the
+/// same file name is read wherever it now is; without it (a Claude file, where the same name in
+/// another folder is another file) it is gone. See `SessionOwnerSummary.complete` for when the
+/// pass counts as done.
 public enum SessionOwnerPass {
 
     /// `beforeRead`, for tests only, runs before each file's first listed read.
     public static func run(
         roots: [URL],
         batchSize: Int = 500,
+        refindsByName: Bool = false,
         beforeRead: (@Sendable (String) -> Void)? = nil,
         read: (String) -> SessionOwnerRead,
         write: @Sendable ([String: AccountKey]) async -> Bool
@@ -93,7 +97,14 @@ public enum SessionOwnerPass {
             if again.failed { summary.listingFailed = true }
             let byName = Dictionary(grouping: again.paths) { ($0 as NSString).lastPathComponent }
             for path in notOpened {
-                let candidates = byName[(path as NSString).lastPathComponent] ?? []
+                // Still in its place: this very file could not be read.
+                var info = stat()
+                if lstat(path, &info) == 0 || (errno != ENOENT && errno != ENOTDIR) {
+                    summary.filesUnreadable += 1
+                    continue
+                }
+                let candidates = refindsByName
+                    ? byName[(path as NSString).lastPathComponent] ?? [] : []
                 var outcome: SessionOwnerRead = .notOpened
                 for candidate in candidates {
                     outcome = read(candidate)
