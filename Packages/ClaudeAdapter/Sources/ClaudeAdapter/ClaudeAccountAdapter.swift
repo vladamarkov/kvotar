@@ -102,6 +102,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// Case 2 mid-window cache: last non-zero credits observed while `extra_usage` was enabled,
     /// scoped to the 5-hour window it belongs to. Invalidated on window reset (Baseline §7.1).
     private struct CreditsCache {
+        /// The account the credits were observed for: another account's never stand in.
+        let owner: AccountKey
         let usedCredits: Decimal
         let monthlyLimit: Int?
         let currency: String?
@@ -348,6 +350,32 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             prepaid = await refreshPrepaidIfStale(token: token)
         }
 
+        let headers = Self.parseRateLimitHeaders(response)
+
+        // Anchor the wake-stagger gap on this success (Change B). Only a successful poll advances
+        // it, so a stretch of failures widens the gap and the recovery poll counts as cold. A
+        // usage answer whose owner is not known yet advances it too: otherwise every following
+        // poll would stay cold and the profile would never be read.
+        lastFetchAt = nowTime
+
+        // Decision record 0006: a reading is returned only under the account its token belongs
+        // to. A new token whose profile has not answered yet (a cold poll deferred it, or the
+        // call failed in a way that may pass) is a failed poll; the next warm poll reads it.
+        // Decided before anything kept per account (the credits cache below) is touched.
+        guard let owner = tokenIdentity, owner.token == token else {
+            currentHealth = .unknown
+            Logger.info("Claude reading has no proven owner yet — not used",
+                        component: .claudeAccountAdapter)
+            throw AccountAdapterError.ownerNotEstablished("profile not read for this token yet")
+        }
+        // Plan precedence: the owner's profile value, else normalized Keychain subscriptionType,
+        // else the raw Keychain string (still recorded even if it misses the limits-DB key). The
+        // Keychain value is the same token's, so it is the owner's too.
+        let planType = owner.planType
+            ?? Self.normalizePlan(credential.subscriptionType)
+            ?? credential.subscriptionType
+        currentHealth = .healthy
+
         // Decided **after** the profile fetch (STEP_222): the switched-off arm below reads the
         // plan signal, and deciding first showed the wrong card for one cadence after every launch.
         //
@@ -373,34 +401,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         } else {
             extraUsage = spendIsActiveMeter
                 ? nil
-                : resolveExtraUsage(usage.extraUsage, primaryReset: primaryReset)
+                : resolveExtraUsage(usage.extraUsage, primaryReset: primaryReset,
+                                    owner: owner.owner)
             monthlyLimit = Self.monthlyLimit(from: usage.spend, now: now())
         }
 
-        let headers = Self.parseRateLimitHeaders(response)
-
-        // Anchor the wake-stagger gap on this success (Change B). Only a successful poll advances
-        // it, so a stretch of failures widens the gap and the recovery poll counts as cold. A
-        // usage answer whose owner is not known yet advances it too: otherwise every following
-        // poll would stay cold and the profile would never be read.
-        lastFetchAt = nowTime
-
-        // Decision record 0006: a reading is returned only under the account its token belongs
-        // to. A new token whose profile has not answered yet (a cold poll deferred it, or the
-        // call failed in a way that may pass) is a failed poll; the next warm poll reads it.
-        guard let owner = tokenIdentity, owner.token == token else {
-            currentHealth = .unknown
-            Logger.info("Claude reading has no proven owner yet — not used",
-                        component: .claudeAccountAdapter)
-            throw AccountAdapterError.ownerNotEstablished("profile not read for this token yet")
-        }
-        // Plan precedence: the owner's profile value, else normalized Keychain subscriptionType,
-        // else the raw Keychain string (still recorded even if it misses the limits-DB key). The
-        // Keychain value is the same token's, so it is the owner's too.
-        let planType = owner.planType
-            ?? Self.normalizePlan(credential.subscriptionType)
-            ?? credential.subscriptionType
-        currentHealth = .healthy
 
         // Model-scoped weekly limits (§8.0.2 — STEP_134): the third bar claude.ai draws, from the
         // same response body, at no extra request cost.
@@ -592,7 +597,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func resolveExtraUsage(
         _ raw: ClaudeUsageResponse.ExtraUsageResponse?,
-        primaryReset: Date?
+        primaryReset: Date?,
+        owner: AccountKey
     ) -> ExtraUsage? {
         // No `extra_usage` object at all (Enterprise / no pay-as-you-go): the card is suppressed.
         // Distinct from a present-but-disabled object below (NO-BACKSTOP, which renders).
@@ -600,7 +606,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
         // Invalidate the cache when the 5-hour window resets — a reset makes credits stale.
         // A nil reset (null window) also invalidates: the window the credits belonged to is gone.
-        if let cache = creditsCache, cache.windowReset != primaryReset {
+        // So does another account: its credits are never this one's.
+        if let cache = creditsCache, cache.windowReset != primaryReset || cache.owner != owner {
             creditsCache = nil
         }
 
@@ -610,6 +617,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             // Case 1 — credits active. Cache the last non-zero value for the current window.
             if let credits = liveCredits, credits > 0, let primaryReset {
                 creditsCache = CreditsCache(
+                    owner: owner,
                     usedCredits: credits,
                     monthlyLimit: raw.monthlyLimit,
                     currency: raw.currency,

@@ -17,6 +17,10 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     private var profileStatus: [String: Int] = [:]
     private var profileBody: [String: Data] = [:]
     private var profileHeaders: [String: [String: String]] = [:]
+    private var usageBody: [String: Data] = [:]
+    func setUsageBody(_ token: String, _ body: Data?) {
+        lock.withLock { usageBody[token] = body }
+    }
     private var unreachable: Set<String> = []
     private var calls: [(path: String, token: String)] = []
 
@@ -49,6 +53,7 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
         let answer: (Data, Int)? = lock.withLock {
             calls.append((url.path, token))
             guard url.path.hasSuffix("profile") else {
+                if let body = usageBody[token] { return (body, 200) }
                 return (Data(#"{"five_hour":{"utilization":12,"resets_at":"2027-01-15T12:00:00Z"},"seven_day":{"utilization":23,"resets_at":"2027-01-20T12:00:00Z"}}"#.utf8), 200)
             }
             if unreachable.contains(token) { return nil }
@@ -305,6 +310,35 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(snapshot.accountKey, .unidentified)
         XCTAssertNil(snapshot.email)
         XCTAssertNil(snapshot.planType)
+    }
+
+    /// A reading whose owner is not proven touches nothing kept per account: B's active credits,
+    /// seen while B's profile failed, never stand in for A's switched-off credits in the same
+    /// window.
+    func testUnprovenReadingLeavesTheCreditsCacheAlone() async throws {
+        func usage(enabled: Bool, credits: String) -> Data {
+            Data("""
+            {"five_hour":{"utilization":40,"resets_at":"2027-01-15T12:00:00Z"},
+             "seven_day":{"utilization":23,"resets_at":"2027-01-20T12:00:00Z"},
+             "extra_usage":{"is_enabled":\(enabled),"monthly_limit":5000,
+                            "used_credits":\(credits),"utilization":null}}
+            """.utf8)
+        }
+        let (adapter, fetcher, provider, clock) = make()
+        fetcher.setUsageBody("tok-a", usage(enabled: false, credits: "null"))
+        let first = try await adapter.fetchQuotaSnapshot()
+        XCTAssertNil(first.extraUsage?.usedCredits)
+        clock.advance(60)
+        fetcher.setUsageBody("tok-b", usage(enabled: true, credits: "12.5"))
+        fetcher.setProfileUnreachable("tok-b", true)
+        provider.set("tok-b")
+        await assertOwnerNotEstablished(adapter)
+        clock.advance(3_600)
+        provider.set("tok-a")
+        let back = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(back.accountKey, key(accountA, orgOne))
+        XCTAssertNil(back.extraUsage?.usedCredits, "B's amount is not shown under A")
+        XCTAssertEqual(back.extraUsage?.usedCreditsIsCached, false)
     }
 
     /// A synthetic `~/.claude.json` that names B.
