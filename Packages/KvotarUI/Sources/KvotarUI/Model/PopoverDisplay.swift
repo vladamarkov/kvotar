@@ -55,7 +55,7 @@ public struct LabeledRow: Sendable, Equatable {
     /// view reads only `.text`.
     public let explanationBridge: ExplanationLive?
     /// The card ends with how activity is grouped (`ExplanationRegistry.accountGroupingSentence`):
-    /// set by `DisplayFormatter` on the Codex local activity summary of an identified account.
+    /// set by `DisplayFormatter` on the local activity summary of an identified account.
     public let explanationGroupedByAccount: Bool
 
     public init(label: String, value: String, dot: StatusDot? = nil,

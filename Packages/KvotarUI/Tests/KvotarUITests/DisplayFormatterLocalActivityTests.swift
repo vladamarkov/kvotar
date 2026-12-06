@@ -282,12 +282,14 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
 
     // MARK: - Activity per account (decision record 0006)
 
-    /// The summary's card says how activity is grouped only on Codex with an identified
-    /// account: not for Claude, not in the "account not identified" mode, not before any
-    /// account is proven. The sentence uses none of the banned polling words.
-    func testLocalActivityCardNamesAccountGroupingOnlyForAnIdentifiedCodexAccount() {
-        let identified = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
-                                               workspaceId: "workspace-synthetic-a")
+    /// The summary's card says how activity is grouped, naming its own tool, for an identified
+    /// account of either tool: not in the "account not identified" mode, not before any account
+    /// is proven. The sentence uses none of the banned polling words.
+    func testLocalActivityCardNamesAccountGroupingForAnIdentifiedAccount() {
+        func identified(_ tool: Tool) -> AccountKey {
+            .identified(tool: tool, userId: "user-synthetic-0001",
+                        workspaceId: "workspace-synthetic-a")
+        }
         func section(tool: Tool, account: AccountKey?) -> LocalActivitySection {
             let r = report([project("/Users/u/kvotar", tokens: 1_000, at: 3600,
                                     models: [("gpt-synthetic", 1_000)])], tool: tool)
@@ -304,38 +306,45 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             ExplanationRegistry.card(.localActivity, tool: tool,
                                      groupedByAccount: section.groupedByAccount)
         }
-        let sentence = ExplanationRegistry.accountGroupingSentence
-        XCTAssertEqual(sentence, "Activity is grouped by Codex account.")
+        XCTAssertEqual(ExplanationRegistry.accountGroupingSentence(tool: .codex),
+                       "Activity is grouped by Codex account.")
+        XCTAssertEqual(ExplanationRegistry.accountGroupingSentence(tool: .claude),
+                       "Activity is grouped by Claude account.")
 
-        let codex = section(tool: .codex, account: identified)
-        XCTAssertTrue(codex.groupedByAccount)
-        XCTAssertTrue(card(codex, tool: .codex)?.hasSuffix(" " + sentence) ?? false)
-
-        for (tool, account) in [(Tool.codex, AccountKey.unidentified as AccountKey?),
-                                (.codex, nil), (.claude, nil)] {
-            let other = section(tool: tool, account: account)
-            XCTAssertFalse(other.groupedByAccount, "\(tool) \(String(describing: account))")
-            XCTAssertFalse(card(other, tool: tool)?.contains(sentence) ?? true)
-        }
-        XCTAssertFalse(ExplanationRegistry.card(.localActivity, tool: .claude,
-                                                groupedByAccount: true)?.contains(sentence) ?? true,
-                       "Claude's card never carries it")
-        for word in UserCopyRules.pollingWords {
-            XCTAssertFalse(sentence.lowercased().contains(word.lowercased()), word)
+        for tool in Tool.allCases {
+            let sentence = ExplanationRegistry.accountGroupingSentence(tool: tool)
+            let grouped = section(tool: tool, account: identified(tool))
+            XCTAssertTrue(grouped.groupedByAccount, "\(tool)")
+            XCTAssertTrue(card(grouped, tool: tool)?.hasSuffix(" " + sentence) ?? false, "\(tool)")
+            for account in [AccountKey.unidentified as AccountKey?, nil] {
+                let other = section(tool: tool, account: account)
+                XCTAssertFalse(other.groupedByAccount, "\(tool) \(String(describing: account))")
+                XCTAssertFalse(card(other, tool: tool)?.contains(sentence) ?? true)
+            }
+            let otherTool: Tool = tool == .claude ? .codex : .claude
+            XCTAssertFalse(card(grouped, tool: tool)?.contains(
+                ExplanationRegistry.accountGroupingSentence(tool: otherTool)) ?? true,
+                           "each tab names its own tool")
+            for word in UserCopyRules.pollingWords {
+                XCTAssertFalse(sentence.lowercased().contains(word.lowercased()), word)
+            }
         }
     }
 
     /// The card the popover shows on the summary row is the row's own, the text the explanation
-    /// snapshot records: with the grouping sentence for an identified Codex account, without it
-    /// for Claude and the "account not identified" mode. Before this, the row drew the plain
+    /// snapshot records: with its tool's grouping sentence for an identified account, without
+    /// it in the "account not identified" mode and before any account is proven. Before this, the row drew the plain
     /// registry cell and only the snapshot carried the sentence.
     func testSummaryRowShowsTheCardTheSnapshotRecords() throws {
-        let identified = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
-                                               workspaceId: "workspace-synthetic-a")
-        let sentence = ExplanationRegistry.accountGroupingSentence
-        for (tool, account, grouped) in [(Tool.codex, identified as AccountKey?, true),
-                                         (.codex, .unidentified, false), (.codex, nil, false),
-                                         (.claude, nil, false)] {
+        func identified(_ tool: Tool) -> AccountKey {
+            .identified(tool: tool, userId: "user-synthetic-0001",
+                        workspaceId: "workspace-synthetic-a")
+        }
+        let cases: [(Tool, AccountKey?, Bool)] = Tool.allCases.flatMap { tool in
+            [(tool, identified(tool), true), (tool, .unidentified, false), (tool, nil, false)]
+        }
+        for (tool, account, grouped) in cases {
+            let sentence = ExplanationRegistry.accountGroupingSentence(tool: tool)
             let r = report([project("/Users/u/kvotar", tokens: 1_000, at: 3600,
                                     models: [("gpt-synthetic", 1_000)])], tool: tool)
             let snap = QuotaSnapshot(tool: tool, primaryUsedPct: 38,
