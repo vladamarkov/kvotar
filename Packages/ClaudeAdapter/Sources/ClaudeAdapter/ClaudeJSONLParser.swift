@@ -53,14 +53,18 @@ struct ClaudeJSONLParser {
         var seen: Set<String> = []
         for line in text.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, let lineData = trimmed.data(using: .utf8),
-                  let raw = decode(lineData, sourceFile: sourceFile) else { continue }
-            if let sessionId = raw.sessionId, !sessionId.isEmpty, seen.insert(sessionId).inserted {
-                sessionIds.append(sessionId)
-            }
-            if let owner = Self.sessionOwner(of: raw) {
+            guard !trimmed.isEmpty, let lineData = trimmed.data(using: .utf8) else { continue }
+            // An owner line is decoded on its own shape, so a field it does not use cannot
+            // reject it, and its fields never reach the token decode.
+            if lineData.range(of: Self.sessionOwnerMarker) != nil,
+               let owner = parseSessionOwner(lineData) {
+                if seen.insert(owner.sessionId).inserted { sessionIds.append(owner.sessionId) }
                 if owners[owner.sessionId] == nil { owners[owner.sessionId] = owner.account }
                 continue
+            }
+            guard let raw = decode(lineData, sourceFile: sourceFile) else { continue }
+            if let sessionId = raw.sessionId, !sessionId.isEmpty, seen.insert(sessionId).inserted {
+                sessionIds.append(sessionId)
             }
             if var event = tokenEvent(from: raw, recordedAt: recordedAt) {
                 event.accountKey = owners[event.sessionId]
@@ -107,12 +111,8 @@ struct ClaudeJSONLParser {
     /// session id or an id that is missing or not a UUID: "no owner", never an error. Only these
     /// three fields are read; the raw ids go no further.
     func parseSessionOwner(_ data: Data) -> (sessionId: String, account: AccountKey)? {
-        guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data) else { return nil }
-        return Self.sessionOwner(of: raw)
-    }
-
-    private static func sessionOwner(of raw: RawEvent) -> (sessionId: String, account: AccountKey)? {
-        guard raw.type == "session-owner",
+        guard let raw = try? JSONDecoder().decode(RawOwnerLine.self, from: data),
+              raw.type == "session-owner",
               let sessionId = AccountKey.usableId(raw.sessionId),
               let account = ClaudeAccountAdapter.accountKey(
                 accountUuid: raw.accountUuid, organizationUuid: raw.organizationUuid)
@@ -287,9 +287,6 @@ struct ClaudeJSONLParser {
 private struct RawEvent: Decodable {
     let type: String?
     let sessionId: String?
-    /// On a `session-owner` line only: the account and organisation ids (decision record 0006).
-    let accountUuid: String?
-    let organizationUuid: String?
     let cwd: String?
     let slug: String?
     let requestId: String?
@@ -298,6 +295,15 @@ private struct RawEvent: Decodable {
     /// Per-line event time (ISO8601, fractional seconds) — the honest `recordedAt` (REV-20).
     let timestamp: String?
     let message: RawMessage?
+}
+
+/// A `session-owner` line (decision record 0006): its type and the three fields it names, and
+/// nothing else, so no other field can reject it.
+private struct RawOwnerLine: Decodable {
+    let type: String?
+    let sessionId: String?
+    let accountUuid: String?
+    let organizationUuid: String?
 }
 
 /// Minimal decode for the quota-429 detector — error flag, session id and event time only (see

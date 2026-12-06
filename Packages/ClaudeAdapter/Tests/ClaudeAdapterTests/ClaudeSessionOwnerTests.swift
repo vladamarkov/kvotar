@@ -89,6 +89,19 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertNil(blob.events.first?.accountKey)
     }
 
+    /// The owner line is decoded on its own shape: a field it does not use, of any type, does not
+    /// reject it, and an owner field of the wrong type on a token line does not drop that line.
+    func testOwnerLineAndTokenLineAreDecodedApart() {
+        let owner = #"{"type":"session-owner","accountUuid":"\#(accountA)","organizationUuid":"\#(organization)","sessionId":"s1","isSidechain":"odd","message":7,"timestamp":{"x":1}}"#
+        XCTAssertEqual(parser.parseSessionOwner(Data(owner.utf8))?.account, key(accountA))
+        let token = #"{"type":"assistant","sessionId":"s1","requestId":"r1","accountUuid":7,"organizationUuid":{"id":1},"message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1,"output_tokens":1}}}"#
+        var owners: [String: AccountKey] = [:]
+        let blob = parser.parse(Data((owner + "\n" + token + "\n").utf8), owners: &owners)
+        XCTAssertEqual(owners, ["s1": key(accountA)])
+        XCTAssertEqual(blob.events.count, 1, "the token line is kept")
+        XCTAssertEqual(blob.events.first?.accountKey, key(accountA))
+    }
+
     /// Token lines before the first owner line stay untagged; those after it carry the owner.
     func testOwnerLineAfterTheFirstTokenLine() {
         var owners: [String: AccountKey] = [:]
