@@ -31,7 +31,8 @@ extension SQLiteStore {
     ///
     /// `claudeReboundTo`: the Claude app connection was bound to another account, the one named.
     /// Its reconnect row carries that account's key (a digest, as a switch row does), so History
-    /// can join it to the switch that arrives at the same account.
+    /// can join it to the switch that arrives at the same account. Nothing else is cleared: the
+    /// last-open snapshot is kept per account, so the arrived account reads only its own.
     public func writeSetting(key: String, value: String?, claudeReboundTo: AccountKey? = nil) throws {
         let now = Int(Date().timeIntervalSince1970)
         do {
@@ -56,17 +57,6 @@ extension SQLiteStore {
                             INSERT INTO discontinuity_events (tool, event_type, new_value, observed_at)
                             VALUES ('claude', 'account_rebound', ?, ?)
                             """, arguments: [reboundTo.rawValue, now])
-                        let snapshotKey = "last_open_snapshot_claude"
-                        let prior = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?",
-                                                        arguments: [snapshotKey])
-                        if let prior {
-                            try db.execute(sql: "UPDATE settings SET value = NULL, updated_at = ? WHERE key = ?",
-                                           arguments: [now, snapshotKey])
-                            try db.execute(sql: """
-                                INSERT INTO settings_changes (changed_at, key, old_value, new_value)
-                                VALUES (?, ?, ?, NULL)
-                                """, arguments: [now, snapshotKey, prior])
-                        }
                     }
                 }
             }

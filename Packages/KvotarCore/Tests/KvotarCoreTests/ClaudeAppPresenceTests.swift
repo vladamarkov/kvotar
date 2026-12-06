@@ -66,10 +66,12 @@ final class ClaudeAppPresenceTests: XCTestCase {
         let binding = ClaudeAppBinding(identityDigest: String(repeating: "a", count: 64), connectionRequested: true)
         let account = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
                                             workspaceId: "org-synthetic-one")
-        try await store.writeSetting(key: "last_open_snapshot_claude", value: "synthetic-old-snapshot")
+        // Snapshots are kept per account: a rebind clears none of them.
+        let snapshotKey = AccountKey.settingsKey("last_open_snapshot_claude", account: account)
+        try await store.writeSetting(key: snapshotKey, value: "synthetic-own-snapshot")
         try await store.writeClaudeAppBinding(binding, reboundTo: account)
-        let oldSnapshot = try await store.readSetting(key: "last_open_snapshot_claude")
-        XCTAssertNil(oldSnapshot)
+        let kept = try await store.readSetting(key: snapshotKey)
+        XCTAssertEqual(kept, "synthetic-own-snapshot")
         let restored = try await store.readClaudeAppBinding()
         XCTAssertEqual(restored, binding)
         try await store.writeClaudeAppBinding(binding, reboundTo: account)
