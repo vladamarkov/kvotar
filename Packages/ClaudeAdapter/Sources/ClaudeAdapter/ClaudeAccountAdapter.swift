@@ -163,12 +163,16 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     }
 
     /// The Change C re-read: any failure is "no rotated token", except a profile 429, which ends
-    /// the poll so its wait is kept.
+    /// the poll so its wait is kept, or so its token is reported expired, as the profile said.
     private func rereadAfterRefusal() async throws -> ClaudeSourceResolver.Resolved? {
         do { return try await resolveCredential() }
         catch let error as AccountAdapterError {
             if case .rateLimited(let retryAfter, _) = error {
                 currentHealth = .rateLimited(retryAfter: retryAfter)
+                throw error
+            }
+            if case .credentialExpired(let details?) = error, details.endpoint == .claudeProfile {
+                currentHealth = .credentialExpired
                 throw error
             }
             return nil

@@ -314,6 +314,22 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
     }
 
+    /// A profile 429 read as the token's expiry is recorded for the profile endpoint.
+    func testProfileExpiryRecordsTheProfile() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        let details = RateLimit429Details(statusCode: 429, headers: ["Retry-After": "600"],
+                                          body: nil, category: "credential_expired",
+                                          endpoint: .claudeProfile)
+        await claude.enqueue(error: AccountAdapterError.credentialExpired(details: details))
+        let expired = await coordinator.pollThenCredentialExpiredStepForTesting(tool: .claude)
+        XCTAssertTrue(expired)
+        let rows = try await count("""
+            SELECT COUNT(*) FROM poll_health_events
+            WHERE tool = 'claude' AND endpoint = 'claude_profile'
+            """)
+        XCTAssertEqual(rows, 1)
+    }
+
     /// A profile 429 with no header (mapped to `Retry-After: 0`) sets no hold and stores no
     /// deadline; a repeated profile countdown holds for its stated wait, not the burst floor.
     func testProfile429HoldsNoLongerThanItStated() async throws {

@@ -64,6 +64,10 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         var cliOrg = appOrg
         /// Tokens whose profile answers 429 with `Retry-After: 600`.
         var profile429: Set<String> = []
+        /// Tokens whose usage call answers 401; on that answer Claude Code's credential becomes
+        /// `rotateTo`, when set.
+        var usage401: Set<String> = []
+        var rotateTo: ClaudeCredential?
     }
     private var state = State()
     func change(_ body: (inout State) -> Void) { lock.withLock { body(&state) } }
@@ -83,6 +87,18 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
             guard url.path.hasSuffix("profile"),
                   state.profile429.contains(where: { token.hasSuffix($0) }) else { return false }
             state.requests.append((url.path, token)); return true
+        }
+        let refused: Bool = lock.withLock {
+            let token = headers["Authorization"] ?? ""
+            guard url.path.hasSuffix("usage"),
+                  state.usage401.contains(where: { token.hasSuffix($0) }) else { return false }
+            state.requests.append((url.path, token))
+            if let next = state.rotateTo { state.cli = .available(next) }
+            return true
+        }
+        if refused {
+            return (Data(), HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil,
+                                            headerFields: nil)!)
         }
         if limited {
             return (Data(ClaudeAppSourceTests.bodySentinel.utf8),
@@ -309,6 +325,32 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertEqual(fixture.value { $0.requests.map(\.0) }, ["/api/oauth/profile"])
         let health = await adapter.health
         XCTAssertEqual(health, .rateLimited(retryAfter: 600))
+    }
+
+    /// A usage 401 whose re-read finds a rotated token, and that token's profile answers a 429
+    /// near its expiry: the poll ends as that expiry, named for the profile endpoint.
+    func testRereadKeepsTheProfilesExpiry() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change {
+            $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry))
+            $0.usage401 = ["synthetic-cli"]
+            $0.rotateTo = .init(accessToken: "synthetic-cli-2",
+                                expiresAt: appNow.timeIntervalSince1970 * 1000 + 60_000)
+            $0.profile429 = ["synthetic-cli-2"]
+        }
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("expected the token's expiry")
+        } catch AccountAdapterError.credentialExpired(let details) {
+            XCTAssertEqual(details?.endpoint, .claudeProfile)
+        }
+        let health = await adapter.health
+        XCTAssertEqual(health, .credentialExpired)
     }
 
     /// A profile 429 during Connect is kept: the next poll ends as that wait and sends nothing.

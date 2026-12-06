@@ -325,6 +325,14 @@ final class PollCoordinator {
                                      now: Date())
     }
 
+    /// One poll; when it ends as an expired credential, records it as the loop does. Tests only.
+    func pollThenCredentialExpiredStepForTesting(tool: Tool) async -> Bool {
+        guard case .credentialExpired(let details) = await pollOnce(
+            tool: tool, adapter: tool == .claude ? claude : codex) else { return false }
+        await writeCredentialExpiredHealthEvent(tool: tool, details: details)
+        return true
+    }
+
     /// Puts a long sleep in the tool's sleeper slot, and says whether a trigger has cut it short.
     /// Tests only.
     func armSleeperForTesting(tool: Tool) {
@@ -2323,14 +2331,15 @@ final class PollCoordinator {
     /// STEP_48). Records the *current, unchanged* ladder state (this class never advances it) and
     /// the last-good account context, copied at write time (§9.5 — poll_snapshots retains 2h).
     /// `retry_after_seconds` is written NULL by the store; a reclassified 429's countdown is
-    /// preserved inside `details.headers`. Claude-only — the endpoint is always the OAuth usage
-    /// leg (Codex has a different auth posture and is out of scope, §8.0.1).
+    /// preserved inside `details.headers`. Claude-only (Codex has a different auth posture and is
+    /// out of scope, §8.0.1). The endpoint is the OAuth usage leg unless the details name another:
+    /// a profile 429 reclassified as expiry is the profile's.
     private func writeCredentialExpiredHealthEvent(tool: Tool,
                                                    details: RateLimit429Details?) async {
         guard let store else { return }
         let last = lastSnapshot[tool] ?? restoredSnapshot[tool]
         try? await store.writeCredentialExpiredEvent(
-            tool: tool, endpoint: .oauthUsage,
+            tool: tool, endpoint: details?.endpoint ?? .oauthUsage,
             consecutiveCount: backoff[tool]!.consecutive429s,
             baseIntervalAtTime: Int(backoff[tool]!.steadyDelay(now: Date())),
             details: details,
