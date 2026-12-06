@@ -303,4 +303,39 @@ final class MonthlyAttributionEstimatorTests: XCTestCase {
         XCTAssertEqual(resumed?.offMachineAmount ?? -1, 60, accuracy: 1e-9)
         XCTAssertEqual(resumed?.usedAmount ?? -1, 3460, accuracy: 1e-9)
     }
+    // MARK: Per account (decision record 0006)
+
+    /// Each Claude account keeps its own running split of the monthly meter: B starts with
+    /// nothing attributed, and A resumes its own after B, also in a new process.
+    func testEachClaudeAccountKeepsItsOwnAccumulator() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-monthly-account-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-one")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-one")
+
+        let e = MonthlyAttributionEstimator(store: store)
+        await e.resetAccount(tool: .claude, account: a)
+        _ = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 0,
+                           localValueLast8Min: 0, now: base)
+        let ownA = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 600,
+                                  localValueLast8Min: 1.5, now: base.addingTimeInterval(60))
+        XCTAssertEqual(ownA?.localAmount ?? -1, 600, accuracy: 1e-9)
+
+        await e.resetAccount(tool: .claude, account: b)
+        let firstB = await e.record(tool: .claude, cycleReset: cycleReset, usedAmount: 9_000,
+                                    localValueLast8Min: 1.5, now: base.addingTimeInterval(120))
+        XCTAssertEqual(firstB?.localAmount ?? -1, 0, accuracy: 1e-9, "nothing of A's under B")
+        XCTAssertEqual(firstB?.unattributedAmount ?? -1, 9_000, accuracy: 1e-9)
+
+        let relaunched = MonthlyAttributionEstimator(store: store)
+        await relaunched.resetAccount(tool: .claude, account: a)
+        let backA = await relaunched.record(tool: .claude, cycleReset: cycleReset, usedAmount: 700,
+                                            localValueLast8Min: 0,
+                                            now: base.addingTimeInterval(180))
+        XCTAssertEqual(backA?.localAmount ?? -1, 600, accuracy: 1e-9, "A resumes its own")
+        XCTAssertEqual(backA?.offMachineAmount ?? -1, 100, accuracy: 1e-9)
+    }
 }

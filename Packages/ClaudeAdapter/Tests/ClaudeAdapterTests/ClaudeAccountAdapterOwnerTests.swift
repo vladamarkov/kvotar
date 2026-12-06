@@ -24,6 +24,11 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
     func setUsageBody(_ token: String, _ body: Data?) {
         lock.withLock { usageBody[token] = body }
     }
+    /// The prepaid wallet answer per token; a token with none set gets a 503.
+    private var prepaidBody: [String: Data] = [:]
+    func setPrepaid(_ token: String, cents: Int) {
+        lock.withLock { prepaidBody[token] = Data(#"{"amount":\#(cents),"currency":"USD"}"#.utf8) }
+    }
     private var unreachable: Set<String> = []
     private var calls: [(path: String, token: String)] = []
 
@@ -61,6 +66,9 @@ private final class AccountsFetcher: HTTPFetcher, @unchecked Sendable {
         let headerFields = lock.withLock { profileHeaders[token] }
         let answer: (Data, Int)? = lock.withLock {
             calls.append((url.path, token))
+            if url.path.hasSuffix("credits") {
+                return prepaidBody[token].map { ($0, 200) } ?? (Data("{}".utf8), 503)
+            }
             guard url.path.hasSuffix("profile") else {
                 if let body = usageBody[token] { return (body, 200) }
                 return (Data(#"{"five_hour":{"utilization":12,"resets_at":"2027-01-15T12:00:00Z"},"seven_day":{"utilization":23,"resets_at":"2027-01-20T12:00:00Z"}}"#.utf8), 200)
@@ -348,6 +356,52 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(back.accountKey, key(accountA, orgOne))
         XCTAssertNil(back.extraUsage?.usedCredits, "B's amount is not shown under A")
         XCTAssertEqual(back.extraUsage?.usedCreditsIsCached, false)
+    }
+
+    /// The prepaid wallet is the owner's own: B's reading never shows A's balance, also when
+    /// B's own wallet cannot be read, and A's comes back as A's after the return.
+    func testPrepaidWalletIsTheOwnersOwn() async throws {
+        let (adapter, fetcher, provider, clock) = make()
+        fetcher.setPrepaid("tok-a", cents: 4_200)
+        let first = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(first.prepaid?.amountCents, 4_200)
+
+        clock.advance(60)
+        provider.set("tok-b")
+        let underB = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(underB.accountKey, key(accountB, orgOne))
+        XCTAssertNil(underB.prepaid, "A's wallet is not shown under B")
+
+        clock.advance(60)
+        provider.set("tok-a")
+        let back = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(back.accountKey, key(accountA, orgOne))
+        XCTAssertEqual(back.prepaid?.amountCents, 4_200)
+    }
+
+    /// Usage credits seen for A in a window are not shown for B in the same window: B's
+    /// switched-off meter shows no cached amount of A's.
+    func testCachedCreditsAreTheOwnersOwn() async throws {
+        func usage(enabled: Bool, credits: String) -> Data {
+            Data("""
+            {"five_hour":{"utilization":40,"resets_at":"2027-01-15T12:00:00Z"},
+             "seven_day":{"utilization":23,"resets_at":"2027-01-20T12:00:00Z"},
+             "extra_usage":{"is_enabled":\(enabled),"monthly_limit":5000,
+                            "used_credits":\(credits),"utilization":null}}
+            """.utf8)
+        }
+        let (adapter, fetcher, provider, clock) = make()
+        fetcher.setUsageBody("tok-a", usage(enabled: true, credits: "12.5"))
+        let first = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(first.extraUsage?.usedCredits, Decimal(string: "12.5"))
+
+        clock.advance(60)
+        fetcher.setUsageBody("tok-b", usage(enabled: false, credits: "null"))
+        provider.set("tok-b")
+        let underB = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(underB.accountKey, key(accountB, orgOne))
+        XCTAssertNil(underB.extraUsage?.usedCredits, "A's amount is not shown under B")
+        XCTAssertEqual(underB.extraUsage?.usedCreditsIsCached, false)
     }
 
     /// A synthetic `~/.claude.json` that names B.

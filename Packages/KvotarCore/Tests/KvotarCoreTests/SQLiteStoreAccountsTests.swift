@@ -792,4 +792,85 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         let own = try await store.readSetting(key: AccountKey.settingsKey(key, account: first))
         XCTAssertEqual(own, "primary|1800600000")
     }
+    // MARK: Claude-only data follows the account
+
+    private func claudeKey(_ user: String) -> AccountKey {
+        .identified(tool: .claude, userId: user, workspaceId: "org-synthetic-one")
+    }
+
+    /// Claude's monthly spend limit (the Enterprise layout) and the rate read from it are each
+    /// account's own: the restored limit, and the samples the hourly rate is computed from.
+    func testClaudeMonthlyLimitAndItsRateAreTheAccountsOwn() async throws {
+        let a = claudeKey("user-synthetic-0001"), b = claudeKey("user-synthetic-0002")
+        let cycle = base.addingTimeInterval(20 * 86_400)
+        func monthly(_ account: AccountKey?, used: Double, at: TimeInterval) async throws {
+            let snapshot = QuotaSnapshot(
+                tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil,
+                secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: false,
+                monthlyLimit: MonthlyLimit(limitAmount: 50_000, usedAmount: used,
+                                           remainingPercent: Int(100 - used / 500),
+                                           resetsAt: cycle,
+                                           unit: .money(currency: "USD", exponent: 2)),
+                planType: "enterprise", accountKey: account)
+            try await store.writePoll(snapshot: snapshot, now: base.addingTimeInterval(at))
+        }
+        try await monthly(nil, used: 9_000, at: 0)
+        try await monthly(a, used: 1_000, at: 60)
+        try await monthly(a, used: 1_300, at: 120)
+        try await monthly(b, used: 30_000, at: 180)
+        try await monthly(b, used: 30_500, at: 240)
+
+        let restoredA = try await store.readLatestPollSnapshot(tool: .claude, account: a)
+        XCTAssertEqual(restoredA?.snapshot.monthlyLimit?.usedAmount, 1_300)
+        let restoredB = try await store.readLatestPollSnapshot(tool: .claude, account: b)
+        XCTAssertEqual(restoredB?.snapshot.monthlyLimit?.usedAmount, 30_500)
+
+        let since = base.addingTimeInterval(-1)
+        let samplesA = try await store.readMonthlyUsedSamples(tool: .claude, since: since,
+                                                              owner: .some(a))
+        XCTAssertEqual(samplesA.map(\.usedAmount), [1_000, 1_300])
+        let samplesB = try await store.readMonthlyUsedSamples(tool: .claude, since: since,
+                                                              owner: .some(b))
+        XCTAssertEqual(samplesB.map(\.usedAmount), [30_000, 30_500])
+        let old = try await store.readMonthlyUsedSamples(tool: .claude, since: since,
+                                                         owner: .some(nil))
+        XCTAssertEqual(old.map(\.usedAmount), [9_000], "and the rows from before stay apart")
+    }
+
+    /// Claude's weekly scoped limits (one per model) are stored under the reading's account and
+    /// read back per account: the exact read for one account, and History's read, where the
+    /// first account also shows the rows from before accounts were tracked and a later one
+    /// shows only its own.
+    func testClaudeScopedWeeklyLimitsAreTheAccountsOwn() async throws {
+        let a = claudeKey("user-synthetic-0001"), b = claudeKey("user-synthetic-0002")
+        let week = base.addingTimeInterval(5 * 86_400)
+        func reading(_ account: AccountKey?, opus: Double, at: TimeInterval) async throws {
+            let scoped = AdditionalRateLimit(id: "model-synthetic-opus", name: "Opus",
+                                             usedPercent: opus, resetsAt: week,
+                                             primaryWindowSeconds: 7 * 86_400)
+            try await store.writePoll(
+                snapshot: snapshot(account, used: 10, tool: .claude, limits: [scoped]),
+                now: base.addingTimeInterval(at))
+        }
+        try await reading(nil, opus: 5, at: 0)
+        try await reading(a, opus: 20, at: 60)
+        let since = base.addingTimeInterval(-1), until = base.addingTimeInterval(3_600)
+
+        var history = try await store.historyOwner(tool: .claude)
+        XCTAssertEqual(history.live, a)
+        var shown = try await store.modelLimitSeriesRange(tool: .claude, since: since,
+                                                          until: until, history: history)
+        XCTAssertEqual(shown.map(\.usedPct), [5, 20], "the first account shows the older rows")
+        XCTAssertEqual(shown.map(\.windowSeconds), [7 * 86_400, 7 * 86_400])
+
+        try await reading(b, opus: 70, at: 120)
+        history = try await store.historyOwner(tool: .claude)
+        XCTAssertEqual(history.live, b)
+        shown = try await store.modelLimitSeriesRange(tool: .claude, since: since, until: until,
+                                                      history: history)
+        XCTAssertEqual(shown.map(\.usedPct), [70], "a later account shows only its own")
+        let exactA = try await store.modelLimitSeriesRange(tool: .claude, since: since,
+                                                           until: until, owner: .some(a))
+        XCTAssertEqual(exactA.map(\.usedPct), [20])
+    }
 }
