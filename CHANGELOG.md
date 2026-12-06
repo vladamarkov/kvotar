@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+## [0.3.0 beta.13 (22)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.13) — 2026-12-06
+
 - Kvotar follows a Codex account switch, such as moving between a personal and a Business
   workspace in the Codex app, without a restart. The popover says `Codex account changed` with the
   new account's email and plan, History marks the switch, and no notification is sent for it.
