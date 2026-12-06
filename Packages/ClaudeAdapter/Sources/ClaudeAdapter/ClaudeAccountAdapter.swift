@@ -294,6 +294,10 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             prepaidForbiddenForToken = false
             prepaidSkipLogged = false
             cachedIsEnterprise = false
+            // The state just dropped is reloaded from the profile of whichever token comes next,
+            // even the previous one again: a cold poll under an unproven token cleared it without
+            // reading a profile, and a return to that token must read its profile anew.
+            profileFetchedForToken = nil
         }
         if let verified = resolved?.profile, Self.accountKey(of: verified) != nil {
             applyProfile(verified, token: token)

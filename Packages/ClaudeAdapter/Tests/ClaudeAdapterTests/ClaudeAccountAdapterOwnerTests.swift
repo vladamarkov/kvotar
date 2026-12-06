@@ -413,6 +413,28 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         XCTAssertEqual(back.prepaid?.amountCents, 4_200)
     }
 
+    /// A cold poll under another token clears A's wallet without reading a profile; on the
+    /// return to A's same token the profile is read again and A's wallet comes back.
+    func testWalletComesBackAfterAColdPollUnderAnotherToken() async throws {
+        let (adapter, fetcher, provider, clock) = make()
+        fetcher.setPrepaid("tok-a", cents: 4_200)
+        let first = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(first.prepaid?.amountCents, 4_200)
+
+        clock.advance(ClaudeAccountAdapter.coldPollThreshold + 60)
+        provider.set("tok-b")
+        do {
+            _ = try await adapter.fetchQuotaSnapshot()
+            XCTFail("a cold poll under an unproven token has no owner")
+        } catch AccountAdapterError.ownerNotEstablished {}
+
+        clock.advance(60)
+        provider.set("tok-a")
+        let back = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(back.accountKey, key(accountA, orgOne))
+        XCTAssertEqual(back.prepaid?.amountCents, 4_200)
+    }
+
     /// Usage credits seen for A in a window are not shown for B in the same window: B's
     /// switched-off meter shows no cached amount of A's.
     func testCachedCreditsAreTheOwnersOwn() async throws {
