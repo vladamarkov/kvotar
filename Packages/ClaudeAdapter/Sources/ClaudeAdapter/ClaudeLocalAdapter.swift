@@ -157,7 +157,9 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     /// subagent's file holds no owner line: its parent session's file is searched too.
     private func scanOwners(_ path: String) {
         var paths = [path]
-        if let parent = Self.parentSessionFile(ofSubagentFile: path) { paths.append(parent) }
+        if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
+            paths.append(parent)
+        }
         for candidate in paths where ownerScannedPaths.insert(candidate).inserted {
             guard case .owners(let found) = ClaudeJSONLParser.sessionOwners(
                 inFileAtPath: candidate) else { continue }
@@ -165,13 +167,19 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         }
     }
 
-    /// The parent session's file of a subagent file, `<project>/<session>/subagents/<name>.jsonl`
-    /// → `<project>/<session>.jsonl`; nil for any other path.
-    static func parentSessionFile(ofSubagentFile path: String) -> String? {
-        let subagents = (path as NSString).deletingLastPathComponent
-        guard (subagents as NSString).lastPathComponent == "subagents" else { return nil }
-        let session = (subagents as NSString).deletingLastPathComponent
-        return session + ".jsonl"
+    /// The parent session's file of a subagent file in the expected layout under `root`,
+    /// `<root>/<project>/<session>/subagents/<name>.jsonl` → `<root>/<project>/<session>.jsonl`;
+    /// nil for any other path, so the parent is always a file under the root. The folders are
+    /// compared with links resolved, so a linked folder cannot lead outside the root.
+    static func parentSessionFile(ofSubagentFile path: String, root: URL) -> String? {
+        let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+        let folder = URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent()
+            .resolvingSymlinksInPath().path
+        guard folder.hasPrefix(rootPath + "/") else { return nil }
+        let parts = folder.dropFirst(rootPath.count + 1).split(separator: "/").map(String.init)
+        guard parts.count == 3, parts[2] == "subagents",
+              !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        return "\(rootPath)/\(parts[0])/\(parts[1]).jsonl"
     }
 
     private func dropCaches(_ path: String) {

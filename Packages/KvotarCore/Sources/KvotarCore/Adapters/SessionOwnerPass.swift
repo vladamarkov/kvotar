@@ -115,8 +115,23 @@ public enum SessionOwnerPass {
         return summary
     }
 
+    /// Opens `path` for reading only when it is a regular file reached without following a
+    /// symbolic link: nil for a link, a special file, or a file that cannot be opened. The check
+    /// is made on the opened file itself, so the path cannot change in between.
+    public static func openRegularFile(atPath path: String) -> FileHandle? {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { return nil }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            close(descriptor)
+            return nil
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
     /// Every `.jsonl` path under the roots, whatever its modification time; hidden files and
-    /// folders are skipped, as the watcher skips them. A root that does not exist contributes
+    /// folders are skipped, as the watcher skips them, and so is anything that is not a regular
+    /// file: a symbolic link (which can point outside the root) or a special file. A root that does not exist contributes
     /// nothing. Any other answer that leaves the root unlisted — it cannot be looked up (a parent
     /// that cannot be entered), it is not a folder, or it cannot be listed in full — sets `failed`.
     static func sessionFiles(under roots: [URL]) -> (paths: [String], failed: Bool) {
@@ -140,6 +155,10 @@ public enum SessionOwnerPass {
                 continue
             }
             for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+                var file = stat()
+                guard lstat(url.path, &file) == 0, (file.st_mode & S_IFMT) == S_IFREG else {
+                    continue
+                }
                 paths.append(url.path)
             }
         }

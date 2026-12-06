@@ -141,6 +141,56 @@ final class ClaudeSessionOwnerTests: XCTestCase {
             inFileAtPath: file.path, read: { _, _ in throw ReadFailure() }), .readFailed)
     }
 
+    // MARK: - Reads stay under the root
+
+    /// A subagent's parent is looked for only in the expected layout under the root, never
+    /// outside it.
+    func testSubagentParentIsOnlyTakenFromTheExpectedLayout() throws {
+        let rootPath = projects.standardizedFileURL.resolvingSymlinksInPath().path
+        XCTAssertEqual(ClaudeLocalAdapter.parentSessionFile(
+            ofSubagentFile: projects.appendingPathComponent("proj/s1/subagents/a.jsonl").path,
+            root: projects), rootPath + "/proj/s1.jsonl")
+        for odd in ["subagents/a.jsonl", "s1/subagents/a.jsonl", "proj/s1/other/a.jsonl",
+                    "a/proj/s1/subagents/a.jsonl"] {
+            XCTAssertNil(ClaudeLocalAdapter.parentSessionFile(
+                ofSubagentFile: projects.appendingPathComponent(odd).path, root: projects), odd)
+        }
+        // A project folder that is a link to somewhere outside the root.
+        let outside = root.appendingPathComponent("outside/s1/subagents", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: projects.appendingPathComponent("linked"),
+            withDestinationURL: root.appendingPathComponent("outside"))
+        XCTAssertNil(ClaudeLocalAdapter.parentSessionFile(
+            ofSubagentFile: projects.appendingPathComponent("linked/s1/subagents/a.jsonl").path,
+            root: projects))
+    }
+
+    /// The pass and the scan read regular files only: a link to a file outside the root and a
+    /// special file named like a session file are neither listed nor read.
+    func testOnlyRegularFilesUnderTheRootAreRead() async throws {
+        let outsideFile = root.appendingPathComponent("outside.jsonl")
+        try Data(ownerLine(accountB, session: "s-out").utf8).write(to: outsideFile)
+        let link = projects.appendingPathComponent("proj/link.jsonl")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outsideFile)
+        XCTAssertEqual(mkfifo(projects.appendingPathComponent("proj/fifo.jsonl").path, 0o600), 0)
+        try write(ownerLine(accountA), to: "proj/s1.jsonl")
+
+        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: link.path), .notOpened)
+        let adapter = ClaudeLocalAdapter(root: projects)
+        let found = OwnerBox()
+        let summary = await adapter.sessionOwners { await found.add($0); return true }
+        XCTAssertEqual(summary.filesScanned, 1, "only the regular file is listed")
+        XCTAssertTrue(summary.complete)
+        let owners = await found.owners
+        XCTAssertEqual(owners, ["s1": key(accountA)])
+    }
+
+    private actor OwnerBox {
+        private(set) var owners: [String: AccountKey] = [:]
+        func add(_ batch: [String: AccountKey]) { owners.merge(batch) { first, _ in first } }
+    }
+
     // MARK: - Adapter and store
 
     /// The session gets its owner when the first tagged event arrives; its untagged events
