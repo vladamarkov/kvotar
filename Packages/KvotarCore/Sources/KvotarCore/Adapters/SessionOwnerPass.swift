@@ -144,7 +144,7 @@ public enum SessionOwnerPass {
             }
             guard (info.st_mode & S_IFMT) == S_IFDIR,
                   let enumerator = FileManager.default.enumerator(
-                    at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                    at: SessionFile.walkRoot(root), includingPropertiesForKeys: [.isDirectoryKey],
                     options: [.skipsHiddenFiles],
                     errorHandler: { _, _ in failure.seen = true; return true })
             else {

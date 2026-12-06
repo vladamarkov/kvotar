@@ -104,7 +104,7 @@ public struct JSONLBackfillReader: Sendable {
         var found: [(URL, Date)] = []
         for root in roots {
             guard let enumerator = FileManager.default.enumerator(
-                at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+                at: SessionFile.walkRoot(root), includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in enumerator {
                 guard url.pathExtension == "jsonl",

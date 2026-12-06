@@ -355,9 +355,10 @@ public actor JSONLDirectoryWatcher {
                 noteRootUnusable(root, reachable: false)
                 continue
             }
-            dirs.append(root)
+            let walk = SessionFile.walkRoot(root)
+            dirs.append(walk)
             guard let enumerator = FileManager.default.enumerator(
-                at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                at: walk, includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]) else {
                 noteRootUnusable(root, reachable: true)
                 continue
