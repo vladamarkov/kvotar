@@ -161,7 +161,9 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     ) async -> SessionOwnerSummary {
         await SessionOwnerPass.run(
             roots: [jsonlRoot], batchSize: batchSize, beforeRead: beforeRead,
-            read: { ClaudeJSONLParser.sessionOwners(inFileAtPath: $0) }, write: write)
+            read: { [jsonlRoot] in
+                ClaudeJSONLParser.sessionOwners(inFileAtPath: $0, roots: [jsonlRoot])
+            }, write: write)
     }
 
     /// Looks for owner lines in the whole file at `path`, once per file, so a session written
@@ -176,7 +178,7 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         }
         for candidate in paths where !ownerScannedPaths.contains(candidate) {
             guard case .owners(let found) = ClaudeJSONLParser.sessionOwners(
-                inFileAtPath: candidate) else { continue }
+                inFileAtPath: candidate, roots: [jsonlRoot]) else { continue }
             ownerScannedPaths.insert(candidate)
             sessionOwners.merge(found) { first, _ in first }
             if candidate == path { fileSessions[path, default: []].formUnion(found.keys) }
@@ -185,8 +187,10 @@ public actor ClaudeLocalAdapter: LocalAdapter {
 
     /// The parent session's file of a subagent file in the expected layout under `root`,
     /// `<root>/<project>/<session>/subagents/<name>.jsonl` → `<root>/<project>/<session>.jsonl`;
-    /// nil for any other path, so the parent is always a file under the root. The folders are
-    /// compared with links resolved, so a linked folder cannot lead outside the root.
+    /// nil for any other path. The layout is checked with links resolved, so a linked folder
+    /// cannot lead outside the root; the parent is named with the same prefix as `path`, the way
+    /// the watcher and the pass name it, so one file has one name. Reading it still goes through
+    /// the session-file rule.
     static func parentSessionFile(ofSubagentFile path: String, root: URL) -> String? {
         let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
         let folder = URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent()
@@ -195,7 +199,10 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         let parts = folder.dropFirst(rootPath.count + 1).split(separator: "/").map(String.init)
         guard parts.count == 3, parts[2] == "subagents",
               !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
-        return "\(rootPath)/\(parts[0])/\(parts[1]).jsonl"
+        let sessionFolder = ((path as NSString).deletingLastPathComponent as NSString)
+            .deletingLastPathComponent
+        guard (sessionFolder as NSString).lastPathComponent == parts[1] else { return nil }
+        return sessionFolder + ".jsonl"
     }
 
     private func dropCaches(_ path: String) {

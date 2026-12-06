@@ -366,7 +366,8 @@ public actor JSONLDirectoryWatcher {
             for case let url as URL in enumerator {
                 if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
                     dirs.append(url)
-                } else if url.pathExtension == "jsonl" {
+                } else if url.pathExtension == "jsonl",
+                          SessionFile.isSessionFile(url.path, roots: [root]) {
                     files.append(url)
                 }
             }
@@ -401,14 +402,18 @@ public actor JSONLDirectoryWatcher {
         reportedRoots.remove(root.path)
     }
 
+    /// Size and modification time of the file a session path names, through any link.
     private func fileSize(_ path: String) -> UInt64 {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-        return (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
+        var info = stat()
+        guard stat(path, &info) == 0 else { return 0 }
+        return UInt64(info.st_size)
     }
 
     private func mtime(_ path: String) -> Date {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-        return (attributes?[.modificationDate] as? Date) ?? .distantPast
+        var info = stat()
+        guard stat(path, &info) == 0 else { return .distantPast }
+        return Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)
+            + TimeInterval(info.st_mtimespec.tv_nsec) / 1e9)
     }
 
     /// Reads bytes appended after `offset`, returning only **newline-complete** data plus the new
@@ -416,7 +421,7 @@ public actor JSONLDirectoryWatcher {
     /// carry approach in `CodexProcessTransportLive.ingest`). Resets to reading from 0 — and clears
     /// the stale tail — if the file shrank (truncation/rotation).
     private func readAppended(_ path: String, from offset: UInt64) -> (Data, UInt64)? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        guard let handle = SessionFile.open(path, roots: roots) else { return nil }
         defer { try? handle.close() }
         let end = (try? handle.seekToEnd()) ?? 0
         let shrank = end < offset

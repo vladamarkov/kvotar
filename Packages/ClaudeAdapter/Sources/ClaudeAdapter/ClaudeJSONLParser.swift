@@ -123,14 +123,14 @@ struct ClaudeJSONLParser {
     /// The owner of every session named by a `session-owner` line anywhere in the file at `path`,
     /// the first line naming a session winning. Only lines holding `sessionOwnerMarker` are
     /// decoded; every other line is skipped unread. A line longer than `longLineLimit` is skipped
-    /// without being kept whole (an owner line is short). Only a regular file is read, never
-    /// through a symbolic link (`SessionOwnerPass.openRegularFile`). `read` is the one read call,
-    /// replaceable by tests to make a read fail after the open.
+    /// without being kept whole (an owner line is short). Only a session file under `roots` is
+    /// read (`SessionFile`). `read` is the one read call, replaceable by tests to make a read
+    /// fail after the open.
     static func sessionOwners(
-        inFileAtPath path: String,
+        inFileAtPath path: String, roots: [URL],
         read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
     ) -> SessionOwnerRead {
-        guard let handle = SessionOwnerPass.openRegularFile(atPath: path) else { return .notOpened }
+        guard let handle = SessionFile.open(path, roots: roots) else { return .notOpened }
         defer { try? handle.close() }
         let parser = ClaudeJSONLParser()
         var owners: [String: AccountKey] = [:]

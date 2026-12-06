@@ -182,7 +182,7 @@ public actor CodexLocalAdapter: LocalAdapter {
         return await SessionOwnerPass.run(
             roots: jsonlRoots, batchSize: batchSize, refindsByName: true, beforeRead: beforeRead,
             read: { path in
-                switch CodexJSONLParser.readFirstLine(ofFileAtPath: path) {
+                switch CodexJSONLParser.readFirstLine(ofFileAtPath: path, roots: jsonlRoots) {
                 case .line(let line):
                     guard let account = parser.parseSessionMeta(line)?.account else {
                         return .owners([:])
@@ -308,7 +308,7 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     private func captureOriginator(_ path: String) {
         guard fileOriginators[path] == nil else { return }
-        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path),
+        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path, roots: jsonlRoots),
               let resolved = parser.parseSessionMeta(firstLine) else { return }
         fileOriginators[path] = resolved
     }

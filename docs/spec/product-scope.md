@@ -39,8 +39,9 @@ What it does and what "local" means: [README.md](../../README.md). Scope going f
 [VISION.md](../../VISION.md). Code layout: [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 It shows one live account per tool and remembers the others it has seen
-([decision 0006](../decisions/0006-accounts.md)). Only Codex names its account today; Claude is
-one unnamed account.
+([decision 0006](../decisions/0006-accounts.md)). Both tools name their account: a Codex account is
+one login in one workspace, a Claude account one login in one organisation. Kvotar follows a
+switch in either tool without a restart.
 
 It ships the menu bar and popover, notifications, the History window, the
 [first-run window](first-run-window.md), the right-click menu (which holds the settings available today; a separate Settings window is planned future work, Decided 1), the
@@ -106,7 +107,7 @@ percent left in [display semantics](display-semantics.md); poll, refusal and hol
 | **Tool** | Claude or Codex: one of the two `Tool` cases |
 | **Login** | The person signed in to a tool: one email, one user id |
 | **Workspace** | What a login works under: personal, or a Business organisation. One login can hold several |
-| **Account** | One login in one workspace. It has the quota, and Kvotar keeps history for it. The live account is the one the tool is signed in to now; Kvotar remembers the others by a digest ([decision 0006](../decisions/0006-accounts.md)). Kvotar has no account of its own |
+| **Account** | One login in one workspace (Codex) or organisation (Claude). It has the quota, and Kvotar keeps history for it. The live account is the one the tool is signed in to now; Kvotar remembers the others by a digest ([decision 0006](../decisions/0006-accounts.md)). Kvotar has no account of its own |
 | **Plan** | A property of an account (`pro`, `team`, …). It can change without the account changing; a change of login or workspace is an account switch, not a plan change |
 | **Surface** | A local app that spends a tool's quota on this Mac. Claude has one, Claude Code. Codex has `Desktop`, `CLI` and `IDE extension`; an unmapped one is `Unknown`. (`CodexSurface.bucket`; `SurfaceWorkSplit.claudeMainAgent`) |
 | **Local activity** | Token use read from a tool's own session logs on this Mac (with Codex's local metadata). Kvotar does not decode or store message, prompt, or code content; it scans raw error-flagged lines for quota markers. Owned by [local usage](local-usage.md) |
@@ -131,7 +132,7 @@ intervention or blocking.
 | Comments promise the window for "Step 30" | `MenuBarController`, `AppDelegate`, `AppViewModel` and `MenuBarDisplay` say Step 30's settings window absorbs the display picker; Step 30 shipped without one | Replace the obsolete "Step 30" promise: settings available today live in the right-click menu; a separate Settings window remains planned future work, with no release target assigned (Decided 1) |
 | PATTERNS naming table fixes window names | Fixed `5-hour` and `Weekly`; quota-readings names windows from their width | Point the two PATTERNS rows at quota-readings |
 | Only the live account is shown | Remembered accounts have their own history, shown nowhere; nothing says another account was used ([decision 0006](../decisions/0006-accounts.md)) | Proposals, each its own decision: a History account picker, a "last seen" line for an inactive account, a way to forget an account; live reading of the other workspace under the same login |
-| Claude names no account | Claude is one unnamed account; a Claude switch is the `account_rebound` event of the Claude app only | Proposal: the same account boundary for Claude, with Claude's own identity |
+| A Claude switch is tested with synthetic data only | The maintainer has one Claude organisation, so a real Claude account switch has not been seen ([decision 0006](../decisions/0006-accounts.md)) | Check on a real second organisation when one is available |
 | `off-machine` in shipped copy | The since-last-look line says `+N% off-machine` (`DeltaLine.swift`); PATTERNS bans it | Say `elsewhere` ([explanations Decided 2](explanations.md#decided)) |
 
 ## Code and test pointers
