@@ -128,8 +128,14 @@ public actor ClaudeLocalAdapter: LocalAdapter {
 
     /// Token events only — no 429 detection, no `pendingQuota429s`, no delta bookkeeping. The
     /// file is read from its start, in order, so its owner lines tag the token lines after them.
+    /// A subagent's file holds no owner line, and its parent's file may be older than the sweep's
+    /// cutoff and not read by it: the parent's owner lines are read first, so the subagent's
+    /// session is stored with its owner.
     private func backfillParse(_ data: Data, path: String) -> [TokenEvent] {
-        parser.parse(data, sourceFile: (path as NSString).lastPathComponent,
+        if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
+            scanOwners(parent)
+        }
+        return parser.parse(data, sourceFile: (path as NSString).lastPathComponent,
                      owners: &sessionOwners).events
     }
 

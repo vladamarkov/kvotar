@@ -242,6 +242,22 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(tagged, [key(accountA)])
     }
 
+    /// A subagent's new work found by the backfill, whose parent file is older than the sweep's
+    /// cutoff and so not read by it: the session is stored with the parent's owner.
+    func testBackfilledSubagentOfAnOldParentGetsTheParentsOwner() async throws {
+        let parent = try write(ownerLine(accountB) + tokenLine("r1"), to: "proj/s1.jsonl")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: parent.path)
+        try write(tokenLine("r2", sidechain: true), to: "proj/s1/subagents/agent-a1.jsonl")
+        let store = try SQLiteStore(path: dbPath)
+        let adapter = ClaudeLocalAdapter(root: projects)
+        let summary = await adapter.backfillEvents(since: Date(timeIntervalSince1970: 2_000_000)) {
+            try? await store.backfillTokenEvents($0)
+        }
+        XCTAssertEqual(summary.filesScanned, 1, "only the subagent's file is new")
+        XCTAssertEqual(try sessionOwners(), ["s1": key(accountB).rawValue])
+    }
+
     /// A parent file that could not be read when its subagent was first written is read again
     /// at the subagent's next write, though the subagent's own file was read already.
     func testParentThatCouldNotBeReadIsTriedAgain() async throws {
