@@ -91,15 +91,17 @@ lines are new and undocumented: before about November 2026 almost no file has on
   empty. The quota side's adoption is unchanged and separate.
 - **Claude sessions' owners.** A Claude session's owner is the account its `session-owner` lines
   name (`accountUuid` and `organizationUuid`, keyed by `sessionId`), read in file order; the
-  first owner line for a session wins. A subagent file has no owner line; its lines carry the
-  parent session's id, so its work falls under the parent's owner. A line that is missing or odd
+  first owner line for a session wins. A subagent file has no owner line; its token lines carry
+  the parent session's id (checked on real files), so its work falls under the parent's owner. A line that is missing or odd
   means "no owner", never an error. Token lines before the first owner line are stored without
   an owner, and the session takes its owner from the first tagged line, because the store fills
   an empty owner and never replaces one. Each tool has its own one-time pass over past session
   files (`jsonl_account_tag_done_codex`, `jsonl_account_tag_done_claude`); the Claude pass scans
-  every file whole, once, for owner lines. While a pass runs, the tool's first identified account
-  shows its local figures as loading and History waits, so a partial read is never shown, stored
-  or notified; this also holds for Codex.
+  every file whole, once, for owner lines; a pass that may have missed a file stays incomplete
+  and runs again. From a pass's start until every reader knows it is done, the tool's first
+  identified account shows its local figures as loading, History waits, state, forecast rows and
+  notifications get no local input, and a monthly rise across the pass stays unattributed, so a
+  partial read is never shown, stored or notified; this also holds for Codex.
 
 ## Non-goals
 
