@@ -39,6 +39,10 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     /// reading a file at its end, past the owner lines already in it. A file whose read failed
     /// is not in it, so it is tried again at its next write. Cleared on evict.
     private var ownerScannedPaths: Set<String> = []
+    /// The session ids each file was seen to hold: named by its lines or its owner lines, or, for
+    /// a subagent's file, its parent session's folder. A line naming no session is taken as the
+    /// file's when the file holds exactly one. Cleared on evict.
+    private var fileSessions: [String: Set<String>] = [:]
     /// The owners of the sessions whose files were written since the last flush; nil stands for
     /// a session with no owner known. One write is reported per owner.
     private var pendingWriteOwners: [AccountKey?] = []
@@ -168,6 +172,7 @@ public actor ClaudeLocalAdapter: LocalAdapter {
                 inFileAtPath: candidate) else { continue }
             ownerScannedPaths.insert(candidate)
             sessionOwners.merge(found) { first, _ in first }
+            if candidate == path { fileSessions[path, default: []].formUnion(found.keys) }
         }
     }
 
@@ -188,6 +193,20 @@ public actor ClaudeLocalAdapter: LocalAdapter {
 
     private func dropCaches(_ path: String) {
         ownerScannedPaths.remove(path)
+        fileSessions[path] = nil
+    }
+
+    /// The sessions a blob of the file at `path` wrote to: those its lines name, or else the
+    /// file's one known session; none when the file holds no session or several.
+    private func writtenSessions(_ blob: ClaudeJSONLParser.ParsedBlob, path: String) -> [String] {
+        if let parent = Self.parentSessionFile(ofSubagentFile: path, root: jsonlRoot) {
+            let session = ((parent as NSString).lastPathComponent as NSString).deletingPathExtension
+            fileSessions[path, default: []].insert(session)
+        }
+        fileSessions[path, default: []].formUnion(blob.sessionIds)
+        if !blob.sessionIds.isEmpty { return blob.sessionIds }
+        guard let known = fileSessions[path], known.count == 1 else { return [] }
+        return Array(known)
     }
 
     // MARK: - Parsing + emission (Claude-specific)
@@ -196,7 +215,8 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         let sourceFile = (path as NSString).lastPathComponent
         scanOwners(path)
         let blob = parser.parse(data, sourceFile: sourceFile, owners: &sessionOwners)
-        let owners = blob.sessionIds.isEmpty ? [nil] : blob.sessionIds.map { sessionOwners[$0] }
+        let sessions = writtenSessions(blob, path: path)
+        let owners = sessions.isEmpty ? [nil] : sessions.map { sessionOwners[$0] }
         for owner in owners where !pendingWriteOwners.contains(where: { $0 == owner }) {
             pendingWriteOwners.append(owner)
         }

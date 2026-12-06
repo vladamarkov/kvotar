@@ -271,6 +271,24 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(tagged.last, key(accountA), "read again at the next write")
     }
 
+    /// An appended line that names no session, in a file known to hold one session of B, is a
+    /// write of B, not a write with no owner.
+    func testLineWithNoSessionInAFileOfOneSessionIsThatSessionsWrite() async throws {
+        let file = try write(ownerLine(accountB) + tokenLine("r1"), to: "proj/s1.jsonl")
+        let adapter = ClaudeLocalAdapter(root: projects, debounceInterval: .milliseconds(50))
+        let collector = Collector()
+        let writes = Task { for await write in adapter.localWrites { await collector.add(write) } }
+        defer { writes.cancel() }
+        await adapter.startWatching()
+        try append(#"{"type":"summary","summary":"x"}"# + "\n", to: file)
+        await adapter.flush()
+        let delivered = await waitFor { await collector.writes.count >= 1 }
+        await adapter.stopWatching()
+        XCTAssertTrue(delivered)
+        let owners = await collector.writes.map(\.accountKey)
+        XCTAssertEqual(owners, [key(accountB)])
+    }
+
     /// A file with no owner line leaves its session unassigned, and the pass is still complete.
     func testFileWithNoOwnerLineStaysUnassigned() async throws {
         try write(tokenLine("r1"), to: "proj/s1.jsonl")
