@@ -550,9 +550,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             load: {
                 guard let store else { throw AccountAdapterError.credentialUnreadable("connection storage unavailable") }
                 return try await store.readClaudeAppBinding()
-            }, save: { binding, rebound in
+            }, save: { binding, reboundTo in
                 guard let store else { throw AccountAdapterError.credentialUnreadable("connection storage unavailable") }
-                try await store.writeClaudeAppBinding(binding, rebound: rebound)
+                try await store.writeClaudeAppBinding(binding, reboundTo: reboundTo)
             })
         let claudeAdapter = ClaudeAccountAdapter(
             tokenProvider: codeProvider, fetcher: claudeFetcher, sourceResolver: claudeResolver)

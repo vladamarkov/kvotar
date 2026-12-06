@@ -16,7 +16,8 @@ public actor ClaudeSourceResolver {
     private let unchanged: @Sendable (Data) -> Bool
     private let readKey: @Sendable (Bool) -> ClaudeAppKeyRead
     private let load: @Sendable () async throws -> ClaudeAppBinding
-    private let save: @Sendable (ClaudeAppBinding, Bool) async throws -> Void
+    /// Saves the binding; the account is set when the binding replaced another account's.
+    private let save: @Sendable (ClaudeAppBinding, AccountKey?) async throws -> Void
     private let now: @Sendable () -> Date
     private var binding = ClaudeAppBinding()
     private var loaded = false
@@ -33,7 +34,7 @@ public actor ClaudeSourceResolver {
     public init(code: any ClaudeTokenProvider, fetcher: any HTTPFetcher,
                 detector: ClaudeAppDetector,
                 load: @escaping @Sendable () async throws -> ClaudeAppBinding,
-                save: @escaping @Sendable (ClaudeAppBinding, Bool) async throws -> Void,
+                save: @escaping @Sendable (ClaudeAppBinding, AccountKey?) async throws -> Void,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.code = code; self.fetcher = fetcher
         self.detector = { detector.detect() }
@@ -49,7 +50,7 @@ public actor ClaudeSourceResolver {
          unchanged: @escaping @Sendable (Data) -> Bool,
          readKey: @escaping @Sendable (Bool) -> ClaudeAppKeyRead,
          load: @escaping @Sendable () async throws -> ClaudeAppBinding = { .init() },
-         save: @escaping @Sendable (ClaudeAppBinding, Bool) async throws -> Void = { _, _ in },
+         save: @escaping @Sendable (ClaudeAppBinding, AccountKey?) async throws -> Void = { _, _ in },
          now: @escaping @Sendable () -> Date) {
         self.code = code; self.fetcher = fetcher; self.detector = detector
         self.readConfig = readConfig; self.unchanged = unchanged; self.readKey = readKey
@@ -104,9 +105,9 @@ public actor ClaudeSourceResolver {
     private func restore() async throws {
         if !loaded { binding = try await load(); loaded = true }
     }
-    private func persist(_ next: ClaudeAppBinding, rebound: Bool = false) async throws {
+    private func persist(_ next: ClaudeAppBinding, reboundTo: AccountKey? = nil) async throws {
         guard next != binding else { return }
-        try await save(next, rebound)
+        try await save(next, reboundTo)
         binding = next
     }
 
@@ -137,7 +138,11 @@ public actor ClaudeSourceResolver {
             }
             let digest = selected.identity.digest
             let rebound = binding.identityDigest.map { $0 != digest } ?? false
-            try await persist(.init(identityDigest: digest, connectionRequested: true), rebound: rebound)
+            let account = ClaudeAccountAdapter.accountKey(
+                accountUuid: selected.identity.account.uuidString,
+                organizationUuid: selected.identity.organization.uuidString)
+            try await persist(.init(identityDigest: digest, connectionRequested: true),
+                              reboundTo: rebound ? account : nil)
             proof = (selected, profile); codeProof = nil
             status = .init(state: .connected, gate: true, appPresent: true, codeAbsent: true, usingApp: true)
         } catch { status.state = .unreadable }

@@ -57,6 +57,7 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         var binding = ClaudeAppBinding()
         var saves = 0
         var rebounds = 0
+        var reboundTo: AccountKey?
         var saveFails = false
         var changeDuringProfile = false
         var profileOrg = appOrg
@@ -113,7 +114,7 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
                   try self.lock.withLock {
                       if self.state.saveFails { throw AccountAdapterError.credentialUnreadable("fixture persistence failure") }
                       self.state.binding = binding; self.state.saves += 1
-                      if rebound { self.state.rebounds += 1 }
+                      if let rebound { self.state.rebounds += 1; self.state.reboundTo = rebound }
                   }
               }, now: { appNow })
     }
@@ -392,6 +393,10 @@ final class ClaudeAppSourceTests: XCTestCase {
         let rebound = try await resolver.resolve()
         XCTAssertEqual(rebound?.source, .claudeApp)
         XCTAssertEqual(fixture.value(\.rebounds), 1)
+        XCTAssertEqual(fixture.value(\.reboundTo),
+                       ClaudeAccountAdapter.accountKey(accountUuid: appAccount.uuidString,
+                                                       organizationUuid: otherOrg.uuidString),
+                       "the reconnect names the account it verified, by its key")
     }
 
     func testProfileMismatchConfigChangeAndPersistenceFailureNeverUseCandidate() async {

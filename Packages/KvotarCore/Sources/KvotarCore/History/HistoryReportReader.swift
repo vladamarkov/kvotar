@@ -246,11 +246,14 @@ public struct HistoryReportReader: Sendable {
     ///
     /// The rows are `owner`'s, except `account_switched` and the Claude app's
     /// `account_rebound`, which are read for the whole tool: a switch belongs to both accounts it
-    /// joins and shows under either, and a reconnect is written with no account.
+    /// joins and shows under either, and a reconnect belongs to no one account's readings.
     ///
     /// A reconnect and the switch it led to tell one change: History shows the switch, which
-    /// names the account. The switch is the first one after the reconnect, before any other
-    /// reconnect, and within `reboundFoldWindow` of it.
+    /// names the account. A reconnect records the account it verified (its key), and the switch
+    /// it led to is the first one after it, before any other reconnect, that arrives at that
+    /// account, however long after. A reconnect with no such switch keeps its own row. A
+    /// reconnect recorded before it named its account is joined by time, as it was then: the
+    /// first switch after it within `reboundFoldWindow`.
     func accountChanges(tool: Tool, from start: Date, until end: Date,
                         owner: SQLiteStore.HistoryOwner) async -> [HistoryReport.AccountChange] {
         let switched = HistoryReport.AccountChange.Kind.accountSwitched.rawValue
@@ -269,10 +272,16 @@ public struct HistoryReportReader: Sendable {
             .map(\.element)
         let rows = merged.enumerated().filter { index, row in
             guard row.eventType == rebound else { return true }
-            let switchFollows = merged[(index + 1)...]
-                .prefix { $0.eventType != rebound }
-                .first { $0.eventType == switched }
-                .map { $0.at.timeIntervalSince(row.at) <= Self.reboundFoldWindow } ?? false
+            let following = merged[(index + 1)...].prefix { $0.eventType != rebound }
+            let switchFollows: Bool
+            if let account = row.newValue {
+                switchFollows = following.contains {
+                    $0.eventType == switched && $0.newValue == account
+                }
+            } else {
+                switchFollows = following.first { $0.eventType == switched }
+                    .map { $0.at.timeIntervalSince(row.at) <= Self.reboundFoldWindow } ?? false
+            }
             return !switchFollows
         }.map(\.element)
         let plans = PlanChangeStability.settled(
@@ -299,8 +308,8 @@ public struct HistoryReportReader: Sendable {
         }
     }
 
-    /// How long after a Claude app reconnect the switch it led to may land: the first poll after
-    /// the reconnect, behind at most the longest polling hold.
+    /// For a reconnect recorded with no account: how long after it the switch it led to may
+    /// land (the first poll after the reconnect, behind at most the longest polling hold).
     static let reboundFoldWindow: TimeInterval = 3_600
 
     // MARK: - Limit blocks (REV-73 / D-80 — STEP_120)

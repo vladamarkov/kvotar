@@ -161,17 +161,48 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             accountKey: account), now: at)
     }
 
-    /// The reconnect marker as the store writes it: no account.
-    private func reconnect(_ store: SQLiteStore, day: Double, minute: Double = 0) async throws {
+    /// The reconnect marker: with the account it verified, as the store writes it now, or with
+    /// none, as it was written before.
+    private func reconnect(_ store: SQLiteStore, day: Double, minute: Double = 0,
+                           to account: AccountKey? = nil) async throws {
         let at = Int(base.addingTimeInterval(day * 86_400 + minute * 60).timeIntervalSince1970)
         try await store.withPool { pool in
             try pool.write { db in
                 try db.execute(sql: """
-                    INSERT INTO discontinuity_events (tool, event_type, observed_at)
-                    VALUES ('claude', 'account_rebound', ?)
-                    """, arguments: [at])
+                    INSERT INTO discontinuity_events (tool, event_type, new_value, observed_at)
+                    VALUES ('claude', 'account_rebound', ?, ?)
+                    """, arguments: [account?.rawValue, at])
             }
         }
+    }
+
+    /// A reconnect names the account it verified and folds into the switch arriving at that
+    /// account however late it lands (lid closed for hours); a switch to another account soon
+    /// after does not hide it.
+    func testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime() async throws {
+        let a = AccountKey.identified(tool: .claude, userId: "aaaaaaaa-1111-4111-8111-111111111111",
+                                      workspaceId: "cccccccc-3333-4333-8333-333333333333")
+        let b = AccountKey.identified(tool: .claude, userId: "bbbbbbbb-2222-4222-8222-222222222222",
+                                      workspaceId: "cccccccc-3333-4333-8333-333333333333")
+        let c = AccountKey.identified(tool: .claude, userId: "dddddddd-4444-4444-8444-444444444444",
+                                      workspaceId: "cccccccc-3333-4333-8333-333333333333")
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await claudeReading(store, a, used: 10, day: 0)
+        // Reconnected to B; B's first reading lands three hours later: one row, the switch's.
+        try await reconnect(store, day: 1, to: b)
+        try await claudeReading(store, b, used: 20, day: 1, minute: 180)
+        var full = await reader.report(now: now)
+        var report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
+        XCTAssertEqual(report.accountChanges.map(\.kind), [.accountSwitched])
+
+        // Reconnected to A, but the next switch, a minute later, arrives at C: both rows stay.
+        try await reconnect(store, day: 2, to: a)
+        try await claudeReading(store, c, used: 30, day: 2, minute: 1)
+        full = await reader.report(now: now)
+        report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
+        XCTAssertEqual(report.accountChanges.map(\.kind),
+                       [.accountSwitched, .accountRebound, .accountSwitched])
     }
 
     /// The "Connected again to the Claude app" row stays visible under the account that is live,
