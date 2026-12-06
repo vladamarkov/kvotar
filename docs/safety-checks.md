@@ -30,6 +30,7 @@ make test    # every test suite, with live access disabled
 | ClaudeAdapter, CodexAdapter | `ClaudeParseAnomalyTests` / `CodexParseAnomalyTests.testAnomalyCarriesFieldNamesButNeverValues` | The parsers report names only |
 | ClaudeAdapter | `ClaudeAccountAdapterTests.testRateLimited429BodyRedactsBearerToken` | A captured error body has the access token removed |
 | KvotarCore, CodexAdapter | `SQLiteStoreAccountsTests.testAccountStorageHoldsNoRawId`, `CodexJSONLParserTests.testSessionMetaTagBecomesKey` | An account is stored as a digest of its login and workspace ids; the account tables, the account columns and ordinary account data hold no raw id (a reply captured under the consent window is the one place raw ids are kept), and a session file's tag becomes the same digest |
+| ClaudeAdapter | `ClaudeAccountAdapterOwnerTests.testNoRawIdInTheLogOrAnyTable`, `ClaudeSessionOwnerTests.testNoRawIdInAnyTableOrTheLog` | A Claude account is stored and logged only as the digest of its account and organisation ids, from the profile or from a session file's owner lines; no raw id reaches a table or the log, with debug logging on |
 | KvotarCore | `LoggerTests.testRateLimitDetailsBodyNeverReachesTheDescription` | A response body never reaches a log line |
 | KvotarCore | `SQLiteStorePollHealthTests.testWriteCredentialExpiredReclassifiedRowDropsResponseContent`, `EndpointRejectionSinkTests.testHealthRowNeverStoresBodyWhenExtendedCaptureIsOn` | Health records keep no response headers or bodies |
 

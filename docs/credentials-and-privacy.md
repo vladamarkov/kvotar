@@ -73,11 +73,11 @@ that. See [decision 0001](decisions/0001-never-refresh-a-token.md).
 
 | Source | What is taken from it |
 |---|---|
-| `~/.claude/projects/` (Claude Code session logs) | Token counts, model, timestamps, session id, the project folder |
+| `~/.claude/projects/` (Claude Code session logs) | Token counts, model, timestamps, session id, the project folder, and the account a session belongs to (the account and organisation ids of its owner lines, turned into a digest at once) |
 | `~/.codex/sessions/` and `~/.codex/archived_sessions/` (Codex session logs) | The same, plus the account that started each session (its user and workspace ids, turned into a digest at once) |
 | `~/.codex/state_5.sqlite`, `~/.codex/goals_1.sqlite` | Thread metadata (model, file location) and an over-quota flag; opened read-only |
 | `/Applications/Claude.app`, Claude app support folder | App metadata, bounded cache-marker presence and capped session-folder counts; an explicitly connected source decrypts only its OAuth cache in memory |
-| `~/.claude.json` | The account email, only if the provider's profile call fails or returns no email |
+| `~/.claude.json` | The account email, only if the provider's profile returns none and the file names the same account |
 
 The text of your prompts, Claude's replies and tool output is never stored. The session files
 themselves are never copied.
@@ -88,7 +88,8 @@ Processing is local. Network use is listed here in full.
 
 1. **Your providers, with your own credentials:**
    - Claude: `api.anthropic.com` — `/api/oauth/usage` (quota) on each poll, `/api/oauth/profile`
-     (email and plan) once per token while the app runs, and the prepaid-credits balance only on Pro
+     (whose account it is, email and plan) once per token while the app runs, asked again on the
+     next poll only when it failed in a way that may pass, and the prepaid-credits balance only on Pro
      and Max accounts, at most every 15 minutes while the app runs (a relaunch or a new token starts
      both again).
    - Codex: the `codex app-server` process on your Mac, sent `initialize` when it starts and then only
@@ -125,7 +126,7 @@ than the first: `initialize` and the two account questions.
 
 | Where | What |
 |---|---|
-| `~/Library/Application Support/Kvotar/kvotar.db` | Quota readings, local token counts per session, project folders, model names, account email and plan, state and notification history, settings. For Codex, every account it has seen: a digest (SHA-256) of the user and workspace ids beside the plain email and plan, never the ids themselves. The digest is the same in every export, so it does not hide who the account is |
+| `~/Library/Application Support/Kvotar/kvotar.db` | Quota readings, local token counts per session, project folders, model names, account email and plan, state and notification history, settings. Every account it has seen, for Claude and Codex: a digest (SHA-256) of the user and workspace (for Claude, organisation) ids beside the plain email and plan, never the ids themselves. The digest is the same in every export, so it does not hide who the account is |
 | `~/Library/Logs/Kvotar/` | The app's own logs (and the CLI's, in a separate file): about 5 MB per file, the active file plus up to ten older ones each. They contain your home folder path; emails are written as `<redacted>` |
 | `~/Library/Application Support/Kvotar/kvotar.pid` | A lock so only one copy polls at a time |
 
@@ -163,7 +164,7 @@ unknown endpoints. It is not anonymization: plain `name` fields and Codex's `use
 replies are deleted then if Kvotar is running, or at its next launch if it is not. Zips you already
 saved are yours and are not touched.
 
-A notification Kvotar posts for Codex carries the account's digest (never an id or email) in its
+A notification Kvotar posts for an account carries the account's digest (never an id or email) in its
 data, which macOS keeps with the notice in Notification Center.
 
 Even an ordinary bundle describes how you work. **Never attach one to a public issue**; send it to

@@ -99,7 +99,7 @@ queue.
 |---|---|
 | Poll cadence, 429 handling, holds | `PollBackoffPolicy` (Core), applied by `PollCoordinator` |
 | Credential reading and the expiry gate | `KeychainTokenProvider`, `ClaudeAccountAdapter`, `CodexTokenProvider` |
-| Whose account a reading or a session is | `AccountKey` (Core); the proof in `CodexAccountAdapter`; the switch in `PollCoordinator.activateAccount` |
+| Whose account a reading or a session is | `AccountKey` (Core); the proof in `CodexAccountAdapter` and `ClaudeAccountAdapter`; session owners in the two JSONL parsers and `SessionOwnerPass`; the switch in `PollCoordinator.activateAccount` |
 | Which state a tool is in | `StateEngine` |
 | Which notification fires | `NotificationEngine`; wording in `App/UserNotificationPresenter.swift` |
 | On-screen copy | `DisplayFormatter` and the explanation registry (`KvotarUI/Model`) for the menu bar and popover, `HistoryDisplay` for History; menu labels in `App/MenuBarController.swift`; a few fixed labels in views |
