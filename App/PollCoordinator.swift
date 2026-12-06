@@ -186,6 +186,15 @@ final class PollCoordinator {
         ownerPassRunning.contains(tool) && liveAccount[tool] != nil
             && liveIsFirstAccount[tool] == true
     }
+
+    /// True while the tool's owner pass runs and the live account is identified, first or not:
+    /// its own sessions may still have no owner, so its local read is partial. The state, the
+    /// forecast row, the window split on screen and the notification inputs then take no local
+    /// input, so missing local work cannot read as Elsewhere.
+    func localReadPartial(_ tool: Tool) -> Bool {
+        guard ownerPassRunning.contains(tool), let live = liveAccount[tool] else { return false }
+        return !live.isUnidentified
+    }
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -437,7 +446,7 @@ final class PollCoordinator {
     /// write is taken from the engine directly so the machine is not read as idle.
     /// While the tool's owner pass runs for its first account the answer is not known: nil.
     private func localActivityAt(_ tool: Tool, _ local: LocalAttribution?) async -> Date? {
-        guard !holdsLocalRead(tool) else { return nil }
+        guard !localReadPartial(tool) else { return nil }
         if let at = local?.lastActivityAt { return at }
         return await attribution?.lastLocalSignalAt(for: tool)
     }
@@ -533,7 +542,7 @@ final class PollCoordinator {
                 tool: tool, snapshot: snapshot, health: .unknown,
                 forecast: restoredForecast,
                 trigger: .restore, now: now,
-                lastLocalActivityAt: holdsLocalRead(tool) ? nil : local?.lastActivityAt)
+                lastLocalActivityAt: localReadPartial(tool) ? nil : local?.lastActivityAt)
             let evaluation = await stateEngine.evaluate(inputs)
             await logForecast(tool: tool, snapshot: snapshot, forecast: restoredForecast,
                               evaluation: evaluation, now: now)
@@ -1246,7 +1255,7 @@ final class PollCoordinator {
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.
             // 0 (confirmed idle) when there is no attribution engine, which is the safe default.
-            let localTokens = holdsLocalRead(tool)
+            let localTokens = localReadPartial(tool)
                 ? nil : await attribution?.localTokensLast2Min(for: tool)
             // Current-window attribution, aligned to the real quota window (§3.3:
             // `primaryResetsAt −` the *reported* window width, REV-60; AttributionEngine falls
@@ -1294,7 +1303,7 @@ final class PollCoordinator {
             // Monday held the Codex tab amber all week).
             // While the tool's owner pass runs the local read is partial: none of it feeds the
             // state, the forecast row or a notice (`holdsLocalRead`).
-            let localInputs = holdsLocalRead(tool) ? nil : local
+            let localInputs = localReadPartial(tool) ? nil : local
             let work = SurfaceWorkSplit(localInputs?.surfaceShares ?? [])
             let activeSurfaces = work.activeSurfaces(now: now)
             let inputs = StateInputs(tool: tool, snapshot: snapshot, health: health,
@@ -1391,7 +1400,8 @@ final class PollCoordinator {
             // against landed `local_usage_events`; a settled zero-token interval is exact
             // off-machine, everything else Local. No liveness proxy — idleness is judged in
             // hindsight behind the in-flight guard, so a long turn's late JSONL self-corrects.
-            let windowAttribution = await offMachine.record(
+            // Not while the local read is partial: missing local tokens would read as Elsewhere.
+            let windowAttribution = localReadPartial(tool) ? nil : await offMachine.record(
                 tool: tool, resetsAt: snapshot.primaryResetsAt,
                 windowSeconds: snapshot.primaryWindowLength,
                 currentUsedPct: snapshot.primaryUsedPct, now: now)
@@ -1440,7 +1450,8 @@ final class PollCoordinator {
             }
             gracePolicy.succeeded(tool: tool)
             viewModel.apply(tool: tool, snapshot: snapshot, forecast: forecastResult,
-                            state: state, localAttribution: local, offMachine: windowAttribution,
+                            state: state, localAttribution: localInputs,
+                            offMachine: windowAttribution,
                             fastBurnDelta: fastBurnDelta,
                             moneyGlyph: evaluation.moneyGlyph,
                             lastActiveWindow: lastActiveWindow,
@@ -2067,7 +2078,7 @@ final class PollCoordinator {
         }
         let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
         let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
-        let localTokens = holdsLocalRead(tool)
+        let localTokens = localReadPartial(tool)
             ? nil : await attribution?.localTokensLast2Min(for: tool)
         let windowStart = cached?.primaryWindowStart
         let now = Date()
@@ -2103,7 +2114,7 @@ final class PollCoordinator {
         // definition `DisplayFormatter` names from — the recency-filtered `activeSurfaces(now:)`
         // since STEP_192, as in `pollOnceInner`.
         // While the tool's owner pass runs the local read is partial (`holdsLocalRead`).
-        let localInputs = holdsLocalRead(tool) ? nil : local
+        let localInputs = localReadPartial(tool) ? nil : local
         let activeSurfaces = SurfaceWorkSplit(localInputs?.surfaceShares ?? [])
             .activeSurfaces(now: now)
         let adapter = tool == .claude ? claude : codex
@@ -2153,7 +2164,8 @@ final class PollCoordinator {
                 // usage may be invented — but the recompute may legitimately *improve*: the
                 // landed turn's tokens or elapsed guard time can settle a pending interval
                 // (REV-53 — STEP_76). `current(for:)` re-walks the window read-only.
-                let windowAttribution = await offMachine.current(for: tool)
+                let windowAttribution = localReadPartial(tool)
+                    ? nil : await offMachine.current(for: tool)
                 // Same discipline for the monthly split: `current(for:)` is the non-advancing
                 // read (STEP_65), so the cumulative rows keep rendering between polls without a
                 // meter delta being attributed to an interval nothing measured.
@@ -2172,7 +2184,7 @@ final class PollCoordinator {
                 // The reads above suspended: the account may have changed under them.
                 guard activation[tool] == startedUnder else { return nil }
                 viewModel.apply(tool: tool, snapshot: cached, forecast: forecastResult,
-                                state: state, localAttribution: local,
+                                state: state, localAttribution: localInputs,
                                 offMachine: windowAttribution,
                                 fastBurnDelta: fastBurnDelta,
                                 moneyGlyph: evaluation.moneyGlyph,

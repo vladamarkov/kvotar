@@ -941,6 +941,37 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(after?.activeSurfaceBucketCount, 1, "the same work counts after the pass")
     }
 
+    /// A second account's local read is partial too while the pass runs (its own sessions may
+    /// have no owner yet): its poll takes no local input, so missing local work cannot raise an
+    /// Elsewhere notice or show as Elsewhere. After the pass its work counts.
+    func testSecondAccountTakesNoLocalInputWhileThePassRuns() async throws {
+        try await todaysSession("s-b", account: accountB, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        await poll(reading(accountB, used: 9, plan: "pro", email: "b@example.com"))
+        var during: StateInputs?
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            XCTAssertFalse(self.coordinator.holdsLocalRead(.claude), "B is not the first account")
+            XCTAssertTrue(self.coordinator.localReadPartial(.claude))
+            self.coordinator.onStateInputsForTesting = { during = $0 }
+            _ = await self.poll(self.reading(accountB, used: 10, plan: "pro",
+                                             email: "b@example.com"))
+            self.coordinator.onStateInputsForTesting = nil
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        let held = try XCTUnwrap(during)
+        XCTAssertEqual(held.activeSurfaceBucketCount, 0)
+        XCTAssertNil(held.lastLocalActivityAt, "an idle-looking machine cannot raise Elsewhere")
+        XCTAssertNil(held.localTokensLast2Min)
+        XCTAssertFalse(coordinator.localReadPartial(.claude))
+
+        var after: StateInputs?
+        coordinator.onStateInputsForTesting = { after = $0 }
+        await poll(reading(accountB, used: 11, plan: "pro", email: "b@example.com"))
+        XCTAssertEqual(after?.activeSurfaceBucketCount, 1, "B's work counts after the pass")
+        XCTAssertNotNil(after?.lastLocalActivityAt)
+    }
+
     /// The first Claude account's day holds the sessions with no owner, at first proof, after
     /// A → B → A and after a relaunch; the second account's day holds its own only.
     func testFirstClaudeAccountDayHoldsSessionsWithNoOwner() async throws {
