@@ -158,6 +158,20 @@ final class PollCoordinator {
     /// The tools whose one-time pass over past session files is recorded as complete: only then
     /// does the tool's first account read the sessions with no owner (`AccountKey.localOwner`).
     private var sessionOwnersAssigned: Set<Tool> = []
+    /// Tools whose owner pass is running. Until it ends, a first account's sessions with no
+    /// owner are not read yet, so its local figures would be partial: none is shown, stored or
+    /// notified (`holdsLocalRead`).
+    private var ownerPassRunning: Set<Tool> = []
+    /// Tests only: runs once the owner pass counts as running, before it reads any file.
+    var whileOwnerPassRunsForTesting: ((Tool) async -> Void)?
+
+    /// True while the tool's owner pass runs and the live account is its first identified
+    /// account, whose local read the pass will widen. Its local section then shows the loading
+    /// state, History waits, and no local input from the partial read is stored or notified.
+    func holdsLocalRead(_ tool: Tool) -> Bool {
+        ownerPassRunning.contains(tool) && liveAccount[tool] != nil
+            && liveIsFirstAccount[tool] == true
+    }
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -412,7 +426,9 @@ final class PollCoordinator {
     /// When the tool last showed local work. The attribution carries it when there are stored
     /// token rows to attribute; a session that has only written lines so far has none, and its
     /// write is taken from the engine directly so the machine is not read as idle.
+    /// While the tool's owner pass runs for its first account the answer is not known: nil.
     private func localActivityAt(_ tool: Tool, _ local: LocalAttribution?) async -> Date? {
+        guard !holdsLocalRead(tool) else { return nil }
         if let at = local?.lastActivityAt { return at }
         return await attribution?.lastLocalSignalAt(for: tool)
     }
@@ -877,6 +893,10 @@ final class PollCoordinator {
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
         guard let attribution else { return }
+        guard !holdsLocalRead(tool) else {
+            viewModel.applyDailyReport(tool: tool, .loading)
+            return
+        }
         // Mid-switch the generation is already the incoming account's while the attribution
         // engine may still read the outgoing one's sessions: the read waits for the publish.
         if publishing.contains(tool) {
@@ -916,6 +936,9 @@ final class PollCoordinator {
             return
         }
         switch result {
+        case .success where holdsLocalRead(tool):
+            // Read before the pass began: partial for this account. The pass's end reads again.
+            viewModel.applyDailyReport(tool: tool, .loading, now: now)
         case .success(let report):
             viewModel.applyDailyReport(tool: tool, .available(report), now: now)
             onDailyReportAppliedForTesting?(tool, .available(report))
@@ -984,7 +1007,12 @@ final class PollCoordinator {
     /// The History window's payload (STEP_109), through the attribution engine so it prices with
     /// the same table the popover does. `nil` when there is no store — the window then says so.
     func historyReport() async -> HistoryReport? {
-        await loadUnderOneAccount { [attribution] in await attribution?.historyReport() }
+        // A tool whose owner pass runs for its first account would show a partial local side:
+        // the load waits for the pass, under the window's own loading state.
+        while Tool.allCases.contains(where: holdsLocalRead), !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return await loadUnderOneAccount { [attribution] in await attribution?.historyReport() }
     }
 
     /// How often a load is repeated when an account changed under it.
@@ -1201,7 +1229,8 @@ final class PollCoordinator {
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.
             // 0 (confirmed idle) when there is no attribution engine, which is the safe default.
-            let localTokens = await attribution?.localTokensLast2Min(for: tool)
+            let localTokens = holdsLocalRead(tool)
+                ? nil : await attribution?.localTokensLast2Min(for: tool)
             // Current-window attribution, aligned to the real quota window (§3.3:
             // `primaryResetsAt −` the *reported* window width, REV-60; AttributionEngine falls
             // back per §3.3 when nil).
@@ -1358,9 +1387,13 @@ final class PollCoordinator {
             if isMonthlyLayout, let limit = snapshot.monthlyLimit {
                 let localValueLast8Min = await attribution?.localValuePerMin(
                     for: tool, from: now.addingTimeInterval(-LocalAttribution.idleGap), until: now)
-                monthlyAttributionResult = await monthlyAttribution.record(
-                    tool: tool, cycleReset: limit.resetsAt, usedAmount: limit.usedAmount,
-                    localValueLast8Min: localValueLast8Min, now: now)
+                // While the owner pass runs, the local burn is a partial read: the meter's delta
+                // waits in the high-water mark for the first poll after it.
+                monthlyAttributionResult = holdsLocalRead(tool)
+                    ? await monthlyAttribution.current(for: tool)
+                    : await monthlyAttribution.record(
+                        tool: tool, cycleReset: limit.resetsAt, usedAmount: limit.usedAmount,
+                        localValueLast8Min: localValueLast8Min, now: now)
                 let samples = ((try? await store?.readMonthlyUsedSamples(
                     tool: tool, since: now.addingTimeInterval(-3_900),
                     owner: .some(snapshot.accountKey))) ?? nil) ?? []
@@ -1833,6 +1866,8 @@ final class PollCoordinator {
             return
         }
         let passStart = Date()
+        ownerPassRunning.insert(tool)
+        await whileOwnerPassRunsForTesting?(tool)
         let assigned = OSAllocatedUnfairLock(initialState: 0)
         let write: @Sendable ([String: AccountKey]) async -> Bool = { owners in
             guard let updated = try? await store.setSessionOwners(tool: tool, owners: owners)
@@ -1860,7 +1895,14 @@ final class PollCoordinator {
                                "sessions_assigned": "\(assigned.withLock { $0 })",
                                "complete": summary.complete ? "true" : "false",
                                "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
-        guard summary.complete else { return }
+        ownerPassRunning.remove(tool)
+        guard summary.complete else {
+            // Ended incomplete: the section shows what the existing rule gives, and a History
+            // load that waited reads now.
+            refreshDailyReport(tool, reason: "session-owners")
+            onSessionOwnersAssigned?()
+            return
+        }
         // Recorded first, so the reloads below read the sessions with no owner under the first
         // account. A completion that could not be written leaves them out until it is.
         if (try? await store.writeSetting(
@@ -1988,7 +2030,8 @@ final class PollCoordinator {
         }
         let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
         let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
-        let localTokens = await attribution?.localTokensLast2Min(for: tool)
+        let localTokens = holdsLocalRead(tool)
+            ? nil : await attribution?.localTokensLast2Min(for: tool)
         let windowStart = cached?.primaryWindowStart
         let now = Date()
         // Rank 6's input (STEP_189) — see `pollOnceInner`: bounded on this evaluation's clock, so

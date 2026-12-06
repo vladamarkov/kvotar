@@ -738,6 +738,56 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(ownerB, accountB.rawValue)
     }
 
+    /// An existing user whose stored sessions all have no owner: while the pass runs, the first
+    /// account's local section shows the loading state, not an empty day; a History load waits
+    /// for the pass; the poll stores no local activity time. When the pass ends the day holds
+    /// the sessions.
+    func testFirstAccountShowsLoadingWhileThePassRuns() async throws {
+        try await legacyTodaysSession("s-1", account: userA, tokens: 30)
+        try await legacyTodaysSession("s-2", account: nil, tokens: 7)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        _ = await coordinator.historyReport()   // the window's first load, before the pass
+
+        var duringPass: DailyLocalReportState?
+        var historyBeforeEnd = false
+        final class Flag: @unchecked Sendable { var value = false }
+        let historyDone = Flag()
+        var storedActivity: Double?? = .none
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            XCTAssertTrue(self.coordinator.holdsLocalRead(.claude))
+            self.coordinator.refreshDailyReport(.claude, reason: "test")
+            duringPass = self.viewModel.dailyReport(for: .claude)
+            let history = Task { [coordinator = self.coordinator!] in
+                _ = await coordinator.historyReport()
+                historyDone.value = true
+            }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            historyBeforeEnd = historyDone.value
+            _ = await self.poll(self.reading(accountA, used: 10, plan: "max",
+                                             email: "a@example.com"))
+            storedActivity = try? await self.store.withPool { pool in
+                try pool.read { db in
+                    try Double?.fetchOne(db, sql: """
+                        SELECT last_local_activity_at FROM quota_series
+                        WHERE tool = 'claude' ORDER BY polled_at DESC LIMIT 1
+                        """)
+                }
+            }
+            _ = history
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+
+        XCTAssertEqual(duringPass, .loading, "the loading state, not an empty day")
+        XCTAssertFalse(historyBeforeEnd, "History waits for the pass")
+        let historyRead = await until { historyDone.value }
+        XCTAssertTrue(historyRead, "and reads once it has ended")
+        XCTAssertEqual(storedActivity, .some(nil), "no local activity time from a partial read")
+        XCTAssertFalse(coordinator.holdsLocalRead(.claude))
+        let shown = await until { self.shownTokens == 37 }
+        XCTAssertTrue(shown, "after the pass: every session of the day")
+    }
+
     /// The first Claude account's day holds the sessions with no owner, at first proof, after
     /// A → B → A and after a relaunch; the second account's day holds its own only.
     func testFirstClaudeAccountDayHoldsSessionsWithNoOwner() async throws {
