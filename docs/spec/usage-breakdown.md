@@ -7,29 +7,11 @@ read_when: Building or changing the Usage breakdown section, its period switch o
 
 ## Questions for owner
 
-1. **Copy drafted here, not yet approved.** The hover cards marked *draft* in
-   [Hover cards](#hover-cards) were written for this page: the Codex wording of the monthly
-   cards, the five-hour title card, the two shortened total cards, and the period-neutral
-   wording of four existing cards. The cards not marked are the maintainer's wording.
-2. **Names for Codex's products.** Codex's history gives each product a key and no display name
-   (`cli`, `desktop_app`, `exec`, `work_desktop`, `work_mobile`, `work_web` so far). The draft
-   table in [By product](#by-product) names the known keys. What should an unknown key show:
-   the key as sent (the draft), or `Other`?
-3. **A five-hour window that is not open.** The 5-hour step exists while the reading carries a
-   five-hour window, started or not. With no five-hour window in the reading (a Claude account
-   between sessions), this page gives no 5-hour step and opens on `Today`. Today's section
-   instead recaps the last ended window ([local usage](local-usage.md#from-requests-to-figures)).
-   Keep the recap as a 5-hour step, or drop it as drafted?
-4. **Retention of the saved splits.** Drafted as permanent, like every table the retention job
-   does not name ([storage](storage.md#permanent-means-permanent)): a few rows per week, no
-   content. The section reads only the current and the previous week.
-5. **When a Codex period is final.** Drafted: a period awaits revision while its
-   `accounting_complete` flag is not true. One reply is the whole evidence (see
-   [Known gaps](#known-gaps)).
+None.
 
 ## Decided
 
-The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 16 on 2026-12-07. **None
+The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 21 on 2026-12-07. **None
 of it is built.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
@@ -65,6 +47,20 @@ steps of [How it lands](#how-it-lands).
 15. **Codex's history replies stay out of extended diagnostics capture** in the first version
     ([Diagnostics](#diagnostics)).
 16. **The top five projects show in every period,** `Today` included.
+17. **The hover wording in [Hover cards](#hover-cards) is approved,** in plain words, the same in
+    both tabs. The monthly title card and the monthly Elsewhere card replace the longer wording
+    of 2026-12-06.
+18. **Codex's products get the names in [By product](#by-product).** A key with no name there is
+    shown as sent. Reason: under `Other`, two new products would merge into one row.
+19. **No 5-hour step without a five-hour window in the reading.** A Claude account between
+    sessions opens on `Today`; the recap of the last ended window
+    ([local usage](local-usage.md#from-requests-to-figures)) is not carried over. Reason: one
+    rule for every step, and no step whose period is already over.
+20. **Saved splits and saved Codex weeks are kept permanently,** like every table the retention
+    job does not name ([storage](storage.md#permanent-means-permanent)): a few rows per week, no
+    content.
+21. **A Codex period can be replaced until its `accounting_complete` flag is true.** After that
+    Kvotar stops asking for it. One reply is the whole evidence (Known gaps).
 
 ## About this page
 
@@ -228,7 +224,7 @@ Rules:
 - **A product too small to see has no bar segment.** No minimum width is invented.
 - **Rows are an open list.** Whatever products arrive are shown, in the provider's order, by the
   provider's display name. A new product needs no release.
-- **Codex's keys get display names here,** because its history sends none (Question 2, draft):
+- **Codex's keys get display names here,** because its history sends none:
 
   | Key | Name |
   |---|---|
@@ -405,7 +401,7 @@ Per account and period: the period's id, plan, start, end and window length; the
 
 - **A newer reading of a period replaces the whole period in one transaction.** Newer means read
   later with a different total, row set or flag.
-- **A period awaits revision while `accounting_complete` is not true** (Question 5).
+- **A period awaits revision while `accounting_complete` is not true.**
 - **A missing total or a missing `surface` group is "unavailable", never zero.** The period then
   has no product view.
 
@@ -421,24 +417,24 @@ body in the refusal record either.
 
 The section follows the existing behaviour: rest to peek, click to pin, at most 45 words, one
 column per tool ([explanations](explanations.md#hover-cards)). New elements are appended after
-the existing ones. *Draft* marks wording written for this page (Question 1). `[agent]` is
+the existing ones. `[agent]` is
 `Claude Code` or `Codex`; `[provider]` is `Anthropic` or `OpenAI`.
 
 | On | Card |
 |---|---|
 | The title, on `Today` | **Usage breakdown.** Today shows [agent] activity recorded on this Mac since midnight. |
-| The title, on `5-hour` (*draft*) | **Usage breakdown.** [provider] breaks usage down by product for the week only. For this period Kvotar shows what this Mac recorded. |
-| The title, on `This month`, Claude | **Usage breakdown.** The account reports total spend for this billing cycle. Tokens and sessions show Claude Code work recorded on this Mac since the reset. Elsewhere is an estimate. |
-| The title, on `This month`, Codex (*draft*) | **Usage breakdown.** The account reports total credits used in this billing cycle. Tokens and threads show Codex work recorded on this Mac since the reset. Elsewhere is an estimate. |
-| The summary line (*draft*) | **On this Mac.** Read from [agent]'s own session files on this Mac. Counts tokens and sessions, not percent of the limit. Says nothing about other computers. |
+| The title, on `5-hour` | **Usage breakdown.** [provider] splits usage by product for the week only. Here you see what this Mac recorded. |
+| The title, on `This month`, Claude | **Usage breakdown.** Money spent in this billing cycle, from your account. Tokens and sessions are Claude Code work on this Mac since the reset. Elsewhere is an estimate. |
+| The title, on `This month`, Codex | **Usage breakdown.** Credits used in this billing cycle, from your account. Tokens and threads are Codex work on this Mac since the reset. Elsewhere is an estimate. |
+| The summary line | **On this Mac.** [agent] work on this Mac, read from its session files. Shows tokens and sessions, not percent of the limit. Other computers are not included. |
 | `PROJECTS · TOKENS`, and the `By project` button | **By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit. |
 | The Elsewhere row, a window estimate | **Elsewhere.** The account meter rose when Kvotar saw no [agent] activity on this Mac. It can miss usage elsewhere while you're coding here. *Estimate · of the 5-hour limit* |
 | The Elsewhere row, `—` | **Elsewhere.** Kvotar doesn't have a current estimate for this window. |
-| The Elsewhere row, monthly, Claude | **Elsewhere.** Kvotar counts a rise in spend here when it finds no local Claude Code usage it could price in the previous eight minutes. If Kvotar missed part of the cycle, it can't say where that money went. |
-| The Elsewhere row, monthly, Codex (*draft*) | **Elsewhere.** Kvotar counts a rise in credits here when it finds no local Codex usage it could price in the previous eight minutes. If Kvotar missed part of the cycle, it can't say where those credits went. |
-| The bar and total, a live split (*draft*) | **31% used.** How much of the weekly limit this account has used, as [provider] reported 2 minutes ago. Rows are rounded, so they may not add up to the total. |
+| The Elsewhere row, monthly, Claude | **Elsewhere.** Money spent while Kvotar saw no Claude Code work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. |
+| The Elsewhere row, monthly, Codex | **Elsewhere.** Credits used while Kvotar saw no Codex work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. |
+| The bar and total, a live split | **31% used.** How much of the weekly limit this account has used. Reported by [provider] 2 minutes ago. Rows are rounded, so they may not add up. |
 | The bar and total, a saved split | **31% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Last meter reading before the week closed: 33% at 1:58 pm on Wed 11 Nov. Rows are rounded, so they may not add up to the total. |
-| The bar and total, a Codex finished week (*draft*) | **15% used.** OpenAI's figures for the week ending 11 Nov, as of 12 Nov. OpenAI marks them approximate. Rows are rounded, so they may not add up to the total. |
+| The bar and total, a Codex finished week | **15% used.** OpenAI's numbers for the week ending 11 Nov, reported 12 Nov. OpenAI calls them approximate. Rows are rounded, so they may not add up. |
 | A coding-agent product row (`Claude Code`, `Codex CLI`, `Codex desktop`) | **Claude Code.** Reported by [provider]. Includes Claude Code on every computer signed in to this account. |
 | A Claude `<1%` row | **Chats.** Anthropic reported 0% of the weekly limit and 2% of this week's usage. |
 | A `— not reported` row | **Other.** [provider] sent no figure for this product. |
@@ -448,7 +444,7 @@ the existing ones. *Draft* marks wording written for this page (Question 1). `[a
 - **The summary line's card** ends with the account-grouping sentence for an identified account
   ([explanations](explanations.md#cards-built-outside-the-table)) and carries the age of the
   newest local request in the selected period. The section draws no source line of its own.
-- **Three existing cards lose "today"** (*draft*), since their rows now show on `5-hour` too:
+- **Three existing cards lose "today"**, since their rows now show on `5-hour` too:
   the local-apps card and the cache-hit card say "in this period"; the most-recent card reads
   "This project has the newest logged activity in this period. It doesn't mean the project is
   open or anything is running now.", which also settles
@@ -544,7 +540,7 @@ rows are what is not known yet.
 | Team and Business seats | Not observed on either provider | A tester's capture; until then the section shows what the reading carries |
 | What `Chats`, `Code` and `Other` each include | Not known | A small natural-use test |
 | A weekly meter that drops with no reset | Seen once on Claude, 50 points, cause unknown | Separate from this work; it also touches forecast and notifications |
-| When a Codex period is final | One reply; both periods had `accounting_complete` true | Question 5 |
+| When a Codex period is final | One reply; both periods had `accounting_complete` true | Read again on a later day, with the maintainer's go |
 
 ## Code and tests
 
