@@ -381,8 +381,14 @@ final class PollCoordinator {
         return await attribution?.lastLocalSignalAt(for: tool)
     }
 
-    /// Whether the tool's readings name the account they belong to (decision record 0006).
-    nonisolated static func namesAccounts(_ tool: Tool) -> Bool { tool == .codex }
+    /// Whether the tool's readings name the account they belong to (decision record 0006). Both
+    /// tools do: Codex from its replies' own ids, Claude from the profile of the token a reading
+    /// was fetched with.
+    nonisolated static func namesAccounts(_ tool: Tool) -> Bool {
+        switch tool {
+        case .claude, .codex: return true
+        }
+    }
 
     private func restorePersistedSnapshots() async {
         guard let store else { return }

@@ -1,0 +1,216 @@
+import XCTest
+@testable import KvotarCore
+import ClaudeAdapter
+import CodexAdapter
+import KvotarUI
+
+/// The coordinator across a Claude account switch (decision record 0006): the shared account
+/// path, now fed by Claude readings. Everything is synthetic: scripted readings, a recording
+/// presenter, a database in a temporary folder, and local adapters rooted in that same folder.
+@MainActor
+final class PollCoordinatorClaudeAccountTests: XCTestCase {
+
+    private actor ScriptedAdapter: AccountAdapter {
+        private var script: [Result<QuotaSnapshot, Error>] = []
+        func enqueue(_ snapshot: QuotaSnapshot) { script.append(.success(snapshot)) }
+        func enqueue(error: Error) { script.append(.failure(error)) }
+        func fetchQuotaSnapshot() async throws -> QuotaSnapshot {
+            guard !script.isEmpty else { throw AccountAdapterError.setupRequired }
+            return try script.removeFirst().get()
+        }
+        var health: AdapterHealth { .healthy }
+        func credentialChanged() async -> Bool { false }
+        var claudeAppConnection: ClaudeAppConnection? { nil }
+        func connectClaudeApp() async {}
+    }
+
+    private final class RecordingPresenter: NotificationPresenter, @unchecked Sendable {
+        private let lock = NSLock()
+        private var decisions: [NotificationDecision] = []
+        func present(_ decision: NotificationDecision) async {
+            lock.withLock { decisions.append(decision) }
+        }
+        var presented: [NotificationEventType] { lock.withLock { decisions.map(\.eventType) } }
+    }
+
+    private var directory: URL!
+    private var store: SQLiteStore!
+    private var presenter: RecordingPresenter!
+    private var claude: ScriptedAdapter!
+    private var viewModel: AppViewModel!
+    private var coordinator: PollCoordinator!
+
+    private let accountA = AccountKey.identified(
+        tool: .claude, userId: "aaaaaaaa-1111-4111-8111-111111111111",
+        workspaceId: "cccccccc-3333-4333-8333-333333333333")
+    private let accountB = AccountKey.identified(
+        tool: .claude, userId: "bbbbbbbb-2222-4222-8222-222222222222",
+        workspaceId: "cccccccc-3333-4333-8333-333333333333")
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-claude-switch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        store = try SQLiteStore(path: directory.appendingPathComponent("kvotar.sqlite").path)
+        presenter = RecordingPresenter()
+        claude = ScriptedAdapter()
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+    }
+
+    override func tearDown() async throws {
+        coordinator = nil
+        store = nil
+        Self.used.append(directory)
+    }
+
+    private static var used: [URL] = []
+
+    override class func tearDown() {
+        MainActor.assumeIsolated {
+            for directory in used { try? FileManager.default.removeItem(at: directory) }
+            used.removeAll()
+        }
+        super.tearDown()
+    }
+
+    private func makeCoordinator(viewModel: AppViewModel) -> PollCoordinator {
+        let sessions = directory.appendingPathComponent("sessions")
+        return PollCoordinator(
+            viewModel: viewModel, store: store, notificationPresenter: presenter,
+            claude: claude, codex: ScriptedAdapter(), codexRPC: CodexRPCClient(),
+            claudeLocal: ClaudeLocalAdapter(root: sessions),
+            codexLocal: CodexLocalAdapter(
+                roots: [sessions],
+                metadataReader: CodexSQLiteMetadataReader(
+                    statePath: directory.appendingPathComponent("state.sqlite"),
+                    goalsPath: directory.appendingPathComponent("goals.sqlite"))))
+    }
+
+    private func reading(_ account: AccountKey?, used: Double, plan: String?, email: String?,
+                         blocked: Bool = false, weekly: Double? = nil) -> QuotaSnapshot {
+        QuotaSnapshot(
+            tool: .claude, primaryUsedPct: used,
+            primaryResetsAt: Date().addingTimeInterval(3 * 3600),
+            primaryWindowSeconds: 18_000,
+            secondaryUsedPct: weekly,
+            secondaryResetsAt: weekly == nil ? nil : Date().addingTimeInterval(4 * 86_400),
+            rateLimitReached: blocked, source: .oauth, email: email, planType: plan,
+            accountKey: account)
+    }
+
+    @discardableResult
+    private func poll(_ snapshot: QuotaSnapshot) async -> Bool {
+        await claude.enqueue(snapshot)
+        return await coordinator.pollOnceForTesting(tool: .claude)
+    }
+
+    private func events() async throws -> [SQLiteStore.DiscontinuityRow] {
+        try await store.discontinuityEvents(
+            tool: .claude, since: .distantPast, until: Date().addingTimeInterval(60),
+            types: ["account_switched", "plan_changed", "window_added", "window_removed",
+                    "window_width_changed", "early_reset"])
+    }
+
+    private func count(_ sql: String) async throws -> Int {
+        try await store.withPool { pool in try pool.read { db in try Int.fetchOne(db, sql: sql) ?? 0 } }
+    }
+
+    /// The first identification after the update: the database holds Claude readings with no
+    /// owner and no live Claude account. The first proven reading is not a switch: no event, no
+    /// line, nothing sent for it that a first reading would not send.
+    func testFirstIdentificationAfterTheUpdateIsNotASwitch() async throws {
+        try await store.writePoll(snapshot: reading(nil, used: 20, plan: "max",
+                                                    email: "a@example.com"),
+                                  lastLocalActivityAt: nil, now: Date().addingTimeInterval(-600))
+        await coordinator.restoreForTesting()
+        XCTAssertNil(coordinator.liveAccount[.claude])
+
+        let ok = await poll(reading(accountA, used: 21, plan: "max", email: "a@example.com"))
+
+        XCTAssertTrue(ok)
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+        let rows = try await events()
+        XCTAssertTrue(rows.isEmpty, "\(rows.map(\.eventType))")
+        viewModel.selectTab(.codex)
+        viewModel.selectTab(.claude)
+        XCTAssertNotEqual(viewModel.deltaLines[.claude]?.hasPrefix("Claude account changed"), true)
+        XCTAssertTrue(presenter.presented.isEmpty, "\(presenter.presented)")
+        let live = try await store.liveAccountKey(tool: .claude)
+        XCTAssertEqual(live, accountA)
+        XCTAssertNil(coordinator.liveAccount[.codex], "Codex is untouched")
+    }
+
+    /// A → B → A: each real switch writes one event, sends nothing, compares nothing across
+    /// accounts, and shows the Claude line naming the account arrived at. Claude `team` stays
+    /// `Team`.
+    func testSwitchABAIsOneEventEachAndSilent() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com", weekly: 20))
+        let afterFirstProof = presenter.presented.count
+
+        await poll(reading(accountB, used: 100, plan: "team", email: "b@example.com",
+                           blocked: true))
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountB)
+        viewModel.selectTab(.codex)
+        viewModel.selectTab(.claude)
+        XCTAssertEqual(viewModel.deltaLines[.claude],
+                       "Claude account changed · b@example.com · Team")
+        await poll(reading(accountB, used: 100, plan: "team", email: "b@example.com",
+                           blocked: true))
+
+        await poll(reading(accountA, used: 12, plan: "max", email: "a@example.com", weekly: 21))
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+        XCTAssertEqual(viewModel.claudeState.header?.email, "a@example.com")
+
+        let rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched", "account_switched"])
+        XCTAssertEqual(rows.first?.oldValue, accountA.rawValue)
+        XCTAssertEqual(rows.first?.newValue, accountB.rawValue)
+        XCTAssertEqual(presenter.presented.count, afterFirstProof, "\(presenter.presented)")
+        let notified = try await count("SELECT COUNT(*) FROM notification_events")
+        XCTAssertEqual(notified, 0)
+        let known = try await store.knownAccounts(tool: .claude)
+        XCTAssertEqual(Set(known.map(\.key)), [accountA, accountB])
+        let aReadings = try await count(
+            "SELECT COUNT(*) FROM poll_snapshots WHERE account_key = '\(accountA.rawValue)'")
+        XCTAssertEqual(aReadings, 2)
+    }
+
+    /// A relaunch restores the Claude account Kvotar was last on, with its own card.
+    func testRelaunchRestoresTheLiveClaudeAccount() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        await poll(reading(accountB, used: 40, plan: "pro", email: "b@example.com"))
+
+        viewModel = AppViewModel()
+        coordinator = makeCoordinator(viewModel: viewModel)
+        await coordinator.restoreForTesting()
+
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountB)
+        XCTAssertEqual(viewModel.accountKeys[.claude], accountB)
+        XCTAssertEqual(viewModel.claudeState.header?.email, "b@example.com")
+    }
+
+    /// A poll whose owner is not established keeps the account and its last reading.
+    func testUnprovenPollKeepsTheAccount() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        await claude.enqueue(error: AccountAdapterError.ownerNotEstablished("fixture"))
+        let ok = await coordinator.pollOnceForTesting(tool: .claude)
+
+        XCTAssertFalse(ok)
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+        XCTAssertEqual(viewModel.claudeState.header?.email, "a@example.com")
+        let rows = try await events()
+        XCTAssertTrue(rows.isEmpty)
+    }
+
+    /// The "account not identified" mode (a refused profile) is an account of its own: arriving
+    /// at a named account from it is a switch, and their histories stay apart.
+    func testUnidentifiedThenNamedIsASwitch() async throws {
+        await poll(reading(.unidentified, used: 9, plan: "max", email: nil))
+        await poll(reading(accountA, used: 10, plan: "max", email: "a@example.com"))
+
+        let rows = try await events()
+        XCTAssertEqual(rows.map(\.eventType), ["account_switched"])
+        XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+    }
+}
