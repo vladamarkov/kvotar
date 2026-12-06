@@ -10,7 +10,7 @@ the line of their change.
   new account's email and plan, History marks the switch, and no notification is sent for it.
 - Each Codex account keeps its own quota history, forecast, notifications and local activity, and
   picks them up again when you switch back. Local activity is counted under the account that
-  started each session, also for past sessions. Quota history recorded before this version, and
+  started each session when the session names an account, also for past sessions. Quota history recorded before this version, and
   past sessions that name no account, are shown under the first account Kvotar identifies.
   Switching between two different email logins is supported but has been checked only with test
   data.

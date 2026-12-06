@@ -305,7 +305,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
                                      groupedByAccount: section.groupedByAccount)
         }
         let sentence = ExplanationRegistry.accountGroupingSentence
-        XCTAssertEqual(sentence, "Activity is grouped by the account that started each session.")
+        XCTAssertEqual(sentence, "Activity is grouped by Codex account.")
 
         let codex = section(tool: .codex, account: identified)
         XCTAssertTrue(codex.groupedByAccount)

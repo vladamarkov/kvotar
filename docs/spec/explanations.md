@@ -326,9 +326,10 @@ line each, with cells separated by ` | `; a ` | ` inside a cell would break the 
 ### Cards built outside the table
 
 **The Codex E-23 card for an identified account** is the table's cell followed by one sentence,
-`Activity is grouped by the account that started each session.`
+`Activity is grouped by Codex account.`
 (`ExplanationRegistry.accountGroupingSentence`), because the figures are then that account's own
-sessions ([local usage](local-usage.md#sessions-by-account)). Not for Claude, not in the "account
+sessions, and for the first identified account also the sessions that name no account
+([local usage](local-usage.md#sessions-by-account)). Not for Claude, not in the "account
 not identified" mode, not before an account is proven. The fixture row stays the plain cell.
 (`DisplayFormatter.localActivitySection`; test
 `DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingOnlyForAnIdentifiedCodexAccount`)
