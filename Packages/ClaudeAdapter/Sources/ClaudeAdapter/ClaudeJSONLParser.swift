@@ -259,7 +259,7 @@ struct ClaudeJSONLParser {
             let observedAt = probe.timestamp.flatMap(Self.parseISOTimestamp) ?? recordedAt
             observations.append(Quota429Observation(
                 sourceFile: sourceFile, observedAt: observedAt,
-                accountKey: probe.sessionId.flatMap { owners[$0] }))
+                accountKey: probe.sessionId.flatMap { owners[$0] }, sessionId: probe.sessionId))
         }
         return observations
     }

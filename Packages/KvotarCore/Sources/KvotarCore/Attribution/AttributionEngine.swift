@@ -235,8 +235,16 @@ public actor AttributionEngine {
     ///
     /// Monotone: a rescan re-draining an already-seen file cannot walk the timestamp backwards.
     /// Nothing else is touched — the caller's whole contract is "a local surface is alive".
-    private func noteLocalWrite(tool: Tool, write: LocalWrite) {
-        guard countsForLiveAccount(write.accountKey, tool: tool) else { return }
+    /// The write's account is the one the store keeps for its session when there is one: that
+    /// owner is never replaced, so a later owner line naming another account does not move it.
+    private func noteLocalWrite(tool: Tool, write: LocalWrite) async {
+        var owner = write.accountKey
+        if let session = write.sessionId,
+           let stored = try? await store.storedSessionOwners(tool: tool, sessionIds: [session]),
+           let kept = stored[session] {
+            owner = kept
+        }
+        guard countsForLiveAccount(owner, tool: tool) else { return }
         let at = write.at
         if at > (lastWriteAt[tool] ?? .distantPast) { lastWriteAt[tool] = at }
     }
@@ -255,8 +263,13 @@ public actor AttributionEngine {
                                     "events": "\(events.count)"])
         }
 
-        // Every event was stored above. Only the live account's count as its activity.
-        let events = events.filter { countsForLiveAccount($0.accountKey, tool: tool) }
+        // Every event was stored above. Only the live account's count as its activity, each by
+        // the account the store keeps for its session, which wins over the one it carried.
+        let stored = (try? await store.storedSessionOwners(
+            tool: tool, sessionIds: Set(events.map(\.sessionId)))) ?? [:]
+        let events = events.filter {
+            countsForLiveAccount(stored[$0.sessionId] ?? $0.accountKey, tool: tool)
+        }
         guard !events.isEmpty else { return }
         var tokens = recentTokens[tool] ?? []
         for event in events {

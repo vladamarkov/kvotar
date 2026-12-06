@@ -19,8 +19,8 @@ final class AttributionEngineTests: XCTestCase {
         func stopWatching() async {}
         func emit(_ events: [TokenEvent]) { continuation.yield(events) }
         /// A flush that appended completed lines carrying no token accounting (STEP_170).
-        func emitWrite(at: Date, account: AccountKey? = nil) {
-            writeContinuation.yield(LocalWrite(at: at, accountKey: account))
+        func emitWrite(at: Date, account: AccountKey? = nil, sessionId: String? = nil) {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: account, sessionId: sessionId))
         }
     }
 
@@ -599,6 +599,49 @@ final class AttributionEngineTests: XCTestCase {
             XCTAssertNotNil(live)
             inMemory = await engine.lastActivityAt(for: tool)
             XCTAssertNil(inMemory, "a write is liveness, not a token event")
+            await engine.stop()
+        }
+    }
+
+    /// After a relaunch a session file can name another account than the one stored for its
+    /// session. The store's owner wins: the session's write and tokens are A's, not B's.
+    func testStoredOwnerWinsOverTheSignalsOwner() async throws {
+        for tool in Tool.allCases {
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let (local, idle) = (FakeLocalAdapter(), FakeLocalAdapter())
+            let engine = AttributionEngine(store: store, claude: tool == .claude ? local : idle,
+                                           codex: tool == .codex ? local : idle,
+                                           bundle: try pricingBundle())
+            await engine.start()
+            let accountA = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                 workspaceId: "00000000-0000-4000-8000-0000000000a1")
+            let accountB = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                 workspaceId: "00000000-0000-4000-8000-0000000000b2")
+            var stored = localEvent(tool, session: "s1", dedup: "a1", surface: "CLI", tokens: 5,
+                                    at: Date().addingTimeInterval(-7200))
+            stored.accountKey = accountA
+            try await store.writeTokenEvents([stored])
+
+            await engine.setLiveAccount(tool: tool, account: accountB, firstAccount: false)
+            local.emitWrite(at: Date(), account: accountB, sessionId: "s1")
+            var later = localEvent(tool, session: "s1", dedup: "a2", surface: "CLI", tokens: 500)
+            later.accountKey = accountB
+            local.emit([later])
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let signal = await engine.lastLocalSignalAt(for: tool)
+            XCTAssertNil(signal, "\(tool): A's session is not B's liveness")
+            let recent = await engine.localTokensLast2Min(for: tool)
+            XCTAssertEqual(recent, 0, "\(tool): A's session's tokens are not B's")
+
+            await engine.setLiveAccount(tool: tool, account: accountA, firstAccount: false)
+            let at = Date()
+            local.emitWrite(at: at, account: accountB, sessionId: "s1")
+            var live: Date?
+            for _ in 0..<75 where live == nil {
+                live = await engine.lastLocalSignalAt(for: tool)
+                if live == nil { try? await Task.sleep(nanoseconds: 40_000_000) }
+            }
+            XCTAssertEqual(live, at, "\(tool): the stored owner's liveness")
             await engine.stop()
         }
     }

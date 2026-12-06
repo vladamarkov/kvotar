@@ -43,9 +43,10 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     /// a subagent's file, its parent session's folder. A line naming no session is taken as the
     /// file's when the file holds exactly one. Cleared on evict.
     private var fileSessions: [String: Set<String>] = [:]
-    /// The owners of the sessions whose files were written since the last flush; nil stands for
-    /// a session with no owner known. One write is reported per owner.
-    private var pendingWriteOwners: [AccountKey?] = []
+    /// The sessions written since the last flush, with the owner known for each (nil: none
+    /// known); a nil session stands for lines whose session is not known. One write is
+    /// reported per session, so the reader can take the owner the store keeps for it.
+    private var pendingWrites: [(session: String?, owner: AccountKey?)] = []
 
     // Delta tracking (cumulative for the adapter's lifetime).
     private var seenSurfaceBuckets: Set<String> = []
@@ -215,10 +216,10 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         let sourceFile = (path as NSString).lastPathComponent
         scanOwners(path)
         let blob = parser.parse(data, sourceFile: sourceFile, owners: &sessionOwners)
-        let sessions = writtenSessions(blob, path: path)
-        let owners = sessions.isEmpty ? [nil] : sessions.map { sessionOwners[$0] }
-        for owner in owners where !pendingWriteOwners.contains(where: { $0 == owner }) {
-            pendingWriteOwners.append(owner)
+        let sessions: [String?] = writtenSessions(blob, path: path)
+        for session in sessions.isEmpty ? [nil] : sessions
+        where !pendingWrites.contains(where: { $0.session == session }) {
+            pendingWrites.append((session, session.flatMap { sessionOwners[$0] }))
         }
         pendingQuota429s.append(contentsOf: parser.detectQuota429(
             data, sourceFile: sourceFile, owners: sessionOwners))
@@ -229,11 +230,14 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         // The watcher calls this only when a watched file gained completed lines (`sawData`), so
         // reaching here *is* the local-write fact — token-bearing or not (STEP_170). Liveness
         // only: no tokens, no tripwire, no turn-boundary hook.
-        // One write per owner of the sessions that grew; the reader decides whose liveness it is.
+        // One write per session that grew; the reader decides whose liveness it is.
         let at = Date()
-        let owners = pendingWriteOwners.isEmpty ? [nil] : pendingWriteOwners
-        pendingWriteOwners.removeAll()
-        for owner in owners { writeContinuation.yield(LocalWrite(at: at, accountKey: owner)) }
+        let writes = pendingWrites.isEmpty ? [(session: nil, owner: nil)] : pendingWrites
+        pendingWrites.removeAll()
+        for write in writes {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: write.owner,
+                                               sessionId: write.session))
+        }
         if !batch.isEmpty { tokenContinuation.yield(batch) }
         emitDelta(for: batch)
     }

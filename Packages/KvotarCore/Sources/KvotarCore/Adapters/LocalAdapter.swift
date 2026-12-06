@@ -44,10 +44,14 @@ public struct LocalWrite: Sendable, Equatable {
     public let at: Date
     /// The account the file's session belongs to, from the file's own tag; nil when it has none.
     public let accountKey: AccountKey?
+    /// The session written to, when the adapter knows it. The reader then takes the account the
+    /// store keeps for that session, which wins over `accountKey`.
+    public let sessionId: String?
 
-    public init(at: Date, accountKey: AccountKey? = nil) {
+    public init(at: Date, accountKey: AccountKey? = nil, sessionId: String? = nil) {
         self.at = at
         self.accountKey = accountKey
+        self.sessionId = sessionId
     }
 }
 
@@ -211,11 +215,22 @@ public struct Quota429Observation: Sendable, Equatable {
     /// The account of the session the event was observed in, from the session file's tag; nil
     /// when the file has none. An observation is used only for the account it belongs to.
     public let accountKey: AccountKey?
+    /// The session the event was observed in, when the adapter knows it. The reader then takes
+    /// the account the store keeps for that session, which wins over `accountKey`.
+    public let sessionId: String?
 
-    public init(sourceFile: String, observedAt: Date, accountKey: AccountKey? = nil) {
+    public init(sourceFile: String, observedAt: Date, accountKey: AccountKey? = nil,
+                sessionId: String? = nil) {
         self.sourceFile = sourceFile
         self.observedAt = observedAt
         self.accountKey = accountKey
+        self.sessionId = sessionId
+    }
+
+    /// The same observation under `account`.
+    public func owned(by account: AccountKey?) -> Quota429Observation {
+        Quota429Observation(sourceFile: sourceFile, observedAt: observedAt, accountKey: account,
+                            sessionId: sessionId)
     }
 
     /// Shared marker test for the parsers' quota-429 detectors (WORKING ASSUMPTION — no real

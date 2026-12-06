@@ -102,6 +102,28 @@ extension SQLiteStore {
         }
     }
 
+    /// The account the store keeps for each of `sessionIds` that has a stored row with an
+    /// account (decision record 0006). A local signal's session takes this account over the one
+    /// its file names: the stored owner is never replaced, so it is the session's owner.
+    public func storedSessionOwners(tool: Tool, sessionIds: Set<String>) throws
+        -> [String: AccountKey] {
+        guard !sessionIds.isEmpty else { return [:] }
+        return try withPool { pool in
+            try pool.read { db in
+                var owners: [String: AccountKey] = [:]
+                for sessionId in sessionIds {
+                    if let key = try String.fetchOne(db, sql: """
+                        SELECT account_key FROM local_sessions
+                        WHERE session_id = ? AND tool = ? AND account_key IS NOT NULL
+                        """, arguments: [sessionId, tool.rawValue]) {
+                        owners[sessionId] = AccountKey(rawValue: key)
+                    }
+                }
+                return owners
+            }
+        }
+    }
+
     /// Bare `recorded_at` timestamps of every local usage event in `[since, until)`, oldest
     /// first — the token-presence input the off-machine recompute buckets per poll interval
     /// (REV-53 §3). Timestamps only, no token counts: the recompute classifies intervals by

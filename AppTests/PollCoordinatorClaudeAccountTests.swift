@@ -563,6 +563,32 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(allRows, 1, "only the live account's own session's event is written")
     }
 
+    /// A session stored as A's whose file now names B: its limit line is A's, not B's. The
+    /// store's owner wins over the one the file names.
+    func testClaudeLimitEventTakesTheStoredOwnerOfItsSession() async throws {
+        try await todaysSession("s1", account: accountA, tokens: 1)
+        let line = Quota429Observation(sourceFile: "s1.jsonl", observedAt: Date(),
+                                       accountKey: accountB, sessionId: "s1")
+        await poll(reading(accountB, used: 100, plan: "pro", email: "b@example.com",
+                           blocked: true))
+        await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
+            tool: .claude, subagentCountChanged: false, surfaceBucketChanged: false,
+            quota429Observations: [line]))
+        var rows = try await count("SELECT COUNT(*) FROM quota_limit_events")
+        XCTAssertEqual(rows, 0, "A's session's limit is not joined to B's reading")
+
+        await poll(reading(accountA, used: 100, plan: "max", email: "a@example.com",
+                           blocked: true))
+        await coordinator.handleLocalDeltaForTesting(LocalDeltaSignal(
+            tool: .claude, subagentCountChanged: false, surfaceBucketChanged: false,
+            quota429Observations: [line]))
+        rows = try await count("""
+            SELECT COUNT(*) FROM quota_limit_events
+            WHERE tool = 'claude' AND account_key = '\(accountA.rawValue)'
+            """)
+        XCTAssertEqual(rows, 1)
+    }
+
     // MARK: Local activity per account
 
     /// One of today's events of Claude session `name`, stored with `account` (nil: none).

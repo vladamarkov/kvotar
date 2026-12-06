@@ -2268,8 +2268,14 @@ final class PollCoordinator {
         // A session's limit event says something about the account that session ran under. For
         // an identified live account only its own sessions' events are kept: one from another
         // account's session, or from a file with no tag, would be joined to the wrong reading.
-        let observations = Self.limitEvents(signal.quota429Observations,
-                                            live: liveAccount[tool])
+        // Each by the account the store keeps for its session, which wins over the one its file
+        // names: the stored owner is never replaced.
+        let sessions = Set(signal.quota429Observations.compactMap(\.sessionId))
+        let stored = (try? await store.storedSessionOwners(tool: tool, sessionIds: sessions)) ?? [:]
+        let resolved = signal.quota429Observations.map { observation in
+            observation.sessionId.flatMap { stored[$0] }.map(observation.owned(by:)) ?? observation
+        }
+        let observations = Self.limitEvents(resolved, live: liveAccount[tool])
         var recorded = 0
         for observation in observations {
             let written = (try? await store.writeQuotaLimitEvent(
