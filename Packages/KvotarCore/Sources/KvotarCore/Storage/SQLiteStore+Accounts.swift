@@ -201,7 +201,7 @@ extension SQLiteStore {
                 """, arguments: [tool]) ?? 0
             if identifiedBefore == 0 {
                 if try Self.hasRowsWithNoAccount(db, tool: tool) { adoptedBefore = now }
-                try Self.carryPlainNotificationState(db, tool: snapshot.tool,
+                try Self.carryPlainNotificationState(db, snapshot: snapshot,
                                                      to: accountKey, now: now)
             }
         }
@@ -271,24 +271,44 @@ extension SQLiteStore {
     /// in the transaction that writes the tool's first identified account, so it happens once
     /// and never for the unidentified account or a later one. A value the account already has
     /// is kept, and the plain keys stay as they are.
-    private static func carryPlainNotificationState(_ db: Database, tool: Tool,
+    private static func carryPlainNotificationState(_ db: Database, snapshot: QuotaSnapshot,
                                                     to accountKey: String, now: Int) throws {
-        for key in NotificationEngine.accountSettingsKeys(for: tool) {
-            guard let value = try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key]) else {
-                continue
-            }
-            let own = AccountKey.settingsKey(key, account: AccountKey(rawValue: accountKey))
+        let tool = snapshot.tool
+        let account = AccountKey(rawValue: accountKey)
+        func insertOwn(_ key: String, _ value: String) throws {
+            let own = AccountKey.settingsKey(key, account: account)
             try db.execute(sql: """
                 INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
                 ON CONFLICT(key) DO NOTHING
                 """, arguments: [own, value, now])
-            guard db.changesCount > 0 else { continue }
+            guard db.changesCount > 0 else { return }
             try db.execute(sql: """
                 INSERT INTO settings_changes (changed_at, key, old_value, new_value)
                 VALUES (?, ?, NULL, ?)
                 """, arguments: [now, own, value])
         }
+        for key in NotificationEngine.accountSettingsKeys(for: tool) {
+            guard let value = try String.fetchOne(
+                db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key]) else {
+                continue
+            }
+            try insertOwn(key, value)
+        }
+        // A "resets soon" notice sent in this window before accounts were tracked is capped by a
+        // row that names no account, which the account's own cap does not count: the window is
+        // marked as past its pre-reset notice for the account instead.
+        guard let resetsAt = snapshot.primaryResetsAt else { return }
+        let mark = NotificationEngine.PreResetMark(resetsAt: resetsAt,
+                                                   windowSeconds: snapshot.primaryWindowSeconds)
+        let start = mark.resetsAt - mark.windowSeconds
+        let jitter = Int(QuotaSnapshot.resetJitterTolerance)
+        guard try Bool.fetchOne(db, sql: """
+            SELECT EXISTS(SELECT 1 FROM notification_events
+                          WHERE tool = ? AND event_type = ? AND account_key IS NULL
+                            AND window_start BETWEEN ? AND ?)
+            """, arguments: [tool.rawValue, NotificationEventType.windowResetPre.rawValue,
+                             start - jitter, start + jitter]) == true else { return }
+        try insertOwn(NotificationEngine.preResetSeenKey(tool), mark.stored)
     }
 
     /// Whether the tool has quota history that names no account: anything recorded before

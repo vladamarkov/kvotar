@@ -746,6 +746,38 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         }
     }
 
+    /// A "resets soon" notice sent in the current window before accounts were tracked left only
+    /// an unowned event row, no plain mark: the first identified account gets the window's mark,
+    /// so the notice is not sent again. A notice of an earlier window marks nothing.
+    func testPreResetSentBeforeTheUpdateMarksTheWindowForTheFirstAccount() async throws {
+        for tool in Tool.allCases {
+            let path = NSTemporaryDirectory().appending("kvotar-carry-\(UUID().uuidString).db")
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let store = try SQLiteStore(path: path)
+            let first = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                              workspaceId: "workspace-synthetic-personal")
+            let reading = snapshot(first, tool: tool)
+            let window = Int(base.timeIntervalSince1970)   // resets in 18 000 s, 18 000 s wide
+            try await store.writeNotificationEvent(
+                tool: tool, eventType: .windowResetPre, firedAt: window - 18_000,
+                windowStart: window - 18_000, copyVariant: nil)
+
+            try await store.writePoll(snapshot: reading, now: base)
+            let earlier = try await ownState(store, tool: tool, first)
+            XCTAssertTrue(earlier.isEmpty, "\(tool): another window's notice marks nothing")
+
+            let fresh = try SQLiteStore(path: path + ".2")
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + ".2" + s) } }
+            try await fresh.writeNotificationEvent(
+                tool: tool, eventType: .windowResetPre, firedAt: window + 16_500,
+                windowStart: window + 1, copyVariant: nil)
+            try await fresh.writePoll(snapshot: reading, now: base)
+            let marked = try await ownState(fresh, tool: tool, first)
+            XCTAssertEqual(marked, ["prereset_seen.\(tool.rawValue)": "\(window + 18_000)|18000"],
+                           "\(tool)")
+        }
+    }
+
     /// The carry happens once. After a relaunch the first account's own state, changed since,
     /// is not replaced by the plain keys again, also when they changed too.
     func testRelaunchDoesNotCarryTwice() async throws {

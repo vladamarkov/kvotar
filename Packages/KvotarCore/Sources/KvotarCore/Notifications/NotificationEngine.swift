@@ -175,7 +175,7 @@ public actor NotificationEngine {
 
     /// `settings` key for "the pre-reset notice of this window counts as sent": the reset and
     /// the width of the window it was true in on arrival.
-    private static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
+    static func preResetSeenKey(_ tool: Tool) -> String { "prereset_seen.\(tool.rawValue)" }
 
     /// Every plain `settings` key of the tool that holds one account's notification state: the
     /// block episode, each nearly-spent instance, each weekly step and the pre-reset mark. The
