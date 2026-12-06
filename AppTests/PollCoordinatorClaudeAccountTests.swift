@@ -18,10 +18,30 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
             guard !script.isEmpty else { throw AccountAdapterError.setupRequired }
             return try script.removeFirst().get()
         }
-        var health: AdapterHealth { .healthy }
+        /// `holdNextHealthRead()` makes the next read of `health` wait for `release()`.
+        private var armed = false
+        private var gate: CheckedContinuation<Void, Never>?
+        private(set) var isHeld = false
+        func holdNextHealthRead() { armed = true }
+        func release() { gate?.resume(); gate = nil }
+        var health: AdapterHealth {
+            get async {
+                if armed {
+                    armed = false
+                    isHeld = true
+                    await withCheckedContinuation { gate = $0 }
+                    isHeld = false
+                }
+                return .healthy
+            }
+        }
         func credentialChanged() async -> Bool { false }
-        var claudeAppConnection: ClaudeAppConnection? { nil }
-        func connectClaudeApp() async {}
+        private var connection: ClaudeAppConnection?
+        var claudeAppConnection: ClaudeAppConnection? { connection }
+        func connectClaudeApp() async {
+            connection = ClaudeAppConnection(state: .connected, gate: true, appPresent: true,
+                                             codeAbsent: true, usingApp: true)
+        }
     }
 
     private final class RecordingPresenter: NotificationPresenter, @unchecked Sendable {
@@ -222,6 +242,40 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
             "SELECT COUNT(*) FROM poll_health_events WHERE tool = 'claude' AND endpoint = 'claude_profile'")
         XCTAssertEqual(rows, 1)
         XCTAssertEqual(coordinator.liveAccount[.claude], accountA)
+    }
+
+    /// A Claude app reconnect drops a local evaluation that began on the previous account:
+    /// resumed after the reconnect, before the new account's first poll, it draws, records and
+    /// sends nothing.
+    func testReconnectDropsWorkInFlightForThePreviousAccount() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+
+        await claude.holdNextHealthRead()
+        let late = Task { [coordinator] in
+            await coordinator!.handleLocalDeltaForTesting(
+                LocalDeltaSignal(tool: .claude, subagentCountChanged: false,
+                                 surfaceBucketChanged: true))
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if await claude.isHeld { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let held = await claude.isHeld
+        XCTAssertTrue(held, "the evaluation is suspended mid-way")
+
+        await coordinator.connectClaudeApp()
+        let logged = try await count("SELECT COUNT(*) FROM forecast_log")
+        let sent = presenter.presented.count
+
+        await claude.release()
+        await late.value
+
+        XCTAssertNotEqual(viewModel.claudeState.header?.email, "a@example.com",
+                          "A is not drawn again after the reconnect")
+        let loggedAfter = try await count("SELECT COUNT(*) FROM forecast_log")
+        XCTAssertEqual(loggedAfter, logged)
+        XCTAssertEqual(presenter.presented.count, sent)
     }
 
     /// The "account not identified" mode (a refused profile) is an account of its own: arriving

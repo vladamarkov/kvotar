@@ -1084,6 +1084,12 @@ final class PollCoordinator {
         let current = await claude.claudeAppConnection
         viewModel.applyClaudeAppConnection(current)
         if current?.state == .connected {
+            // Work that began on the previous source's account is dropped before the first
+            // reset suspends: a local evaluation resuming in between must not redraw or notify
+            // that account. No local evaluation starts until the resets are done.
+            activation[.claude, default: 0] += 1
+            publishing.insert(.claude)
+            defer { publishing.remove(.claude) }
             await forecast.reset(tool: .claude)
             await stateEngine.resetAccount(tool: .claude)
             lastSnapshot[.claude] = nil
