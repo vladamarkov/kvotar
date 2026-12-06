@@ -263,27 +263,47 @@ signal, so the first fresh poll that finds a weekly past an unannounced mark ann
 A restored reading never does. (`WeeklyLadderTests.testAFirstReadingPastTheSecondMarkSendsOnlyThatStep`)
 
 **The restored reading is the live account's own** ([quota readings](quota-readings.md#fresh-and-stale-readings)).
-A Codex with no account proven yet restores nothing, so no block can notify from rows recorded
+A tool with no account proven yet restores nothing, so no block can notify from rows recorded
 before accounts were tracked (test
-`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`).
+`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`). What
+was already sent before the update is carried to the first identified account instead
+([Accounts](#accounts)).
 
 ## Accounts
 
-**Notification state is kept per account** ([decision 0006](../decisions/0006-accounts.md)). The
+**Notification state is kept per account**, for both tools ([decision 0006](../decisions/0006-accounts.md)). The
 engine stays keyed by tool and is pointed at one account at a time (`resetAccount`), at launch
 with the live account and at every verified switch; what it held in memory for the previous
 account is dropped, and nothing stored is deleted.
 
 - **Settings keys** that hold one account's state (`block_episode.*`, `nearly_spent.*`,
-  `ladder.*`, `prereset_seen.*`) take the account key as a suffix for every Codex account, the
+  `ladder.*`, `prereset_seen.*`) take the account key as a suffix for every account, the
   unidentified one included. So a returning account resumes its own episodes, and no account
-  starts from state recorded for another or before accounts were tracked. Claude's keys are
-  unchanged. (tests `NotificationEngineAccountTests.testEachAccountKeepsAndResumesItsOwnEpisode`,
-  `testToolWithoutAccountKeepsPlainSettingsKeys`, `testUnidentifiedStartsWithFreshSettingsState`)
+  starts from state recorded for another. An engine pointed at no account (before the first
+  proof) uses the plain keys. (tests `NotificationEngineAccountTests.testEachAccountKeepsAndResumesItsOwnEpisode`,
+  `testToolWithoutAccountKeepsPlainSettingsKeys`, `testUnidentifiedStartsWithFreshSettingsState`;
+  the engine's account tests run for both tools)
+- **The update carries what was already sent, once.** In the poll transaction that writes a
+  tool's first identified account, the plain keys `block_episode.<tool>`, `prereset_seen.<tool>`,
+  `nearly_spent.<tool>.<limit>` and `ladder.<tool>.<limit>` (`NotificationEngine.accountSettingsKeys`)
+  are copied to that account's own keys, never over a value it already has; and when a *Window
+  resets soon* notice was sent in the current window with no account, the window is marked as past
+  its pre-reset notice for the account. The plain keys stay as they are. Never for the unidentified
+  account or a later account. So a block, a nearly-spent warning, a weekly step or a pre-reset
+  notice told before the update is not told again after it. The same code serves Codex; a Codex
+  user who already had an identified account has nothing left to carry. Not carried: a capped
+  notice of the window of the update (At risk, Bad timing, Spend control, Fast burn) can be sent
+  once more in that window (Known gaps). (`SQLiteStore.writeAccount`; tests
+  `SQLiteStoreAccountsTests.testFirstIdentifiedAccountInheritsThePlainNotificationState`,
+  `testRelaunchDoesNotCarryTwice`, `testCarryNeverReplacesTheAccountsOwnValue`,
+  `testPreResetSentBeforeTheUpdateMarksTheWindowForTheFirstAccount`,
+  `PollCoordinatorClaudeAccountTests.testBlockToldBeforeTheUpdateIsNotToldAgainAtFirstIdentification`,
+  `PollCoordinatorAccountSwitchTests.testBlockToldBeforeTheUpdateIsNotToldAgainAtFirstProof`)
 - **Caps, cooldowns and the At risk re-arm** count only the live account's `notification_events`
   rows (`notification_events.account_key`). (test `testNotificationCapsAreCountedPerAccount`)
 - **A switch sends no notification on any path.** The first account ever proven on an install is
-  not a switch and notifies as usual.
+  not a switch and notifies as usual. For Claude, a switch from the "account not identified" mode
+  to a named account is a switch.
 
 **The silent baseline.** The first poll after a switch sends nothing, also when the account
 arrived at is already blocked, nearly spent, past a weekly step or inside the last minutes before
@@ -319,7 +339,9 @@ fired takes its account once: its row and its episode, nearly-spent or ladder va
 under that account's keys, and if the account changed meanwhile it is not shown
 (`NotificationEngine.fire`; test `testNoticeInFlightAcrossASwitchStaysAsAndIsNotShown`). A window reset carries the
 account and the reset time of the window that ended (`WindowReset`); one queued across a switch is
-dropped. A returning account is compared only with its own last reading, so what changed while it
+dropped. A successful Claude app reconnect drops a cycle or a notice already in delivery for the
+previous account before the new source's first reading (`invalidateDelivery`; test
+`PollCoordinatorClaudeAccountTests.testReconnectDropsANoticeAboutToBeDelivered`). A returning account is compared only with its own last reading, so what changed while it
 was away is recorded in History and sends nothing on the return poll. (tests
 `testCycleSuspendedAcrossASwitchSendsNothing`, `testQueuedResetOfPreviousAccountIsDropped`,
 `testResetNamesTheWindowThatEnded`,
@@ -464,12 +486,12 @@ Inside the engine:
   block delivery; a failed delivery is logged and undoes nothing. Reason: a block or a weekly
   warning that fired must stay fired across a crash or relaunch. (`NotificationEngine.fire`)
 - **One identifier per tool, event and window** (`stableRequestID` =
-  `<tool>-<event_type>-<window_start>`; for a tool that names its account, followed by `-` and the
+  `<tool>-<event_type>-<window_start>`; for a notice decided for an account, followed by `-` and the
   first 16 characters of the account key, because two accounts can share a window start). A
   re-fire in the same window replaces the banner in place instead of stacking.
   (`testStableRequestIDFormat`, `testRefireProducesSameStableRequestID`)
 - **A notice carries its account and window.** The delivered notification's user info holds the
-  tool, the event, the window start and, for a tool that names its account, the account key (the
+  tool, the event, the window start and, when it was decided for an account, the account key (the
   digest, never an id or email). macOS keeps it with the notice in Notification Center.
 - **Standard delivery only.** No interruption level is set, so every notice is the standard
   level. Time Sensitive delivery is deferred and absent; Critical is not used. Kvotar has no
@@ -637,6 +659,7 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 | No *Window has reset* across a relaunch | Rollover detection is in memory, so a reset while Kvotar was not running sends nothing | Accept and keep, or persist the last reset per tool; owner's call |
 | Red line reached unannounced, then relaunch | "Reached" is remembered across a relaunch only through event 9's key. If the group was off (or a block came first), the app relaunched and the provider lowered the reading in the same week, an early step could follow | Accepted in the record; no such sequence observed. Persist "reached" if one is |
 | History blocks depend on a switch | `limitHits` reads `over_quota` rows only, so the Over quota group off means no blocks in History, and Spend control blocks never appear | Decide on [History window](history.md#questions-for-owner); for example read blocks from `state_transitions` |
+| A capped notice may repeat in the window of the update | Per-window caps count `notification_events` per account, and rows sent before the update name no account; the carry covers the block, nearly-spent, weekly step and pre-reset notices only, so At risk, Bad timing, Spend control or Fast burn sent in the window of the update can be sent once more in that window | Accept (once, at the update) or carry the window's capped rows too |
 | An arrival on a blocked account is silent | The first poll after a switch sends nothing, also when the account arrived at is already blocked; the block shows in the popover and the menu bar ([Accounts](#accounts)) | Proposal, only if the silence hides something: a block notification on arrival |
 | Duplicate thresholds | `NotificationEngine.fastBurnDeltaPct` (20) and `offMachineDeltaPct` (2) copy `StateEngine`'s constants of the same meaning | Point the engine at the `StateEngine` constants with its next change |
 | Multi-surface's 120 s delta | Often finds only one sample at the 120 s cadence | On [forecast](forecast.md#known-gaps) |
