@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
+
 - Kvotar follows a Claude account switch, such as moving to another organisation under the same
   login, without a restart. The popover says `Claude account changed` with the new account's email
   and plan, History marks the switch, and no notification is sent for it. A Claude app reconnect
