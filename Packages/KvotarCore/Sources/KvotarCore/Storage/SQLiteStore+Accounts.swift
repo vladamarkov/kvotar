@@ -41,8 +41,7 @@ extension SQLiteStore {
         public let adoptedHistoryBefore: Date?
     }
 
-    /// The tool's live account, as last committed. Nil before any account was proven (and always
-    /// for Claude, which names none yet).
+    /// The tool's live account, as last committed. Nil before any account was proven.
     ///
     /// Also nil on a database from before accounts were tracked, which the command-line tool can
     /// meet: it reads without migrating, and may run before the updated app's first launch.

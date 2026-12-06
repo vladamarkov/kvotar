@@ -834,7 +834,7 @@ final class ClaudeAccountAdapterTests: XCTestCase {
     func testEmailFallsBackToLocalConfigWhenProfileFails() async throws {
         let (adapter, _) = try makeAdapter(
             usageFixture: "usage_healthy",
-            profileFixture: "profile", profileStatus: 500,
+            profileFixture: "profile", profileStatus: 403,
             localConfigURL: try fixtureURL("local_claude_config"))
         let snap = try await adapter.fetchQuotaSnapshot()
         XCTAssertEqual(snap.email, "fallback@example.com")

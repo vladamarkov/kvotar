@@ -371,9 +371,10 @@ public struct QuotaSnapshot: Sendable, Equatable {
     public let email: String?
     /// Raw plan string, never a Swift enum (PATTERNS.md §Naming conventions).
     public let planType: String?
-    /// The account this reading belongs to (decision record 0006). Codex sets it on every
-    /// snapshot it returns: a reading whose owner is not established is never returned, the poll
-    /// fails instead. Claude leaves it nil, which every reader takes as "one unnamed account".
+    /// The account this reading belongs to (decision record 0006). Codex and Claude set it on
+    /// every snapshot they return: a reading whose owner is not established is never returned,
+    /// the poll fails instead. Nil, which every reader takes as "one unnamed account", only from
+    /// a reader that names no account.
     public let accountKey: AccountKey?
 
     public init(

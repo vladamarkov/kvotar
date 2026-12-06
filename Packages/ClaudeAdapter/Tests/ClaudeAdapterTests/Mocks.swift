@@ -110,6 +110,12 @@ final class MockFetcher: HTTPFetcher, @unchecked Sendable {
     private var routes: [String: StubResponse] = [:]
     private var sequences: [String: [StubResponse]] = [:]
     private var recordedRequests: [URL] = []
+    private var unreachable: Set<String> = []
+
+    /// Makes `url` fail as the network would (no response at all), whatever route it has.
+    func setUnreachable(_ url: URL) {
+        lock.withLock { _ = unreachable.insert(url.absoluteString) }
+    }
 
     func setRoute(_ url: URL, _ stub: StubResponse) {
         lock.withLock { routes[url.absoluteString] = stub }
@@ -137,7 +143,16 @@ final class MockFetcher: HTTPFetcher, @unchecked Sendable {
                 sequences[key] = queue
                 return next
             }
-            return routes[key]
+            if unreachable.contains(key) { return nil }
+            if let route = routes[key] { return route }
+            // An unrouted profile is refused (403), so a test that is not about the profile gets
+            // a reading in the "account not identified" mode, as every reading was before
+            // accounts were tracked. A test about an unreachable profile says so with
+            // `setUnreachable`.
+            if key == ClaudeAccountAdapter.profileURL.absoluteString {
+                return StubResponse(data: Data("{}".utf8), status: 403)
+            }
+            return nil
         }
 
         guard let stub else { throw URLError(.unsupportedURL) }

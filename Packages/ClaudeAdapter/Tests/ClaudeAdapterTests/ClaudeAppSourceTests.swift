@@ -218,6 +218,24 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertNotNil(fixture.value { $0.binding.identityDigest })
     }
 
+    /// The Claude app source hands over the profile it verified; the reading carries that
+    /// account's key with no profile call of the adapter's own.
+    func testAppSourceReadingCarriesTheVerifiedOwner() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: URL(fileURLWithPath: "/unused-fixture"),
+                                           now: { appNow })
+        await adapter.connectClaudeApp()
+        let first = try await adapter.fetchQuotaSnapshot()
+        let second = try await adapter.fetchQuotaSnapshot()
+        let expected = AccountKey.identified(tool: .claude, userId: appAccount.uuidString.lowercased(),
+                                             workspaceId: appOrg.uuidString.lowercased())
+        XCTAssertEqual(first.accountKey, expected)
+        XCTAssertEqual(second.accountKey, expected)
+        XCTAssertEqual(fixture.value { $0.requests.filter { $0.0.hasSuffix("profile") }.count }, 1)
+    }
+
     func testDeniedPermissionRememberedAcrossRelaunchUntilClick() async throws {
         let fixture = AppFixture()
         fixture.change { $0.keyResult = .permissionDenied }
