@@ -127,7 +127,7 @@ public actor ClaudeSourceResolver {
             try await persist(next)
             guard let selected = try await candidate(allowInteraction: true) else { return }
             let checked: ClaudeProfileResponse?
-            do { checked = try await verifiedProfile(selected.credential) }
+            do { checked = try await verifiedProfile(selected.credential, source: .claudeApp) }
             catch let error as AccountAdapterError { pendingProfile429 = error; throw error }
             guard let profile = checked,
                   identity(profile) == selected.identity else {
@@ -206,7 +206,10 @@ public actor ClaudeSourceResolver {
         if let cli = codeCredential {
             let checked: ClaudeProfileResponse?
             if let cached = codeProof, cached.0 == cli { checked = cached.1 }
-            else { checked = try await verifiedProfile(cli); if let checked { codeProof = (cli, checked) } }
+            else {
+                checked = try await verifiedProfile(cli, source: .oauth)
+                if let checked { codeProof = (cli, checked) }
+            }
             if let checked, identity(checked)?.digest == binding.identityDigest,
                !ClaudeAccountAdapter.isCredentialExpired(cli, now: now()) {
                 status.usingApp = false; status.state = .connected
@@ -226,7 +229,8 @@ public actor ClaudeSourceResolver {
         let profile: ClaudeProfileResponse
         if let cached = proof, cached.0 == selected { profile = cached.1 }
         else {
-            guard let verified = try await verifiedProfile(selected.credential) else {
+            guard let verified = try await verifiedProfile(selected.credential,
+                                                           source: .claudeApp) else {
                 status.state = .unreadable; throw unavailable()
             }
             guard identity(verified) == selected.identity,
@@ -305,8 +309,11 @@ public actor ClaudeSourceResolver {
 
     /// The credential's verified profile, or nil when there is none to be had. A 429 throws what
     /// `ClaudeAccountAdapter.profile429` makes of it, so the poll stops there and no other
-    /// request (the Claude app's, after Claude Code's) follows it.
-    private func verifiedProfile(_ credential: ClaudeCredential) async throws -> ClaudeProfileResponse? {
+    /// request (the Claude app's, after Claude Code's) follows it. The refused token becomes its
+    /// source's baseline and the source the one watched, as a polled token does: the wait that
+    /// follows is that token's, and it is no rotation when the wait ends.
+    private func verifiedProfile(_ credential: ClaudeCredential,
+                                 source: QuotaSource) async throws -> ClaudeProfileResponse? {
         guard !ClaudeAccountAdapter.isCredentialExpired(credential, now: now()) else { return nil }
         let bytes: Data, response: HTTPURLResponse
         do {
@@ -315,6 +322,8 @@ public actor ClaudeSourceResolver {
                           "anthropic-beta": ClaudeAccountAdapter.profileBetaHeader])
         } catch { return nil }
         if response.statusCode == 429 {
+            baselines[source] = credential.accessToken
+            polledSource = source
             throw ClaudeAccountAdapter.profile429(response, data: bytes,
                                                   token: credential.accessToken,
                                                   expiresAt: credential.expiresAt, now: now())

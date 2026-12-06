@@ -352,6 +352,30 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertTrue(rotated)
     }
 
+    /// A rotation whose new token's profile answers 429: the refused token is the baseline, so
+    /// when the wait ends the unchanged token is no rotation; a later new token is.
+    func testRefusedTokenIsTheHoldsBaseline() async throws {
+        let fixture = AppFixture()
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        await adapter.connectClaudeApp()
+        let expiry = appNow.timeIntervalSince1970 * 1000 + 3_600_000
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: expiry)) }
+        _ = try await adapter.fetchQuotaSnapshot()
+        fixture.change {
+            $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: expiry))
+            $0.profile429 = ["synthetic-cli-2"]
+        }
+        do { _ = try await adapter.fetchQuotaSnapshot(); XCTFail("expected a rate limit") }
+        catch AccountAdapterError.rateLimited {}
+        let unchanged = await adapter.credentialChanged()
+        XCTAssertFalse(unchanged, "the refused token is not a rotation")
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli-3", expiresAt: expiry)) }
+        let rotated = await adapter.credentialChanged()
+        XCTAssertTrue(rotated)
+    }
+
     /// After a relaunch no poll has run: the first look takes each source's token as its
     /// baseline, and a later rotation is seen.
     func testHoldSeesARotationAfterARelaunch() async throws {
