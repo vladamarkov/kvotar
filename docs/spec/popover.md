@@ -552,6 +552,7 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 | Null-window note says "null" | `Account quota windows are null (healthy idle).` puts an internal word in user copy | Reword in plain language, for example "No quota window is open right now." |
 | `.info` box never produced | `RecommendationSectionView` has an info icon and `HintSeverity.info` a blue tint, but the builder returns only `danger` and `warning`. The `info` comment names null-window and credits cases that are drawn elsewhere | Keep for the credits card's sub-line (which uses it) and say so in the comment |
 | Glance comment | `SQLiteStore+Discontinuities.swift` says `popover_opens` is read only by the History window; nothing in the app reads it | Fix the comment with the next change to that file |
+| The local-activity section is to be replaced | `LOCAL ACTIVITY · TODAY` shows today only | Agreed 2026-12-06, not built: the `USAGE BREAKDOWN` section, with a period switch and two views ([usage breakdown](usage-breakdown.md)). This page's section-order row, *The local-activity sections* and *Links to History* change with its step D |
 
 ## Code and tests
 

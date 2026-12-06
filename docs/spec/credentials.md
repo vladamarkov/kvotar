@@ -300,6 +300,7 @@ The rules are in [AGENTS.md](../../AGENTS.md#the-four-safety-rules). In this cod
 | Provider tests miss two paths | No decode-failure test in the Claude provider, and its test does not assert `expiresAt` | Add with the decode fix above |
 | Fixed Codex path | `auth.json` is always read from `~/.codex/`. Codex lets a user move its home folder (`CODEX_HOME`); Kvotar does not follow it. Not checked against a real install | Decide whether to support it; if so, read the variable the way Codex does, with a test |
 | Stale code comments | Inaccessible Keychain read as absent: `ClaudeTokenProvider.credential`, `AdapterHealth.setupRequired`. A re-auth ask that does not exist: `AdapterHealth.reauthRequired`, `headerVerdict`. Sign-in-expired copy described wrongly: `AdapterHealth.credentialExpired`, the `credentialExpired` catch in `PollCoordinator`. "Unparseable" expiry decodes to nil: `KeychainTokenProvider`, `ClaudeCredential.expiresAt`. A fast clock never blocks: `ClaudeAccountAdapter.credentialSkewTolerance`. | Fix with the next change to each file |
+| One more request will carry the Codex token | The web leg sends it to the usage address only | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#codexs-weekly-history)): the weekly history request sends the same token, read fresh and never refreshed. Its step F |
 
 ## Code and tests
 

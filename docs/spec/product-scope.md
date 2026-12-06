@@ -134,6 +134,7 @@ intervention or blocking.
 | Only the live account is shown | Remembered accounts have their own history, shown nowhere; nothing says another account was used ([decision 0006](../decisions/0006-accounts.md)) | Proposals, each its own decision: a History account picker, a "last seen" line for an inactive account, a way to forget an account; live reading of the other workspace under the same login |
 | A Claude switch is tested with synthetic data only | The maintainer has one Claude organisation, so a real Claude account switch has not been seen ([decision 0006](../decisions/0006-accounts.md)) | Check on a real second organisation when one is available |
 | `off-machine` in shipped copy | The since-last-look line says `+N% off-machine` (`DeltaLine.swift`); PATTERNS bans it | Say `elsewhere` ([explanations Decided 2](explanations.md#decided)) |
+| "Elsewhere" names a header fact that is to go | *Terms a newcomer needs* says the popover header says `Not seen locally` | Ruled 2026-12-06, not built: the estimate is shown as the `Elsewhere` row of the usage breakdown section ([usage breakdown](usage-breakdown.md#the-elsewhere-row)). Its step D |
 
 ## Code and test pointers
 

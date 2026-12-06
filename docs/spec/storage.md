@@ -534,6 +534,7 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 | An account is never forgotten | `known_accounts` rows and their settings keys stay for good | Proposal, its own decision: a way to forget an account |
 | `RetentionScheduler` has no test | Start-after-first-poll and the 30-minute repeat are untested | Add a test with an injected interval with the next change to it |
 | Stale code comments | `SQLiteStore+Retention.swift` (permanent list omits `unpriced_models`, `model_limit_series`); `SQLiteStore.swift` (says `debug` is the CLI's only write); `SQLiteStore+Migrations.swift` (header cites a private file; `v1` "Pre-Alpha keys", "AgentPilot-caused"; `v13` "fixed at 60s"); `RetentionScheduler.swift` ("Step 15") | Fix with the next change to each file. The "7-day" comment in `SQLiteStore+PollHealth.swift` is on [polling](polling.md#known-gaps) |
+| The usage breakdown's tables do not exist | No table holds a weekly window on its own, Claude's split by product or Codex's finished weeks | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)): small per-account tables in additive migrations, each taking the next free version when its step lands, and the `usage_breakdown_products_enabled` setting. Its steps B, E and F |
 
 ## Code and tests
 

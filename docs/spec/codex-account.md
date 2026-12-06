@@ -429,6 +429,7 @@ Code that reads the plan:
 | One email in two workspaces on the same plan reads alike | The switch line and History name an account by email and plan only | Proposal: add the workspace name, which `account/read` already returns (`account.workspaceName`), to the account name |
 | Only the signed-in workspace is read | One login's other workspace is read only after a switch in Codex | Proposal, its own decision: read the other workspace live under the same login (`ChatGPT-Account-Id`), with a shared request budget, and a refusal there never marking the live login signed out |
 | Stale code comments | `CodexRPCClient.ClientError.unavailable` promises a "Codex Desktop not installed" UI (withdrawn, never built). `CodexRPCClient.init` says one fresh restart attempt after the cooldown (the count resets). `CodexWhamSeams` says the headers serve "proactive slowdown" (deleted). `normalize(account:rateLimits:)` calls Enterprise the only validated plan | Fix with the next change to each file |
+| Codex's finished weeks by product are not read | The web leg requests `wham/usage` only | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#codexs-weekly-history)): `plan_limit_history`, bound to the account by a narrow recorded exception, because its reply names no owner. Its step F |
 
 ## Code and tests
 

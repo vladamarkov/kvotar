@@ -507,6 +507,7 @@ rows do not return (Decided 1). `offMachine` and `unattributed` are internal nam
 | Provider remaining percent unused | `MonthlyLimit.remainingPercent` is decoded and stored, but no display reads it; its doc says the row layer does | Fix the doc, or drop it with an agreed issue |
 | Unreachable grey burn tier | `monthlyBurnTier`'s `—` grey for a missing rate cannot be reached: `headerFacts` hides the fact before calling it (the `—` for a passed reset can) | Remove the missing-rate branch or fix its doc |
 | Stale comments | `QuotaSnapshot.extraUsage` says always `nil` for Codex (the adapter sends the disabled shape); `PollCoordinator` says the monthly amounts go in as Claude dollars (they are minor units); `CreditsSpendSectionView` lists every row, not the slimmed form | Fix with the next change to each file |
+| The monthly `Not seen locally` fact is to go | A monthly hero shows the Elsewhere amount as a header fact | Ruled 2026-12-06, not built: it becomes the `Elsewhere` row under `This month` in the usage breakdown section ([usage breakdown](usage-breakdown.md#the-elsewhere-row)), which then holds the element id Decided 1 keeps. Its step D |
 
 ## Code and tests
 

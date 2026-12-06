@@ -883,6 +883,7 @@ From the private records; reopening any needs the maintainer's approval.
 | No app-level test for the watermark and repair order | `runBackfill`, the repair order and their keys in `PollCoordinator` are untested; the parts below them are tested | A test with an injected store and adapters |
 | `session_summaries` has no reader | Written by the retention job, read nowhere in the app | Keep (permanent, small); give it a reader or retire the writer in an agreed issue |
 | Stale code comments | Both local adapters: "a future consumer persists the stream"; `CodexLocalAdapter`: "Codex has no subagent concept"; `CodexJSONLParser`: refers to a `parseTokenLine` that does not exist | Fix with the next change to each file |
+| The local report covers today only | `DailyLocalReport` reads local midnight to now, and the Elsewhere estimate is shown as a header fact | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#by-project)): one report for any period, the top five projects, and the estimate shown as a row in the section. Its steps C and D |
 
 ## Code and tests
 
