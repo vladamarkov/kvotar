@@ -127,7 +127,7 @@ final class CodexLocalAdapterBackfillTests: XCTestCase {
         let summary = await adapter.sessionOwners(batchSize: 1) { await collector.add($0) }
 
         XCTAssertEqual(summary.filesScanned, 4)
-        XCTAssertEqual(summary.filesWithoutFirstLine, 1)
+        XCTAssertEqual(summary.filesEmpty, 1)
         XCTAssertEqual(summary.filesUnreadable, 0)
         XCTAssertEqual(summary.filesTagged, 2)
         XCTAssertTrue(summary.allWritten)

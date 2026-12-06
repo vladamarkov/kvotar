@@ -1822,7 +1822,7 @@ final class PollCoordinator {
         Logger.info("Session owner pass finished", component: .codexLocalAdapter,
                     metadata: ["files": "\(summary.filesScanned)",
                                "unreadable": "\(summary.filesUnreadable)",
-                               "no_first_line": "\(summary.filesWithoutFirstLine)",
+                               "empty": "\(summary.filesEmpty)",
                                "gone": "\(summary.filesGone)",
                                "listing_failed": summary.listingFailed ? "true" : "false",
                                "tagged": "\(summary.filesTagged)",
