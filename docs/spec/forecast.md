@@ -128,7 +128,7 @@ unprovable. (`ForecastEngine.bufferPolicy(windowLength:)`, `BufferPolicy`)
 
 **At launch the buffer is seeded from the last hour of saved polls** of the tool's live account
 (an exact-owner read: never another account's rows, and never rows recorded before accounts were
-tracked; a Codex with no account proven yet is not seeded). `PollCoordinator` reads the
+tracked; a tool with no account proven yet is not seeded). `PollCoordinator` reads the
 `poll_snapshots` rows with a primary used percent from the last `seedLookback` (= `sampleMaxAge`),
 and `seed` replays them through the same ageing, clearing and trim rules; future and expired rows
 are rejected. Reason: a restart must not throw away valid evidence. The launch-restored reading
@@ -139,7 +139,7 @@ itself stays stale ([quota readings](quota-readings.md#fresh-and-stale-readings)
 
 ## One account at a time
 
-**The forecast is kept per account** ([decision 0006](../decisions/0006-accounts.md)). The engines
+**The forecast is kept per account**, for both tools ([decision 0006](../decisions/0006-accounts.md)). The engines
 stay keyed by tool and hold one account's state at a time, which is the product promise: one live
 account per tool. At a verified switch, before the new account's first reading is evaluated, the
 coordinator resets the tool's buffer and seeds it from the incoming account's own samples of the
@@ -149,7 +149,15 @@ sample: no burn rate is inherited from the other account, and a returning accoun
 own forecast. (`PollCoordinator.activateAccount`; tests
 `PollCoordinatorAccountSwitchTests.testBurnRateIsNotInheritedAcrossASwitch`,
 `testReturnResumesOwnForecastAndRecordsChangeWithoutNotifying`,
-`HistoryReportReaderAccountTests.testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`)
+`HistoryReportReaderAccountTests.testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
+`PollCoordinatorClaudeAccountTests.testReturningAccountResumesItsOwnForecastAndNotifications`,
+`testRelaunchSeedsTheForecastFromTheLiveAccountsOwnReadings`)
+
+**The forecast starts fresh at the update.** Readings recorded before a tool's accounts were
+tracked name no account, so they never seed the first account's buffer or train its shadow
+tables: the first identified account starts at cold start, and its shadow tables start from the
+prior until its own rows build up. This happened for Codex at its update and happens for Claude
+at its own (Known gaps).
 
 **Late work is dropped.** A shadow-table rebuild captures the account and an activation generation
 when it starts and hands nothing over when either has moved; the generation is what makes
@@ -159,7 +167,7 @@ tests `testLateShadowRebuildAndHistoryLoadDroppedAfterABA`,
 `testOvertakenRebuildNeitherHandsOverNorFreesTheNewSlot`)
 
 **Every forecast row names its account** (`forecast_log.account_key`, from the reading's own key;
-NULL for Claude).
+NULL only on rows from before accounts were tracked).
 
 ## Cold start and the forecast tiers
 
@@ -482,7 +490,7 @@ blocks the evaluation. (`PollCoordinator.logForecast`; tests
 | Column | Value |
 |---|---|
 | `tool`, `computed_at` | The tool and the evaluation time |
-| `account_key` | The account of the reading the evaluation used; `NULL` for Claude and for rows from before accounts were tracked |
+| `account_key` | The account of the reading the evaluation used; `NULL` for rows from before accounts were tracked |
 | `primary_used_pct`, `secondary_used_pct`, `primary_resets_at` | From the reading the evaluation used; `NULL` with no reading |
 | `burn_rate_pct_per_min` | Always the 18-minute rate, unrounded. `NULL` = unmeasured; `0` = a measured zero |
 | `eta_to_100` | `computed_at` + the runway that was used (so on Claude's five-hour window, from the blend). `NULL` when there is no runway — itself a gradable claim that nothing was burning |
@@ -575,6 +583,7 @@ The `kvotar` CLI ships a starter query that checks each logged `eta_to_100` agai
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| The forecast starts fresh at the update | The first identified account of a tool is not seeded or trained from the readings recorded before accounts were tracked, though they are almost always its own | Accept: the readings cannot be proven to be its own, and the forecast needs only an hour of samples to resume; the shadow tables take longer |
 | Partial-average flag unused | `isEstimate` has no surface; read only by a fixture fallback in `burnHasDisplayEvidence` | (Decided 1) Delete `isEstimate`, its `~est.` comments and the fixture fallback's use of it, adjusting the fixtures and tests that set it |
 | `ForecastTier` mostly unread | Only `fullRunway` is read (`MoneyModel.etaTo100Minutes` in `State/MoneyState.swift`); nothing tells `creditBased` from `unknown`, and `creditBased` no longer means "local burn, no quota denominator" | Collapse to a boolean "runway applies", or document the two remaining values as unread, with the next change to `Forecast.swift` |
 | `burnWindow(for:)` has no caller | Its comment says the off-machine estimator measures over it; nothing in the app calls it, only tests | Delete it and its tests, or wire it, with the next change to `ForecastEngine` |
