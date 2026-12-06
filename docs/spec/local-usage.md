@@ -740,7 +740,8 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   `testReportStateExposesRetainedReportOnFailure`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
-  after the session-owner pass; at an account switch;
+  after each session-owner pass, also while it runs (the loading state; see
+  [Sessions by account](#sessions-by-account)); at an account switch;
   2 seconds after local midnight; on wake; when the time zone or clock changes. One read per tool
   at a time; a request during a read runs once after it. A read is local only and never causes a
   poll. (`PollCoordinator.refreshDailyReports`, `pollOnce`)
@@ -761,8 +762,8 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 
 ## The one-time repairs
 
-The session-owner pass ([Sessions by account](#sessions-by-account)) runs first, before the
-backfill. The four repairs below each run once, after the backfill, on the same background task, behind a `settings` key written
+The session-owner passes ([Sessions by account](#sessions-by-account)), Codex's then Claude's, run
+first, before the backfill. The four repairs below each run once, after the backfill, on the same background task, behind a `settings` key written
 when it finishes. Each re-parses the logs with today's parser and changes only rows a clean parse
 disagrees with. Why these are allowed to change permanent rows:
 [storage](storage.md#permanent-means-permanent). (`PollCoordinator`)
