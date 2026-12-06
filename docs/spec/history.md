@@ -288,11 +288,14 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
   older rows
   ([local usage](local-usage.md#sessions-by-account)); with no account proven yet every session of
   the tool. While a tool's one-time pass over past sessions runs and its live account is the
-  tool's first identified account, the report is not read: the window waits under its own
-  loading state (`Reading local records…`) and reads once the pass ends, so a partial local
-  side is never shown ([local usage](local-usage.md#sessions-by-account)).
-  (`PollCoordinator.historyReport`, `holdsLocalRead`; test
-  `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`)
+  tool's first identified account, the report is not read: when the pass starts an open window
+  drops its content, and the load waits under the window's own loading state
+  (`Reading local records…`) until the pass is done. A report read while a pass started or ended
+  is read again before it is published, and a load cancelled while waiting reads nothing. So a
+  partial local side is never shown ([local usage](local-usage.md#sessions-by-account)).
+  (`PollCoordinator.historyReport`, `holdsLocalRead`; tests
+  `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
+  `testHistoryReadsAgainAcrossAPassAndStopsWhenCancelled`)
   (`HistoryReportReader.toolReport`; tests
   `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
   `testHistoryOwnerFollowsTheAdoptionMark`, `testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
