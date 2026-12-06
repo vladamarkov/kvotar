@@ -244,22 +244,37 @@ public struct HistoryReportReader: Sendable {
     /// kinds this block re-homes, and the withdrawn window is REV-64's own event with its own story.
     /// They stay on the developer surfaces that already print them.
     ///
-    /// The rows are `owner`'s, except `account_switched`, which is read for the whole tool: a
-    /// switch belongs to both accounts it joins and shows under either.
+    /// The rows are `owner`'s, except `account_switched` and the Claude app's
+    /// `account_rebound`, which are read for the whole tool: a switch belongs to both accounts it
+    /// joins and shows under either, and a reconnect is written with no account.
+    ///
+    /// A reconnect and the switch it led to tell one change: History shows the switch, which
+    /// names the account. The switch is the first one after the reconnect, before any other
+    /// reconnect, and within `reboundFoldWindow` of it.
     func accountChanges(tool: Tool, from start: Date, until end: Date,
                         owner: SQLiteStore.HistoryOwner) async -> [HistoryReport.AccountChange] {
         let switched = HistoryReport.AccountChange.Kind.accountSwitched.rawValue
+        let rebound = HistoryReport.AccountChange.Kind.accountRebound.rawValue
+        let toolWide = [switched, rebound]
         let owned = (try? await store.discontinuityEvents(
             tool: tool, since: start, until: end,
             types: HistoryReport.AccountChange.Kind.allCases.map(\.rawValue)
-                .filter { $0 != switched },
+                .filter { !toolWide.contains($0) },
             history: owner)) ?? []
-        let switches = owner.readsNothing ? [] : (try? await store.discontinuityEvents(
-            tool: tool, since: start, until: end, types: [switched])) ?? []
+        let changes = owner.readsNothing ? [] : (try? await store.discontinuityEvents(
+            tool: tool, since: start, until: end, types: toolWide)) ?? []
         // Both reads are oldest first; the merge keeps that order (a stable sort by time).
-        let rows = (owned + switches).enumerated()
+        let merged = (owned + changes).enumerated()
             .sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
             .map(\.element)
+        let rows = merged.enumerated().filter { index, row in
+            guard row.eventType == rebound else { return true }
+            let switchFollows = merged[(index + 1)...]
+                .prefix { $0.eventType != rebound }
+                .first { $0.eventType == switched }
+                .map { $0.at.timeIntervalSince(row.at) <= Self.reboundFoldWindow } ?? false
+            return !switchFollows
+        }.map(\.element)
         let plans = PlanChangeStability.settled(
             rows.filter { $0.eventType == HistoryReport.AccountChange.Kind.planChanged.rawValue }
                 .map { PlanTransition(at: $0.at, from: $0.oldValue, to: $0.newValue) })
@@ -283,6 +298,10 @@ public struct HistoryReportReader: Sendable {
                                                email: account?.email, planType: account?.planType)
         }
     }
+
+    /// How long after a Claude app reconnect the switch it led to may land: the first poll after
+    /// the reconnect, behind at most the longest polling hold.
+    static let reboundFoldWindow: TimeInterval = 3_600
 
     // MARK: - Limit blocks (REV-73 / D-80 — STEP_120)
 

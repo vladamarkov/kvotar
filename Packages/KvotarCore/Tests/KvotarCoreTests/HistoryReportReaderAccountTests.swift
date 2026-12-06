@@ -129,6 +129,59 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         XCTAssertTrue(claude.accountIdentified)
     }
 
+    // MARK: The Claude app reconnect
+
+    private func claudeReading(_ store: SQLiteStore, _ account: AccountKey, used: Double,
+                               day: Double, minute: Double = 0) async throws {
+        let at = base.addingTimeInterval(day * 86_400 + minute * 60)
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .claude, primaryUsedPct: used,
+            primaryResetsAt: base.addingTimeInterval(day * 86_400 + 18_000),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: false, email: "\(used)@example.com", planType: "max",
+            accountKey: account), now: at)
+    }
+
+    /// The reconnect marker as the store writes it: no account.
+    private func reconnect(_ store: SQLiteStore, day: Double, minute: Double = 0) async throws {
+        let at = Int(base.addingTimeInterval(day * 86_400 + minute * 60).timeIntervalSince1970)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO discontinuity_events (tool, event_type, observed_at)
+                    VALUES ('claude', 'account_rebound', ?)
+                    """, arguments: [at])
+            }
+        }
+    }
+
+    /// The "Connected again to the Claude app" row stays visible under the account that is live,
+    /// although the marker names no account; when a reconnect led to a switch, the two are one
+    /// row, the switch's.
+    func testClaudeReconnectShowsUnderTheLiveAccountAndFoldsIntoItsSwitch() async throws {
+        let a = AccountKey.identified(tool: .claude, userId: "aaaaaaaa-1111-4111-8111-111111111111",
+                                      workspaceId: "cccccccc-3333-4333-8333-333333333333")
+        let b = AccountKey.identified(tool: .claude, userId: "bbbbbbbb-2222-4222-8222-222222222222",
+                                      workspaceId: "cccccccc-3333-4333-8333-333333333333")
+        let store = try SQLiteStore(path: dbPath)
+        let reader = try await reader(store)
+        try await claudeReading(store, a, used: 10, day: 0)
+        try await claudeReading(store, b, used: 20, day: 1)
+        // A reconnect that changed nothing Kvotar could see: no switch follows it.
+        try await reconnect(store, day: 2)
+        var full = await reader.report(now: now)
+        var report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
+        XCTAssertEqual(report.accountChanges.map(\.kind), [.accountSwitched, .accountRebound])
+
+        // A reconnect followed a minute later by the switch it led to: one row.
+        try await reconnect(store, day: 3)
+        try await claudeReading(store, a, used: 30, day: 3, minute: 1)
+        full = await reader.report(now: now)
+        report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
+        XCTAssertEqual(report.accountChanges.map(\.kind),
+                       [.accountSwitched, .accountRebound, .accountSwitched])
+    }
+
     // MARK: The report
 
     func testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast() async throws {

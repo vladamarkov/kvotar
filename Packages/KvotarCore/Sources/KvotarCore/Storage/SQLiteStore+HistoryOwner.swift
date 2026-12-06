@@ -14,7 +14,7 @@ extension SQLiteStore {
 
     /// What the History window reads for one tool.
     public struct HistoryOwner: Sendable, Equatable {
-        /// The tool's live account; nil before any account was proven, and always for Claude.
+        /// The tool's live account; nil before any account was proven.
         public let live: AccountKey?
         /// The rows that name no account are read too.
         public let includesRowsWithNoAccount: Bool
