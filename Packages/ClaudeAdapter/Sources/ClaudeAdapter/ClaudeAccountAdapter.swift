@@ -259,10 +259,6 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         if let previousToken = profileFetchedForToken, previousToken != token {
             lastPrimaryReset = nil
             lastSecondaryReset = nil
-            // The name belongs to the previous token's account. A reading under the new token is
-            // returned only once its own profile has answered or refused, so nothing borrows it.
-            cachedEmail = nil
-            cachedPlanType = nil
             // New account → drop the previous account's wallet so it is refetched, not shown stale.
             cachedOrgId = nil
             cachedPrepaid = nil
@@ -764,7 +760,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             applyProfile(profile, token: token)
             if cachedEmail != nil { return }
         case .refused:
+            // The name held is another token's, maybe another account's: the reading under this
+            // token borrows none of it. The local fallback below may supply an email.
             tokenOwner = (token, .unidentified)
+            cachedEmail = nil
+            cachedPlanType = nil
         case .unavailable:
             break
         }
