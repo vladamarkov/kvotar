@@ -450,7 +450,7 @@ stays unowned. The backfill reads a subagent's parent file for owner lines first
 older than the cutoff still gives the owner. The live watcher starts at the end of each file, past
 owner lines already in it, so the first time a file is written after launch its whole file (and
 its parent's, for a subagent) is scanned once for owner lines; a failed scan is tried again.
-Only regular files under the watched root are read, and a subagent's parent only from the
+Only a regular file whose resolved path lies under the resolved root is read, and a subagent's parent only from the
 `<root>/<project>/<session>/subagents/` layout. (`ClaudeJSONLParser.sessionOwners(inFileAtPath:)`,
 `ClaudeLocalAdapter`; tests `ClaudeSessionOwnerTests`)
 
@@ -565,7 +565,9 @@ could not be opened and still exists is unreadable. A root counts as absent only
 does not exist; any other answer (a parent folder that cannot be entered, a root that is not a
 folder or cannot be listed in full) is a failed listing. The setting
 `jsonl_account_tag_done_codex` is written only when every file was read or is gone, every root was
-listed and every owner stored (for Claude, `jsonl_account_tag_done_claude` the same way);
+listed and every owner stored (for Claude, `jsonl_account_tag_done_claude` the same way). A
+listed path that could not be looked up, or a file gone from its place that may have come back
+under a name the pass did not read, also leaves the pass incomplete (`SessionFile.kind`);
 otherwise the pass runs again at the next launch. When it finishes, the day's report is read
 again, the popover's local figures are recomputed from the reading on screen, and an open History
 window loads again. Session ids follow the file name (`sessionId(forFilePath:)`); a row stored

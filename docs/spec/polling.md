@@ -257,8 +257,9 @@ off the hot path:
   plain retry with no stored hold (Decided 1). A non-zero countdown takes the tool's hold and its
   stored deadline, recorded with the endpoint `claude_profile`; a repeated one is held for exactly
   the stated wait, not raised to the ladder's 120 s (`burstDamping: false`). A 429 met during the
-  user's Connect is held and stored as a deadline as soon as Connect returns, and the next poll
-  waits only what is left. (`PollCoordinator.rateLimitedStep`; tests
+  user's Connect is held and stored as a deadline as soon as Connect returns, its wait capped once
+  at 600 s, and the next poll waits only what is left; one with a zero or missing wait stores no
+  deadline, and the next poll still ends as that refusal, with the plain retry. (`PollCoordinator.rateLimitedStep`; tests
   `testProfile429HoldsForItsWaitAndRecordsTheProfile`, `testProfile429HoldsNoLongerThanItStated`,
   `testProfile429InTheSourceEndsThePollAsItsWait`, `testConnectWaitIsStoredAtConnect`,
   `PollBackoffPolicyTests.testProfileRepeatHoldsOnlyForTheStatedWait`) Reason: asking again on
