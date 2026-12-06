@@ -320,6 +320,9 @@ final class PollCoordinator {
                                      now: Date())
     }
 
+    /// The notification engine, for its test hooks. Tests only.
+    var notificationEngineForTesting: NotificationEngine { notificationEngine }
+
     /// Seconds left of the tool's polling hold. Tests only.
     func holdRemainingForTesting(tool: Tool) -> TimeInterval {
         backoff[tool]!.holdRemaining(now: Date())
@@ -1112,6 +1115,8 @@ final class PollCoordinator {
             activation[.claude, default: 0] += 1
             publishing.insert(.claude)
             defer { publishing.remove(.claude) }
+            // A notice already chosen for the previous account is not shown either.
+            await notificationEngine.invalidateDelivery(tool: .claude)
             await forecast.reset(tool: .claude)
             await stateEngine.resetAccount(tool: .claude)
             lastSnapshot[.claude] = nil

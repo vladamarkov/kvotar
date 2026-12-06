@@ -133,6 +133,13 @@ public actor NotificationEngine {
         AccountKey.settingsKey(key, account: accounts[tool])
     }
 
+    /// The tool's account may have changed and is not known yet (a Claude app reconnect, before
+    /// the new source's first reading): a cycle or a notice already in flight sends nothing. The
+    /// account and its state stay; the next reading points the engine at its account.
+    public func invalidateDelivery(tool: Tool) {
+        accountGeneration[tool, default: 0] += 1
+    }
+
     /// Points the tool's notification state at `account` and forgets what was held in memory for
     /// the previous one. Called at launch with the live account and at every switch. Nothing is
     /// deleted: the previous account's stored episodes wait under its own keys.

@@ -409,6 +409,37 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(presenter.presented.count, sent)
     }
 
+    /// A notice chosen for A and suspended just before delivery while the Claude app reconnect
+    /// succeeds is not shown: the new source's account is not known yet, and A's notice is not
+    /// its notice.
+    func testReconnectDropsANoticeAboutToBeDelivered() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        let engine = coordinator.notificationEngineForTesting
+        await engine.setBeforeDeliveryForTesting { [coordinator] in
+            await coordinator!.connectClaudeApp()
+        }
+        let resetsAt = Date().addingTimeInterval(3 * 3600)
+        let episode = BlockEpisode(tool: .claude, limit: .primary, limitResetsAt: resetsAt)
+        let now = Date()
+        await engine.evaluateCycle(
+            change: StateChange(tool: .claude, previous: .healthy, new: .overQuota,
+                                utilizationPct: 100, runwayMinutes: nil, resetsAt: resetsAt,
+                                extraUsageEnabled: nil, extraUsageUsedCredits: nil,
+                                extraUsageMonthlyLimit: nil, extraUsageIsCached: false,
+                                blockEpisode: episode, longLimit: nil),
+            signal: NotificationSignal(tool: .claude, state: .overQuota, utilizationPct: 100,
+                                       runwayMinutes: nil, resetsAt: resetsAt,
+                                       primaryWindowSeconds: 18_000, blockEpisode: episode,
+                                       longLimit: nil, weekly: nil, now: now),
+            now: now)
+        await engine.setBeforeDeliveryForTesting(nil)
+
+        XCTAssertEqual(presenter.presented, [], "A's notice is not shown after the reconnect")
+        let written = try await count(
+            "SELECT COUNT(*) FROM notification_events WHERE tool = 'claude'")
+        XCTAssertEqual(written, 0)
+    }
+
     /// The "account not identified" mode (a refused profile) is an account of its own: arriving
     /// at a named account from it is a switch, and their histories stay apart.
     func testUnidentifiedThenNamedIsASwitch() async throws {
