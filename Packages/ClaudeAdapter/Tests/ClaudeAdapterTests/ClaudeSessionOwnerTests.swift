@@ -129,16 +129,16 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         let file = try write(tokenLine("r1") + long + mention + ownerLine(accountA)
                              + ownerLine(accountB) + ownerLine(accountB, session: "s2"),
                              to: "proj/s1.jsonl")
-        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: file.path),
+        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: file.path, roots: [projects]),
                        .owners(["s1": key(accountA), "s2": key(accountB)]))
 
         let none = try write(tokenLine("r9"), to: "proj/none.jsonl")
-        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: none.path), .owners([:]))
+        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: none.path, roots: [projects]), .owners([:]))
         XCTAssertEqual(ClaudeJSONLParser.sessionOwners(
-            inFileAtPath: projects.appendingPathComponent("proj/gone.jsonl").path), .notOpened)
+            inFileAtPath: projects.appendingPathComponent("proj/gone.jsonl").path, roots: [projects]), .notOpened)
         struct ReadFailure: Error {}
         XCTAssertEqual(ClaudeJSONLParser.sessionOwners(
-            inFileAtPath: file.path, read: { _, _ in throw ReadFailure() }), .readFailed)
+            inFileAtPath: file.path, roots: [projects], read: { _, _ in throw ReadFailure() }), .readFailed)
     }
 
     // MARK: - Reads stay under the root
@@ -146,10 +146,10 @@ final class ClaudeSessionOwnerTests: XCTestCase {
     /// A subagent's parent is looked for only in the expected layout under the root, never
     /// outside it.
     func testSubagentParentIsOnlyTakenFromTheExpectedLayout() throws {
-        let rootPath = projects.standardizedFileURL.resolvingSymlinksInPath().path
         XCTAssertEqual(ClaudeLocalAdapter.parentSessionFile(
             ofSubagentFile: projects.appendingPathComponent("proj/s1/subagents/a.jsonl").path,
-            root: projects), rootPath + "/proj/s1.jsonl")
+            root: projects), projects.appendingPathComponent("proj/s1.jsonl").path,
+            "named with the subagent file's own prefix")
         for odd in ["subagents/a.jsonl", "s1/subagents/a.jsonl", "proj/s1/other/a.jsonl",
                     "a/proj/s1/subagents/a.jsonl"] {
             XCTAssertNil(ClaudeLocalAdapter.parentSessionFile(
@@ -166,6 +166,40 @@ final class ClaudeSessionOwnerTests: XCTestCase {
             root: projects))
     }
 
+    /// One rule for a session file: a linked root and a link that stays inside the root are
+    /// read by the watcher, the backfill, the pass and the owner scan alike, so the tokens they
+    /// count have their owner; a link leaving the root and a special file are read by none.
+    func testLinkedRootAndInsideLinksAreSessionFiles() async throws {
+        try write(ownerLine(accountA) + tokenLine("r1"), to: "proj/s1.jsonl")
+        try FileManager.default.createDirectory(
+            at: projects.appendingPathComponent("other"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: projects.appendingPathComponent("other/s2.jsonl"),
+            withDestinationURL: projects.appendingPathComponent("proj/s1.jsonl"))
+        let outsideFile = root.appendingPathComponent("outside.jsonl")
+        try Data((ownerLine(accountB, session: "s-out") + tokenLine("r9", session: "s-out")).utf8)
+            .write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(
+            at: projects.appendingPathComponent("proj/out.jsonl"), withDestinationURL: outsideFile)
+        XCTAssertEqual(mkfifo(projects.appendingPathComponent("proj/fifo.jsonl").path, 0o600), 0)
+        let linkedRoot = root.appendingPathComponent("linked-root")
+        try FileManager.default.createSymbolicLink(at: linkedRoot, withDestinationURL: projects)
+
+        let store = try SQLiteStore(path: dbPath)
+        let adapter = ClaudeLocalAdapter(root: linkedRoot)
+        let backfill = await adapter.backfillEvents(since: .distantPast) {
+            try? await store.backfillTokenEvents($0)
+        }
+        XCTAssertEqual(backfill.filesScanned, 2, "the file and the inside link")
+        let found = OwnerBox()
+        let summary = await adapter.sessionOwners { await found.add($0); return true }
+        XCTAssertEqual(summary.filesScanned, 2)
+        XCTAssertTrue(summary.complete)
+        let owners = await found.owners
+        XCTAssertEqual(owners, ["s1": key(accountA)], "nothing from outside the root")
+        XCTAssertEqual(try sessionOwners(), ["s1": key(accountA).rawValue])
+    }
+
     /// The pass and the scan read regular files only: a link to a file outside the root and a
     /// special file named like a session file are neither listed nor read.
     func testOnlyRegularFilesUnderTheRootAreRead() async throws {
@@ -176,7 +210,8 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(mkfifo(projects.appendingPathComponent("proj/fifo.jsonl").path, 0o600), 0)
         try write(ownerLine(accountA), to: "proj/s1.jsonl")
 
-        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: link.path), .notOpened)
+        XCTAssertEqual(ClaudeJSONLParser.sessionOwners(inFileAtPath: link.path, roots: [projects]),
+                       .notOpened)
         let adapter = ClaudeLocalAdapter(root: projects)
         let found = OwnerBox()
         let summary = await adapter.sessionOwners { await found.add($0); return true }
