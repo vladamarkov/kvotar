@@ -379,5 +379,56 @@ final class LocalPeriodReportTests: XCTestCase {
         XCTAssertEqual(today.readAt, today.readUntil, "today's stamp is unchanged")
         XCTAssertEqual(today.identity?.period, .today)
         XCTAssertEqual(today.totalTokens, 7_100 + 3_100)
+
+        // A read half a second into the second that holds a request: today's cutoff leaves that
+        // request out, through either entry point, the reader's and the engine's alike.
+        let fractional = now.addingTimeInterval(0.5)
+        let readerToday = try await r.report(tool: .claude, now: fractional, calendar: utc)
+        let readerPeriod = try await r.report(
+            tool: .claude, period: .today,
+            interval: try XCTUnwrap(LocalReportPeriod.today.interval(now: fractional,
+                                                                     calendar: utc)),
+            readAt: fractional, account: nil, owner: nil)
+        XCTAssertEqual(readerPeriod, readerToday)
+        XCTAssertEqual(readerToday.totalTokens, 7_100 + 3_100,
+                       "the request at the read's own second stays out, as it always has")
+        XCTAssertEqual(readerToday.projects.map(\.name), ["/u/a", "/u/b"])
+
+        let engine = AttributionEngine(store: store, claude: NoopLocal(), codex: NoopLocal(),
+                                       bundle: try pricingBundle())
+        await engine.start()
+        let engineToday = try await engine.dailyReport(for: .claude, now: fractional,
+                                                       calendar: utc)
+        let enginePeriod = try await engine.periodReport(
+            for: .claude, period: .today,
+            interval: try XCTUnwrap(LocalReportPeriod.today.interval(now: fractional,
+                                                                     calendar: utc)),
+            now: fractional)
+        XCTAssertEqual(enginePeriod, engineToday)
+        XCTAssertEqual(engineToday, readerToday)
+        await engine.stop()
+    }
+
+    private struct NoopLocal: LocalAdapter {
+        let tokenEvents = AsyncStream<[TokenEvent]> { $0.finish() }
+        let deltaSignals = AsyncStream<LocalDeltaSignal> { $0.finish() }
+        let localWrites = AsyncStream<LocalWrite> { $0.finish() }
+        func startWatching() async {}
+        func stopWatching() async {}
+    }
+
+    /// The bounds each period hands the store: today's as they are, every other period's rounded
+    /// up to the whole second.
+    func testOnlyTodayKeepsItsBoundsAsTheyAre() {
+        let interval = DateInterval(start: d("2026-11-05T00:00:00Z").addingTimeInterval(0.25),
+                                    end: d("2026-11-05T14:00:00Z").addingTimeInterval(0.5))
+        let today = DailyLocalReportReader.storeBounds(period: .today, interval: interval)
+        XCTAssertEqual(today.since, interval.start)
+        XCTAssertEqual(today.until, interval.end)
+        for period in [LocalReportPeriod.fiveHour, .thisWeek, .lastWeek, .thisMonth] {
+            let bounds = DailyLocalReportReader.storeBounds(period: period, interval: interval)
+            XCTAssertEqual(bounds.since, d("2026-11-05T00:00:01Z"), "\(period)")
+            XCTAssertEqual(bounds.until, d("2026-11-05T14:00:01Z"), "\(period)")
+        }
     }
 }
