@@ -487,6 +487,9 @@ final class ProductSplitResolutionTests: XCTestCase {
     /// A matched week with no total or no `surface` group gets the line, never zeros; a recorded
     /// week with no matching report gets the line; a failed reports read is retried.
     func testCodexLastWeekWithoutFiguresOrMatchGetsTheLine() async throws {
+        // The older week is recorded too, so its report matches a real window of its own.
+        try await write(claude(codexAccount, reset: resetA.addingTimeInterval(-week), tool: .codex),
+                        at: "2026-10-30T12:00:00Z")
         try await write(claude(codexAccount, reset: resetA, tool: .codex), at: "2026-11-06T12:00:00Z")
         try await write(claude(codexAccount, reset: resetB, tool: .codex), at: "2026-11-11T12:00:00Z")
         let reading = claude(codexAccount, reset: resetB, tool: .codex)

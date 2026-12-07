@@ -124,6 +124,21 @@ final class CodexWeekMatchTests: XCTestCase {
                                               records: [], thisWeekStart: reset, now: now))
     }
 
+    /// An ambiguous match closes the gate before anything else, also when the week it would
+    /// match is unfinished and recent.
+    func testAnAmbiguousMatchAsksForNothingEvenWhenUnfinished() {
+        let previous = record(1, reset: reset)
+        let twin = record(2, reset: reset.addingTimeInterval(30))
+        let now = reset.addingTimeInterval(2 * 86_400)
+        let unfinished = report(start: reset.addingTimeInterval(-week), end: reset, complete: false)
+        XCTAssertFalse(CodexWeekMatch.missing(previous: previous, reports: [unfinished],
+                                              records: [previous, twin], thisWeekStart: reset,
+                                              now: now))
+        XCTAssertFalse(CodexWeekMatch.missing(previous: nil, reports: [unfinished],
+                                              records: [previous, twin], thisWeekStart: reset,
+                                              now: now))
+    }
+
     /// The gate's sampled parts: open only when every one allows it.
     func testTheGate() {
         let open = CodexHistoryGate(identified: true, bound: true, pollSucceeded: true,

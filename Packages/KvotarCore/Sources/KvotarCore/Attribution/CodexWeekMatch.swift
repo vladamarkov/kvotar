@@ -52,19 +52,29 @@ public enum CodexWeekMatch {
     /// evidence. With an adjoining previous record: no saved week matches it, or the matched one
     /// is unfinished. With none: no saved week whose end, as OpenAI reported it, is within 60
     /// seconds of `thisWeekStart`. In both cases, also any saved week that is unfinished and
-    /// ended at most seven days before `now`. An ambiguous match asks for nothing; a failed or
-    /// ambiguous lookup never reaches here.
+    /// ended at most seven days before `now`. An ambiguous match asks for nothing, checked
+    /// first: the previous record's match, and any such unfinished week whose scheduled end is
+    /// within 60 seconds of more than one recorded window. A failed or ambiguous lookup never
+    /// reaches here. `thisWeekStart` is the boundary the screen uses: the current record's own
+    /// start first, the live reading's otherwise.
     public static func missing(previous: SQLiteStore.WeeklyWindowRecord?,
                                reports: [CodexWeekReport],
                                records: [SQLiteStore.WeeklyWindowRecord],
                                thisWeekStart: Date?, now: Date) -> Bool {
-        let awaitingRevision = reports.contains { report in
+        let previousMatch = previous.map { report(for: $0, among: reports, records: records) }
+        if previousMatch == .ambiguous { return false }
+        let awaiting = reports.filter { report in
             guard !report.isComplete, let end = report.endsAt else { return false }
             return now.timeIntervalSince(end) <= 7 * 86_400
         }
-        if awaitingRevision { return true }
-        if let previous {
-            switch report(for: previous, among: reports, records: records) {
+        let awaitingAmbiguous = awaiting.contains { report in
+            guard report.isWeekWide, let end = report.scheduledEnd else { return false }
+            return records.filter { isNear(end, $0) }.count > 1
+        }
+        if awaitingAmbiguous { return false }
+        if !awaiting.isEmpty { return true }
+        if let previousMatch {
+            switch previousMatch {
             case .noReport: return true
             case .ambiguous: return false
             case .matched(let report): return !report.isComplete

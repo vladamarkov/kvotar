@@ -276,16 +276,9 @@ extension ProductSplit {
                     case .notRead: return nil
                     case .failed: return result(.unavailable(.readFailed), window, recorded: true)
                     case .read(let reports, let records):
-                        switch CodexWeekMatch.report(for: previous, among: reports,
-                                                     records: records) {
-                        case .matched(let report) where report.hasProductView:
-                            return result(.codexWeek(CodexWeek(report: report)), window,
-                                          recorded: true)
-                        case .matched, .noReport:
-                            return result(.none, window, recorded: true)
-                        case .ambiguous:
-                            return result(.unavailable(.ambiguousReport), window, recorded: true)
-                        }
+                        let match = CodexWeekMatch.report(for: previous, among: reports,
+                                                          records: records)
+                        return result(codexLastWeek(match), window, recorded: true)
                     }
                 }
                 switch evidence.previousSplit {
@@ -332,6 +325,20 @@ extension ProductSplit {
     }
 
     /// Whether a later resolution needs this week resolved again: a failed read, or no result.
+    /// What Codex's recorded `Last week` shows for the match of its saved weeks: the week's
+    /// products only when it has a total and a `surface` group; the line for a week without
+    /// them or with no match; unavailable when the match is ambiguous.
+    public static func codexLastWeek(_ match: CodexWeekMatch.Result) -> ProductSplit {
+        switch match {
+        case .matched(let report) where report.hasProductView:
+            return .codexWeek(CodexWeek(report: report))
+        case .matched, .noReport:
+            return .none
+        case .ambiguous:
+            return .unavailable(.ambiguousReport)
+        }
+    }
+
     public static func needsRetry(_ result: ProductResult?) -> Bool {
         guard let result else { return true }
         return result.split == .unavailable(.readFailed)
