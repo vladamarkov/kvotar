@@ -332,7 +332,7 @@ final class ExplanationRegistryTests: XCTestCase {
     /// Direction 1: every live row in the spec is a template in the registry, byte for byte.
     func testLiveRowsMatchTheRegistry() throws {
         let rows = liveRows(try spec())
-        XCTAssertEqual(rows.count, 35,
+        XCTAssertEqual(rows.count, 36,
                        "the Usage breakdown section retired E-07·none and added E-07·unknown, "
                        + "E-23·live and the three E-25 title cards; the product view added four "
                        + "E-27 cards and one each of E-28, E-29 and E-30")
@@ -418,6 +418,7 @@ final class ExplanationRegistryTests: XCTestCase {
                                     "age",   // E-23·live, the newest request's age; E-27·live
                                     // The product view's cards (E-27 to E-30).
                                     "product", "share", "asOf", "meter", "meterAt",
+                                    "weekEnd", "dataUpTo",   // E-27·codexWeek
                                     "diff", "line",   // the STEP_194 long-limit tier lines
                                     "t"]   // `[t]` is E-09's own, from STEP_111
         var seen: Set<String> = []

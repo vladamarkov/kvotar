@@ -273,6 +273,60 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
         XCTAssertFalse(whole.contains(project))
     }
 
+    /// Codex's finished week records its elements the same way: the unfilled template, no key,
+    /// name or figure, and no date.
+    func testACodexWeekRecordsItsElementsWithoutNamesOrFigures() throws {
+        let vm = AppViewModel()
+        let codexSnapshot = QuotaSnapshot(tool: .codex, primaryUsedPct: 20,
+                                          primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                                          primaryWindowSeconds: 18_000, secondaryUsedPct: 46,
+                                          secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+                                          rateLimitReached: false, extraUsage: .disabled,
+                                          planType: "plus")
+        vm.apply(tool: .codex, snapshot: codexSnapshot,
+                 forecast: Forecast(tool: .codex, tier: .fullRunway, runwayMinutes: nil,
+                                    burnRatePerMin: nil, isEstimate: false, pollCount: 5),
+                 state: .healthy, now: now)
+        let week = DailyLocalReport(
+            tool: .codex, dayStart: now.addingTimeInterval(-9 * 86_400),
+            readUntil: now.addingTimeInterval(-2 * 86_400),
+            totalTokens: 1_200, sessionCount: 1, cacheHitRatio: 0.5,
+            projects: [DailyLocalReport.Project(
+                name: "/Users/u/\(project)", tokens: 1_200, models: [],
+                latestEventAt: now.addingTimeInterval(-3 * 86_400), value: 0.2)],
+            lastEventAt: now.addingTimeInterval(-3 * 86_400), value: 0.2)
+        vm.selectPeriod(.lastWeek, tool: .codex, now: now)
+        vm.deliverPeriodReport(tool: .codex, period: .lastWeek,
+                               .held(.read(.available(week)), .lastWeek, for: codexSnapshot,
+                                     now: now), now: now)
+        let report = CodexWeekReport(
+            periodId: "period-secret-77", plan: "plus",
+            startsAt: now.addingTimeInterval(-9 * 86_400), endsAt: now.addingTimeInterval(-2 * 86_400),
+            windowSeconds: 604_800, usedBasisPoints: 9_360, hasSurfaceGroup: true,
+            rows: [.init(key: "cli", basisPoints: 5_740), .init(key: "zebrafinch_surface", basisPoints: 3_120),
+                   .init(key: "exec", basisPoints: nil)],
+            accountingComplete: true, dataAsOf: now.addingTimeInterval(-86_400), approximate: true,
+            coverageComplete: true, readAt: now)
+        vm.resolveProducts(tool: .codex, [.lastWeek: .codexWeek(.init(report: report))], now: now)
+        XCTAssertEqual(vm.codexState.localActivity?.view, .product)
+        let codex = try XCTUnwrap(vm.explanationSnapshot(now: now)?.tools.first { $0.tool == "codex" })
+        let entries = codex.entries.filter { ["E-27", "E-28", "E-29", "E-30"].contains($0.element) }
+        XCTAssertEqual(entries.map { "\($0.element) \($0.site)" },
+                       ["E-27 product bar", "E-27 product total", "E-28 product row 1",
+                        "E-30 product row 3"])
+        let whole = String(decoding: try JSONEncoder().encode(codex), as: UTF8.self)
+        for secret in ["Codex CLI", "Codex exec", "zebrafinch", "period-secret-77", project] {
+            XCTAssertFalse(whole.contains(secret), secret)
+        }
+        // The period header names its own dates; the product entries name none.
+        let json = String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
+        for figure in ["94", "57", "31", "Nov"] { XCTAssertFalse(json.contains(figure), figure) }
+        for entry in entries {
+            XCTAssertEqual(entry.value, "")
+            XCTAssertTrue(entry.cardText?.contains("[") == true)
+        }
+    }
+
     /// An identified account's summary records its card with the grouping sentence and keeps
     /// the filled age as the entry's live line, in the encoded file too.
     func testTheIdentifiedSummaryKeepsItsAgeAsTheLiveLine() throws {

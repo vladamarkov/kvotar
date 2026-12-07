@@ -80,9 +80,10 @@ public enum ExplanationElement: String, CaseIterable, Sendable, Hashable {
     /// view switch.
     case byProject
     /// E-27 — the product view's bar and total. **No fixed cell**, like E-25: the whole card is
-    /// the split's (`·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`).
+    /// the split's (`·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, and Codex's
+    /// `·codexWeek`).
     case productTotal
-    /// E-28 — a coding-agent product row (`Claude Code`; Codex's agents in a later step). Whole
+    /// E-28 — a coding-agent product row (`Claude Code`; Codex CLI, desktop and exec). Whole
     /// card `·agent`, filled with the row's name.
     case productAgent
     /// E-29 — a Claude product row reading `<1%` for a reported zero beside a usage share above
@@ -136,6 +137,8 @@ public enum LiveVariant: String, CaseIterable, Sendable {
     // E-27 (`live` above is the live split's card): the saved split's cards, the closed week's
     // without its meter sentence when no last reading is known.
     case savedOpen, savedClosed, savedClosedNoMeter
+    /// E-27 for a Codex finished week from OpenAI's weekly history.
+    case codexWeek
     case agent                                  // E-28
     case lessThanOne                            // E-29
     case notReported                            // E-30
@@ -476,6 +479,9 @@ public enum ExplanationRegistry {
         case (.productTotal, .savedClosedNoMeter):   // E-27·savedClosedNoMeter — no last reading known
             cells = ("**[used]% used.** \(productAsOfSentence) Rows are rounded, so they may not add up to the total.",
                      nil)
+        case (.productTotal, .codexWeek):   // E-27·codexWeek — a Codex finished week, OpenAI's report
+            cells = (nil,
+                     "**[used]% used.** OpenAI's numbers for the week ending [weekEnd]\(codexDataUpToClause). \(codexApproximateSentence) Rows are rounded, so they may not add up.")
         case (.productAgent, .agent):   // E-28·agent — a coding-agent product row
             cells = ("**[product].** Reported by Anthropic. Includes [product] on every computer signed in to this account.",
                      "**[product].** Reported by OpenAI. Includes [product] on every computer signed in to this account.")
@@ -515,6 +521,11 @@ public enum ExplanationRegistry {
     static let productAgeSentence = "Reported by Anthropic [age]."
     /// The saved split's "as of" sentence in E-27, left out when the provider sent no time.
     static let productAsOfSentence = "Anthropic's split as of [asOf]."
+    /// E-27·codexWeek's "data up to" clause, left out when OpenAI sent no time for its data.
+    static let codexDataUpToClause = ", with data up to [dataUpTo]"
+    /// E-27·codexWeek's sentence, left out unless OpenAI marked the report approximate: the
+    /// value `approximate` is present only then.
+    static let codexApproximateSentence = "OpenAI calls them approximate."
 
     /// A product view card (E-27 to E-30), whole, for `variant`: the template filled from
     /// `values`. A value that is `nil` for `[age]` or `[asOf]` leaves out the sentence that names
@@ -575,6 +586,12 @@ public enum ExplanationRegistry {
         for (name, sentence) in [("age", productAgeSentence), ("asOf", productAsOfSentence)]
         where template.contains("[\(name)]") && (values[name] ?? nil) == nil {
             template = template.replacingOccurrences(of: sentence + " ", with: "")
+        }
+        if template.contains(codexDataUpToClause), (values["dataUpTo"] ?? nil) == nil {
+            template = template.replacingOccurrences(of: codexDataUpToClause, with: "")
+        }
+        if template.contains(codexApproximateSentence), (values["approximate"] ?? nil) == nil {
+            template = template.replacingOccurrences(of: codexApproximateSentence + " ", with: "")
         }
         // One pass over the template, so a value that happens to contain a bracketed word (a
         // product named by the provider) is never read as a placeholder.

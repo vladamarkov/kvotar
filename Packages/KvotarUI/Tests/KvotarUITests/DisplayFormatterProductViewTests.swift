@@ -429,4 +429,129 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         XCTAssertEqual(s.productView?.totalLeft, "46% used")
         XCTAssertEqual(s.productView?.segments, [])
     }
+
+    // MARK: Codex's finished week (step F)
+
+    /// Wed 11 Nov 2026, 1:58 pm: OpenAI's end, deliberately not midnight.
+    private var weekEnd: Date { wednesday }
+
+    private func codexWeek(_ rows: [CodexWeekReport.Row], used: Double? = 2_212.4,
+                           dataAsOf: Date? = nil, approximate: Bool? = true,
+                           endsAt: Date? = nil) -> ProductSplit {
+        let end = endsAt ?? weekEnd
+        return .codexWeek(.init(report: CodexWeekReport(
+            periodId: "period-synthetic-1", plan: "plus",
+            startsAt: end.addingTimeInterval(-604_800), endsAt: end, windowSeconds: 604_800,
+            usedBasisPoints: used, hasSurfaceGroup: true, rows: rows,
+            accountingComplete: true,
+            dataAsOf: dataAsOf ?? now.addingTimeInterval(-3_600 * 5),
+            approximate: approximate, coverageComplete: true, readAt: now)))
+    }
+
+    private var codexRows: [CodexWeekReport.Row] {
+        [.init(key: "cli", basisPoints: 1_530.6), .init(key: "work_web", basisPoints: 681.8),
+         .init(key: "desktop_app", basisPoints: 40), .init(key: "exec", basisPoints: nil),
+         .init(key: "surface_new_9", basisPoints: 120), .init(key: "work_mobile", basisPoints: 0)]
+    }
+
+    /// Codex's `Last week` with a matched report: the switch, products first, the spec's names
+    /// (any other key as sent), basis points over 100 by step E's row rules, and the total
+    /// `22% used` · `week ending 11 Nov` from OpenAI's own end, date only.
+    func testCodexLastWeekShowsOpenAIsWeekByProduct() throws {
+        let s = section(codexWeek(codexRows), period: .lastWeek, tool: .codex)
+        XCTAssertEqual(s.view, .product)
+        XCTAssertEqual(s.viewSwitch, .product)
+        XCTAssertNil(s.noSplitLine)
+        let view = try XCTUnwrap(s.productView)
+        XCTAssertEqual(view.totalLeft, "22% used")
+        XCTAssertEqual(view.totalRight, "week ending 11 Nov")
+        XCTAssertEqual(view.rows.map(\.name),
+                       ["Codex CLI", "Work web", "Codex desktop", "Codex exec", "surface_new_9",
+                        "Work mobile"])
+        XCTAssertEqual(view.rows.map(\.value), ["15%", "7%", "<1%", "— not reported", "1%", "0%"])
+    }
+
+    /// Codex's `This week` never draws a product view, whatever reaches it, and the other tab's
+    /// split never draws on Codex.
+    func testCodexThisWeekIsProjectsOnly() {
+        let s = section(codexWeek(codexRows), period: .thisWeek, tool: .codex)
+        XCTAssertNil(s.viewSwitch)
+        XCTAssertNil(s.productView)
+        XCTAssertNil(s.noSplitLine)
+        XCTAssertNil(section(live([row("Chats", limit: 5)]), period: .lastWeek, tool: .codex).productView)
+        XCTAssertNil(section(codexWeek(codexRows), period: .lastWeek, tool: .claude).productView)
+        // Unbound or restored: no line, no switch.
+        let unbound = section(.unavailable(.notBound), period: .lastWeek, tool: .codex)
+        XCTAssertNil(unbound.viewSwitch)
+        XCTAssertNil(unbound.noSplitLine)
+        XCTAssertNil(section(.unavailable(.ambiguousReport), period: .lastWeek, tool: .codex).noSplitLine)
+    }
+
+    /// The total's card, filled from OpenAI's figures and dates (date only), its two optional
+    /// parts dropped when OpenAI sent no data time or did not call the numbers approximate.
+    func testTheCodexTotalCardDropsWhatOpenAIDidNotSend() {
+        func card(_ split: ProductSplit) -> String? {
+            section(split, period: .lastWeek, tool: .codex).productView?.totalCardText?.text
+        }
+        let thursdayMorning = now.addingTimeInterval(-3_600 * 5)
+        XCTAssertEqual(card(codexWeek(codexRows, dataAsOf: thursdayMorning)),
+                       "**22% used.** OpenAI's numbers for the week ending 11 Nov, with data up to 12 Nov. OpenAI calls them approximate. Rows are rounded, so they may not add up.")
+        XCTAssertEqual(card(codexWeek(codexRows, dataAsOf: thursdayMorning, approximate: false)),
+                       "**22% used.** OpenAI's numbers for the week ending 11 Nov, with data up to 12 Nov. Rows are rounded, so they may not add up.")
+        XCTAssertEqual(card(codexWeek(codexRows, dataAsOf: thursdayMorning, approximate: nil)),
+                       "**22% used.** OpenAI's numbers for the week ending 11 Nov, with data up to 12 Nov. Rows are rounded, so they may not add up.")
+        let noData = section(.codexWeek(.init(report: CodexWeekReport(
+            periodId: "p", plan: nil, startsAt: nil, endsAt: weekEnd, windowSeconds: 604_800,
+            usedBasisPoints: 2_212.4, hasSurfaceGroup: true, rows: codexRows,
+            accountingComplete: true, dataAsOf: nil, approximate: true, coverageComplete: nil,
+            readAt: now))), period: .lastWeek, tool: .codex)
+        XCTAssertEqual(noData.productView?.totalCardText?.text,
+                       "**22% used.** OpenAI's numbers for the week ending 11 Nov. OpenAI calls them approximate. Rows are rounded, so they may not add up.")
+        XCTAssertEqual(noData.productView?.totalVariant, .codexWeek)
+    }
+
+    /// Only Codex CLI, desktop and exec open the "every computer" card; a row with no figure
+    /// gets the not-reported card whatever its key; other rows and `<1%` have none.
+    func testCodexRowCards() {
+        let rows = rows(section(codexWeek(codexRows + [.init(key: "cli_beta", basisPoints: 300)]),
+                                period: .lastWeek, tool: .codex))
+        XCTAssertEqual(rows[0].card, "**Codex CLI.** Reported by OpenAI. Includes Codex CLI on every computer signed in to this account.")
+        XCTAssertNil(rows[1].explanation, "Work web has no card")
+        XCTAssertNil(rows[2].explanation, "a <1% row has no card")
+        XCTAssertEqual(rows[3].explanation, .productNotReported)
+        XCTAssertEqual(rows[3].card, "**Codex exec.** OpenAI sent no figure for this product.")
+        XCTAssertNil(rows[4].explanation)
+        XCTAssertNil(rows[5].explanation)
+        XCTAssertNil(rows[6].explanation, "a key that only starts like an agent's is not one")
+        let agents = DisplayFormatter.productParts(
+            tool: .codex, period: .lastWeek,
+            products: codexWeek([.init(key: "desktop_app", basisPoints: 300),
+                                 .init(key: "exec", basisPoints: 200)]),
+            picked: nil, enabled: true, now: now).productView?.rows ?? []
+        XCTAssertEqual(agents.map(\.explanation), [.productAgent, .productAgent])
+    }
+
+    /// No total figure: the rows and the switch stay, with no total and no card.
+    func testACodexWeekWithNoTotalKeepsItsRows() {
+        let s = section(codexWeek(codexRows, used: nil), period: .lastWeek, tool: .codex)
+        XCTAssertEqual(s.viewSwitch, .product)
+        XCTAssertNil(s.productView?.totalLeft)
+        XCTAssertNil(s.productView?.totalCardText)
+        XCTAssertEqual(s.productView?.rows.count, 6)
+    }
+
+    /// The setting off hides Codex's product view too.
+    func testTheSettingOffHidesCodexsWeek() {
+        let off = section(codexWeek(codexRows), period: .lastWeek, tool: .codex, enabled: false)
+        XCTAssertNil(off.viewSwitch)
+        XCTAssertNil(off.productView)
+        XCTAssertEqual(off.view, .project)
+    }
+
+    /// The pick wins on Codex as on Claude.
+    func testThePickWinsOnCodex() {
+        let s = section(codexWeek(codexRows), period: .lastWeek, tool: .codex, view: .project)
+        XCTAssertEqual(s.view, .project)
+        XCTAssertEqual(s.viewSwitch, .project)
+    }
 }

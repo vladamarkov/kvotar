@@ -34,10 +34,16 @@ extension DisplayFormatter {
         switch products {
         case .none:
             return ProductParts(noSplitLine: noSplitLine(tool: tool, period: period))
-        case .live, .saved:
-            // Codex's product view is not built in this version: it never has a split here.
-            guard tool == .claude, let productView = productView(tool: tool, split: products,
-                                                                 now: now) else {
+        case .live, .saved, .codexWeek:
+            // Claude's split is live or saved; Codex's is a finished week of OpenAI's history,
+            // on `Last week` only. Any other pairing has nothing to draw.
+            let fits: Bool
+            switch products {
+            case .codexWeek: fits = tool == .codex && period == .lastWeek
+            default: fits = tool == .claude
+            }
+            guard fits, let productView = productView(tool: tool, split: products,
+                                                      now: now) else {
                 return ProductParts()
             }
             let view = picked ?? .product
@@ -118,6 +124,19 @@ extension DisplayFormatter {
                              "meter": meter.map(wholeNumber),
                              "meterAt": saved.lastMeterAt.map(Fmt.clockOnDay)])
             }
+        case .codexWeek(let week):
+            if let weekly = usableFigure(week.report.usedPercent) {
+                let used = wholeNumber(weekly)
+                let weekEnd = week.report.endsAt.map(Fmt.dayMonth)
+                totalLeft = "\(used)% used"
+                totalRight = weekEnd.map { "week ending \($0)" }
+                cardVariant = .codexWeek
+                card = ExplanationRegistry.productCardText(
+                    .productTotal, variant: .codexWeek, tool: tool,
+                    values: ["used": used, "weekEnd": weekEnd,
+                             "dataUpTo": week.report.dataAsOf.map(Fmt.dayMonth),
+                             "approximate": week.report.approximate == true ? "" : nil])
+            }
         default:
             break
         }
@@ -135,7 +154,7 @@ extension DisplayFormatter {
     /// is not an ordinary value, so that row is inert like every other row.
     static func productRow(_ row: WeeklySplit.Row, index: Int,
                            tool: Tool) -> LocalActivitySection.ProductRow {
-        let name = row.displayName ?? row.key ?? ""
+        let name = row.displayName ?? productName(key: row.key, tool: tool)
         let site = LocalActivitySection.productRowSite(index)
         func make(_ value: String, _ element: ExplanationElement?, _ variant: LiveVariant?,
                   _ values: [String: String?] = [:]) -> LocalActivitySection.ProductRow {
@@ -179,11 +198,28 @@ extension DisplayFormatter {
         }
     }
 
-    /// Whether a row is the coding agent itself: Claude's `Claude Code`.
+    /// Whether a row is the coding agent itself: Claude's `Claude Code`; Codex's CLI, desktop
+    /// app and exec.
     static func isCodingAgent(_ row: WeeklySplit.Row, tool: Tool) -> Bool {
         switch tool {
         case .claude: return row.key == "claude_code" || row.displayName == "Claude Code"
-        case .codex: return false
+        case .codex: return ["cli", "desktop_app", "exec"].contains(row.key ?? "")
+        }
+    }
+
+    /// A row's name when the provider sent only a key: Codex's surfaces by the spec's table
+    /// (docs/spec/usage-breakdown.md, "By product"); any other key shows as sent.
+    static func productName(key: String?, tool: Tool) -> String {
+        guard let key else { return "" }
+        guard tool == .codex else { return key }
+        switch key {
+        case "cli": return "Codex CLI"
+        case "desktop_app": return "Codex desktop"
+        case "exec": return "Codex exec"
+        case "work_web": return "Work web"
+        case "work_desktop": return "Work desktop"
+        case "work_mobile": return "Work mobile"
+        default: return key
         }
     }
 
@@ -209,6 +245,14 @@ extension DisplayFormatter {
 // The product view's times use the popover's one clock style, `Fmt.clock` (`2:03 am`), like the
 // header and the other cards, whatever the Mac's 12/24-hour setting.
 extension Fmt {
+    /// `11 Nov`: a Codex week's end and its data time, dates only.
+    static func dayMonth(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "d MMM"
+        return f.string(from: date)
+    }
+
     /// `Tue 10 Nov`.
     static func weekdayDayMonth(_ date: Date) -> String {
         let f = DateFormatter()
