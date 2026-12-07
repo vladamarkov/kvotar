@@ -1305,7 +1305,8 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                                                       key: PeriodSpanKey(anchor: nil,
                                                                          suppliedStart: nil,
                                                                          account: personal),
-                                                      span: .unknownBounds))
+                                                      span: .interval(DateInterval(
+                                                          start: start, end: Date()))))
 
         coordinator.finishPeriodRefresh(tool: .codex, period: .thisWeek, reason: "test",
                                         span: .interval(DateInterval(start: start, end: Date())),
@@ -1320,7 +1321,8 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                                                       key: PeriodSpanKey(anchor: nil,
                                                                          suppliedStart: nil,
                                                                          account: personal),
-                                                      span: .unknownBounds))
+                                                      span: .interval(DateInterval(
+                                                          start: start, end: Date()))))
         let next = start.addingTimeInterval(604_800)
         coordinator.finishPeriodRefresh(tool: .codex, period: .thisWeek, reason: "test",
                                         span: .interval(DateInterval(start: next, end: next)),
@@ -1535,5 +1537,131 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         _ = await until { !applied.isEmpty }
         XCTAssertFalse(applied.contains { $0.report?.totalTokens == 700 },
                        "yesterday's numbers never stand in: \(applied)")
+    }
+
+    /// A five-hour window whose reset moves forward 30 s after the read's window was checked
+    /// again: within the reset jitter, but the window's start moved, and `/edge`, whose only
+    /// request was ten seconds after the old start, is outside the new window. The read of the
+    /// old window is never handed over; the read of the new one is.
+    func testAResetMovedWithinTheJitterAfterTheRecheckIsNeverHandedOver() async throws {
+        let base = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        try await todaysSession("edge", account: personal, tokens: 500, project: "/edge", ago: 90)
+        try await todaysSession("late", account: personal, tokens: 300, project: "/late", ago: 10)
+        let reset = base.addingTimeInterval(18_000 - 100)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                           resetsAt: reset))
+        await settle()
+        XCTAssertEqual(viewModel.shownPeriod(.codex), .fiveHour)
+        var applied: [LocalPeriodReportState] = []
+        coordinator.onPeriodReportAppliedForTesting = { _, period, state in
+            if period == .fiveHour { applied.append(state) }
+        }
+        var moved = false
+        coordinator.beforePeriodPublishForTesting = { [weak self] in
+            guard let self, !moved else { return }
+            moved = true
+            await self.poll(reading(personal, used: 9, plan: "prolite",
+                                    email: "name@example.com",
+                                    resetsAt: reset.addingTimeInterval(30)))
+        }
+        coordinator.refreshPeriodReport(.codex, .fiveHour, reason: "test")
+        let done = await until {
+            applied.contains { $0.report?.projects.map(\.name) == ["/late"] }
+        }
+        XCTAssertTrue(done, "the new window's read lands: \(applied)")
+        XCTAssertFalse(applied.contains { $0.report?.projects.contains { $0.name == "/edge" } == true },
+                       "the old window's read is never handed over: \(applied)")
+        XCTAssertEqual(viewModel.periodReport(for: .codex, period: .fiveHour)?
+                        .state.report?.projects.map(\.name), ["/late"])
+    }
+
+    /// `Last week` was read while week B's early sighting ended it at noon (`/morning` only).
+    /// The provider then shows week A again and week B at 14:00, so the finished week now runs
+    /// to 14:00 and holds a request at 13:00 as well. The read of the corrected week fails: the
+    /// noon totals are not kept for it. A failure for the very same week keeps them, with the
+    /// span they were read for.
+    func testAFailedLastWeekReadNeverKeepsTotalsOfAnotherEnd() async throws {
+        let snapshot = reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                               weekly: 20)
+        await poll(snapshot)
+        let day = Calendar.current.startOfDay(for: Date())
+        let start = day.addingTimeInterval(-7 * 86_400 + 12 * 3600)
+        let noon = day.addingTimeInterval(12 * 3600 - 86_400)
+        let corrected = noon.addingTimeInterval(2 * 3600)
+        let requested = identity(.lastWeek, start: start)
+        let heldReport = DailyLocalReport(
+            tool: .codex, dayStart: start, readUntil: noon, totalTokens: 500, sessionCount: 1,
+            cacheHitRatio: nil,
+            projects: [DailyLocalReport.Project(name: "/morning", tokens: 500, models: [],
+                                                latestEventAt: noon - 3600, value: 0)],
+            lastEventAt: noon - 3600, value: 0, readAt: noon, identity: requested)
+        let key = LocalReportPeriod.lastWeek.spanKey(snapshot: snapshot,
+                                                     now: Date(), calendar: .current)
+        let readToNoon = LocalPeriodSpan.interval(DateInterval(start: start, end: noon))
+        func hold() {
+            viewModel.applyPeriodReport(tool: .codex, period: .lastWeek,
+                                        PeriodReportEntry(state: .read(.available(heldReport)),
+                                                          key: key, span: readToNoon))
+        }
+        hold()
+        coordinator.finishPeriodRefresh(
+            tool: .codex, period: .lastWeek, reason: "test",
+            span: .interval(DateInterval(start: start, end: corrected)), requested: requested,
+            result: .failure(ReadFailed()), now: Date(),
+            startedUnder: coordinator.activation[.codex])
+        let after = viewModel.periodReport(for: .codex, period: .lastWeek)
+        guard case .read(.unavailable(let kept, _))? = after?.state else {
+            return XCTFail("the failure is shown: \(String(describing: after))")
+        }
+        XCTAssertNil(kept, "the noon totals are not the week that ends at 14:00")
+
+        hold()
+        coordinator.finishPeriodRefresh(
+            tool: .codex, period: .lastWeek, reason: "test", span: readToNoon,
+            requested: requested, result: .failure(ReadFailed()), now: Date(),
+            startedUnder: coordinator.activation[.codex])
+        let same = viewModel.periodReport(for: .codex, period: .lastWeek)
+        XCTAssertEqual(same?.state.report?.projects.map(\.name), ["/morning"])
+        XCTAssertEqual(same?.span, readToNoon, "kept with the span it was read for")
+    }
+
+    /// Yesterday's report is on screen; midnight passes while today's read is held, that read is
+    /// dropped and the replacement read is held too. Until it lands, `Today` shows loading and
+    /// the value row has no figure: yesterday's projects and value are not drawn under today.
+    func testTodaysCachedReportIsNotDrawnAfterMidnight() async throws {
+        let clock = TestClock()
+        coordinator.clock = { clock.now }
+        try await todaysSession("rollout-a", account: personal, tokens: 700, project: "/yesterday")
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let first = await until { self.shownTokens == 700 }
+        XCTAssertTrue(first)
+        let tomorrow = Calendar.current.date(
+            byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: clock.now))!
+        var finishes = 0
+        var release = false
+        coordinator.beforeDailyFinishForTesting = {
+            finishes += 1
+            if finishes == 1 {
+                await MainActor.run { clock.now = tomorrow.addingTimeInterval(5) }
+            } else {
+                while !release { try? await Task.sleep(nanoseconds: 10_000_000) }
+            }
+        }
+        var applied: [DailyLocalReportState] = []
+        coordinator.onDailyReportAppliedForTesting = { _, state in applied.append(state) }
+        coordinator.refreshDailyReport(.codex, reason: "test")
+        let replacementHeld = await until { finishes >= 2 }
+        XCTAssertTrue(replacementHeld, "the replacement read is under way")
+        viewModel.selectPeriod(.today, tool: .codex, now: tomorrow.addingTimeInterval(6))
+        let section = try XCTUnwrap(viewModel.codexState.localActivity)
+        XCTAssertEqual(section.period, .today)
+        XCTAssertEqual(section.availability, .loading)
+        XCTAssertEqual(section.projects.map(\.name), [])
+        XCTAssertEqual(section.valueRows.first?.value, "—", "no yesterday figure")
+        XCTAssertTrue(applied.isEmpty, "nothing handed over yet: \(applied)")
+        release = true
+        let landed = await until { !applied.isEmpty }
+        XCTAssertTrue(landed)
+        XCTAssertEqual(viewModel.dailyReport(for: .codex)?.report?.dayStart, tomorrow)
     }
 }

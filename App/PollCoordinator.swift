@@ -1179,13 +1179,20 @@ final class PollCoordinator {
             return
         }
         let state: LocalPeriodReportState
+        var entrySpan = span
         switch (result, requested) {
         case (.success(let report)?, _):
             // Read before the pass began: partial for this account.
             state = holdsLocalRead(tool) ? .read(.loading) : .read(.available(report))
         case (.failure(let error)?, let requested?):
-            let retained = LocalReportRetention.retained(
-                viewModel.periodReport(for: tool, period: period)?.state.report, for: requested)
+            // An earlier report is kept only for the population it was read for: its own span
+            // must name this window (for a finished week, the same end too), and it keeps that
+            // span, so old totals are never dated by a new one.
+            let held = viewModel.periodReport(for: tool, period: period)
+            let sameSpan = held.map { $0.span.sameWindow(as: span, period: period) } ?? false
+            let retained = sameSpan
+                ? LocalReportRetention.retained(held?.state.report, for: requested) : nil
+            if retained != nil, let held { entrySpan = held.span }
             state = .read(.unavailable(retained: retained, failedAt: now))
             Logger.warning("Period local report read failed", component: .attributionEngine,
                            metadata: ["tool": tool.rawValue, "period": "\(period)",
@@ -1197,7 +1204,8 @@ final class PollCoordinator {
         }
         viewModel.applyPeriodSpan(tool: tool, period: period, recheck, now: handedOverAt)
         viewModel.applyPeriodReport(tool: tool, period: period,
-                                    PeriodReportEntry(state: state, key: readKey, span: span),
+                                    PeriodReportEntry(state: state, key: readKey,
+                                                      span: entrySpan),
                                     now: handedOverAt)
         onPeriodReportAppliedForTesting?(tool, period, state)
         if periodRefreshPending.remove(slot) != nil {
