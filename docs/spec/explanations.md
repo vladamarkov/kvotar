@@ -100,7 +100,10 @@ gesture; two timings would make them disagree.
   (`ExplanationTiming.settle`; the anatomy has its own copy of the guard, `appearedAt` in
   `HeaderSectionView`)
 - **Click to pin.** A click pins the card; a second click on the same element releases it; a click
-  on another element pins that one instead. While a card is pinned, no peek opens.
+  on another element pins that one instead. While a card is pinned, no peek opens. One
+  exception: the `By project` segment of the usage breakdown's view switch, whose click only
+  switches the view, so its card is hover-only (maintainer, 2026-12-07;
+  [usage breakdown, Decided 29](usage-breakdown.md#decided)).
   (`togglePinnedCard`; `testSecondClickReleasesAndAnotherElementReplaces`,
   `testNoPeekOpensUnderAPin`)
 - **One pinned thing at a time.** Pinning a card releases a pinned anatomy, and pinning the anatomy
@@ -225,7 +228,7 @@ element each tagged place carries, and its live line.
 | E-23 On this Mac | The project view's summary row, in every period | `·live`: the age of the newest request in the period; dropped when the period has none |
 | E-24 Most recent | The `◷` marker beside the most recent project | — |
 | E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
-| E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where one click selects the project view and pins the card | — |
+| E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where the card shows on hover only: a click there only selects the project view ([usage breakdown, Decided 29](usage-breakdown.md#decided)) | — |
 | E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, filled from the provider's figures and its own time (`ExplanationRegistry.productCard`) |
 | E-28 Coding agent | A `Claude Code` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
 | E-29 Less than one | A Claude product row reading `<1%` for a reported 0 % beside a usage share above zero | The whole card `E-29·lessThanOne`, with the name and the share |

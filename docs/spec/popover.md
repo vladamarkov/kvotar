@@ -424,7 +424,7 @@ What the usage breakdown shows, in which period and with which cards, is
    `Today` shows that one step.
 3. In a period that has a split (Claude's weeks), the view switch `By product | By project`,
    the same segmented style. Its `By project` segment carries the `By project` card at its own
-   place: one click selects the project view and pins the card. It is not drawn without a split
+   place, on hover only: a click selects the project view and pins nothing. It is not drawn without a split
    or with the off switch off.
 
    **The product view** replaces everything below the switches: a bar against the whole weekly

@@ -82,6 +82,11 @@ steps of [How it lands](#how-it-lands).
 28. **Codex's current week has no product line** (maintainer, 2026-12-07). On the Codex tab
     `This week` shows projects only, for every account: no line, no link, no switch. Reason:
     nothing can be shown there until the week ends.
+29. **A view switch segment's click has one job, switching the view** (maintainer,
+    2026-12-07). A click on `By project` or `By product` only selects the view and pins
+    nothing; the `By project` card shows on hover only. Pinning on rows, the total, the bar and
+    the heading is unchanged. Reason: in the real popover a click that also opened a card read
+    as two actions for one click.
 
 Defaults taken while building step E, where the rules above were silent:
 
@@ -95,8 +100,8 @@ Defaults taken while building step E, where the rules above were silent:
   coding-agent row and a `— not reported` row are written; nothing draws them until step F.
 - **Chip and bar colours follow the row's position** in a fixed palette with none of the status
   colours.
-- **The `By project` button keeps click-to-pin:** one click selects the project view and pins
-  its card at the button.
+- **Superseded by Decided 29: the `By project` button kept click-to-pin.** Its click now only
+  selects; its card peeks on hover.
 - **A split with no provider time** reads `46% used · saved split`, and its card drops the
   "as of" sentence; the live card drops its "Reported … ago" sentence.
 - **Rows with no weekly total keep the rows, the bar and the switch;** the total line and its
@@ -246,9 +251,9 @@ the rows of the chosen view.
 - **A period with a split opens on products.** A click on the switch is remembered across
   periods and tabs for the session, like the tab pick ([popover](popover.md#which-tab-opens)).
   It is not kept across a relaunch.
-- **One click on `By project` selects the project view and pins that button's card** (the
-  `By project` card in [Hover cards](#hover-cards)) at the button, which stays on screen;
-  resting on it peeks. `By product` has no card: its click only selects.
+- **A click on either segment only selects its view; it pins nothing** (Decided 29). Resting
+  on `By project` peeks its card (the `By project` card in [Hover cards](#hover-cards)) at the
+  button's own site. `By product` has no card.
 - **With the off switch off** there is no switch and the project view is drawn in every period
   ([The off switch](#the-off-switch)).
 - **Superseded: the dated product view.** An earlier agreement had a link that opened an older
@@ -1016,8 +1021,9 @@ Step E:
 - The render data: `DisplayFormatter+ProductView.swift` (`productParts`, `productView`,
   `productRow`, `noSplitLine`, `Fmt.spelledAge`, `Fmt.dayAndClock`); `LocalActivitySection.View`,
   `ProductView`, `ProductRow`, `ProductSegment` and the new `VisibleRow` cases; the cards E-27 to
-  E-30 in `ExplanationRegistry` (`productCard`); `Theme.productPalette`. The view choice and the
-  pin: `AppViewModel.pickedView`, `selectView`, `pinCard`. The diagnostics snapshot records a
+  E-30 in `ExplanationRegistry` (`productCard`); `Theme.productPalette`. The view choice:
+  `AppViewModel.pickedView`, `selectView`; the `By project` card is hover-only
+  (`explainable(…, pinsOnClick: false)`). The diagnostics snapshot records a
   product element by its ID and constant site only. (tests `DisplayFormatterProductViewTests`,
   `AppViewModelUsageBreakdownTests`, `AppViewModelExplanationSnapshotTests.testAProductViewRecordsItsElementsWithoutNamesOrFigures`,
   `ExplanationRegistryTests`, `ThemeContrastTests.testProductColoursReadAsGraphics`,
