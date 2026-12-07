@@ -208,7 +208,8 @@ extension LocalReportPeriod {
         case .failed: records = .failed
         case .read(let evidence):
             records = .read(current: evidence?.current.record, previous: evidence?.previous,
-                            previousFailed: evidence?.previousLookupFailed ?? false)
+                            previousFailed: evidence?.previousLookupFailed ?? false,
+                            splitRejected: evidence?.readingSplitRejected ?? false)
         }
         var products: [LocalReportPeriod: ProductResult] = [:]
         var evidence: [LocalReportPeriod: ProductEvidence] = [:]
@@ -234,9 +235,12 @@ extension LocalReportPeriod {
         case failed
         /// The current record (none when there is none or the reset is ambiguous) and the
         /// adjoining previous one; `previousFailed` when the query for that one failed, which
-        /// leaves `This week` standing and makes `Last week` a failed lookup.
+        /// leaves `This week` standing and makes `Last week` a failed lookup. `splitRejected`
+        /// when the same read judged the reading's own split and did not accept it (or could
+        /// not judge it): that split's start then never bounds a week.
         case read(current: SQLiteStore.WeeklyWindowRecord?,
-                  previous: SQLiteStore.WeeklyWindowRecord?, previousFailed: Bool)
+                  previous: SQLiteStore.WeeklyWindowRecord?, previousFailed: Bool,
+                  splitRejected: Bool)
     }
 
     /// `This week` or `Last week` from records already read, `snapshot` degraded at `now`. The
@@ -249,19 +253,25 @@ extension LocalReportPeriod {
         guard let snapshot, snapshot.weeklyWindow != nil else { return .unknownBounds }
         let record: SQLiteStore.WeeklyWindowRecord?
         let previous: SQLiteStore.WeeklyWindowRecord?
+        var splitRejected = false
         switch records {
         case .failed: return .lookupFailed
         case .noStore:
             if self == .lastWeek { return .unknownBounds }
             record = nil; previous = nil
         case .none: record = nil; previous = nil
-        case .read(let current, let adjoining, let previousFailed):
+        case .read(let current, let adjoining, let previousFailed, let rejected):
             if self == .lastWeek, previousFailed { return .lookupFailed }
-            record = current; previous = adjoining
+            record = current; previous = adjoining; splitRejected = rejected
         }
-        let start = record?.periodStart ?? polledAt.flatMap {
-            snapshot.liveWeeklyStart(polledAt: $0)
-        }
+        // A split the store refused (one naming another recorded week's start, say) is refused
+        // here too: the week starts at its reset less its width, as the product view reads it.
+        let start = record?.periodStart ?? (splitRejected
+            ? snapshot.weeklyWindow.map {
+                $0.resetsAt.addingTimeInterval(
+                    -TimeInterval($0.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))
+            }
+            : polledAt.flatMap { snapshot.liveWeeklyStart(polledAt: $0) })
         if self == .thisWeek {
             return wrap(interval(now: now, calendar: calendar, currentWeekStart: start))
         }
@@ -384,5 +394,13 @@ extension QuotaSnapshot {
             .compactMap { $0?.addingTimeInterval(tolerance) }
             .filter { $0 >= now }
         return ends.min()
+    }
+}
+
+extension SQLiteStore.WeeklyProductEvidence {
+    /// Whether this read judged the reading's own split and did not accept it, or could not
+    /// judge it. Such a split shows no products and supplies no week start.
+    public var readingSplitRejected: Bool {
+        readingSplitFailed || (readingSplit.map { $0 != .fits } ?? false)
     }
 }

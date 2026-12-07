@@ -223,7 +223,7 @@ final class ProductSplitResolutionTests: XCTestCase {
     }
 
     /// Week A is stored; B's write failed; B's split names A's start: refused, as the writer
-    /// refuses it.
+    /// refuses it, and the week spans refuse it too.
     func testAFailedFirstWriteStillRefusesAStoredWeeksStart() async throws {
         let startA = resetA.addingTimeInterval(-week + 1800)
         try await write(claude(alice, reset: resetA,
@@ -233,6 +233,39 @@ final class ProductSplitResolutionTests: XCTestCase {
                                                           asOf: d("2026-11-12T11:58:00Z")))
         let products = await resolve(b, polledAt: "2026-11-12T12:00:00Z")
         XCTAssertEqual(products[.thisWeek]?.split, ProductSplit.none)
+
+        // The project view reads the same verdict: the refused split's start bounds nothing.
+        // B starts at its reset less its width, and the assumed `Last week` ends there.
+        let spans = await LocalReportPeriod.resolveReading(
+            snapshot: b, polledAt: d("2026-11-12T12:00:00Z"), restored: false, store: store,
+            now: d("2026-11-12T12:00:00Z"), calendar: calendar).spans
+        let thisWeek = try XCTUnwrap(spans[.thisWeek]?.interval)
+        XCTAssertEqual(thisWeek.start, d("2026-11-10T09:00:00Z"))
+        XCTAssertEqual(thisWeek.end, d("2026-11-12T12:00:00Z"))
+        guard case .assumed(let lastWeek) = spans[.lastWeek] else {
+            return XCTFail("\(String(describing: spans[.lastWeek]))")
+        }
+        XCTAssertEqual(lastWeek.start, d("2026-11-03T09:00:00Z"))
+        XCTAssertEqual(lastWeek.end, d("2026-11-10T09:00:00Z"))
+
+        // A project used only on 6 November is last week's, not this week's.
+        var event = TokenEvent(tool: .claude, sessionId: "s-6nov", project: "/u/proj-6nov",
+                               model: "claude-fable-5-1", surfaceBucket: "Claude Code",
+                               startedAt: d("2026-11-06T15:00:00Z"), inputTokens: 1_000,
+                               outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0,
+                               recordedAt: d("2026-11-06T15:00:00Z"), dedupKey: "req-6nov")
+        event.accountKey = alice
+        try await store.writeTokenEvents([event])
+        let reader = DailyLocalReportReader(store: store,
+                                            valueEngine: EstimatedValueEngine(store: store))
+        let shownThisWeek = try await reader.report(
+            tool: .claude, period: .thisWeek, interval: thisWeek,
+            readAt: d("2026-11-12T12:00:00Z"), account: nil, owner: nil)
+        XCTAssertEqual(shownThisWeek.projects.map(\.name), [])
+        let shownLastWeek = try await reader.report(
+            tool: .claude, period: .lastWeek, interval: lastWeek,
+            readAt: d("2026-11-12T12:00:00Z"), account: nil, owner: nil)
+        XCTAssertEqual(shownLastWeek.projects.map(\.name), ["/u/proj-6nov"])
     }
 
     /// The reading's split is refused (stale) while an older valid split is saved for the same
