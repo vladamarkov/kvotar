@@ -404,6 +404,23 @@ public final class AppViewModel: ObservableObject {
         if shownPeriod(tool) == period { renderDisplay(tool: tool, now: now) }
     }
 
+    /// A resolved span applies only to the reading it was resolved for: once the reading on screen
+    /// has another key (`PeriodSpanKey`), that resolution is dropped, so a later reading with the
+    /// old key's values never draws against a span resolved before the store changed.
+    private func dropResolutionsOfAnotherReading(_ tool: Tool, render: LastRender, now: Date) {
+        guard var reports = periodReports[tool] else { return }
+        let snapshot: QuotaSnapshot
+        switch render {
+        case .live(let s, _, _, _, _, _, _, _, _, _): snapshot = s
+        case .cached(let s, _, _, _, _): snapshot = s
+        }
+        for (period, resolved) in reports.spans
+        where resolved.key != period.spanKey(snapshot: snapshot, now: now, calendar: .current) {
+            reports.spans[period] = nil
+        }
+        periodReports[tool] = reports
+    }
+
     /// Opens the hidden projects in place, on the period shown now; only where the overflow
     /// opens in place (every period but `Today`).
     public func expandProjects(tool: Tool) {
@@ -775,6 +792,7 @@ public final class AppViewModel: ObservableObject {
     func renderDisplay(tool: Tool, now: Date) {
         guard let render = lastRender[tool] else { return }
         let shownBefore = shownPeriod(tool)
+        dropResolutionsOfAnotherReading(tool, render: render, now: now)
         defer {
             // A period change closes the in-place list: coming back finds it closed.
             if shownPeriod(tool) != shownBefore { expandedProjects[tool] = nil }

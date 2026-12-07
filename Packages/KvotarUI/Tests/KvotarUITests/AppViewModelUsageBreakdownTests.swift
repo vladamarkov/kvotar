@@ -263,4 +263,102 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
                                      .thisWeek, for: second, now: now), now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), ["later"])
     }
+
+    /// A Codex five-hour window whose reset moves forward 30 s: within the reset jitter, so the
+    /// same window for grouping, but its start moved too, and a project whose only request was
+    /// ten seconds after the old start is outside the new window. The report read for the old
+    /// reading is not drawn under the new one, nor under a later reading that repeats the old
+    /// values before its span is resolved again.
+    func testAResetMovedWithinTheJitterNeverDrawsTheOldWindowsReport() {
+        let reset = now.addingTimeInterval(2 * 3600)
+        func reading(_ reset: Date) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: 38, primaryResetsAt: reset,
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: nil,
+                          secondaryResetsAt: nil, rateLimitReached: false,
+                          source: .appServerRPC, planType: "plus", accountKey: .unidentified)
+        }
+        func report(_ project: String, from start: Date) -> DailyLocalReport {
+            DailyLocalReport(
+                tool: .codex, dayStart: start, readUntil: now, totalTokens: 500,
+                sessionCount: 1, cacheHitRatio: nil,
+                projects: [DailyLocalReport.Project(name: "/u/\(project)", tokens: 500,
+                                                    models: [],
+                                                    latestEventAt: start.addingTimeInterval(10),
+                                                    value: 0)],
+                lastEventAt: start.addingTimeInterval(10), value: 0)
+        }
+        let vm = AppViewModel()
+        vm.setAccount(tool: .codex, account: .unidentified)
+        let first = reading(reset)
+        vm.apply(tool: .codex, snapshot: first, forecast: forecast(.codex), state: .healthy,
+                 now: now)
+        XCTAssertEqual(vm.shownPeriod(.codex), .fiveHour)
+        vm.deliverPeriodReport(tool: .codex, period: .fiveHour,
+                               .held(.read(.available(report("edge", from: reset - 18_000))),
+                                     .fiveHour, for: first, now: now), now: now)
+        XCTAssertEqual(vm.codexState.localActivity?.projects.map(\.name), ["edge"])
+
+        let moved = reading(reset.addingTimeInterval(30))
+        vm.apply(tool: .codex, snapshot: moved, forecast: forecast(.codex), state: .healthy,
+                 now: now)
+        XCTAssertEqual(vm.codexState.localActivity?.availability, .loading)
+        XCTAssertEqual(vm.codexState.localActivity?.projects.map(\.name), [])
+
+        // The old values again, before anything is resolved for them: still not drawn.
+        vm.apply(tool: .codex, snapshot: first, forecast: forecast(.codex), state: .healthy,
+                 now: now)
+        XCTAssertEqual(vm.codexState.localActivity?.projects.map(\.name), [],
+                       "a span resolved before the reading changed is not reused")
+
+        vm.apply(tool: .codex, snapshot: moved, forecast: forecast(.codex), state: .healthy,
+                 now: now)
+        vm.deliverPeriodReport(tool: .codex, period: .fiveHour,
+                               .held(.read(.available(report("inside", from: reset + 30 - 18_000))),
+                                     .fiveHour, for: moved, now: now), now: now)
+        XCTAssertEqual(vm.codexState.localActivity?.projects.map(\.name), ["inside"])
+    }
+
+    /// An unidentified Claude account: the split's start is the same in both readings, but the
+    /// first one's `as_of` is stale, so its week is the fallback; the second one's is fresh, so
+    /// the supplied start counts. The fallback week's report is not drawn under the second.
+    func testAnAsOfThatMakesTheSuppliedStartCountNeverDrawsTheFallbackWeek() {
+        let reset = now.addingTimeInterval(3 * 86_400)
+        let fallbackStart = reset.addingTimeInterval(-604_800)
+        let laterStart = fallbackStart.addingTimeInterval(2 * 86_400)
+        func reading(asOf: Date) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .claude, primaryUsedPct: 38,
+                          primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: 14,
+                          secondaryResetsAt: reset, rateLimitReached: false,
+                          extraUsage: .disabled, planType: "pro", accountKey: .unidentified,
+                          weeklySplit: WeeklySplit(rows: [WeeklySplit.Row(
+                              key: "claude_code", displayName: "Claude Code",
+                              percentOfLimit: 10, percentOfUsage: 100)!],
+                                                   windowStartedAt: laterStart, asOf: asOf))
+        }
+        let stale = reading(asOf: laterStart.addingTimeInterval(-3600))
+        let fresh = reading(asOf: laterStart.addingTimeInterval(3600))
+        XCTAssertEqual(stale.liveWeeklyStart(polledAt: now), fallbackStart)
+        XCTAssertEqual(fresh.liveWeeklyStart(polledAt: now), laterStart)
+        let firstDay = DailyLocalReport(
+            tool: .claude, dayStart: fallbackStart, readUntil: now, totalTokens: 500,
+            sessionCount: 1, cacheHitRatio: nil,
+            projects: [DailyLocalReport.Project(name: "/u/first-day", tokens: 500, models: [],
+                                                latestEventAt: fallbackStart + 3600, value: 0)],
+            lastEventAt: fallbackStart + 3600, value: 0)
+        let vm = AppViewModel()
+        vm.setAccount(tool: .claude, account: .unidentified)
+        vm.apply(tool: .claude, snapshot: stale, forecast: forecast(.claude), state: .healthy,
+                 now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
+                               .held(.read(.available(firstDay)), .thisWeek, for: stale, now: now),
+                               now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), ["first-day"])
+
+        vm.apply(tool: .claude, snapshot: fresh, forecast: forecast(.claude), state: .healthy,
+                 now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.availability, .loading)
+        XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), [])
+    }
 }

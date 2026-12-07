@@ -46,26 +46,27 @@ public enum LocalPeriodReportState: Sendable, Equatable {
     }
 }
 
-/// What a period's span is resolved from in the reading, known without the store: the anchoring
-/// reset (`LocalReportPeriod.windowAnchor`), the start the reading's split supplies (weeks only)
-/// and the account. Two readings with equal keys resolve the period to the same span; a reading
-/// with another key needs its span resolved again before anything read for the old one is drawn.
+/// What a period's span is resolved from in the reading, known without the store, compared
+/// exactly: the anchoring reset (`LocalReportPeriod.windowAnchor`) and the anchoring window's
+/// width, for the weeks the start the reading's split supplies and whether the reading's own
+/// checks accept it (it names a product, it is before the reset, its `as_of` is not stale), and
+/// the account. A reading whose key differs in any of these may resolve to another population,
+/// so nothing resolved or read for the old key is drawn or published for it. The reset jitter
+/// tolerance groups windows (`sameAnchor`, retention); it never makes two keys equal.
 public struct PeriodSpanKey: Sendable, Equatable {
     public let anchor: Date?
+    public let width: Int?
     public let suppliedStart: Date?
+    public let suppliedStartUsable: Bool
     public let account: AccountKey?
 
-    public init(anchor: Date?, suppliedStart: Date?, account: AccountKey?) {
+    public init(anchor: Date?, width: Int? = nil, suppliedStart: Date?,
+                suppliedStartUsable: Bool = false, account: AccountKey?) {
         self.anchor = anchor
+        self.width = width
         self.suppliedStart = suppliedStart
+        self.suppliedStartUsable = suppliedStartUsable
         self.account = account
-    }
-
-    /// Anchors within the reset jitter are one window; the supplied start and the account must
-    /// be equal.
-    public static func == (a: PeriodSpanKey, b: PeriodSpanKey) -> Bool {
-        LocalReportPeriod.sameAnchor(a.anchor, b.anchor) && a.suppliedStart == b.suppliedStart
-            && a.account == b.account
     }
 }
 
@@ -154,10 +155,29 @@ extension LocalReportPeriod {
     /// degraded, as `span` and the header read them.
     public func spanKey(snapshot: QuotaSnapshot?, now: Date, calendar: Calendar) -> PeriodSpanKey {
         let effective = snapshot?.degradingExpiredWindows(now: now)
-        let weekly = self == .thisWeek || self == .lastWeek
-        return PeriodSpanKey(anchor: windowAnchor(snapshot: snapshot, now: now, calendar: calendar),
-                             suppliedStart: weekly ? effective?.weeklySplit?.windowStartedAt : nil,
-                             account: effective?.accountKey)
+        let anchor = windowAnchor(snapshot: snapshot, now: now, calendar: calendar)
+        switch self {
+        case .thisWeek, .lastWeek:
+            let weekly = effective?.weeklyWindow
+            let split = effective?.weeklySplit
+            var usable = false
+            if let weekly, let split, !split.namedRows.isEmpty, let start = split.windowStartedAt {
+                func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
+                usable = seconds(start) < seconds(weekly.resetsAt)
+                    && !(split.asOf.map {
+                        WeeklySplit.isStale(asOf: seconds($0), windowStart: seconds(start))
+                    } ?? false)
+            }
+            return PeriodSpanKey(anchor: anchor, width: weekly?.windowSeconds,
+                                 suppliedStart: split?.windowStartedAt,
+                                 suppliedStartUsable: usable, account: effective?.accountKey)
+        case .fiveHour:
+            return PeriodSpanKey(anchor: anchor, width: effective?.primaryWindowSeconds,
+                                 suppliedStart: nil, account: effective?.accountKey)
+        case .today, .thisMonth:
+            return PeriodSpanKey(anchor: anchor, suppliedStart: nil,
+                                 account: effective?.accountKey)
+        }
     }
 
     /// Whether two anchors name one window: both absent, or within the reset jitter.
