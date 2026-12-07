@@ -17,9 +17,6 @@ final class DisplayFormatterProductViewTests: XCTestCase {
     override func setUp() {
         super.setUp()
         FixtureTimeZone.pin(self)
-        let previous = Fmt.clockLocale
-        Fmt.clockLocale = Locale(identifier: "en_US")
-        addTeardownBlock { Fmt.clockLocale = previous }
     }
 
     // MARK: Fixtures
@@ -266,13 +263,17 @@ final class DisplayFormatterProductViewTests: XCTestCase {
                        "**46% used.** How much of the weekly limit this account has used. Rows are rounded, so they may not add up.")
     }
 
-    /// On a 24-hour Mac the new dates and times read on a 24-hour clock.
-    func testTheSavedTimeFollowsTheTwentyFourHourSetting() {
-        Fmt.clockLocale = Locale(identifier: "en_GB")
+    /// One clock style per screen: the product view's times read like the header's
+    /// (`Fmt.clock`, `1:58 pm`), so a 24-hour setting on the Mac does not change these strings.
+    /// The strings take no locale input; the run's own setting, whatever it is, must not show.
+    func testTheSavedTimeUsesThePopoversClockWhateverTheMacsSetting() {
         let s = section(saved([row("Chats", limit: 5)], weekly: 46, asOf: wednesday, closed: true,
                               meter: 48, meterAt: wednesday), period: .lastWeek)
-        XCTAssertEqual(s.productView?.totalLeft, "46% used · split as of Wed 11 Nov, 13:58")
-        XCTAssertEqual(s.productView?.totalCard?.contains("48% at 13:58 on Wed 11 Nov."), true)
+        XCTAssertEqual(s.productView?.totalLeft, "46% used · split as of Wed 11 Nov, 1:58 pm")
+        XCTAssertEqual(s.productView?.totalCard?.contains("48% at 1:58 pm on Wed 11 Nov."), true)
+        XCTAssertEqual(Fmt.clock(wednesday), "1:58 pm", "the header's clock, the same style")
+        XCTAssertFalse((s.productView?.totalLeft ?? "").contains("13:58"))
+        XCTAssertFalse((s.productView?.totalCard ?? "").contains("13:58"))
     }
 
     /// A `Claude Code` row opens the card of the value on screen.

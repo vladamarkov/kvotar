@@ -206,26 +206,9 @@ extension DisplayFormatter {
     }
 }
 
+// The product view's times use the popover's one clock style, `Fmt.clock` (`2:03 am`), like the
+// header and the other cards, whatever the Mac's 12/24-hour setting.
 extension Fmt {
-    /// The locale whose hour cycle the product view's dates and times follow: the Mac's own
-    /// 12/24-hour setting. Tests set another to check both forms.
-    nonisolated(unsafe) static var clockLocale: Locale = .autoupdatingCurrent
-
-    /// Whether `clockLocale` reads time on a 24-hour clock.
-    static var uses24HourClock: Bool {
-        !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: clockLocale) ?? "h a")
-            .contains("a")
-    }
-
-    /// `2:03 am`, or `02:03` on a 24-hour Mac.
-    static func hourClock(_ date: Date) -> String {
-        if !uses24HourClock { return clock(date) }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
-    }
-
     /// `Tue 10 Nov`.
     static func weekdayDayMonth(_ date: Date) -> String {
         let f = DateFormatter()
@@ -236,12 +219,12 @@ extension Fmt {
 
     /// `Tue 10 Nov, 2:03 am`: a saved split's own time.
     static func dayAndClock(_ date: Date) -> String {
-        "\(weekdayDayMonth(date)), \(hourClock(date))"
+        "\(weekdayDayMonth(date)), \(clock(date))"
     }
 
     /// `1:58 pm on Wed 11 Nov`: a closed week's last meter reading.
     static func clockOnDay(_ date: Date) -> String {
-        "\(hourClock(date)) on \(weekdayDayMonth(date))"
+        "\(clock(date)) on \(weekdayDayMonth(date))"
     }
 
     /// `2 minutes ago`, spelled out, for the live split's card only: seconds under a minute,
