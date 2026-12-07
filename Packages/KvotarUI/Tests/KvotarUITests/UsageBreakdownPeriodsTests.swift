@@ -118,6 +118,31 @@ final class UsageBreakdownPeriodsTests: XCTestCase {
         XCTAssertEqual(cx.localActivity?.period, .today)
     }
 
+    /// The other opening rules, through the real headers too: a five-hour window with a value
+    /// opens `5-hour`; a spent weekly that leads opens `This week`; a monthly limit that leads
+    /// opens `This month`.
+    func testTheOtherOpeningsThroughTheHeader() {
+        let fiveHour = DisplayFormatter.claude(state: .healthy, snapshot: snap(), forecast: nil,
+                                               now: now)
+        XCTAssertEqual(fiveHour.header?.limit?.id, .primaryWindow)
+        XCTAssertEqual(fiveHour.localActivity?.period, .fiveHour)
+
+        let spent = DisplayFormatter.claude(state: .overQuota,
+                                            snapshot: snap(primary: 20, secondary: 100),
+                                            forecast: nil, now: now)
+        XCTAssertEqual(spent.header?.limit?.id, .secondaryWindow, "the weekly that stopped you")
+        XCTAssertEqual(spent.localActivity?.period, .thisWeek)
+
+        let monthlyOnly = QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                                        secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                        rateLimitReached: nil, monthlyLimit: monthly,
+                                        source: .appServerRPC, planType: "enterprise")
+        let cx = DisplayFormatter.codex(state: .nullWindow, snapshot: monthlyOnly, forecast: nil,
+                                        now: now)
+        XCTAssertEqual(cx.header?.limit?.id, .monthly)
+        XCTAssertEqual(cx.localActivity?.period, .thisMonth)
+    }
+
     func testNoReadingOffersTodayOnly() {
         XCTAssertEqual(UsageBreakdownPeriods.steps(snapshot: nil), [.today])
         XCTAssertEqual(UsageBreakdownPeriods.openingStep(selection: .empty, snapshot: nil), .today)
