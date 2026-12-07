@@ -324,7 +324,8 @@ public actor CodexAccountAdapter: AccountAdapter {
         }
         bindingSerial += 1
         historyBinding = CodexHistoryBinding(account: owner, workspaceId: workspace,
-                                             fingerprint: fingerprint, serial: bindingSerial)
+                                             fingerprint: fingerprint, serial: bindingSerial,
+                                             signInChanges: signInChangeCount)
     }
 
     private static func isAdvertisedWait(_ error: Error) -> Bool {
@@ -981,6 +982,11 @@ public protocol CodexHistoryReading: Sendable {
     func fetchWeeklyHistory(serial: Int) async -> CodexHistoryFetch
     /// How many times this process has seen the sign-in file change.
     func signInChanges() async -> Int
+    /// The binding held for `account`'s last accepted reading, with the change count taken with
+    /// that reading; `nil` when none.
+    func historyBindingProof(for account: AccountKey) async -> CodexHistoryProof?
+    /// Whether the sign-in file is, right now, a regular file in a Codex home that is not a link.
+    func historySignInIsPlain() async -> Bool
 }
 
 extension CodexAccountAdapter: CodexHistoryReading {
@@ -998,4 +1004,12 @@ extension CodexAccountAdapter: CodexHistoryReading {
     }
 
     public func signInChanges() -> Int { signInChangeCount }
+
+    public func historyBindingProof(for account: AccountKey) -> CodexHistoryProof? {
+        guard let historyBinding, historyBinding.account == account else { return nil }
+        return CodexHistoryProof(serial: historyBinding.serial,
+                                 signInChanges: historyBinding.signInChanges)
+    }
+
+    public func historySignInIsPlain() -> Bool { auth.identityNow() != nil }
 }

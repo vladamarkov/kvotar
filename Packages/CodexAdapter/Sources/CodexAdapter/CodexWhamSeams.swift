@@ -34,13 +34,30 @@ public struct CodexHistoryBinding: Sendable, Equatable {
     public let fingerprint: CodexSignInFile.Fingerprint
     /// Raised with every new binding, so a request built from an older one is told apart.
     public let serial: Int
+    /// How many sign-in changes the adapter had seen in this process when the reading that
+    /// proved this binding was taken. Only this count, the proving reading's own, may lift a
+    /// refusal marker.
+    public let signInChanges: Int
 
     public init(account: AccountKey, workspaceId: String,
-                fingerprint: CodexSignInFile.Fingerprint, serial: Int) {
+                fingerprint: CodexSignInFile.Fingerprint, serial: Int, signInChanges: Int = 0) {
         self.account = account
         self.workspaceId = workspaceId
         self.fingerprint = fingerprint
         self.serial = serial
+        self.signInChanges = signInChanges
+    }
+}
+
+/// What the coordinator needs of a binding: its serial, and the sign-in change count captured
+/// with the reading that proved it.
+public struct CodexHistoryProof: Sendable, Equatable {
+    public let serial: Int
+    public let signInChanges: Int
+
+    public init(serial: Int, signInChanges: Int) {
+        self.serial = serial
+        self.signInChanges = signInChanges
     }
 }
 
