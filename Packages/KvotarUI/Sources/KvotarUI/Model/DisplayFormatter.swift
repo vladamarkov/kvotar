@@ -378,6 +378,8 @@ public enum DisplayFormatter {
                               dailyReport: DailyLocalReportState? = nil,
                               period: LocalReportPeriod? = nil,
                               periodReports: PeriodReports = .empty,
+                              view: LocalActivitySection.View? = nil,
+                              productsEnabled: Bool = true,
                               connection: ClaudeAppConnection? = nil,
                               now: Date = Date()) -> ClaudeDisplayState {
         // Stale render (STEP_32, §9.3): cached/restored data keeps showing with a grey dot and an
@@ -489,7 +491,9 @@ public enum DisplayFormatter {
                                                 offMachine: offMachine,
                                                 monthlyAttribution: monthlyAttribution,
                                                 staleAsOf: staleAsOf,
-                                                retrospective: idleLastWindow != nil, now: now))
+                                                retrospective: idleLastWindow != nil,
+                                                view: view, productsEnabled: productsEnabled,
+                                                now: now))
     }
 
     // MARK: Popover — Codex (UI Spec Part 2 §2)
@@ -512,6 +516,8 @@ public enum DisplayFormatter {
                              dailyReport: DailyLocalReportState? = nil,
                              period: LocalReportPeriod? = nil,
                              periodReports: PeriodReports = .empty,
+                             view: LocalActivitySection.View? = nil,
+                             productsEnabled: Bool = true,
                              now: Date = Date()) -> CodexDisplayState {
         // Stale render + always-show: same rules as the Claude tab (STEP_32; REV-33 for the
         // hard-block red dot).
@@ -616,7 +622,9 @@ public enum DisplayFormatter {
                                                 offMachine: offMachine,
                                                 monthlyAttribution: monthlyAttribution,
                                                 staleAsOf: staleAsOf,
-                                                retrospective: idleLastWindow != nil, now: now))
+                                                retrospective: idleLastWindow != nil,
+                                                view: view, productsEnabled: productsEnabled,
+                                                now: now))
     }
 
     /// The freeze reason the source-tag hover card may name (UI Spec Part 3 §5.2 rule 4 —

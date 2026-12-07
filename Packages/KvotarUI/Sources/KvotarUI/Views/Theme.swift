@@ -87,6 +87,23 @@ enum Theme {
     static let claudeAccent = dyn(light: 0x185FA5, dark: 0x6FB0EE)
     static let codexAccent = dyn(light: 0x0F766E, dark: 0x5EC4B6)
 
+    /// The usage breakdown's product colours, in order: a row's chip and its bar segment take
+    /// the colour of the row's position, cycling past the end. None of them is a status colour
+    /// (green, amber, red, grey), so a product never reads as a verdict.
+    static let productPalette: [Color] = [
+        dyn(light: 0x5B4FC4, dark: 0x9D94F0),   // indigo
+        dyn(light: 0x0F766E, dark: 0x5EC4B6),   // teal
+        dyn(light: 0xA8327F, dark: 0xE58BCB),   // magenta
+        dyn(light: 0x806A12, dark: 0xD1B85E),   // olive
+        dyn(light: 0x2D6CB0, dark: 0x7FB5EA),   // slate blue
+    ]
+
+    /// The product colour for a row at `index`.
+    static func product(_ index: Int) -> Color {
+        productPalette[((index % productPalette.count) + productPalette.count)
+                       % productPalette.count]
+    }
+
     /// The accent for a tool's bars and tags.
     static func accent(_ tool: Tool) -> Color {
         switch tool {

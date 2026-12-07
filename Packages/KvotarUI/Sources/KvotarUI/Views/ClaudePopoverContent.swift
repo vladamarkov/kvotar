@@ -17,6 +17,8 @@ struct ClaudePopoverContent: View {
     var onOpenProjects: () -> Void = {}
     /// The reader picked another Usage breakdown period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
+    /// The reader picked a view on the `By product | By project` switch.
+    var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
     /// The in-place expansion of the hidden projects, and the click that opens it.
     var projectsExpanded: Bool = false
     var onExpandProjects: () -> Void = {}
@@ -55,7 +57,8 @@ struct ClaudePopoverContent: View {
                     LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
                                              onOpenProjects: onOpenProjects,
                                              onExpandProjects: onExpandProjects,
-                                             onSelectPeriod: onSelectPeriod)
+                                             onSelectPeriod: onSelectPeriod,
+                                             onSelectView: onSelectView)
                     LocalValueSectionView(section: local)
                 }
                 // Usage-credits card (§2.4a): renders last on the Claude tab, below the estimated

@@ -180,12 +180,14 @@ extension LocalReportPeriod {
     /// One reading's spans and the products of its two weeks, from **one** store read for both
     /// weeks (`SQLiteStore.weeklyProductEvidence`): the week spans and the products rest on the
     /// same record results. With `includeRows: false` no split row is read, and a week whose
-    /// products need its rows has no entry (`ProductSplit.resolve`).
+    /// products need its rows has no entry (`ProductSplit.resolve`); `evidence` still names
+    /// what each week rests on, so a refresh can tell whether products it holds still fit.
     public static func resolveReading(snapshot rawSnapshot: QuotaSnapshot?, polledAt: Date?,
                                       restored: Bool, store: SQLiteStore?, now: Date,
                                       calendar: Calendar, includeRows: Bool = true) async
         -> (spans: [LocalReportPeriod: LocalPeriodSpan],
-            products: [LocalReportPeriod: ProductResult]) {
+            products: [LocalReportPeriod: ProductResult],
+            evidence: [LocalReportPeriod: ProductEvidence]) {
         let snapshot = rawSnapshot?.degradingExpiredWindows(now: now)
         var spans: [LocalReportPeriod: LocalPeriodSpan] = [:]
         for period in resolvedPeriods where period != .thisWeek && period != .lastWeek {
@@ -207,13 +209,15 @@ extension LocalReportPeriod {
             records = .read(current: evidence?.current.record, previous: evidence?.previous)
         }
         var products: [LocalReportPeriod: ProductResult] = [:]
+        var evidence: [LocalReportPeriod: ProductEvidence] = [:]
         for period in [LocalReportPeriod.thisWeek, .lastWeek] {
             spans[period] = period.weekSpan(snapshot: snapshot, polledAt: polledAt,
                                             records: records, now: now, calendar: calendar)
             products[period] = ProductSplit.resolve(period, snapshot: snapshot,
                                                     polledAt: polledAt, read: read)
+            evidence[period] = ProductSplit.evidence(period, snapshot: snapshot, read: read)
         }
-        return (spans, products)
+        return (spans, products, evidence)
     }
 
     /// What a week's span rests on: the records one lookup found.

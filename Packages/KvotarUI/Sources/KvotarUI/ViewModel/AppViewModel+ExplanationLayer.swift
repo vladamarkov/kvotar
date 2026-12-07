@@ -88,6 +88,18 @@ extension AppViewModel {
                      metadata: ["element": target.element.specID, "site": target.site])
     }
 
+    /// Pin `target`'s card, whatever was pinned or peeked before: a click whose action is to
+    /// select and pin in one step (the `By project` button). Released as any pin is.
+    public func pinCard(_ target: ExplanationTarget) {
+        explanationTimer?.cancel()
+        explanationEndTimer?.cancel()
+        peekedCard = nil
+        releasePinnedAnatomy()
+        pinnedCard = target
+        Logger.debug("Hover card pinned", component: .appLifecycle,
+                     metadata: ["element": target.element.specID, "site": target.site])
+    }
+
     /// Release a pinned card — click-away scrim, Esc.
     public func releasePinnedCard() {
         explanationTimer?.cancel()

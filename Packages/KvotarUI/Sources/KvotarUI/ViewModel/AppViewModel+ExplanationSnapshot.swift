@@ -244,30 +244,62 @@ private struct ExplanationWalk {
             add(.breakdownTitle, site: LocalActivitySection.titleSite, label: nil,
                 value: section.title, live: nil, card: card)
         }
-        if let summary = section.summary {
-            add(.localActivity, site: site, label: summary.label, value: summary.value,
-                live: summary.explanationLive, card: summary.explanationCard(tool: tool, grain: grain))
-            if section.showsRateRows {
-                add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
-                    value: section.cacheHit, live: nil)
+        if section.viewSwitch != nil, let card = section.byProjectCard {
+            add(.byProject, site: LocalActivitySection.byProjectButtonSite,
+                label: LocalActivitySection.byProjectLabel, value: "", live: nil, card: card)
+        }
+        if section.view == .product, let product = section.productView {
+            productView(product)
+        } else {
+            if let summary = section.summary {
+                add(.localActivity, site: site, label: summary.label, value: summary.value,
+                    live: summary.explanationLive, card: summary.explanationCard(tool: tool, grain: grain))
+                if section.showsRateRows {
+                    add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
+                        value: section.cacheHit, live: nil)
+                }
             }
-        }
-        if !section.projects.isEmpty {
-            add(.byProject, site: LocalActivitySection.projectsSite, label: nil,
-                value: LocalActivitySection.projectsHeading, live: nil, card: section.projectsCard)
-        }
-        if section.projects.contains(where: \.isMostRecent) {
-            add(.projectRecency, site: LocalActivitySection.recencySite, label: nil,
-                value: LocalActivitySection.recencyMarker, live: nil)
-        }
-        if let elsewhere = section.elsewhere {
-            add(elsewhere.explanation, site: LocalActivitySection.elsewhereSite,
-                label: LocalActivitySection.elsewhereLabel, value: elsewhere.value,
-                live: elsewhere.live.map(ExplanationLive.shown), card: elsewhere.card)
+            if !section.projects.isEmpty {
+                add(.byProject, site: LocalActivitySection.projectsSite, label: nil,
+                    value: LocalActivitySection.projectsHeading, live: nil, card: section.projectsCard)
+            }
+            if section.projects.contains(where: \.isMostRecent) {
+                add(.projectRecency, site: LocalActivitySection.recencySite, label: nil,
+                    value: LocalActivitySection.recencyMarker, live: nil)
+            }
+            if let elsewhere = section.elsewhere {
+                add(elsewhere.explanation, site: LocalActivitySection.elsewhereSite,
+                    label: LocalActivitySection.elsewhereLabel, value: elsewhere.value,
+                    live: elsewhere.live.map(ExplanationLive.shown), card: elsewhere.card)
+            }
         }
         for (index, row) in section.valueRows.enumerated() {
             add(index == 0 ? .estTokenValue : .rollingHorizons, site: "estimated value",
                 label: row.label, value: row.value, live: nil)
+        }
+    }
+
+    /// The product view, drawn instead of the project view. Choice of the usage breakdown's
+    /// step E, the one exception to "as rendered": an element is recorded by its ID and its
+    /// constant site only, with a constant label, an empty value and the **unfilled** card
+    /// template, so no product name, no figure and no filled card reaches the bundle. Only
+    /// tagged targets are recorded: a bar with no total has no card, and an inert row none.
+    private mutating func productView(_ product: LocalActivitySection.ProductView) {
+        if let variant = product.totalVariant,
+           let template = ExplanationRegistry.liveTemplate(.productTotal, variant: variant,
+                                                           tool: tool) {
+            add(.productTotal, site: LocalActivitySection.productBarSite, label: nil, value: "",
+                live: nil, card: template)
+            add(.productTotal, site: LocalActivitySection.productTotalSite, label: nil,
+                value: "", live: nil, card: template)
+        }
+        for row in product.rows {
+            guard let element = row.explanation,
+                  let variant = DisplayFormatter.productRowVariant(element),
+                  let template = ExplanationRegistry.liveTemplate(element, variant: variant,
+                                                                  tool: tool) else { continue }
+            add(element, site: row.site, label: LocalActivitySection.productColumnHeading,
+                value: "", live: nil, card: template)
         }
     }
 

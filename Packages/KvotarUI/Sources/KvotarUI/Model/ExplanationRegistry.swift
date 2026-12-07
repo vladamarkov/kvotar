@@ -76,8 +76,20 @@ public enum ExplanationElement: String, CaseIterable, Sendable, Hashable {
     /// fixed cell**, like E-08: the whole card depends on the period (`·today`, `·fiveHour`,
     /// `·thisMonth`), and the title is inert on every other period.
     case breakdownTitle
-    /// E-26 — the project view's `PROJECTS · TOKENS` heading.
+    /// E-26 — the project view's `PROJECTS · TOKENS` heading, and the `By project` button of the
+    /// view switch.
     case byProject
+    /// E-27 — the product view's bar and total. **No fixed cell**, like E-25: the whole card is
+    /// the split's (`·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`).
+    case productTotal
+    /// E-28 — a coding-agent product row (`Claude Code`; Codex's agents in a later step). Whole
+    /// card `·agent`, filled with the row's name.
+    case productAgent
+    /// E-29 — a Claude product row reading `<1%` for a reported zero beside a usage share above
+    /// zero. Whole card `·lessThanOne`, with both figures.
+    case productLessThanOne
+    /// E-30 — a product row reading `— not reported`. Whole card `·notReported`.
+    case productNotReported
 
     /// The spec's row ID (`E-01` …), for tests and logs.
     public var specID: String {
@@ -121,6 +133,12 @@ public enum LiveVariant: String, CaseIterable, Sendable {
     case resetsFirst, exhaustion, nothingBurning, measuring, weeklyElevated,
          overQuota, onCredits, monthlyOnPace, monthlyRunsOut     // E-08 (D-90)
     case on, off, orgManaged                    // E-12 (`orgManaged` — REV-102, STEP_220)
+    // E-27 (`live` above is the live split's card): the saved split's cards, the closed week's
+    // without its meter sentence when no last reading is known.
+    case savedOpen, savedClosed, savedClosedNoMeter
+    case agent                                  // E-28
+    case lessThanOne                            // E-29
+    case notReported                            // E-30
 }
 
 /// Why a live line was not shown. **Diagnostics only** — the view never reads it; it exists so
@@ -296,6 +314,11 @@ public enum ExplanationRegistry {
 
         case (.byProject, .claude), (.byProject, .codex):
             return "**By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit."
+
+        case (.productTotal, _), (.productAgent, _), (.productLessThanOne, _),
+             (.productNotReported, _):
+            // No fixed cell: each is a whole card filled from the split (`productCard`).
+            return nil
         }
     }
 
@@ -441,6 +464,27 @@ public enum ExplanationRegistry {
         case (.usageCredits, .on):   // E-12·on
             cells = ("*Yours are on — past 100%, work is paid from your [balance] balance until the reset.*",
                      nil)
+        case (.productTotal, .live):   // E-27·live — the bar and total, a live split
+            cells = ("**[used]% used.** How much of the weekly limit this account has used. \(productAgeSentence) Rows are rounded, so they may not add up.",
+                     nil)
+        case (.productTotal, .savedOpen):   // E-27·savedOpen — a saved split, the week still open
+            cells = ("**[used]% used.** \(productAsOfSentence) Rows are rounded, so they may not add up to the total.",
+                     nil)
+        case (.productTotal, .savedClosed):   // E-27·savedClosed — a saved split, a closed week
+            cells = ("**[used]% used.** \(productAsOfSentence) Last meter reading before the week closed: [meter]% at [meterAt]. Rows are rounded, so they may not add up to the total.",
+                     nil)
+        case (.productTotal, .savedClosedNoMeter):   // E-27·savedClosedNoMeter — no last reading known
+            cells = ("**[used]% used.** \(productAsOfSentence) Rows are rounded, so they may not add up to the total.",
+                     nil)
+        case (.productAgent, .agent):   // E-28·agent — a coding-agent product row
+            cells = ("**[product].** Reported by Anthropic. Includes [product] on every computer signed in to this account.",
+                     "**[product].** Reported by OpenAI. Includes [product] on every computer signed in to this account.")
+        case (.productLessThanOne, .lessThanOne):   // E-29·lessThanOne — a Claude `<1%` row
+            cells = ("**[product].** Anthropic reported 0% of the weekly limit and [share]% of this week's usage.",
+                     nil)
+        case (.productNotReported, .notReported):   // E-30·notReported — a `— not reported` row
+            cells = ("**[product].** Anthropic sent no figure for this product.",
+                     "**[product].** OpenAI sent no figure for this product.")
         default:
             return nil
         }
@@ -464,6 +508,43 @@ public enum ExplanationRegistry {
         case .thisMonth: return liveTemplate(.breakdownTitle, variant: .thisMonth, tool: tool)
         case .thisWeek, .lastWeek: return nil
         }
+    }
+
+    /// E-27·live's age sentence, left out when the provider sent no time for the split: Kvotar's
+    /// own read time is never shown as the provider's.
+    static let productAgeSentence = "Reported by Anthropic [age]."
+    /// The saved split's "as of" sentence in E-27, left out when the provider sent no time.
+    static let productAsOfSentence = "Anthropic's split as of [asOf]."
+
+    /// A product view card (E-27 to E-30), whole, for `variant`: the template filled from
+    /// `values`. A value that is `nil` for `[age]` or `[asOf]` leaves out the sentence that names
+    /// it; any other missing value, or a template the tool has none of, gives `nil`.
+    public static func productCard(_ element: ExplanationElement, variant: LiveVariant,
+                                   tool: Tool, values: [String: String?]) -> String? {
+        guard var template = liveTemplate(element, variant: variant, tool: tool) else { return nil }
+        for (name, sentence) in [("age", productAgeSentence), ("asOf", productAsOfSentence)]
+        where template.contains("[\(name)]") && (values[name] ?? nil) == nil {
+            template = template.replacingOccurrences(of: sentence + " ", with: "")
+        }
+        // One pass over the template, so a value that happens to contain a bracketed word (a
+        // product named by the provider) is never read as a placeholder.
+        var filled = ""
+        var rest = Substring(template)
+        while let open = rest.firstIndex(of: "[") {
+            filled += rest[..<open]
+            guard let close = rest[open...].firstIndex(of: "]") else { break }
+            let name = String(rest[rest.index(after: open)..<close])
+            guard name.allSatisfy(\.isLetter), !name.isEmpty else {
+                filled += rest[open...close]
+                rest = rest[rest.index(after: close)...]
+                continue
+            }
+            guard let value = values[name] ?? nil else { return nil }
+            filled += value
+            rest = rest[rest.index(after: close)...]
+        }
+        filled += rest
+        return filled
     }
 
     /// Fill a live template from the values `DisplayFormatter` supplies (rule 4). The registry

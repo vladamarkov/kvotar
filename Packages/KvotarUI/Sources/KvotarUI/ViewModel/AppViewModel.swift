@@ -270,6 +270,14 @@ public final class AppViewModel: ObservableObject {
     /// "The section"). Session-scoped like `manualPick`: not persisted, so a relaunch opens on
     /// the opening rule; a pick the reading no longer offers is dropped at render time.
     private var pickedPeriod: [Tool: LocalReportPeriod] = [:]
+    /// The view the reader picked with the `By product | By project` switch: one value for the
+    /// session, not per tab or period (docs/spec/usage-breakdown.md, "Two views"). `nil` until a
+    /// pick, so a period with a split opens on products. Not persisted.
+    public private(set) var pickedView: LocalActivitySection.View?
+    /// The hidden `usage_breakdown_products_enabled` setting as the coordinator last read it:
+    /// one value for the whole app, applied to both tabs in one step. A failed read hands over
+    /// `false`, which hides products until the next successful read.
+    public private(set) var productsEnabled = true
     /// The local report of each period other than `Today`, per tool, as the coordinator last
     /// handed it over. `Today` stays `lastDailyReport`, which alone feeds the value rows.
     private var periodReports: [Tool: PeriodReports] = [:]
@@ -388,6 +396,40 @@ public final class AppViewModel: ObservableObject {
         if let shown = shownPeriod(tool), shown != .today {
             onRequestPeriodReport?(tool, shown)
         }
+    }
+
+    /// The reader picked a view on the switch. Remembered across periods and tabs for the
+    /// session; both tabs re-render in one step and only the section changes. A click on
+    /// `By project` also pins its card (E-26) at the button's own site, which is still on
+    /// screen after the change; `By product` has no card and only selects.
+    public func selectView(_ view: LocalActivitySection.View, now: Date = Date()) {
+        pickedView = view
+        for tool in Tool.allCases { renderDisplay(tool: tool, now: now) }
+        if view == .project {
+            pinCard(ExplanationTarget(.byProject, site: LocalActivitySection.byProjectButtonSite))
+        }
+    }
+
+    /// Hands over the hidden setting's value (`false` after a failed read). Both tabs re-render
+    /// in one step when it changes; only the section changes.
+    public func setProductsEnabled(_ enabled: Bool, now: Date = Date()) {
+        guard productsEnabled != enabled else { return }
+        productsEnabled = enabled
+        for tool in Tool.allCases { renderDisplay(tool: tool, now: now) }
+    }
+
+    /// Hands over the products of the reading `reading` resolved again (a retry after a failed
+    /// read, or after a refresh found a week's evidence no longer fits). Applied only while that
+    /// reading's spans are the ones held; the weeks given replace their entries.
+    public func applyProducts(tool: Tool, reading: Int,
+                              _ products: [LocalReportPeriod: ProductResult],
+                              now: Date = Date()) {
+        guard var held = periodReports[tool]?.reading, held.reading == reading else { return }
+        let before = held.products
+        held.products.merge(products, uniquingKeysWith: { _, new in new })
+        guard held.products != before else { return }
+        periodReports[tool]?.reading = held
+        renderDisplay(tool: tool, now: now)
     }
 
     /// The period the tab's section shows now, `nil` before the tab has a render.
@@ -839,6 +881,7 @@ public final class AppViewModel: ObservableObject {
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
                     dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
                     periodReports: shownPeriodReports(.claude),
+                    view: pickedView, productsEnabled: productsEnabled,
                     connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
@@ -849,7 +892,8 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
                     dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
-                    periodReports: shownPeriodReports(.codex), now: now)
+                    periodReports: shownPeriodReports(.codex),
+                    view: pickedView, productsEnabled: productsEnabled, now: now)
             }
         case let .cached(snapshot, state, attribution, asOf, freezeReason):
             switch tool {
@@ -863,6 +907,7 @@ public final class AppViewModel: ObservableObject {
                     localDay: lastLocalDay[.claude],
                     dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
                     periodReports: shownPeriodReports(.claude),
+                    view: pickedView, productsEnabled: productsEnabled,
                     connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
@@ -873,7 +918,8 @@ public final class AppViewModel: ObservableObject {
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.codex],
                     dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
-                    periodReports: shownPeriodReports(.codex), now: now)
+                    periodReports: shownPeriodReports(.codex),
+                    view: pickedView, productsEnabled: productsEnabled, now: now)
             }
         }
         // A pick the reading no longer offers is dropped, not kept for later: the section opens

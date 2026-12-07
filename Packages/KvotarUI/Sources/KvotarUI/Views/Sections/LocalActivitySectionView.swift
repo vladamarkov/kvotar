@@ -21,6 +21,9 @@ struct LocalActivitySectionView: View {
     var onExpandProjects: () -> Void = {}
     /// The reader picked another period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
+    /// The reader picked a view on the `By product | By project` switch. The view model selects
+    /// it, and for `By project` also pins that button's card, in the same step.
+    var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
     /// Pointer feedback on the projects-overflow link (STEP_180). Transient view state.
     @State private var overflowHovered = false
     @Environment(\.explanationContext) private var explanation
@@ -84,6 +87,35 @@ struct LocalActivitySectionView: View {
             .labelsHidden()
             .controlSize(.small)
             .accessibilityLabel(LocalActivitySection.periodSwitchAccessibilityLabel)
+        case .viewSwitch:
+            viewSwitch
+        case .noSplit(let text):
+            statusLine(text)
+        case .productBar:
+            if let product = section.productView {
+                ProductBarView(segments: product.segments)
+                    .padding(.top, 2)
+                    .explainable(.productTotal, site: LocalActivitySection.productBarSite,
+                                 body: explanation == nil ? nil : product.totalCard)
+            }
+        case .productTotal:
+            if let product = section.productView, let left = product.totalLeft {
+                ProductTotalView(left: left, right: product.totalRight)
+                    .explainable(.productTotal, site: LocalActivitySection.productTotalSite,
+                                 body: explanation == nil ? nil : product.totalCard)
+            }
+        case .productHeading:
+            HStack {
+                Text(LocalActivitySection.productColumnHeading)
+                Spacer(minLength: 8)
+                Text(LocalActivitySection.productValueHeading)
+            }
+            .font(.caption2.weight(.semibold))
+            .tracking(0.6)
+            .foregroundStyle(Theme.textTertiary)
+            .padding(.top, 2)
+        case .product(let row):
+            ProductRowView(row: row)
         case .status(let text):
             statusLine(text)
         case .summary:
@@ -127,6 +159,40 @@ struct LocalActivitySectionView: View {
         }
     }
 
+    /// `By product | By project`, drawn as a segmented control like the period switch. Each
+    /// segment is its own target so the `By project` one can carry its card (E-26) at its own
+    /// site: resting on it peeks, and its click selects the project view and pins the card in
+    /// one step (`AppViewModel.selectView`). `By product` has no card; its click only selects.
+    private var viewSwitch: some View {
+        HStack(spacing: 2) {
+            viewSegment(.product, label: LocalActivitySection.byProductLabel)
+            viewSegment(.project, label: LocalActivitySection.byProjectLabel)
+                .explainable(.byProject, site: LocalActivitySection.byProjectButtonSite,
+                             body: explanation == nil ? nil : section.byProjectCard)
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sectionFill))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.borderLight, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(LocalActivitySection.viewSwitchAccessibilityLabel)
+    }
+
+    private func viewSegment(_ view: LocalActivitySection.View, label: String) -> some View {
+        let selected = section.viewSwitch == view
+        return Text(label)
+            .font(.system(size: 11, weight: selected ? .medium : .regular))
+            .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 4)
+                .fill(selected ? Theme.card : Color.clear))
+            .contentShape(Rectangle())
+            // The segment's own tap wins over the card modifier's: one click is one action.
+            .onTapGesture { onSelectView(view) }
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { onSelectView(view) }
+    }
+
     private func statusLine(_ text: String) -> some View {
         Text(text)
             .font(.callout)
@@ -153,6 +219,90 @@ struct LocalActivitySectionView: View {
         guard let explanation else { return nil }
         return ExplanationRegistry.card(element, tool: explanation.tool, grain: explanation.grain,
                                         groupedByAccount: section.groupedByAccount)
+    }
+}
+
+/// The product view's bar: the whole weekly limit as the track, one segment per product drawn
+/// to scale, in the row's own colour. Widths are the formatter's fractions, already clamped.
+private struct ProductBarView: View {
+    let segments: [LocalActivitySection.ProductSegment]
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    Rectangle()
+                        .fill(Theme.product(segment.palette))
+                        .frame(width: geo.size.width * CGFloat(segment.fraction))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: 8)
+        .background(Theme.meterTrack)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .accessibilityHidden(true)
+    }
+}
+
+/// The provider's total: `46% used` and, for a live split, `of the weekly limit`.
+private struct ProductTotalView: View {
+    let left: String
+    let right: String?
+    @Environment(\.explanationHovered) private var hovered
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(left)
+                .fontWeight(.medium)
+                .monospacedDigit()
+                .explanationLabelTell(hovered, restColour: Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let right {
+                Text(right).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .font(.callout)
+    }
+}
+
+/// One product: a colour chip, the name, a whole percent; its card when the value has one.
+private struct ProductRowView: View {
+    let row: LocalActivitySection.ProductRow
+    @Environment(\.explanationContext) private var explanation
+
+    var body: some View {
+        if let element = row.explanation {
+            ProductRowContent(row: row)
+                .explainable(element, site: row.site, body: explanation == nil ? nil : row.card)
+        } else {
+            ProductRowContent(row: row)
+        }
+    }
+}
+
+private struct ProductRowContent: View {
+    let row: LocalActivitySection.ProductRow
+    @Environment(\.explanationHovered) private var hovered
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Theme.product(row.palette))
+                .frame(width: 9, height: 9)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                .accessibilityHidden(true)
+            Text(row.name)
+                .explanationLabelTell(hovered, restColour: Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(row.value)
+                .fontWeight(.medium)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textPrimary)
+        }
+        .font(.callout)
     }
 }
 

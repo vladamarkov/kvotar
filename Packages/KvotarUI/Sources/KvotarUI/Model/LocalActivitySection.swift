@@ -39,6 +39,27 @@ public struct LocalActivitySection: Sendable, Equatable {
     public static let titleSite = "usage breakdown title"
     public static let projectsSite = "projects heading"
     public static let elsewhereSite = "elsewhere"
+    /// The view switch and the product view (docs/spec/usage-breakdown.md, "Two views", "By
+    /// product", "When there is no split").
+    public static let byProductLabel = "By product"
+    public static let byProjectLabel = "By project"
+    public static let viewSwitchAccessibilityLabel = "View"
+    public static let productColumnHeading = "Product"
+    public static let productValueHeading = "Weekly limit used"
+    public static let productTotalTrailing = "of the weekly limit"
+    public static let notReportedValue = "— not reported"
+    public static let unusableValue = "—"
+    public static let lessThanOneValue = "<1%"
+    public static let claudeThisWeekNoSplit = "No product breakdown available for this week."
+    public static let claudeLastWeekNoSplit = "No saved breakdown for last week."
+    public static let codexThisWeekNoSplit = "OpenAI reports the split after the week ends."
+    public static let codexLastWeekNoSplit = "No breakdown for last week."
+    /// The sites of the product view's tagged elements: constant, or by position, never a
+    /// product's name or figure.
+    public static let byProjectButtonSite = "view switch by project"
+    public static let productBarSite = "product bar"
+    public static let productTotalSite = "product total"
+    public static func productRowSite(_ index: Int) -> String { "product row \(index + 1)" }
     /// The marker glyph itself — a neutral clock, never a status colour (REV-92 §2 decision 6).
     public static let recencyMarker = "◷"
     public static let recencyAccessibilityLabel = "Most recently observed activity"
@@ -152,6 +173,78 @@ public struct LocalActivitySection: Sendable, Equatable {
         }
     }
 
+    /// The section's two views. A period with a split opens on products.
+    public enum View: Sendable, Equatable {
+        case product
+        case project
+    }
+
+    /// One product row: a colour chip, the name, a whole percent.
+    public struct ProductRow: Sendable, Equatable {
+        /// The row's colour, by its position in the provider's order; the same for its chip and
+        /// its bar segment.
+        public let palette: Int
+        /// The provider's display name, else its key as sent.
+        public let name: String
+        /// `12%`, `0%`, `<1%`, `— not reported`, or `—` for a figure that cannot be used.
+        public let value: String
+        /// E-28, E-29 or E-30; `nil` when the row is inert.
+        public let explanation: ExplanationElement?
+        /// The row's whole card, filled; `nil` when inert.
+        public let card: String?
+        /// The row's hover site, by position.
+        public let site: String
+
+        public init(palette: Int, name: String, value: String, explanation: ExplanationElement?,
+                    card: String?, site: String) {
+            self.palette = palette
+            self.name = name
+            self.value = value
+            self.explanation = explanation
+            self.card = card
+            self.site = site
+        }
+    }
+
+    /// One bar segment: a row's share of the whole weekly limit.
+    public struct ProductSegment: Sendable, Equatable {
+        public let palette: Int
+        /// The segment's width as a fraction of the bar, already clamped to the bar.
+        public let fraction: Double
+
+        public init(palette: Int, fraction: Double) {
+            self.palette = palette
+            self.fraction = fraction
+        }
+    }
+
+    /// The product view: a bar against the whole weekly limit, the provider's total, the column
+    /// heading and one row per product.
+    public struct ProductView: Sendable, Equatable {
+        public let segments: [ProductSegment]
+        /// `46% used`, or `46% used · split as of Tue 10 Nov, 2:03 am`; `nil` when the split
+        /// came with no weekly percent.
+        public let totalLeft: String?
+        /// `of the weekly limit` for a live split; `nil` otherwise.
+        public let totalRight: String?
+        /// E-27's whole card, on the bar and the total; `nil` with no total.
+        public let totalCard: String?
+        /// Which E-27 card that is, for the diagnostics snapshot (which records the template,
+        /// never the filled card).
+        public let totalVariant: LiveVariant?
+        public let rows: [ProductRow]
+
+        public init(segments: [ProductSegment], totalLeft: String?, totalRight: String?,
+                    totalCard: String?, totalVariant: LiveVariant? = nil, rows: [ProductRow]) {
+            self.segments = segments
+            self.totalLeft = totalLeft
+            self.totalRight = totalRight
+            self.totalCard = totalCard
+            self.totalVariant = totalCard == nil ? nil : totalVariant
+            self.rows = rows
+        }
+    }
+
     /// The selected period.
     public let period: LocalReportPeriod
     /// `USAGE BREAKDOWN · LAST WEEK`, without dates.
@@ -202,6 +295,17 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// The figures are the live account's own sessions (decision record 0006): true for an
     /// identified account of either tool, so the summary's card says how activity is grouped.
     public let groupedByAccount: Bool
+    /// The view drawn: products only when the period has a split and the setting is on.
+    public let view: View
+    /// The `By product | By project` switch, drawn only in a period that has a split; `nil`
+    /// otherwise and with the setting off.
+    public let viewSwitch: View?
+    /// The `By project` button's card (E-26); `nil` without a switch.
+    public let byProjectCard: String?
+    /// The line above the project list of a known week with no split; `nil` otherwise.
+    public let noSplitLine: String?
+    /// The product view, built whenever the period has a split; drawn only in `View.product`.
+    public let productView: ProductView?
 
     public init(period: LocalReportPeriod = .today, title: String? = nil,
                 titleDates: String? = nil, titleCard: String? = nil, steps: [Step] = [],
@@ -211,7 +315,9 @@ public struct LocalActivitySection: Sendable, Equatable {
                 projects: [ProjectRow], projectsCard: String? = nil, moreCount: Int,
                 overflow: Overflow? = nil, elsewhere: ElsewhereRow? = nil,
                 valueRows: [LabeledRow], valueNote: String,
-                lastEventAt: Date?, readAt: Date?, groupedByAccount: Bool = false) {
+                lastEventAt: Date?, readAt: Date?, groupedByAccount: Bool = false,
+                view: View = .project, viewSwitch: View? = nil, byProjectCard: String? = nil,
+                noSplitLine: String? = nil, productView: ProductView? = nil) {
         self.period = period
         self.titleName = title ?? Self.title(for: period)
         self.titleDates = titleDates
@@ -235,6 +341,11 @@ public struct LocalActivitySection: Sendable, Equatable {
         self.lastEventAt = lastEventAt
         self.readAt = readAt
         self.groupedByAccount = groupedByAccount
+        self.view = view
+        self.viewSwitch = viewSwitch
+        self.byProjectCard = byProjectCard
+        self.noSplitLine = noSplitLine
+        self.productView = productView
     }
 
     /// The step's label on the switch.
@@ -258,6 +369,15 @@ public struct LocalActivitySection: Sendable, Equatable {
     public enum VisibleRow: Equatable, Sendable {
         case title
         case periodSwitch
+        /// `By product | By project`.
+        case viewSwitch
+        /// A known week with no split says so, above the project list.
+        case noSplit(String)
+        /// The product view's bar, its total, its column heading and one product row.
+        case productBar
+        case productTotal
+        case productHeading
+        case product(ProductRow)
         /// The status line: in place of the summary, or the dated qualifier under kept totals.
         case status(String)
         case summary
@@ -279,6 +399,16 @@ public struct LocalActivitySection: Sendable, Equatable {
         var rows: [VisibleRow] = [.title]
         // The switch is always drawn, also with a single step.
         if !steps.isEmpty { rows.append(.periodSwitch) }
+        if viewSwitch != nil { rows.append(.viewSwitch) }
+        // The product view replaces the project view whole: nothing of it is drawn.
+        if view == .product, let productView {
+            rows.append(.productBar)
+            if productView.totalLeft != nil { rows.append(.productTotal) }
+            rows.append(.productHeading)
+            rows += productView.rows.map(VisibleRow.product)
+            return rows
+        }
+        if let noSplitLine { rows.append(.noSplit(noSplitLine)) }
         if summary == nil, let statusCopy { rows.append(.status(statusCopy)) }
         if summary != nil {
             rows.append(.summary)

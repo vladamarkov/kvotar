@@ -50,6 +50,8 @@ extension DisplayFormatter {
                                      offMachine: WindowAttribution? = nil,
                                      monthlyAttribution: MonthlyAttribution? = nil,
                                      staleAsOf: Date? = nil, retrospective: Bool = false,
+                                     view pickedView: LocalActivitySection.View? = nil,
+                                     productsEnabled: Bool = true,
                                      now: Date) -> LocalActivitySection {
         let snapshot = rawSnapshot?.degradingExpiredWindows(now: now)
         // Today's report is drawn only for the local day it is now: after midnight, until the
@@ -172,6 +174,9 @@ extension DisplayFormatter {
         ]
 
         let notStarted = shown == .noSpan(.notStarted)
+        let products = productParts(tool: tool, period: period,
+                                    products: periodReports.currentProducts(period, at: now),
+                                    picked: pickedView, enabled: productsEnabled, now: now)
         return LocalActivitySection(
             period: period,
             title: LocalActivitySection.title(for: period),
@@ -203,7 +208,12 @@ extension DisplayFormatter {
                 ? LocalActivitySection.organizationValueNote : LocalActivitySection.valueNote,
             lastEventAt: report?.lastEventAt,
             readAt: report?.readAt,
-            groupedByAccount: groupedByAccount)
+            groupedByAccount: groupedByAccount,
+            view: products.view,
+            viewSwitch: products.viewSwitch,
+            byProjectCard: products.byProjectCard,
+            noSplitLine: products.noSplitLine,
+            productView: products.productView)
     }
 
     /// E-23's live line: the age of the newest request in the period, in the freshness format.

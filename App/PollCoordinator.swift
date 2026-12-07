@@ -244,6 +244,18 @@ final class PollCoordinator {
     private var published: [Tool: PublishedReading] = [:]
     /// A resolution of the reading's spans under way, per tool.
     private var spansRefreshInFlight: Set<Tool> = []
+    /// Raised each time a poll of the tool begins its write: a product retry is handed over
+    /// only when no poll has written since it began.
+    private var pollWrites: [Tool: Int] = [:]
+    /// A product retry under way, per tool.
+    private var productRetryInFlight: Set<Tool> = []
+    /// The number of the last read of the hidden setting, so an older read never lands over a
+    /// newer one.
+    private var productsSettingRead = 0
+    /// The tools with a poll that has begun its write and has neither published nor finished:
+    /// a product retry for the reading on screen waits for it, since it brings its own. Polls of
+    /// one tool run one at a time.
+    private var pollWriteOpen: Set<Tool> = []
     /// The next local-midnight refresh, re-armed after each fire and on wake / calendar change.
     private var midnightRefresh: Task<Void, Never>?
 
@@ -349,6 +361,10 @@ final class PollCoordinator {
     var beforeCachedRedrawForTesting: ((Tool) async -> Void)?
     /// Called each time a re-resolution of a reading's spans finishes. Tests only.
     var spansResolvedForTesting: ((Tool) -> Void)?
+    /// Tests only: runs after a product retry has read, before its hand-over is checked.
+    var beforeProductRetryDeliveryForTesting: ((Tool) async -> Void)?
+    /// Tests only: how many product retries have read.
+    var productRetriesForTesting = 0
     /// Awaited by a successful poll right after it cached its snapshot, before its reading is
     /// handed over. Tests only.
     var afterPollCachedForTesting: ((Tool) async -> Void)?
@@ -495,6 +511,8 @@ final class PollCoordinator {
     }
 
     private func restorePersistedSnapshots() async {
+        // The hidden setting, before anything restored is drawn.
+        viewModel.setProductsEnabled(await Self.readProductsSetting(store), now: clock())
         guard let store else { return }
         for tool in [Tool.claude, .codex]
         where ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: tool)))
@@ -949,6 +967,10 @@ final class PollCoordinator {
     /// "no local activity observed today"). Runs at `.utility` off the poll loop; the calendar is
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
+        // Every read request also reads the hidden setting and retries products that could not
+        // be resolved for the reading on screen.
+        refreshProductsSetting()
+        retryProductsIfNeeded(tool)
         // The Usage breakdown period on screen, when it is not today, is read at the same
         // moments as today's report.
         if let shown = viewModel.shownPeriod(tool), shown != .today {
@@ -1077,20 +1099,119 @@ final class PollCoordinator {
 
     /// The spans `reading` resolves its periods to, with that reading's own snapshot, poll time
     /// and restore status, and the store as it is now.
+    /// The products of its two weeks are resolved from the same store read as their spans, and
+    /// stay with the reading: they are the evidence of that reading.
     private func resolveSpans(for reading: PublishedReading) async -> ReadingSpans {
         let now = clock()
-        let spans = await LocalReportPeriod.spans(snapshot: reading.snapshot,
-                                                  polledAt: reading.polledAt,
-                                                  restored: reading.restored, store: store,
-                                                  now: now, calendar: .current)
-        return ReadingSpans(reading: reading.serial, spans: spans,
-                            validUntil: reading.snapshot.windowsValidUntil(after: now))
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: reading.snapshot, polledAt: reading.polledAt, restored: reading.restored,
+            store: store, now: now, calendar: .current)
+        return ReadingSpans(reading: reading.serial, spans: resolved.spans,
+                            validUntil: reading.snapshot.windowsValidUntil(after: now),
+                            products: resolved.products)
+    }
+
+    /// The spans of `reading` resolved again **without** reading any split row: a poll that has
+    /// written but not yet published can never put its split under this reading. A week keeps
+    /// the products `held` gave it only while their evidence still fits (the same account, the
+    /// same window, recorded or assumed alike); a week whose products need no row takes the new
+    /// result; any other week has none until it is resolved again (`retryProductsIfNeeded`).
+    private func refreshSpansOnly(for reading: PublishedReading,
+                                  held: [LocalReportPeriod: ProductResult]) async -> ReadingSpans {
+        let now = clock()
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: reading.snapshot, polledAt: reading.polledAt, restored: reading.restored,
+            store: store, now: now, calendar: .current, includeRows: false)
+        var products: [LocalReportPeriod: ProductResult] = [:]
+        for period in ProductSplit.weeks {
+            if let old = held[period], old.evidence == resolved.evidence[period] {
+                products[period] = old
+            } else if let fresh = resolved.products[period] {
+                products[period] = fresh
+            }
+        }
+        return ReadingSpans(reading: reading.serial, spans: resolved.spans,
+                            validUntil: reading.snapshot.windowsValidUntil(after: now),
+                            products: products)
+    }
+
+    /// Resolves again the weeks of the reading on screen whose products could not be resolved
+    /// (a failed read) or stopped fitting at a refresh, once per read request and never on its
+    /// own. Deferred while a newer poll of the tool has begun its write and has neither
+    /// published nor finished (that poll brings its own products); handed over only when the
+    /// reading and the account are unchanged and no poll of the tool has written since the
+    /// retry began. Every other reason causes no read.
+    func retryProductsIfNeeded(_ tool: Tool) {
+        guard let reading = published[tool],
+              let held = viewModel.readingSpans(for: tool), held.reading == reading.serial,
+              !productRetryInFlight.contains(tool) else { return }
+        let weeks = ProductSplit.weeks.filter { ProductSplit.needsRetry(held.products[$0]) }
+        guard !weeks.isEmpty, !pollWriteOpen.contains(tool) else { return }
+        productRetryInFlight.insert(tool)
+        let startedUnder = activation[tool]
+        let writesBefore = pollWrites[tool, default: 0]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let now = self.clock()
+            let resolved = await LocalReportPeriod.resolveReading(
+                snapshot: reading.snapshot, polledAt: reading.polledAt,
+                restored: reading.restored, store: self.store, now: now, calendar: .current)
+            await self.beforeProductRetryDeliveryForTesting?(tool)
+            self.productRetryInFlight.remove(tool)
+            self.productRetriesForTesting += 1
+            guard self.activation[tool] == startedUnder,
+                  self.published[tool]?.serial == reading.serial,
+                  self.pollWrites[tool, default: 0] == writesBefore else { return }
+            var products: [LocalReportPeriod: ProductResult] = [:]
+            for week in weeks { products[week] = resolved.products[week] }
+            self.viewModel.applyProducts(tool: tool, reading: reading.serial, products,
+                                         now: self.clock())
+        }
+    }
+
+    /// Reads the hidden `usage_breakdown_products_enabled` setting and hands it to the view
+    /// model: at launch, after every poll of either tool and at every read request, the popover
+    /// opening included, so a change is picked up with no relaunch. A read that fails (or no
+    /// store) hides products until the next successful read.
+    func refreshProductsSetting() {
+        productsSettingRead += 1
+        let serial = productsSettingRead
+        let store = self.store
+        Task { @MainActor [weak self] in
+            let enabled = await Self.readProductsSetting(store)
+            guard let self, serial == self.productsSettingRead else { return }
+            self.viewModel.setProductsEnabled(enabled, now: self.clock())
+        }
+    }
+
+    private static func readProductsSetting(_ store: SQLiteStore?) async -> Bool {
+        guard let store else { return false }
+        do {
+            return UsageBreakdownSettings.isEnabled(
+                try await store.readSetting(key: UsageBreakdownSettings.productsEnabledKey))
+        } catch {
+            Logger.warning("Usage breakdown setting read failed", component: .pollEngine,
+                           metadata: ["error": "\(error)"])
+            return false
+        }
     }
 
     /// Hands `reading` over as the one on screen. Called in the same main-actor step as the view
     /// model's `apply` / `applyCached` that draws it.
     private func publish(_ tool: Tool, _ reading: PublishedReading) {
         published[tool] = reading
+        endPollWrite(tool)
+    }
+
+    /// A poll of `tool` begins its write. Ended by its publish, or when the poll finishes.
+    private func beginPollWrite(_ tool: Tool) {
+        pollWrites[tool, default: 0] += 1
+        pollWriteOpen.insert(tool)
+    }
+
+    /// The poll that began a write published or finished.
+    private func endPollWrite(_ tool: Tool) {
+        pollWriteOpen.remove(tool)
     }
 
     /// Whether a redraw that captured `reading` (nil: none was on screen) may still draw
@@ -1114,9 +1235,11 @@ final class PollCoordinator {
               !spansRefreshInFlight.contains(tool) else { return }
         spansRefreshInFlight.insert(tool)
         let startedUnder = activation[tool]
+        let held = viewModel.readingSpans(for: tool)
+        let heldProducts = held?.reading == reading.serial ? held?.products ?? [:] : [:]
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let spans = await self.resolveSpans(for: reading)
+            let spans = await self.refreshSpansOnly(for: reading, held: heldProducts)
             self.spansRefreshInFlight.remove(tool)
             self.spansResolvedForTesting?(tool)
             guard self.activation[tool] == startedUnder,
@@ -1364,6 +1487,7 @@ final class PollCoordinator {
             do {
                 // No liveness stamp on this reading, on purpose: the only local activity held
                 // in memory at this moment is the previous account's.
+                beginPollWrite(tool)
                 let written = try await store.writePoll(snapshot: snapshot,
                                                         lastLocalActivityAt: nil, now: now)
                 // The store's own pointer decides whether this was a switch: it wrote the event.
@@ -1507,6 +1631,8 @@ final class PollCoordinator {
         if tool == .claude { await enterClaudeOperation() }
         defer { if tool == .claude { leaveClaudeOperation() } }
         let outcome = await pollOnceInner(tool: tool, adapter: adapter)
+        // A poll that wrote and did not publish (it failed after its write) has finished.
+        endPollWrite(tool)
         if tool == .claude { viewModel.applyClaudeAppConnection(await adapter.claudeAppConnection) }
         // STEP_177: today's local report is refreshed on every poll cycle **regardless of
         // outcome** — the section must never depend on the account endpoint answering.
@@ -1613,6 +1739,7 @@ final class PollCoordinator {
             // On an arrival the reading is already written, in the same transaction as the
             // account pointer.
             if let store, arrival == nil {
+                beginPollWrite(tool)
                 try? await store.writePoll(snapshot: snapshot,
                                            lastLocalActivityAt: localActivityAt, now: now)
             }

@@ -242,6 +242,27 @@ extension ProductSplit {
         }
     }
 
+    /// The evidence `resolve` gives `period`'s result, worked out from the windows alone, so a
+    /// refresh that read no split row can tell whether a week's products still fit.
+    public static func evidence(_ period: LocalReportPeriod, snapshot: QuotaSnapshot?,
+                                read: WeeklyEvidenceRead) -> ProductEvidence? {
+        guard weeks.contains(period) else { return nil }
+        let account = snapshot?.accountKey
+        guard let weekly = snapshot?.weeklyWindow else {
+            return ProductEvidence(account: account, window: .none, recorded: false)
+        }
+        let readingWindow = ProductEvidence(account: account, window: .reading(weekly.resetsAt),
+                                            recorded: false)
+        guard case .read(let evidence) = read else { return readingWindow }
+        guard let evidence else {
+            return ProductEvidence(account: account, window: .none, recorded: false)
+        }
+        let record = period == .thisWeek ? evidence.current.record
+            : (evidence.current.record == nil ? nil : evidence.previous)
+        return record.map { ProductEvidence(account: account, window: .record($0.id),
+                                            recorded: true) } ?? readingWindow
+    }
+
     private static func live(_ split: WeeklySplit, weekly: WeeklyWindowReading,
                              polledAt: Date?) -> Live {
         Live(rows: split.namedRows, weeklyUsedPct: weekly.usedPct, polledAt: polledAt,

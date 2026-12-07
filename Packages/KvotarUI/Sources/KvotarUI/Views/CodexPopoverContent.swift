@@ -12,6 +12,8 @@ struct CodexPopoverContent: View {
     var onOpenProjects: () -> Void = {}
     /// The reader picked another Usage breakdown period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
+    /// The reader picked a view on the `By product | By project` switch.
+    var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
     /// The in-place expansion of the hidden projects, and the click that opens it.
     var projectsExpanded: Bool = false
     var onExpandProjects: () -> Void = {}
@@ -72,7 +74,8 @@ struct CodexPopoverContent: View {
                     LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
                                              onOpenProjects: onOpenProjects,
                                              onExpandProjects: onExpandProjects,
-                                             onSelectPeriod: onSelectPeriod)
+                                             onSelectPeriod: onSelectPeriod,
+                                             onSelectView: onSelectView)
                     LocalValueSectionView(section: local)
                 }
                 if let credits = state.creditsSpend {
