@@ -522,8 +522,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// fetcher.
     ///
     /// **A scoped limit with no model name is skipped, never drawn under a placeholder label.**
-    /// `scope.surface` exists in the payload and is null in every capture, so a surface-scoped
-    /// entry is a shape nobody here has seen — it goes in the skipped count and is logged, the
+    /// `scope.surface` exists in the payload but is not decoded, so an entry scoped by surface
+    /// rather than by model has no name here — it goes in the skipped count and is logged, the
     /// bucket-and-monitor idiom this project already applies to unknown Codex originators. The
     /// alternative (a row reading `Model limit  8%`) states a fact about a limit we cannot name.
     ///

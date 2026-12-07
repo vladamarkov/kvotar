@@ -1022,6 +1022,33 @@ final class ClaudeAccountAdapterTests: XCTestCase {
                           "live, the scoped and all-models weekly resets are the same boundary")
     }
 
+    /// An object in `scope.surface` must not cost the model-scoped limits beside it. The array is
+    /// decoded in one lenient step, so a field typed as text that receives an object would fail
+    /// the whole list; `surface` is not decoded, so its value cannot reach the list at all. The
+    /// surface-scoped entry still arrives at the mapper and is skipped there as unnamed.
+    func testObjectInScopeSurfaceKeepsScopedLimits() async throws {
+        let (adapter, _) = try makeAdapter(
+            usageFixture: "usage_scoped_limits_surface_object", profile: .refused)
+        let snap = try await adapter.fetchQuotaSnapshot()
+
+        XCTAssertEqual(snap.additionalRateLimits.count, 1,
+                       "the model-scoped sibling survives; the surface-scoped entry is unnamed")
+        let fable = try XCTUnwrap(snap.additionalRateLimits.first)
+        XCTAssertEqual(fable.name, "Fable")
+        XCTAssertEqual(fable.usedPercent, 23.0)
+        XCTAssertEqual(fable.primaryWindowSeconds, 7 * 86_400)
+        let reset = try XCTUnwrap(fable.resetsAt)
+        XCTAssertEqual(reset.timeIntervalSince1970,
+                       try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-19T09:59:59Z"))
+                           .timeIntervalSince1970,
+                       accuracy: 1.0)
+
+        let usage = try JSONDecoder().decode(
+            ClaudeUsageResponse.self, from: try fixtureData("usage_scoped_limits_surface_object"))
+        XCTAssertEqual(ClaudeAccountAdapter.scopedLimits(from: usage).unnamed, 1,
+                       "the object-surface entry reached the mapper and was skipped there")
+    }
+
     /// An account with no `limits[]` at all (every fixture predating 2026-08-22) reports no
     /// sub-buckets — absence renders nothing, never a placeholder row.
     func testNoLimitsArrayYieldsNoScopedLimits() async throws {

@@ -96,12 +96,12 @@ struct ClaudeUsageResponse: Decodable {
             case isActive = "is_active"
         }
 
-        /// What a scoped limit is scoped *to*. `surface` sits unused beside `model` in every
-        /// capture — surface-scoped limits are evidently planned — so it is decoded and ignored
-        /// rather than assumed away. Only model-scoped entries are rendered (STEP_134).
+        /// What a scoped limit is scoped *to*. The payload carries `surface` beside `model`; it is
+        /// deliberately not decoded. Nothing reads it, and because `limits` is decoded in one
+        /// lenient step, a value of an unexpected type there would fail this entry and so the
+        /// whole list. Only model-scoped entries are rendered (STEP_134).
         struct Scope: Decodable {
             let model: Model?
-            let surface: String?
         }
 
         /// **`id` is `null` in every capture**, so the display string is the only handle a scoped
