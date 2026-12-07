@@ -198,7 +198,8 @@ extension SQLiteStore {
         /// The split rows of one window, by its record's id.
         case splitRows(Int64)
     }
-    /// Tests only: called before each query `EvidenceQuery` names; a throw fails that query alone.
+    /// Tests only: called before each query `EvidenceQuery` names, in the evidence read and (for
+    /// `otherStarts`) in the writer; a throw fails that query alone.
     nonisolated(unsafe) public static var faultForTesting: ((EvidenceQuery) throws -> Void)?
 
     public func weeklyProductEvidence(tool: Tool, account: AccountKey, reading: QuotaSnapshot,
@@ -253,14 +254,18 @@ extension SQLiteStore {
         var readingSplitFailed = false
         if let split = reading.weeklySplit, let polledAt {
             let polled = epoch(polledAt)
+            // The other recorded starts are read only when the rule uses them: for a split
+            // that supplies its own start.
+            func others(excluding excluded: Int64?) throws -> [Int] {
+                split.judgedAgainstOtherStarts
+                    ? try otherStartsQuery(db, tool: tool, account: account, excluding: excluded)
+                    : []
+            }
             do {
-                try faultForTesting?(.otherStarts)
                 switch current {
                 case .found(let record):
                     readingSplit = splitValidity(
-                        split, window: record,
-                        otherStarts: try otherWindowStarts(db, tool: tool, account: account,
-                                                           excluding: record.id),
+                        split, window: record, otherStarts: try others(excluding: record.id),
                         polledAt: polled)
                 case .none:
                     // A first sighting: judged against every recorded start of the account.
@@ -268,8 +273,7 @@ extension SQLiteStore {
                     readingSplit = split.validity(
                         reset: reset, acceptedStart: nil,
                         fallbackStart: reset - (weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds),
-                        otherStarts: try otherWindowStarts(db, tool: tool, account: account,
-                                                           excluding: nil),
+                        otherStarts: try others(excluding: nil),
                         polledAt: polled)
                 case .ambiguous:
                     readingSplit = nil
@@ -453,8 +457,12 @@ extension SQLiteStore {
     private static func validSplitRows(_ db: Database, split: WeeklySplit,
                                        window: WeeklyWindowRecord, now: Int) throws
         -> [WeeklySplit.Row]? {
-        let others = try otherWindowStarts(db, tool: window.tool, account: window.account,
-                                           excluding: window.id)
+        // Read only for a supplied start, as before the shared rule: a split with no start never
+        // depends on reading the account's other windows.
+        let others = split.judgedAgainstOtherStarts
+            ? try otherStartsQuery(db, tool: window.tool, account: window.account,
+                                   excluding: window.id)
+            : []
         let validity = splitValidity(split, window: window, otherStarts: others, polledAt: now)
         guard validity == .fits else {
             Logger.info("Weekly split not saved", component: .sqliteStore,
@@ -473,6 +481,13 @@ extension SQLiteStore {
                        fallbackStart: epoch(window.scheduledResetAt.addingTimeInterval(
                            -TimeInterval(window.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))),
                        otherStarts: otherStarts, polledAt: polledAt)
+    }
+
+    /// `otherWindowStarts`, behind the test fault for that one query.
+    private static func otherStartsQuery(_ db: Database, tool: Tool, account: AccountKey,
+                                         excluding excluded: Int64?) throws -> [Int] {
+        try faultForTesting?(.otherStarts)
+        return try otherWindowStarts(db, tool: tool, account: account, excluding: excluded)
     }
 
     /// The whole-second starts of the account's recorded windows, all but `excluded`.

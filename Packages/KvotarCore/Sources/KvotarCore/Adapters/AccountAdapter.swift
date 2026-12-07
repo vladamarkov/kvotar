@@ -1092,6 +1092,11 @@ extension WeeklySplit {
     /// window's start (and not of this window's accepted start); a supplied start more than 60 s
     /// after the poll or not before the reset; and an `as_of` more than 60 s before the effective
     /// start (supplied, else accepted, else the fallback), also when no start is supplied.
+    /// Whether `validity` reads `otherStarts` for this split: only for a split that names a
+    /// product and supplies its own start. Callers read the other recorded starts only then, so a
+    /// split with no supplied start never depends on reading unrelated windows.
+    public var judgedAgainstOtherStarts: Bool { !namedRows.isEmpty && windowStartedAt != nil }
+
     public func validity(reset: Int, acceptedStart: Int?, fallbackStart: Int,
                          otherStarts: [Int], polledAt: Int) -> Validity {
         guard !namedRows.isEmpty else { return .noProductRow }

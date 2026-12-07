@@ -106,11 +106,16 @@ final class ProductSplitResolutionTests: XCTestCase {
         XCTAssertEqual(names(again[.lastWeek]), ["Week A Product"], "the next read recovers")
     }
 
-    /// The query for the account's other recorded starts fails: the reading's own split cannot
-    /// be judged, so `This week` claims no products, while both weeks keep their bounds and
-    /// `Last week` its saved split.
-    func testAFailedOtherStartsQueryClaimsNoLiveSplit() async throws {
-        let b = try await twoRecordedWeeks()
+    /// The query for the account's other recorded starts fails while week B's split supplies its
+    /// own start, the one case the rule reads them: the split cannot be judged, so `This week`
+    /// claims no products, while both weeks keep their bounds and `Last week` its saved split.
+    func testAFailedOtherStartsQueryClaimsNoLiveSplitWithASuppliedStart() async throws {
+        try await write(claude(alice, reset: resetA, split: split(["Week A Product"],
+                                                                   asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        let b = claude(alice, reset: resetB, split: split(["Week B Product"], start: resetA,
+                                                          asOf: d("2026-11-12T11:58:00Z")))
+        try await write(b, at: "2026-11-12T12:00:00Z")
         SQLiteStore.faultForTesting = { if $0 == .otherStarts { throw InjectedFault() } }
         let resolved = await LocalReportPeriod.resolveReading(
             snapshot: b, polledAt: d("2026-11-12T12:00:00Z"), restored: false, store: store,
@@ -119,6 +124,37 @@ final class ProductSplitResolutionTests: XCTestCase {
         XCTAssertEqual(resolved.products[.thisWeek]?.split, .unavailable(.readFailed))
         XCTAssertEqual(resolved.spans[.lastWeek]?.interval?.end, resetA)
         XCTAssertEqual(names(resolved.products[.lastWeek]), ["Week A Product"])
+    }
+
+    /// A split with no supplied start never reads the other recorded starts, so a failure of that
+    /// query changes nothing: the writer still saves it with the poll, and the display still draws
+    /// it, live and saved.
+    func testASplitWithNoStartNeverReadsTheOtherStarts() async throws {
+        try await write(claude(alice, reset: resetA, split: split(["Week A Product"],
+                                                                   asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        SQLiteStore.faultForTesting = { if $0 == .otherStarts { throw InjectedFault() } }
+        let b = claude(alice, reset: resetB, split: split(["Week B Product"],
+                                                          asOf: d("2026-11-12T11:58:00Z")))
+        try await write(b, at: "2026-11-12T12:00:00Z")
+        let live = await resolve(b, polledAt: "2026-11-12T12:00:00Z")
+        XCTAssertEqual(names(live[.thisWeek]), ["Week B Product"], "drawn live")
+        let later = await resolve(claude(alice, reset: resetB, used: 33), polledAt: "2026-11-12T13:00:00Z")
+        XCTAssertEqual(names(later[.thisWeek]), ["Week B Product"], "saved by the writer")
+        XCTAssertEqual(names(later[.lastWeek]), ["Week A Product"])
+    }
+
+    /// The writer reads the other starts for a supplied start, as it always did: when that query
+    /// fails, the poll write fails with it, exactly as before the shared rule.
+    func testTheWriterStillReadsTheOtherStartsForASuppliedStart() async throws {
+        try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
+        SQLiteStore.faultForTesting = { if $0 == .otherStarts { throw InjectedFault() } }
+        let b = claude(alice, reset: resetB, split: split(["Week B Product"], start: resetA,
+                                                          asOf: d("2026-11-12T11:58:00Z")))
+        do {
+            try await write(b, at: "2026-11-12T12:00:00Z")
+            XCTFail("the write reads the other starts and fails with them")
+        } catch {}
     }
 
     // MARK: One read
@@ -217,9 +253,10 @@ final class ProductSplitResolutionTests: XCTestCase {
         XCTAssertFalse(saved.closed)
     }
 
-    /// An unidentified account with a known week and no split gets the `This week` line, on
-    /// both tools.
-    func testAnUnidentifiedAccountWithNoSplitGetsTheThisWeekLine() async throws {
+    /// An unidentified account with a known week and no split resolves `This week` to no split
+    /// and `Last week` to the assumed week, on both tools. What each tab draws from that is the
+    /// formatter's (Codex's `This week` draws no line).
+    func testAnUnidentifiedAccountWithNoSplitResolvesToNoSplit() async throws {
         for tool in [Tool.claude, .codex] {
             let products = await resolve(claude(.unidentified, reset: resetA, tool: tool),
                                          polledAt: "2026-11-06T12:00:00Z")
