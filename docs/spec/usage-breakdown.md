@@ -132,7 +132,11 @@ the rows of the chosen view.
   assumed `Last week` always shows its dates, in the same format
   (`USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC`), the last date being the last day inside it:
   no record says the provider's window ran there. The dates come from the account's windows, so
-  they stay when the local read fails.
+  they stay when the local read fails. They are drawn quieter than the name: after it, with the
+  ` · ` before them, a little smaller, in regular weight and the muted text colour, on the same
+  baseline; the name keeps the title's style. VoiceOver reads the whole title, dates included.
+  The formatter supplies the name and the dates apart (`LocalActivitySection.titleName`,
+  `titleDates`), so the view builds no copy.
 - **The steps follow the windows the header draws**, after a window past its reset is dropped
   ([quota readings](quota-readings.md)): once the five-hour window has reset the `5-hour` step
   goes, on the next render, until a reading brings the new window.
