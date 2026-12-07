@@ -141,7 +141,10 @@ Defaults taken while building step F, where the rules above were silent:
   shared policy's own wait and hold, from the refusal's time. Either wait replaces the ordinary
   poll's time, also when it ends sooner.
 - **A refusal kept from before a relaunch** counts sign-in changes from the launch: a change
-  Kvotar sees while running lifts it, one made while Kvotar was closed does not.
+  Kvotar sees while running lifts it, one made while Kvotar was closed does not. Only the
+  reading that proved the account can lift it: the change count is captured with that reading
+  and carried in its binding (`CodexHistoryProof`), so a step that waits while another sign-in
+  is proven lifts nothing.
 - **The stored attempt time and the "no report" expiry are rounded up** to the next whole
   second, so neither limit ends early.
 - **The request has a hard deadline:** the earlier of 10 seconds and the ordinary poll's due
@@ -585,7 +588,10 @@ extent:** a history reply is accepted for an account only when all of these hold
    writes other files there all the time, and a new file there must not discard a valid reply
    after the day's attempt is spent. A switch there and back, by rename or in place, fails this
    check even when the bytes are the same again; an identity that cannot be read discards the
-   reply. Folders above the Codex home are not checked.
+   reply. A whole Codex home moved away and back with its files untouched passes: the file is
+   the same file, so the data is that account's. The plain-file rule is checked again right
+   before the attempt is reserved, so a link installed after the reading spends nothing.
+   Folders above the Codex home are not checked.
 
 Reason for 3: a second person signing in to the same workspace changes the file, not the
 workspace. A check of the workspace alone would save their history under the first person.
@@ -616,7 +622,11 @@ workspace. A check of the workspace alone would save their history under the fir
 - **It runs inside the wait after that poll** and never moves the next poll's time, except by a
   429's own wait, which then replaces it. Its deadline is the earlier of 10 seconds and that
   time, and the poll's time ends the step even while it waits on the store: an attempt already
-  reserved stays, and anything later changes nothing. A Re-check, a wake, an alignment poll, the
+  reserved stays, and anything later changes nothing. The accepting transaction carries that
+  time and refuses to commit after it. The ordinary Codex poll is guarded at its own start: it
+  waits out a hold and a history 429's wait, both published as soon as the 429 is accepted and
+  before any bookkeeping is written, whichever path woke the loop; a Re-check still goes through
+  a hold, as for any hold. A Re-check, a wake, an alignment poll, the
   tripwire, a stop or an account switch cancels it, and cancelling it revokes its ticket, so a
   write still queued for it changes nothing.
 - **Opening the popover or changing the period reads what is saved.** Neither sends a request.
@@ -840,7 +850,8 @@ Every step is built. The evidence rows are what is not known yet.
 | The history refusal record end to end | The coordinator test checks a history 429's health row by its endpoint only; its empty header and body fields, and the refusal in an exported fixture, are not checked through the app | A test over the actual history row and a fixture export |
 | An unfinished saved week through a failed request | The store test of a timeout and a bad body starts from a complete saved week; an unfinished one through a timeout, a 5xx and a bad body is not tested | A store test from an unfinished week |
 | Replacing one period reads every saved week | The accepting write loads all of an account's saved weeks and rows to find the one period it replaces, so its cost grows with the kept history | A lookup by period id |
-| The loop's busy rule is tested indirectly | The coordinator tests drive one cycle through a test entry that takes the busy flag from the caller; the real loop's first success, activation and reset-boundary exclusions are checked only by reading the code | A test through the real loop |
+| A rename of the very same file back | The rename test writes a fresh copy of A's bytes; moving the original file aside and renaming that same inode back is not exercised (it would keep its identity, and its bytes are A's) | A fixture that renames the same inode back |
+| The loop's busy rule is tested indirectly | Most coordinator tests drive one cycle through a test entry that takes the busy flag from the caller. The real-loop tests pass through the first-success exclusion (the first poll sends no request), but the activation and reset-boundary exclusions are checked only by reading the code | A real-loop test for each |
 | A saved week waits for the next reading | A week saved by the history request shows from the next published reading, not on the reading already on screen | None planned; the next poll publishes it |
 | A history 429 counts on the shared ladder | A refusal of the history request raises Codex's shared refused-recently rung, which also slows the ordinary poll until it decays | None planned; it is the agreed shared wait |
 | How soon OpenAI publishes a finished week | One reply was read 4.9 days after its data date; that is an age, not a delay | Read again on a later day, with the maintainer's go |
@@ -1116,9 +1127,13 @@ Step F:
   (`sleepRespectingHold(…, before:)`, bounded by the poll's time in `runBounded`; the ticket
   revoked on cancellation), `historyNumber`, the retry guards in `retryProductsIfNeeded`,
   `historyRateLimited`. Tests `PollCoordinatorCodexHistoryTests` (among them
-  `testCancellingTheSlotAfterDeliveryChangesNothing`,
-  `testAHistoryRefusalSetsTheNextPollByItsOwnDeadline`,
-  `testADelayedReservationDoesNotHoldTheNextPoll`, `testAnEightSecondSuccessKeepsTheNextPollTime`,
+  `testCancellingTheSlotAfterDeliveryChangesNothing`, and through the real loop
+  `testTheLoopTakesAHistoryRefusalsOwnDeadline`, `testTheLoopIsNotHeldByADelayedReservation`,
+  `testTheLoopKeepsItsTimeThroughAnEightSecondSuccess`,
+  `testTheLoopDoesNotPollThroughAHoldWhoseBookkeepingIsBlocked`;
+  `testAQueuedWriteAfterThePollsTimeIsRefusedByTheDatabase`,
+  `testAStepWaitingWhileAnotherSignInIsProvenLiftsNothing`,
+  `testALinkInstalledAfterThePollGetsNoReservation`,
   `testARefusalIsLiftedByASwitchSeenAfterARelaunch`,
   `testNothingMissingSendsNothingAndReservesNothing`, `testARefusedHistoryLeavesTheMeterAndItsAge`,
   `testAnEarlyResetWeekIsMatchedOnceAndNotAskedAgain`,

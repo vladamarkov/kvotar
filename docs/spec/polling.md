@@ -251,7 +251,12 @@ poll's completion. Its deadline is the earlier of 10 seconds and that time; a po
 sends nothing, and that time ends the slot even while the step waits on the store (an attempt
 already reserved stays; later work changes nothing). A Re-check, a wake, an alignment poll, the
 tripwire, a stop or an account switch cancels the slot and abandons it; cancelling the slot
-revokes its ticket, so a write still queued for it changes nothing. The hold and the
+revokes its ticket, so a write still queued for it changes nothing. The accepting transaction
+also carries the poll's time and refuses to commit after it, so a write the timer could not
+cancel in time changes nothing either. Right before each ordinary Codex request the loop waits
+out a pending hold, a history 429's zero-`Retry-After` wait, and a history outcome still being
+written, whichever path woke it; the 429's wait is published synchronously, before its health
+row or cooldown is written. A Re-check still goes through a hold. The hold and the
 refused-recently flag are sampled before the cycle's poll, so a poll made through a hold by
 Re-check gets no history.
 
@@ -266,9 +271,11 @@ Either way a health row is written with endpoint `wham_plan_limit_history`, no h
 body. A discarded reply installs no wait. (`PollCoordinator.runHistoryStep`,
 `historyRateLimited`, `sleepRespectingHold(…, before:)`; tests
 `PollCoordinatorCodexHistoryTests.testAHistoryRefusalAndTheSharedWait`,
-`testAHistoryRefusalSetsTheNextPollByItsOwnDeadline`,
+`testTheLoopTakesAHistoryRefusalsOwnDeadline`,
 `testTheRequestStopsAtItsDeadlineAndKeepsThePollTime`,
-`testADelayedReservationDoesNotHoldTheNextPoll`, `testAnEightSecondSuccessKeepsTheNextPollTime`,
+`testTheLoopIsNotHeldByADelayedReservation`, `testTheLoopKeepsItsTimeThroughAnEightSecondSuccess`,
+`testTheLoopDoesNotPollThroughAHoldWhoseBookkeepingIsBlocked`,
+`testAQueuedWriteAfterThePollsTimeIsRefusedByTheDatabase`,
 `testCancellingTheSlotAfterDeliveryChangesNothing`, `testRecheckDuringHistoryPollsAtOnce`,
 `testNoRequestThroughAHoldOrAfterARecentRefusal`)
 
