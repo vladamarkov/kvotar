@@ -11,8 +11,8 @@ None.
 
 ## Decided
 
-The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Step A
-is built; steps B to F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
+The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Steps A
+and B are built; steps C to F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
@@ -66,8 +66,8 @@ steps of [How it lands](#how-it-lands).
 
 ## About this page
 
-This page is the agreed specification for work that is **mostly not built yet**: step A is
-built, steps B to F are not. Until a step lands,
+This page is the agreed specification for work that is **mostly not built yet**: steps A and
+B are built, steps C to F are not. Until a step lands,
 the pages it names describe what the app does; each carries a short pointer here. As each step
 of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
 moves the matching rows out of *Known gaps*.
@@ -540,7 +540,7 @@ command-line tool, and its JSON output does not change.
 | Step | Delivers | Pages it rewrites |
 |---|---|---|
 | **A** | The unused `scope.surface` field of a scoped limit is no longer decoded, so an object there no longer drops Claude's whole limits list | [Claude account](claude-account.md) |
-| **B** | Decode Claude's split on its own; the record of weekly windows for both tools; the saved split; one additive migration | [Claude account](claude-account.md), [storage](storage.md), [quota readings](quota-readings.md) |
+| **B** | Built: Claude's split decoded on its own; the record of weekly windows for both tools; the saved split; one additive migration, `v29_weekly_windows_and_claude_split` | [Claude account](claude-account.md), [storage](storage.md), [quota readings](quota-readings.md) |
 | **C** | The local report by project for any period | [Local usage](local-usage.md) |
 | **D** | The section: period switch, project view, the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
 | **E** | Claude's product view, the view switch, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
@@ -582,14 +582,13 @@ app does today, so it gains the new request only in step F, with the code.
 
 ## Known gaps
 
-Everything on this page except step A is unbuilt. The code rows name the step that closes them; the evidence
+Everything on this page except steps A and B is unbuilt. The code rows name the step that closes them; the evidence
 rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
 | The section does not exist | `LOCAL ACTIVITY · TODAY` shows today only; the Elsewhere estimate is the `Not seen locally` header fact | Steps C and D |
-| Claude's split is not read | `seven_day_breakdown` is ignored | Step B (saved), step E (shown) |
-| A weekly window is not recorded on its own | The permanent series keeps the weekly only beside a primary window with a value and a reset; only the newest detailed poll outlives two hours | Step B |
+| Claude's split is saved, not shown | `seven_day_breakdown` is decoded and saved per account and weekly window; nothing draws it | Step E |
 | The local report covers one day | `DailyLocalReport` reads local midnight to now | Step C |
 | Codex's weekly history is not read | No such request | Step F |
 | The Codex network test pins one address | `NoRefreshNetworkSeamTests` asserts every Codex web request goes to the usage address | Step F keeps that assertion for ordinary polls and adds a separate test for an eligible history request |
@@ -608,10 +607,36 @@ Step A: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift`
 `ClaudeAccountAdapterTests.testObjectInScopeSurfaceKeepsScopedLimits`, fixture
 `usage_scoped_limits_surface_object.json`.
 
-Steps B to F add their own. Where the work will sit:
+Step B:
 
-- Claude's split: `Packages/ClaudeAdapter` (`ClaudeResponses`, `ClaudeAccountAdapter`).
-- The weekly-window record and the saved splits: `Packages/KvotarCore/Sources/KvotarCore/Storage`.
+- Claude's split: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift`
+  (`SevenDayBreakdown`), `ClaudeAccountAdapter.swift` (`weeklySplit(from:)`); the reading's
+  `QuotaSnapshot.weeklySplit`, `WeeklySplit` and `QuotaSnapshot.weeklyWindow` in
+  `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift`. Tests in
+  `ClaudeAccountAdapterTests` (`testBreakdown…`, `testABadRowIsDroppedAndTheGoodOnesKept`,
+  `testBadSplitNeverFailsOrRollsBackThePollWrite`), fixtures `usage_seven_day_breakdown*.json`;
+  `QuotaSnapshotWeeklySplitTests`.
+- The record of weekly windows and the saved split: migration
+  `v29_weekly_windows_and_claude_split`, tables `weekly_windows` and `claude_weekly_split_rows`
+  ([storage](storage.md#tables-by-purpose)); written inside `writePoll`'s transaction and read by
+  `weeklyWindow(tool:account:resetNear:)`, `previousWeeklyWindow(tool:account:before:)` and
+  `savedWeeklySplit(tool:account:window:)` in
+  `Packages/KvotarCore/Sources/KvotarCore/Storage/SQLiteStore+WeeklyWindows.swift`. Tests in
+  `SQLiteStoreWeeklyWindowsTests`.
+- How the code applies "belongs to the window the same reply reports": the window is resolved
+  from the weekly reading alone, never from the split. A split is not saved when no row names a
+  product; when its `window_started_at` is within 60 seconds of another recorded window's start
+  of the same account (and not of this window's accepted start); when that start is more than
+  60 seconds after the poll or not before the reset; or when its `as_of` is more than 60 seconds
+  before the window's start (the split's own start, else the start already accepted for the
+  window, else the reset less the width). Otherwise it is saved, also with no start or no as-of;
+  the reset less the width is a fallback, never a bound on a supplied start.
+- Grouping a window's jittering resets: a reset joins a record when it is within 60 seconds of
+  the record's resets and the record's span stays within 120 seconds, the rule of History's
+  window fold. A reset that matches two records records nothing for that poll.
+
+Steps C to F add their own. Where the work will sit:
+
 - The period-aware report: `Packages/KvotarCore/Sources/KvotarCore/Attribution`
   (`DailyLocalReport`, `DailyLocalReportReader`), `SQLiteStore+DailyLocal.swift`.
 - The section: `Packages/KvotarUI/Sources/KvotarUI/Model` (`LocalActivitySection`,
