@@ -812,9 +812,14 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   `AttributionEngineTests.testPeriodReportReadsOnlyTheLiveAccountsSessions`)
 - **A bound with a fraction** (a provider's start, a read instant) is rounded up to the whole
   second before the read, because requests are stored to the second: a request at second `s` is
-  in the period exactly when `s` is at or after the start and before the end. Today's report
-  keeps its own bounds, local midnight and `now` cut to its second, so its figures are
-  unchanged. (test `LocalPeriodReportTests.testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore`)
+  in the period exactly when `s` is at or after the start and before the end. **Today is the
+  exception:** it keeps the cutoff it always had, local midnight and `now` each cut to its
+  second, so a read at 12:00:00.5 leaves out a request stored at 12:00:00. The rule follows the
+  period, not the entry point: today asked for as today's report or as the `Today` period reads
+  the same bounds and gives the same figures, and today's value comes from that same report.
+  (`DailyLocalReportReader.storeBounds`; tests
+  `LocalPeriodReportTests.testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore`,
+  `testOnlyTodayKeepsItsBoundsAsTheyAre`, `testTodayThroughThePeriodPathEqualsTodaysReport`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
   after each session-owner pass, also while it runs (the loading state; see

@@ -669,7 +669,8 @@ Step C:
   against another recorded window stays with the writer.
 - The report for a period: `DailyLocalReportReader.report(tool:period:interval:readAt:account:owner:)`
   and `AttributionEngine.periodReport(for:period:interval:now:)`, the same read and fold as
-  today's report, with each bound rounded up to the stored whole second
+  today's report, with each bound rounded up to the stored whole second except for `Today`,
+  which keeps its own cutoff whichever entry point asks
   ([local usage](local-usage.md#todays-local-report)); `DailyLocalReport.identity` and `readAt`; the five project rows,
   `DailyLocalReport.periodSelection(limit:)`. (tests `LocalPeriodReportTests`,
   `AttributionEngineTests.testPeriodReportReadsOnlyTheLiveAccountsSessions`)
