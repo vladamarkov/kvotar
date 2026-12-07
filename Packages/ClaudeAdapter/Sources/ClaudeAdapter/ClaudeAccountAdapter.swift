@@ -444,6 +444,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                         metadata: ["count": "\(scoped.unnamed)"])
         }
 
+        // The split by product, after the windows and from the same body; it cannot change them.
+        let weeklySplit = Self.weeklySplit(from: usage)
+
         guard generation == sourceGeneration else {
             throw AccountAdapterError.credentialUnreadable("connection changed during poll")
         }
@@ -471,7 +474,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             nullWindowSource: usage.fiveHour == nil ? .provider : nil,
             email: owner.email,
             planType: planType,
-            accountKey: owner.owner
+            accountKey: owner.owner,
+            weeklySplit: weeklySplit
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,
@@ -483,6 +487,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                             : (primaryReset == nil ? "not-started" : "open"),
                         "weekly": (usage.sevenDay?.utilization).map { "\(Int($0))%" } ?? "—",
                         // STEP_134 — one token per scoped weekly limit, e.g. `Fable:10%`.
+                        "split_rows": weeklySplit.map { "\($0.rows.count)" } ?? "none",
                         "scoped": scoped.limits.isEmpty ? "none" : scoped.limits.map {
                             "\($0.name ?? "?"):\($0.usedPercent.map { "\(Int($0))%" } ?? "—")"
                         }.joined(separator: ","),
@@ -550,6 +555,28 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 primaryWindowSeconds: 7 * 86_400))
         }
         return (limits, unnamed)
+    }
+
+    /// The weekly split by product from `seven_day_breakdown` (docs/spec/usage-breakdown.md).
+    /// `nil` when the reply has none, when no row names a product (a row with neither a key nor a
+    /// display name is dropped), and when a supplied start or as-of cannot be read: a split whose
+    /// window cannot be checked is not kept. Whether it belongs to the reply's weekly window is
+    /// decided where it is saved.
+    static func weeklySplit(from usage: ClaudeUsageResponse) -> WeeklySplit? {
+        guard let breakdown = usage.sevenDayBreakdown else { return nil }
+        let rows = breakdown.rows.compactMap {
+            WeeklySplit.Row(key: $0.key, displayName: $0.displayName,
+                            percentOfLimit: $0.percentOfLimit, percentOfUsage: $0.percent)
+        }
+        guard !rows.isEmpty else { return nil }
+        let start = breakdown.windowStartedAt.map(Self.parseTimestamp)
+        let asOf = breakdown.asOf.map(Self.parseTimestamp)
+        if start == .some(nil) || asOf == .some(nil) {
+            Logger.info("Claude weekly split with an unreadable date — not used",
+                        component: .claudeAccountAdapter)
+            return nil
+        }
+        return WeeklySplit(rows: rows, windowStartedAt: start ?? nil, asOf: asOf ?? nil)
     }
 
     /// Per-window `resets_at` parsing: nil window or null `resets_at` is the null-window shape

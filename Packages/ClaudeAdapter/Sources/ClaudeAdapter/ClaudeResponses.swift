@@ -26,6 +26,10 @@ struct ClaudeUsageResponse: Decodable {
     /// The legacy per-model fields this replaces — `seven_day_opus`, `seven_day_sonnet` — are
     /// **null in every live capture since 2026-08-22** and are deliberately not declared.
     let limits: [LimitEntry]?
+    /// The weekly limit's split by product (docs/spec/usage-breakdown.md, "Claude's saved split").
+    /// Undocumented, so decoded on its own: a missing or odd value is `nil` and never fails the
+    /// poll or touches the windows.
+    let sevenDayBreakdown: SevenDayBreakdown?
 
     enum CodingKeys: String, CodingKey {
         case fiveHour = "five_hour"
@@ -34,6 +38,7 @@ struct ClaudeUsageResponse: Decodable {
         case spend
         case memberDashboardAvailable = "member_dashboard_available"
         case limits
+        case sevenDayBreakdown = "seven_day_breakdown"
     }
 
     /// `spend` and `member_dashboard_available` decode leniently: an unexpected future shape
@@ -49,6 +54,57 @@ struct ClaudeUsageResponse: Decodable {
         memberDashboardAvailable =
             (try? container.decodeIfPresent(Bool.self, forKey: .memberDashboardAvailable)) ?? nil
         limits = (try? container.decodeIfPresent([LimitEntry].self, forKey: .limits)) ?? nil
+        sevenDayBreakdown = (try? container.decodeIfPresent(SevenDayBreakdown.self,
+                                                            forKey: .sevenDayBreakdown)) ?? nil
+    }
+
+    /// `seven_day_breakdown`: the provider's own split of the weekly limit's use by product, with
+    /// the window start and the time it was computed. Every field is optional. Rows decode one by
+    /// one, so a row of an unexpected shape is dropped and its siblings are kept; a `rows` value
+    /// that is not a list reads as no rows.
+    struct SevenDayBreakdown: Decodable {
+        /// ISO-8601 strings, parsed by the adapter's `parseTimestamp`.
+        let asOf: String?
+        let windowStartedAt: String?
+        let rows: [Row]
+
+        enum CodingKeys: String, CodingKey {
+            case asOf = "as_of"
+            case windowStartedAt = "window_started_at"
+            case rows
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            asOf = try container.decodeIfPresent(String.self, forKey: .asOf)
+            windowStartedAt = try container.decodeIfPresent(String.self, forKey: .windowStartedAt)
+            rows = ((try? container.decodeIfPresent([Lossy<Row>].self, forKey: .rows)) ?? nil)?
+                .compactMap(\.value) ?? []
+        }
+
+        struct Row: Decodable {
+            let key: String?
+            let displayName: String?
+            /// The product's share of the week's use.
+            let percent: Double?
+            /// The product's points of the weekly limit; absent in the older share-only shape.
+            let percentOfLimit: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case key, percent
+                case displayName = "display_name"
+                case percentOfLimit = "percent_of_limit"
+            }
+        }
+
+        /// One list element that may fail to decode without failing the list.
+        struct Lossy<Value: Decodable>: Decodable {
+            let value: Value?
+
+            init(from decoder: Decoder) throws {
+                value = try? Value(from: decoder)
+            }
+        }
     }
 
     /// A window with no active session reports `resets_at: null` (live capture 2026-07-06:

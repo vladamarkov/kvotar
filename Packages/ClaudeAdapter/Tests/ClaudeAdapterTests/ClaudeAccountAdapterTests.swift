@@ -1057,6 +1057,142 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         XCTAssertTrue(snap.additionalRateLimits.isEmpty)
     }
 
+    // MARK: - The weekly split by product (seven_day_breakdown)
+
+    private func iso(_ string: String) -> Date {
+        ISO8601DateFormatter().date(from: string)!
+    }
+
+    /// The same fixture with `seven_day_breakdown` removed.
+    private func withoutBreakdown(_ fixture: String) throws -> Data {
+        var body = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try fixtureData(fixture)) as? [String: Any])
+        body.removeValue(forKey: "seven_day_breakdown")
+        return try JSONSerialization.data(withJSONObject: body)
+    }
+
+    /// The reading's windows, which the split must never change.
+    private struct Windows: Equatable {
+        let primaryUsed: Double?, primaryReset: Date?, secondaryUsed: Double?, secondaryReset: Date?
+        init(_ s: QuotaSnapshot) {
+            primaryUsed = s.primaryUsedPct; primaryReset = s.primaryResetsAt
+            secondaryUsed = s.secondaryUsedPct; secondaryReset = s.secondaryResetsAt
+        }
+    }
+
+    private func windowsWithoutBreakdown(_ fixture: String) async throws -> Windows {
+        let (adapter, fetcher) = try makeAdapter(usageFixture: fixture, profile: .refused)
+        fetcher.setRoute(usageURL, StubResponse(data: try withoutBreakdown(fixture)))
+        return Windows(try await adapter.fetchQuotaSnapshot())
+    }
+
+    func testBreakdownMapsBothPercentagesAndItsHeader() async throws {
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_seven_day_breakdown",
+                                           profile: .refused)
+        let snap = try await adapter.fetchQuotaSnapshot()
+        let split = try XCTUnwrap(snap.weeklySplit)
+        XCTAssertEqual(split.rows, [
+            WeeklySplit.Row(key: "claude_code", displayName: "Claude Code", percentOfLimit: 31,
+                            percentOfUsage: 74)!,
+            WeeklySplit.Row(key: "chats", displayName: "Chats", percentOfLimit: 11,
+                            percentOfUsage: 26)!,
+        ])
+        XCTAssertEqual(split.windowStartedAt, iso("2026-11-03T09:00:00Z"))
+        XCTAssertEqual(split.asOf, iso("2026-11-06T11:58:00Z"))
+    }
+
+    func testShareOnlyBreakdownHasNoFigureForTheLimit() async throws {
+        let (adapter, _) = try makeAdapter(usageFixture: "usage_seven_day_breakdown_share_only",
+                                           profile: .refused)
+        let snap = try await adapter.fetchQuotaSnapshot()
+        let split = try XCTUnwrap(snap.weeklySplit)
+        XCTAssertEqual(split.rows.map(\.percentOfLimit), [nil, nil])
+        XCTAssertEqual(split.rows.map(\.percentOfUsage), [80, 20])
+    }
+
+    func testBreakdownAsAStringNeverFailsThePollOrTouchesTheWindows() async throws {
+        let fixture = "usage_seven_day_breakdown_string"
+        let (adapter, _) = try makeAdapter(usageFixture: fixture, profile: .refused)
+        let snap = try await adapter.fetchQuotaSnapshot()
+        XCTAssertNil(snap.weeklySplit)
+        let plain = try await windowsWithoutBreakdown(fixture)
+        XCTAssertEqual(Windows(snap), plain)
+    }
+
+    func testBreakdownWhoseRowsAreNotAListNeverFailsThePollOrTouchesTheWindows() async throws {
+        let fixture = "usage_seven_day_breakdown_rows_object"
+        let (adapter, _) = try makeAdapter(usageFixture: fixture, profile: .refused)
+        let snap = try await adapter.fetchQuotaSnapshot()
+        XCTAssertNil(snap.weeklySplit, "no row names a product")
+        let plain = try await windowsWithoutBreakdown(fixture)
+        XCTAssertEqual(Windows(snap), plain)
+    }
+
+    func testABadRowIsDroppedAndTheGoodOnesKept() async throws {
+        let fixture = "usage_seven_day_breakdown_bad_row"
+        let (adapter, _) = try makeAdapter(usageFixture: fixture, profile: .refused)
+        let snap = try await adapter.fetchQuotaSnapshot()
+        let split = try XCTUnwrap(snap.weeklySplit)
+        XCTAssertEqual(split.rows.map(\.key), ["claude_code", nil],
+                       "a row of the wrong shape and a row naming nothing are dropped")
+        XCTAssertEqual(split.rows.map(\.displayName), ["Claude Code", "Chats"])
+        let plain = try await windowsWithoutBreakdown(fixture)
+        XCTAssertEqual(Windows(snap), plain)
+    }
+
+    /// A malformed and a wrong-window split, through decoding and `writePoll`: the poll and its
+    /// weekly meter are committed and the saved split survives, also when the account switches.
+    func testBadSplitNeverFailsOrRollsBackThePollWrite() async throws {
+        let path = NSTemporaryDirectory().appending("kvotar-claude-split-\(UUID().uuidString).db")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+        let store = try SQLiteStore(path: path)
+        func poll(_ fixture: String, profile: String, at time: String) async throws -> QuotaSnapshot {
+            let (adapter, _) = try makeAdapter(usageFixture: fixture, profile: .identified(profile))
+            let snap = try await adapter.fetchQuotaSnapshot()
+            try await store.writePoll(snapshot: snap, now: iso(time))
+            return snap
+        }
+        let reset = iso("2026-11-10T09:00:00Z")
+
+        let first = try await poll("usage_seven_day_breakdown", profile: "profile",
+                                   at: "2026-11-06T12:00:00Z")
+        let owner = try XCTUnwrap(first.accountKey)
+        let found = try await store.weeklyWindow(tool: .claude, account: owner, resetNear: reset)
+        let window = try XCTUnwrap(found)
+        let firstSaved = try await store.savedWeeklySplit(tool: .claude, account: owner,
+                                                           window: window)
+        let saved = try XCTUnwrap(firstSaved)
+
+        for (fixture, time, meter) in [("usage_seven_day_breakdown_string", "2026-11-06T13:00:00Z", 44.0),
+                                       ("usage_seven_day_breakdown_wrong_window", "2026-11-06T14:00:00Z", 46.0)] {
+            _ = try await poll(fixture, profile: "profile", at: time)
+            let latest = try await store.readLatestPollSnapshot(tool: .claude, account: owner)
+            XCTAssertEqual(latest?.polledAt, iso(time), fixture)
+            let record = try await store.weeklyWindow(tool: .claude, account: owner,
+                                                      resetNear: reset)
+            XCTAssertEqual(record?.lastUsedPct, meter, fixture)
+            let kept = try await store.savedWeeklySplit(tool: .claude, account: owner,
+                                                        window: window)
+            XCTAssertEqual(kept, saved, fixture)
+        }
+
+        let switched = try await poll("usage_seven_day_breakdown_wrong_window",
+                                      profile: "profile_team", at: "2026-11-06T15:00:00Z")
+        let newOwner = try XCTUnwrap(switched.accountKey)
+        XCTAssertNotEqual(newOwner, owner)
+        let latest = try await store.readLatestPollSnapshot(tool: .claude, account: newOwner)
+        XCTAssertEqual(latest?.polledAt, iso("2026-11-06T15:00:00Z"))
+        let newFound = try await store.weeklyWindow(tool: .claude, account: newOwner,
+                                                    resetNear: reset)
+        let newRecord = try XCTUnwrap(newFound)
+        XCTAssertEqual(newRecord.lastUsedPct, 46)
+        let newSplit = try await store.savedWeeklySplit(tool: .claude, account: newOwner,
+                                                        window: newRecord)
+        XCTAssertNil(newSplit)
+        let kept = try await store.savedWeeklySplit(tool: .claude, account: owner, window: window)
+        XCTAssertEqual(kept, saved)
+    }
+
     /// The F4 lesson applied to the newest field: `limits` arriving as an object of strings
     /// degrades to no sub-buckets and leaves the rest of the poll — windows, health — intact.
     func testLimitsUnexpectedShapeDegradesNeverFailsPoll() async throws {

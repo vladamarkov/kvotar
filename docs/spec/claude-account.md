@@ -1,6 +1,6 @@
 ---
-summary: How Kvotar reads a Claude account — the three calls it makes and what each sends, how the usage response becomes a reading (the five-hour and weekly windows, reset de-jitter, unreadable resets, model-scoped weekly limits), how Pro/Max, Team and Enterprise seats are told apart, and how extra usage, monthly spend and the prepaid wallet are decoded.
-read_when: Changing ClaudeAccountAdapter or ClaudeResponses (ClaudeUsageResponse, ClaudeProfileResponse, PrepaidCreditsResponse); what a Claude field maps to in QuotaSnapshot; whose account a Claude reading is and how the profile proves it; the five_hour / seven_day / limits[] / extra_usage / spend decoding; reset de-jitter; the plan string; prepaid eligibility or the 401/403 latch; the headers sent to api.anthropic.com; or adding a Claude fixture.
+summary: How Kvotar reads a Claude account — the three calls it makes and what each sends, how the usage response becomes a reading (the five-hour and weekly windows, reset de-jitter, unreadable resets, model-scoped weekly limits, the weekly split by product), how Pro/Max, Team and Enterprise seats are told apart, and how extra usage, monthly spend and the prepaid wallet are decoded.
+read_when: Changing ClaudeAccountAdapter or ClaudeResponses (ClaudeUsageResponse, ClaudeProfileResponse, PrepaidCreditsResponse); what a Claude field maps to in QuotaSnapshot; whose account a Claude reading is and how the profile proves it; the five_hour / seven_day / limits[] / seven_day_breakdown / extra_usage / spend decoding; reset de-jitter; the plan string; prepaid eligibility or the 401/403 latch; the headers sent to api.anthropic.com; or adding a Claude fixture.
 ---
 
 # Claude account
@@ -146,6 +146,7 @@ prepaid request is logged by error domain and code only. (Test `testNoRawIdInThe
 | Secondary used percent, reset | `seven_day.utilization`, `seven_day.resets_at` | Reset de-jittered. No width set: the shared seven-day fallback applies |
 | Rate limit reached | Primary used percent ≥ 100 | `nil` with no five-hour percent |
 | Model allowances | `limits[]`, kind `weekly_scoped` | [Model-scoped weekly limits](#model-scoped-weekly-limits) |
+| Weekly split by product | `seven_day_breakdown` | [The weekly split by product](#the-weekly-split-by-product) |
 | Extra usage, monthly limit, prepaid wallet | `extra_usage`, `spend`, the prepaid call | [Money fields](#money-fields-decoding-only) |
 | Null-window source | `provider` when `five_hour` is absent or `null` | Diagnostics only |
 | Email, plan | The profile, with fallbacks | [Profile, plan and account kind](#profile-plan-and-account-kind) |
@@ -188,14 +189,40 @@ every poll. Model-scoped resets are not de-jittered (Known gaps).
   `omelette_promotional`, `nimbus_quill`) are never declared.
 - **Strict:** `five_hour`, `seven_day`, `extra_usage`. Each may be absent, but a present value of
   the wrong shape fails the whole poll.
-- **Lenient:** `spend`, `member_dashboard_available`, `limits`. A shape Kvotar does not expect
-  becomes `nil` and the poll survives. Each is all-or-nothing: one malformed `limits[]` entry drops
-  the whole array, with no log line. (`ClaudeUsageResponse.init(from:)`; tests
+- **Lenient:** `spend`, `member_dashboard_available`, `limits`, `seven_day_breakdown`. A shape
+  Kvotar does not expect becomes `nil` and the poll survives. Each is all-or-nothing: one malformed `limits[]` entry drops
+  the whole array, with no log line. `seven_day_breakdown` is the exception: its rows decode one
+  by one ([below](#the-weekly-split-by-product)). (`ClaudeUsageResponse.init(from:)`; tests
   `testLimitsUnexpectedShapeDegradesNeverFailsPoll`,
   `testSpendUnexpectedShapeDegradesToNilNeverFailsPoll`)
 
 Reason: one strict field once made a whole provider response undecodable. Fields that arrived
 later, without notice, get the lenient decode.
+
+## The weekly split by product
+
+`seven_day_breakdown` divides the weekly limit's use by product: `as_of`, `window_started_at`
+and `rows`, each row with `key`, `display_name`, `percent` (the product's share of the week's
+use) and `percent_of_limit` (its points of the weekly limit). The provider documents none of it.
+The reading carries it as `QuotaSnapshot.weeklySplit`; whether it is saved, and for which
+window, is [usage breakdown](usage-breakdown.md#claudes-saved-split)'s. No new request is made.
+(`ClaudeAccountAdapter.weeklySplit(from:)`, `ClaudeUsageResponse.SevenDayBreakdown`)
+
+- **Decoded on its own.** A missing value, or one of an unexpected shape (a string, `rows` that
+  is not a list), gives no split, never fails the poll and never touches the windows: the windows
+  are mapped exactly as without it. (Tests
+  `testBreakdownAsAStringNeverFailsThePollOrTouchesTheWindows`,
+  `testBreakdownWhoseRowsAreNotAListNeverFailsThePollOrTouchesTheWindows`)
+- **Every field is optional, and rows decode one by one.** A row of an unexpected shape is
+  dropped and its siblings are kept; so is a row with neither a key nor a display name (an
+  empty string counts as none). No row left means no split. (Test
+  `testABadRowIsDroppedAndTheGoodOnesKept`)
+- **Both percentages are kept as sent.** The older shape carried `percent` alone; such a row has
+  no figure for the limit, and none is invented. (Tests
+  `testBreakdownMapsBothPercentagesAndItsHeader`, `testShareOnlyBreakdownHasNoFigureForTheLimit`)
+- **Dates parse like a reset.** A `window_started_at` or `as_of` that is present but cannot be
+  read gives no split, with a log line: a split whose window cannot be checked is not kept.
+- **A bad split never costs the poll write.** (Test `testBadSplitNeverFailsOrRollsBackThePollWrite`)
 
 ## Model-scoped weekly limits
 
@@ -438,7 +465,7 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Money unit guessed | `monthlyLimit(from:)` falls back to `USD` and exponent 2; `orgManagedExtraUsage` falls back to exponent 2 and passes a missing currency as `nil`. Two missing currencies pass the coherence check | Build nothing when the currency is missing |
 | Enterprise flag written, never read | `cachedIsEnterprise`; its comment says it drives the prepaid skip and badge | Remove it, or fix the comment |
 | Stale code comments | Adapter type doc names `PollEngine` (it is `PollCoordinator`); `coldPollThreshold` cites a 300 s cadence (120 s); `ClaudeUsageResponse.limits` cites a private polling document; `QuotaSnapshot.primaryWindowSeconds` says `nil` on Claude (always 18,000); `HTTPFetcher` and the `ClaudeResponses` header say two endpoints (three); `ExtraUsageResponse.usedCredits` cites a nonexistent `decimalUsedCredits` (it is `decimal(from:)`) | Fix with the next change to each file |
-| Claude's split by product is ignored | `seven_day_breakdown` is not decoded | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#claudes-saved-split)): decode and save the split on its own (its step B) |
+| Claude's split by product is saved, not shown | `seven_day_breakdown` is decoded and saved per account and weekly window; nothing draws it | Agreed 2026-12-06 ([usage breakdown](usage-breakdown.md#by-product)): the product view, its step E |
 
 ## Code and tests
 
@@ -449,4 +476,4 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Fetch seam, headers, timeout | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/Seams.swift`, `Packages/ClaudeAdapter/Sources/ClaudeAdapter/URLSessionFetcher.swift` |
 | Reading fields | `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift` |
 | Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
-| Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` |
+| Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` (the split: `usage_seven_day_breakdown*.json`) |
