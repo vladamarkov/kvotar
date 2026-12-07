@@ -66,6 +66,19 @@ public actor CodexAccountAdapter: AccountAdapter {
     private var mismatchPolls = 0
     static let maxMismatchPolls = 3
 
+    // MARK: History binding (docs/spec/usage-breakdown.md, "Whose history it is")
+
+    /// The proof of the last accepted reading, for the weekly history request: set only when a
+    /// poll returns an identified reading of a sign-in file that names a workspace, the reading's
+    /// own; cleared when a poll starts. Memory only: never stored, never logged.
+    private var historyBinding: CodexHistoryBinding?
+    private var bindingSerial = 0
+    /// The sign-in file's fingerprint at the previous poll, and how many times it was seen to
+    /// change while this process ran. A refusal of the history request is lifted only after such
+    /// a change, once the account is proven again.
+    private var lastSeenFingerprint: CodexSignInFile.Fingerprint?
+    private var signInChangeCount = 0
+
     /// - Parameter overallBudget: total wall-clock budget across the RPC + wham legs of one poll
     ///   (Baseline §13.3: 18s; RPC worst case ≈12s + wham 10s would otherwise reach ≈22s).
     /// - Parameter auth: the sign-in file, read passively around every poll. It has no default on
@@ -123,7 +136,10 @@ public actor CodexAccountAdapter: AccountAdapter {
     }
 
     private func fetchQuotaSnapshotInner() async throws -> QuotaSnapshot {
+        historyBinding = nil
         let file = auth.signInFile()
+        if let last = lastSeenFingerprint, last != file.fingerprint { signInChangeCount += 1 }
+        lastSeenFingerprint = file.fingerprint
         let outcome: ChildOutcome
         do {
             outcome = try await readChild(file: file)
@@ -148,6 +164,11 @@ public actor CodexAccountAdapter: AccountAdapter {
             }
             snapshot = applyUsageLimitedSignal(to: snapshot)
             currentHealth = .healthy
+            // The file that passed the owner checks names the reading's workspace (a conflict
+            // would have thrown above), so the reading is bound to it.
+            if case .present(let workspace) = file.status, let workspace = Self.nonBlank(workspace) {
+                bind(owner, workspace: workspace, fingerprint: file.fingerprint)
+            }
             logPoll("RPC", snapshot)
             return snapshot
         case .useWeb(let reason, let childAnswered):
@@ -291,6 +312,14 @@ public actor CodexAccountAdapter: AccountAdapter {
 
     private static func nonBlank(_ value: String?) -> String? { AccountKey.usableId(value) }
 
+    private func bind(_ owner: AccountKey, workspace: String,
+                      fingerprint: CodexSignInFile.Fingerprint) {
+        guard !owner.isUnidentified, case .contents = fingerprint else { return }
+        bindingSerial += 1
+        historyBinding = CodexHistoryBinding(account: owner, workspaceId: workspace,
+                                             fingerprint: fingerprint, serial: bindingSerial)
+    }
+
     private static func isAdvertisedWait(_ error: Error) -> Bool {
         if case AccountAdapterError.rateLimited = error { return true }
         return false
@@ -346,6 +375,13 @@ public actor CodexAccountAdapter: AccountAdapter {
             let snapshot = applyUsageLimitedSignal(
                 to: normalize(wham: result.usage, headers: result.headers, accountKey: owner))
             currentHealth = .healthy
+            // Bound only to the token the request actually sent: the client's own read must be
+            // the same file as the adapter's reads before and after the call, and the request
+            // must have named a workspace (the reply's own, checked by `webOwner`).
+            if let sent = result.sentFingerprint, sent == file.fingerprint,
+               let workspace = Self.nonBlank(result.sentWorkspaceId) {
+                bind(owner, workspace: workspace, fingerprint: file.fingerprint)
+            }
             logPoll("wham", snapshot)
             return snapshot
         } catch {
@@ -926,4 +962,33 @@ public actor CodexAccountAdapter: AccountAdapter {
                         "email": cachedEmail == nil ? "none" : "<redacted>",
                     ])
     }
+}
+
+/// The weekly history request as the poll coordinator sees it (docs/spec/usage-breakdown.md,
+/// "Codex's weekly history"). The adapter holds the binding; the coordinator never sees the
+/// token, the workspace or the fingerprint, only a serial that names the binding.
+public protocol CodexHistoryReading: Sendable {
+    /// The serial of the binding held for `account`'s last accepted reading; `nil` when none.
+    func historyBindingSerial(for account: AccountKey) async -> Int?
+    /// One request built from the binding named `serial`; discarded when that binding is gone.
+    func fetchWeeklyHistory(serial: Int) async -> CodexHistoryFetch
+    /// How many times this process has seen the sign-in file change.
+    func signInChanges() async -> Int
+}
+
+extension CodexAccountAdapter: CodexHistoryReading {
+    public func historyBindingSerial(for account: AccountKey) -> Int? {
+        guard let historyBinding, historyBinding.account == account else { return nil }
+        return historyBinding.serial
+    }
+
+    public func fetchWeeklyHistory(serial: Int) async -> CodexHistoryFetch {
+        guard let binding = historyBinding, binding.serial == serial else {
+            return CodexHistoryFetch(outcome: .discarded(reason: "binding_changed"),
+                                     stillValid: { false })
+        }
+        return await wham.fetchPlanLimitHistory(binding: binding)
+    }
+
+    public func signInChanges() -> Int { signInChangeCount }
 }

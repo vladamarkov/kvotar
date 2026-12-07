@@ -1,0 +1,43 @@
+{
+  "data_as_of": "2026-11-12T00:00:00.000Z",
+  "approximate": true,
+  "coverage_complete": true,
+  "boundary_tolerance_seconds": 60,
+  "periods": [
+    {
+      "id": "period-synthetic-1",
+      "window_minutes": 10080,
+      "plan_type": "plus",
+      "starts_at": "2026-11-04T09:00:00Z",
+      "ends_at": "2026-11-11T09:00:00Z",
+      "accounting_complete": true,
+      "used_basis_points": 2212.4,
+      "breakdowns": [
+        {"dimension": "thread_source", "rows": [{"key": "MARKER-THREAD-77c1", "basis_points": 1900.1}]},
+        {"dimension": "turn_trigger", "rows": [{"key": "MARKER-TRIGGER-77c1", "basis_points": 312.3}]},
+        {"dimension": "model", "rows": [{"key": "MARKER-MODEL-77c1", "basis_points": 2212.4}]},
+        {"dimension": "surface", "rows": [
+          {"key": "cli", "basis_points": 1530.6},
+          {"key": "work_web", "basis_points": 681.8},
+          {"key": "desktop_app", "basis_points": 0}
+        ]}
+      ]
+    },
+    "not a period",
+    {
+      "id": "period-synthetic-2",
+      "window_minutes": 10080,
+      "plan_type": "plus",
+      "starts_at": 1794992400,
+      "ends_at": 1795597200.5,
+      "accounting_complete": false,
+      "used_basis_points": null,
+      "breakdowns": null
+    },
+    {
+      "window_minutes": 10080,
+      "starts_at": "2026-10-28T09:00:00Z",
+      "ends_at": "2026-11-04T09:00:00Z"
+    }
+  ]
+}

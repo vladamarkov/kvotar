@@ -541,9 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let claudeFetcher: HTTPFetcher = diagnostics.map {
             CapturingHTTPFetcher(wrapping: URLSessionFetcher(), sink: $0)
         } ?? URLSessionFetcher()
-        let codexWham: CodexHTTPFetcher = diagnostics.map {
-            CapturingCodexHTTPFetcher(wrapping: CodexURLSessionFetcher(), sink: $0)
-        } ?? CodexURLSessionFetcher()
+        let codexWham = CodexAdapterComposition.webClient(diagnostics: diagnostics)
         let codeProvider = KeychainTokenProvider()
         let claudeResolver = ClaudeSourceResolver(
             code: codeProvider, fetcher: claudeFetcher, detector: claudeAppDetector,
@@ -559,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let coordinator = PollCoordinator(
             viewModel: viewModel, store: store, presenter: presenter,
             claude: claudeAdapter,
-            codex: CodexAccountAdapter(rpc: codexRPC, wham: CodexWhamHTTPClient(fetcher: codexWham),
+            codex: CodexAccountAdapter(rpc: codexRPC, wham: codexWham,
                                        auth: CodexAuthFileReader()),
             codexRPC: codexRPC,
             diagnostics: diagnostics)

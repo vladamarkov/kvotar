@@ -52,6 +52,60 @@ public struct CodexSignInFile: Sendable, Equatable {
     public static let unreadable = CodexSignInFile(status: .unreadable, fingerprint: .unreadable)
 }
 
+/// Where the sign-in file is on disk, as `stat` sees it: the Codex home folder and the sign-in
+/// path by `lstat` (a link or folder swapped and restored gets a new inode or a moved `ctime`),
+/// and the file itself by `fstat` of the descriptor its bytes were read from. Taken from the read
+/// that supplies the history request's token, compared again just before a reply is accepted;
+/// any difference, or an identity that cannot be read at either end, discards the reply. `ctime`
+/// is set by the system on every change and cannot be set back by user tools, so a restore in
+/// place is seen as well. Memory only: never stored, never logged.
+public struct CodexSignInIdentity: Sendable, Equatable {
+    public struct Node: Sendable, Equatable {
+        let device: UInt64
+        let inode: UInt64
+        let size: Int64
+        let modified: timespec
+        let changed: timespec
+
+        public static func == (a: Node, b: Node) -> Bool {
+            a.device == b.device && a.inode == b.inode && a.size == b.size
+                && a.modified.tv_sec == b.modified.tv_sec && a.modified.tv_nsec == b.modified.tv_nsec
+                && a.changed.tv_sec == b.changed.tv_sec && a.changed.tv_nsec == b.changed.tv_nsec
+        }
+
+        init(_ s: stat) {
+            device = UInt64(bitPattern: Int64(s.st_dev))
+            inode = UInt64(s.st_ino)
+            size = Int64(s.st_size)
+            modified = s.st_mtimespec
+            changed = s.st_ctimespec
+        }
+    }
+
+    /// The Codex home folder (`lstat`).
+    let home: Node
+    /// The sign-in path itself (`lstat`): the link when it is one.
+    let path: Node
+    /// The file whose bytes were read (`fstat` at the read, `stat` at the check).
+    let file: Node
+}
+
+/// One read of the sign-in file: its state, the credential it holds and where it was on disk,
+/// all from the same bytes and the same descriptor.
+public struct CodexSignInRead: Sendable {
+    public let file: CodexSignInFile
+    public let credential: CodexCredential?
+    /// `nil` when the file is absent or its identity could not be read.
+    public let identity: CodexSignInIdentity?
+
+    public init(file: CodexSignInFile, credential: CodexCredential?,
+                identity: CodexSignInIdentity? = nil) {
+        self.file = file
+        self.credential = credential
+        self.identity = identity
+    }
+}
+
 /// Supplies the current Codex OAuth credential. Injected so tests can feed a fixed value (or nil)
 /// without touching the filesystem (PATTERNS.md §Testing — inject mock conformances).
 ///
@@ -68,6 +122,24 @@ public protocol CodexTokenProvider: Sendable {
 
     /// The sign-in file's state and fingerprint. A passive read, like `credential()`; never throws.
     func signInFile() -> CodexSignInFile
+
+    /// The state, the credential and the identity from one read. Never throws.
+    func signInRead() -> CodexSignInRead
+
+    /// The identity as it is now, by `stat` alone, with no read of the file; `nil` when it cannot
+    /// be read (an absent file included).
+    func identityNow() -> CodexSignInIdentity?
+}
+
+extension CodexTokenProvider {
+    /// For providers with no file on disk (test doubles): the state and the credential, and no
+    /// identity, so nothing that needs one is ever accepted.
+    public func signInRead() -> CodexSignInRead {
+        let file = signInFile()
+        return CodexSignInRead(file: file, credential: try? credential(), identity: nil)
+    }
+
+    public func identityNow() -> CodexSignInIdentity? { nil }
 }
 
 /// Production `CodexTokenProvider`: a passive read of `~/.codex/auth.json` (Baseline §8.2).
@@ -120,20 +192,55 @@ public struct CodexAuthFileReader: CodexTokenProvider {
         read().file
     }
 
-    /// One read of the file gives both answers, so the state and the credential always describe
-    /// the same bytes.
-    private func read() -> (file: CodexSignInFile, credential: CodexCredential?) {
+    public func signInRead() -> CodexSignInRead {
+        let result = read()
+        return CodexSignInRead(file: result.file, credential: result.credential,
+                               identity: result.identity)
+    }
+
+    public func identityNow() -> CodexSignInIdentity? {
+        var home = stat(), link = stat(), file = stat()
+        guard lstat(path.deletingLastPathComponent().path, &home) == 0,
+              lstat(path.path, &link) == 0,
+              stat(path.path, &file) == 0 else { return nil }
+        return CodexSignInIdentity(home: .init(home), path: .init(link), file: .init(file))
+    }
+
+    /// One read of the file gives every answer, so the state, the credential and the identity
+    /// always describe the same bytes. The file is opened once; its descriptor's `fstat` is the
+    /// identity of the bytes read, and the home folder and the path are `lstat`ed beside it.
+    private func read() -> (file: CodexSignInFile, credential: CodexCredential?,
+                            identity: CodexSignInIdentity?) {
+        let descriptor = open(path.path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR { return (.absent, nil, nil) }
+            Logger.warning("Codex auth.json could not be read",
+                           component: .codexAccountAdapter, metadata: ["errno": "\(code)"])
+            return (.unreadable, nil, nil)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var opened = stat()
+        let described = fstat(descriptor, &opened) == 0
         let data: Data
         do {
-            data = try Data(contentsOf: path)
-        } catch let error as CocoaError
-            where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return (.absent, nil)
+            data = try handle.readToEnd() ?? Data()
         } catch {
             Logger.warning("Codex auth.json could not be read",
                            component: .codexAccountAdapter, metadata: ["error": "\(error)"])
-            return (.unreadable, nil)
+            return (.unreadable, nil, nil)
         }
+        var home = stat(), link = stat()
+        let identity: CodexSignInIdentity? =
+            described && lstat(path.deletingLastPathComponent().path, &home) == 0
+                && lstat(path.path, &link) == 0
+            ? CodexSignInIdentity(home: .init(home), path: .init(link), file: .init(opened))
+            : nil
+        let (file, credential) = Self.parse(data)
+        return (file, credential, identity)
+    }
+
+    private static func parse(_ data: Data) -> (CodexSignInFile, CodexCredential?) {
         let fingerprint = CodexSignInFile.Fingerprint.contents(Data(SHA256.hash(data: data)))
 
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
