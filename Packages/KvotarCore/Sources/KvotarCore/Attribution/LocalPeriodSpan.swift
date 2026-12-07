@@ -184,7 +184,8 @@ extension LocalReportPeriod {
     /// what each week rests on, so a refresh can tell whether products it holds still fit.
     public static func resolveReading(snapshot rawSnapshot: QuotaSnapshot?, polledAt: Date?,
                                       restored: Bool, store: SQLiteStore?, now: Date,
-                                      calendar: Calendar, includeRows: Bool = true) async
+                                      calendar: Calendar, includeRows: Bool = true,
+                                      codexBound: Bool = false) async
         -> (spans: [LocalReportPeriod: LocalPeriodSpan],
             products: [LocalReportPeriod: ProductResult],
             evidence: [LocalReportPeriod: ProductEvidence]) {
@@ -215,7 +216,8 @@ extension LocalReportPeriod {
             spans[period] = period.weekSpan(snapshot: snapshot, polledAt: polledAt,
                                             records: records, now: now, calendar: calendar)
             products[period] = ProductSplit.resolve(period, snapshot: snapshot,
-                                                    polledAt: polledAt, read: read)
+                                                    polledAt: polledAt, read: read,
+                                                    codexBound: codexBound)
             evidence[period] = ProductSplit.evidence(period, snapshot: snapshot, read: read)
         }
         return (spans, products, evidence)

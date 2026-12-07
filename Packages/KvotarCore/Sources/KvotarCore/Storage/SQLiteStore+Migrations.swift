@@ -1390,6 +1390,63 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "29", Int(Date().timeIntervalSince1970)])
         }
+
+        // v30: Codex's finished weeks by product (docs/spec/usage-breakdown.md, "Codex's weekly
+        // history"). Three new tables, all owned by an exact identified account; additive, v29
+        // and everything before it unchanged. No table holds a token, an email, a workspace id or
+        // the reply itself.
+        //
+        // `codex_week_reports` is one row per account and finished week, keyed by OpenAI's own id
+        // for the period: the plan, the start, end and length, the total in basis points
+        // (NULL when OpenAI sent none: unavailable, never zero), whether a `surface` group came at
+        // all, the reply's `data_as_of`, `approximate` and `coverage_complete`, the period's
+        // `accounting_complete`, and when Kvotar read it. The provider's times keep their
+        // fraction (real seconds).
+        //
+        // `codex_week_report_rows` holds the `surface` rows of one week, by position in OpenAI's
+        // order, so a reloaded week draws them in that order. A newer revision of an unfinished
+        // week replaces the week and its rows in one transaction.
+        //
+        // `codex_history_accounts` is one row per account: when Kvotar last asked (written before
+        // the request is sent), until when OpenAI's "no report" holds, and whether the request
+        // was refused for that sign-in.
+        migrator.registerMigration("v30_codex_week_reports") { db in
+            try db.create(table: "codex_week_reports") { t in
+                t.column("account_key", .text).notNull()
+                t.column("period_id", .text).notNull()
+                t.column("plan", .text)
+                t.column("starts_at", .double)
+                t.column("ends_at", .double)
+                t.column("window_seconds", .integer)
+                t.column("used_basis_points", .double)
+                t.column("has_surface_group", .integer).notNull()
+                t.column("accounting_complete", .integer)
+                t.column("data_as_of", .double)
+                t.column("approximate", .integer)
+                t.column("coverage_complete", .integer)
+                t.column("read_at", .double).notNull()
+                t.primaryKey(["account_key", "period_id"])
+            }
+            try db.create(table: "codex_week_report_rows") { t in
+                t.column("account_key", .text).notNull()
+                t.column("period_id", .text).notNull()
+                t.column("position", .integer).notNull()
+                t.column("product_key", .text).notNull()
+                t.column("basis_points", .double)
+                t.primaryKey(["account_key", "period_id", "position"])
+                t.foreignKey(["account_key", "period_id"], references: "codex_week_reports",
+                             columns: ["account_key", "period_id"], onDelete: .cascade)
+            }
+            try db.create(table: "codex_history_accounts") { t in
+                t.primaryKey("account_key", .text)
+                t.column("last_attempt_at", .integer)
+                t.column("no_report_until", .integer)
+                t.column("refused", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "30", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

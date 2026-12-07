@@ -426,4 +426,94 @@ final class ProductSplitResolutionTests: XCTestCase {
         }
         XCTAssertNotNil(updatedAt)
     }
+
+    // MARK: Codex's finished week (step F)
+
+    private let codexAccount = AccountKey.identified(
+        tool: .codex, userId: "user-synthetic-0001",
+        workspaceId: "00000000-0000-4000-8000-0000000000a1")
+
+    private func codexWeek(_ id: String = "period-synthetic-1", start: Date, total: Double? = 2_212.4,
+                           surface: Bool = true, readAt: Date) -> CodexWeekReport {
+        CodexWeekReport(periodId: id, plan: "plus", startsAt: start,
+                        endsAt: start.addingTimeInterval(week), windowSeconds: 604_800,
+                        usedBasisPoints: total, hasSurfaceGroup: surface,
+                        rows: surface ? [.init(key: "cli", basisPoints: 1_530.6),
+                                         .init(key: "work_web", basisPoints: 681.8)] : [],
+                        accountingComplete: true, dataAsOf: readAt, approximate: true,
+                        coverageComplete: true, readAt: readAt)
+    }
+
+    private func saveCodex(_ reports: [CodexWeekReport], at now: Date) async throws {
+        let reserved = await store.beginHistoryAttempt(account: codexAccount, now: now)
+        let ticket = try XCTUnwrap(reserved)
+        let accepted = await store.acceptHistory(
+            ticket: ticket, outcome: .reply(CodexHistoryReply(periods: reports, dropped: 0)),
+            readAt: now, stillValid: { true })
+        XCTAssertTrue(accepted.accepted)
+    }
+
+    private func resolveCodex(_ snapshot: QuotaSnapshot, polledAt iso: String, bound: Bool,
+                              includeRows: Bool = true) async -> [LocalReportPeriod: ProductResult] {
+        await LocalReportPeriod.resolveReading(
+            snapshot: snapshot, polledAt: d(iso), restored: false, store: store, now: d(iso),
+            calendar: calendar, includeRows: includeRows, codexBound: bound).products
+    }
+
+    /// A bound reading's `Last week` shows the saved week that matches the adjoining record; its
+    /// `This week` has none. Unbound, the same week is hidden: no product view and no line.
+    func testCodexLastWeekShowsTheMatchedWeekOnlyForABoundReading() async throws {
+        try await write(claude(codexAccount, reset: resetA, tool: .codex), at: "2026-11-06T12:00:00Z")
+        try await write(claude(codexAccount, reset: resetB, tool: .codex), at: "2026-11-11T12:00:00Z")
+        let report = codexWeek(start: resetA.addingTimeInterval(-week), readAt: d("2026-11-11T12:00:00Z"))
+        try await saveCodex([report], at: d("2026-11-11T12:00:00Z"))
+        let reading = claude(codexAccount, reset: resetB, tool: .codex)
+
+        let bound = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: true)
+        XCTAssertEqual(bound[.lastWeek]?.split, .codexWeek(.init(report: report)))
+        XCTAssertEqual(bound[.lastWeek]?.split.rows?.map(\.percentOfLimit), [15.306, 6.818])
+        XCTAssertEqual(bound[.thisWeek]?.split, ProductSplit.none)
+
+        let unbound = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: false)
+        XCTAssertEqual(unbound[.lastWeek]?.split, .unavailable(.notBound))
+        XCTAssertFalse(ProductSplit.needsRetry(unbound[.lastWeek]), "never retried on its own")
+
+        // A read without rows cannot resolve a bound week: it has no entry.
+        let refresh = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: true,
+                                         includeRows: false)
+        XCTAssertNil(refresh[.lastWeek])
+    }
+
+    /// A matched week with no total or no `surface` group gets the line, never zeros; a recorded
+    /// week with no matching report gets the line; a failed reports read is retried.
+    func testCodexLastWeekWithoutFiguresOrMatchGetsTheLine() async throws {
+        try await write(claude(codexAccount, reset: resetA, tool: .codex), at: "2026-11-06T12:00:00Z")
+        try await write(claude(codexAccount, reset: resetB, tool: .codex), at: "2026-11-11T12:00:00Z")
+        let reading = claude(codexAccount, reset: resetB, tool: .codex)
+        var products = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: true)
+        XCTAssertEqual(products[.lastWeek]?.split, ProductSplit.none, "no report matches")
+
+        // An older recorded week's report, while the actual previous window has none.
+        try await saveCodex([codexWeek("older", start: resetA.addingTimeInterval(-2 * week),
+                                       readAt: d("2026-11-11T12:00:00Z"))],
+                            at: d("2026-11-11T12:00:00Z"))
+        products = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: true)
+        XCTAssertEqual(products[.lastWeek]?.split, ProductSplit.none)
+
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DELETE FROM codex_history_accounts") }
+        }
+        try await saveCodex([codexWeek(start: resetA.addingTimeInterval(-week), total: nil,
+                                       readAt: d("2026-11-11T13:00:00Z"))],
+                            at: d("2026-11-11T13:00:00Z"))
+        products = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: true)
+        XCTAssertEqual(products[.lastWeek]?.split, ProductSplit.none, "no total: unavailable, not zero")
+        XCTAssertNil(products[.lastWeek]?.split.rows)
+
+        SQLiteStore.codexReportsFaultForTesting = { throw InjectedFault() }
+        defer { SQLiteStore.codexReportsFaultForTesting = nil }
+        products = await resolveCodex(reading, polledAt: "2026-11-11T12:00:00Z", bound: true)
+        XCTAssertEqual(products[.lastWeek]?.split, .unavailable(.readFailed))
+        XCTAssertTrue(ProductSplit.needsRetry(products[.lastWeek]))
+    }
 }

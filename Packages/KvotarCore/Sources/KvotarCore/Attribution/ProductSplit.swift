@@ -10,6 +10,9 @@ public enum ProductSplit: Sendable, Equatable {
     /// The split saved for the week's window: `This week` when the reading carries none that
     /// fits, `Last week` always.
     case saved(Saved)
+    /// Codex's `Last week`: the saved finished week that matches the adjoining recorded window,
+    /// with figures (a total and a `surface` group).
+    case codexWeek(CodexWeek)
     /// The week is known and has no split: nothing in the reading and nothing saved.
     case none
     /// `Last week` assumed with no adjoining record: projects only, nothing about products.
@@ -26,6 +29,19 @@ public enum ProductSplit: Sendable, Equatable {
         case unknownBounds
         /// An identified account whose store is unavailable.
         case noStore
+        /// Codex: the reading on screen is not bound to a proven sign-in (a reading restored at
+        /// launch, or one whose sign-in file names no workspace), so nothing saved is shown.
+        case notBound
+        /// Codex: saved weeks match the window ambiguously.
+        case ambiguousReport
+    }
+
+    public struct CodexWeek: Sendable, Equatable {
+        public let report: CodexWeekReport
+
+        public init(report: CodexWeekReport) {
+            self.report = report
+        }
     }
 
     public struct Live: Sendable, Equatable {
@@ -70,6 +86,7 @@ public enum ProductSplit: Sendable, Equatable {
         switch self {
         case .live(let live): return live.rows
         case .saved(let saved): return saved.split.rows
+        case .codexWeek(let week): return week.report.splitRows
         default: return nil
         }
     }
@@ -168,8 +185,16 @@ extension ProductSplit {
     /// `Last week`: the saved split of the adjoining record, closed; `none` when it has none;
     /// `assumedWeek` for an assumed week. Codex has no split in this version: its recorded
     /// weeks are `none`, so it gets its line.
+    ///
+    /// Codex: `This week` is `none` (no product line, Decided 28). `Last week`, a recorded week,
+    /// shows a saved finished week only for a reading bound to a proven sign-in (`codexBound`);
+    /// unbound, it is `unavailable(.notBound)`: projects, no switch, no line. Bound: the saved
+    /// week that matches the adjoining record (`CodexWeekMatch`) with figures; `none` (its line)
+    /// when none matches or the matched one has no total or no `surface` group; `nil` when the
+    /// read was made without rows.
     public static func resolve(_ period: LocalReportPeriod, snapshot: QuotaSnapshot?,
-                               polledAt: Date?, read: WeeklyEvidenceRead) -> ProductResult? {
+                               polledAt: Date?, read: WeeklyEvidenceRead,
+                               codexBound: Bool = false) -> ProductResult? {
         guard weeks.contains(period) else { return nil }
         let account = snapshot?.accountKey
         func result(_ split: ProductSplit, _ window: ProductEvidence.Window,
@@ -243,7 +268,26 @@ extension ProductSplit {
                     return result(.assumedWeek, readingWindow, recorded: false)
                 }
                 let window = ProductEvidence.Window.record(previous.id)
-                guard claude else { return result(.none, window, recorded: true) }
+                guard claude else {
+                    guard codexBound else {
+                        return result(.unavailable(.notBound), window, recorded: true)
+                    }
+                    switch evidence.codexReports {
+                    case .notRead: return nil
+                    case .failed: return result(.unavailable(.readFailed), window, recorded: true)
+                    case .read(let reports, let records):
+                        switch CodexWeekMatch.report(for: previous, among: reports,
+                                                     records: records) {
+                        case .matched(let report) where report.hasProductView:
+                            return result(.codexWeek(CodexWeek(report: report)), window,
+                                          recorded: true)
+                        case .matched, .noReport:
+                            return result(.none, window, recorded: true)
+                        case .ambiguous:
+                            return result(.unavailable(.ambiguousReport), window, recorded: true)
+                        }
+                    }
+                }
                 switch evidence.previousSplit {
                 case .notRead: return nil
                 case .failed: return result(.unavailable(.readFailed), window, recorded: true)

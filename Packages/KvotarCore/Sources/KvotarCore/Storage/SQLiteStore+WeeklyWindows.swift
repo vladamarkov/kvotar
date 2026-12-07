@@ -109,6 +109,14 @@ extension SQLiteStore {
         case read(SavedWeeklySplit?)
     }
 
+    /// Codex's saved weeks and the account's recorded windows, as the evidence read found them:
+    /// not read (another tool, or a read without rows), the query failed, or read.
+    public enum CodexReportsRead: Sendable, Equatable {
+        case notRead
+        case failed
+        case read(reports: [CodexWeekReport], records: [WeeklyWindowRecord])
+    }
+
     /// Everything the product view of one reading rests on, from one read transaction
     /// (`weeklyProductEvidence`): the current window, the adjoining previous one, each one's
     /// saved split (each read on its own, so one failing leaves the other), the account's other
@@ -129,11 +137,15 @@ extension SQLiteStore {
         /// The query for the account's other recorded starts failed, so the reading's own
         /// split could not be judged. Only `This week`'s products depend on it.
         public let readingSplitFailed: Bool
+        /// Codex only, read with rows: the account's saved weeks and all its recorded windows,
+        /// so a saved week is matched to `previous` against every record (`CodexWeekMatch`).
+        public let codexReports: CodexReportsRead
 
         public init(current: WeeklyWindowLookup, previous: WeeklyWindowRecord?,
                     currentSplit: SavedSplitRead, previousSplit: SavedSplitRead,
                     readingSplit: WeeklySplit.Validity?, previousLookupFailed: Bool = false,
-                    readingSplitFailed: Bool = false) {
+                    readingSplitFailed: Bool = false, codexReports: CodexReportsRead = .notRead) {
+            self.codexReports = codexReports
             self.current = current
             self.previous = previous
             self.currentSplit = currentSplit
@@ -280,11 +292,23 @@ extension SQLiteStore {
                 }
             } catch { readingSplit = nil; readingSplitFailed = true }
         }
+        var codexReports = CodexReportsRead.notRead
+        if tool == .codex, includeRows {
+            do {
+                codexReports = .read(
+                    reports: try reports(db, account: account),
+                    records: try fetchWeeklyWindows(db, sql: """
+                        SELECT * FROM weekly_windows WHERE tool = ? AND account_key = ?
+                        """, arguments: [tool.rawValue, account.rawValue]).map(\.record))
+            } catch { codexReports = .failed }
+        }
         return WeeklyProductEvidence(current: current, previous: previous,
                                      currentSplit: rows(current.record),
-                                     previousSplit: rows(previous), readingSplit: readingSplit,
+                                     previousSplit: rows(previous),
+                                     readingSplit: readingSplit,
                                      previousLookupFailed: previousLookupFailed,
-                                     readingSplitFailed: readingSplitFailed)
+                                     readingSplitFailed: readingSplitFailed,
+                                     codexReports: codexReports)
     }
 
     /// `Last week`: the account's newest record with an earlier scheduled reset than `window`,

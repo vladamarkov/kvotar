@@ -117,6 +117,8 @@ final class SQLiteStoreTests: XCTestCase {
             "known_accounts",
             // v29 the record of weekly windows and Claude's saved split (usage breakdown).
             "weekly_windows", "weekly_window_polls", "claude_weekly_split_rows",
+            // v30 Codex's finished weeks by product (usage breakdown).
+            "codex_week_reports", "codex_week_report_rows", "codex_history_accounts",
         ]
 
         try await store.withPool { pool in
@@ -126,7 +128,7 @@ final class SQLiteStoreTests: XCTestCase {
                 }
                 let version = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-                XCTAssertEqual(version, "29",
+                XCTAssertEqual(version, "30",
                                "the migration lineage reaches the account boundary")
                 // v2 additive forensic columns on poll_health_events (§9.5 — R31-4).
                 let cols = try db.columns(in: "poll_health_events").map(\.name)
