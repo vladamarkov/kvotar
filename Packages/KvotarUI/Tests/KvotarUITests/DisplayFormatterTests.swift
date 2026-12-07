@@ -689,11 +689,12 @@ final class DisplayFormatterTests: XCTestCase {
     // *How fast* stays a header line (STEP_178). *How much wasn't mine* left the header for the
     // `Elsewhere` row at the foot of the Usage breakdown section, shown in the period of the
     // window it measures (docs/spec/usage-breakdown.md, "The Elsewhere row"). On this five-hour
-    // shape the section opens on `5-hour`, where the row lives.
+    // shape (the width reported, as Claude's adapter does) the section opens on `5-hour`, where
+    // the row lives.
 
     func testBurnFactIsHiddenDuringColdStart() {
         // No account rate yet (cold start / post-gap buffer clear): omit the optional fact.
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: Forecast(tool: .claude, tier: .fullRunway,
                                                            runwayMinutes: nil, burnRatePerMin: nil,
                                                            isEstimate: false, pollCount: 1),
@@ -706,7 +707,7 @@ final class DisplayFormatterTests: XCTestCase {
         // REV-28: the cumulative Elsewhere share stays visible even while local is active — the
         // value is points-of-quota, so it ties to the header %.
         let wa = WindowAttribution(offMachinePct: 10, localPct: 4, unattributedPct: 0, totalUsedPct: 14)
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 1.4),
                                         localAttribution: attribution(), offMachine: wa, now: now)
         XCTAssertEqual(c.localActivity?.period, .fiveHour)
@@ -715,7 +716,7 @@ final class DisplayFormatterTests: XCTestCase {
 
     func testElsewhereWhileLocalIsIdle() {
         let wa = WindowAttribution(offMachinePct: 30, localPct: 0, unattributedPct: 0, totalUsedPct: 30)
-        let c = DisplayFormatter.claude(state: .offMachineBurn, snapshot: snapshot(used: 72),
+        let c = DisplayFormatter.claude(state: .offMachineBurn, snapshot: snapshot(used: 72, windowSeconds: 18_000),
                                         forecast: forecast(burn: 1.2),
                                         localAttribution: attribution(tokPerMin: nil),
                                         offMachine: wa, now: now)
@@ -725,7 +726,7 @@ final class DisplayFormatterTests: XCTestCase {
     func testElsewhereIsHiddenWhenZeroThisWindow() {
         // Window observed but nothing elsewhere accumulated → a supported zero, not unknown.
         let wa = WindowAttribution(offMachinePct: 0, localPct: 5, unattributedPct: 0, totalUsedPct: 5)
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 0.5),
                                         localAttribution: attribution(), offMachine: wa, now: now)
         XCTAssertNil(c.localActivity?.elsewhere)
@@ -734,14 +735,14 @@ final class DisplayFormatterTests: XCTestCase {
     func testElsewhereBoundsASmallPositiveInsteadOfRoundingToZero() {
         let wa = WindowAttribution(offMachinePct: 0.4, localPct: 5,
                                    unattributedPct: 0, totalUsedPct: 5.4)
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 0.5),
                                         localAttribution: attribution(), offMachine: wa, now: now)
         XCTAssertEqual(c.localActivity?.elsewhere?.value, "<1% of limit (est.)")
     }
 
     func testElsewhereIsUnknownWithoutAWindowAttribution() {
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 0.5),
                                         localAttribution: attribution(), offMachine: nil, now: now)
         XCTAssertEqual(c.localActivity?.elsewhere?.value, "—")
@@ -1989,7 +1990,7 @@ final class DisplayFormatterExplanationTagTests: XCTestCase {
     func testElsewhereCarriesTheConceptCardAndNamesItsWindow() {
         let clean = WindowAttribution(offMachinePct: 1, localPct: 26, unattributedPct: 0,
                                       totalUsedPct: 27)
-        let windowed = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(tool: .claude),
+        let windowed = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(tool: .claude, windowSeconds: 18_000),
                                                forecast: nil, offMachine: clean, now: now)
         let row = try! XCTUnwrap(windowed.localActivity?.elsewhere)
         XCTAssertEqual(row.value, "≈1% of limit (est.)")

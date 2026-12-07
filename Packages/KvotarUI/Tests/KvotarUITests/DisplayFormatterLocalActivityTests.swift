@@ -364,12 +364,25 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             let section = DisplayFormatter.localActivitySection(
                 tool: tool, report: .available(r), attribution: nil, snapshot: snap, now: now)
             let summary = try XCTUnwrap(section.summary)
-            let shown = RowView.cardBody(row: summary, context: ExplanationContext(tool: tool))
+            let shown = try XCTUnwrap(
+                RowView.cardBody(row: summary, context: ExplanationContext(tool: tool)))
             let label = "\(tool) \(String(describing: account))"
+            let age = "*Newest request here: 13h ago.*"
+            XCTAssertEqual(summary.explanationLive?.text, age, label)
             XCTAssertEqual(shown, summary.explanationCard(tool: tool, grain: nil), label)
-            XCTAssertEqual(shown, ExplanationRegistry.card(.localActivity, tool: tool,
-                                                           groupedByAccount: grouped), label)
-            XCTAssertEqual(shown?.contains(sentence), grouped, label)
+            let concept = try XCTUnwrap(ExplanationRegistry.card(.localActivity, tool: tool))
+            if grouped {
+                // The age sits inside the card, before the grouping sentence, which is last.
+                XCTAssertEqual(shown, concept + " " + age + " " + sentence, label)
+                XCTAssertNil(summary.shownLive, "no second live line after the body")
+            } else {
+                XCTAssertEqual(shown, concept, label)
+                XCTAssertEqual(summary.shownLive?.text, age, "the age follows the card")
+            }
+            // The whole card as drawn, filled and in order, is within 45 words.
+            let drawn = [shown, summary.shownLive?.text].compactMap { $0 }.joined(separator: " ")
+            let words = drawn.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+            XCTAssertLessThanOrEqual(words, 45, "\(label): \(words) words")
         }
     }
 
@@ -377,19 +390,23 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
 
     private func section(_ period: LocalReportPeriod,
                          _ state: LocalPeriodReportState?,
-                         snapshot snap: QuotaSnapshot? = nil,
+                         snapshot snap: QuotaSnapshot? = nil, span: DateInterval? = nil,
                          tool: Tool = .claude) -> LocalActivitySection {
-        DisplayFormatter.localActivitySection(
+        let reading = snap ?? snapshot(tool: tool)
+        return DisplayFormatter.localActivitySection(
             tool: tool, report: .available(populated), attribution: attribution(computedAt: now),
-            snapshot: snap ?? snapshot(tool: tool), period: period,
-            periodReports: state.map { [period: $0] } ?? [:], now: now)
+            snapshot: reading, period: period,
+            periodReports: state.map {
+                [period: .held($0, period, for: reading, now: now, span: span)]
+            } ?? [:], now: now)
     }
 
     func testTodayTitleStepsAndCards() {
         let s = built(populated)
         XCTAssertEqual(s.period, .today)
         XCTAssertEqual(s.title, "USAGE BREAKDOWN · TODAY")
-        XCTAssertEqual(s.steps.map(\.label), ["5-hour", "Today", "This week", "Last week"])
+        // No reported primary width: no `5-hour` step (the header names it `Window`).
+        XCTAssertEqual(s.steps.map(\.label), ["Today", "This week", "Last week"])
         XCTAssertEqual(s.steps.filter(\.isSelected).map(\.period), [.today])
         XCTAssertEqual(s.titleCard, ExplanationRegistry.breakdownTitleCard(period: .today,
                                                                            tool: .claude))
@@ -478,9 +495,80 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
                                      readUntil: start.addingTimeInterval(36 * 3600),
                                      totalTokens: 0, sessionCount: 0, cacheHitRatio: nil,
                                      projects: [], lastEventAt: nil, value: 0)
-        XCTAssertEqual(DisplayFormatter.shortWeekDates(period: .lastWeek, report: short), "3–4 Nov")
-        XCTAssertNil(DisplayFormatter.shortWeekDates(period: .thisWeek, report: short))
-        let s = section(.lastWeek, .read(.available(short)))
+        let span = DateInterval(start: start, end: start.addingTimeInterval(36 * 3600))
+        XCTAssertEqual(DisplayFormatter.shortWeekDates(period: .lastWeek, span: span), "3–4 Nov")
+        XCTAssertNil(DisplayFormatter.shortWeekDates(period: .thisWeek, span: span))
+        let s = section(.lastWeek, .read(.available(short)), span: span)
         XCTAssertEqual(s.title, "USAGE BREAKDOWN · LAST WEEK · 3–4 NOV")
+        // The dates are the account's, known before any local read succeeds.
+        let failed = section(.lastWeek, .read(.unavailable(retained: nil, failedAt: now)),
+                             span: span)
+        XCTAssertEqual(failed.availability, .unavailable)
+        XCTAssertEqual(failed.title, "USAGE BREAKDOWN · LAST WEEK · 3–4 NOV")
+    }
+
+    /// On `This month` the cycle line is the account's: it stays when nothing was recorded here
+    /// and only the estimate is drawn.
+    func testTheCycleLineStaysWithoutALocalSummary() {
+        let monthly = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil, secondaryUsedPct: nil,
+            secondaryResetsAt: nil, rateLimitReached: nil,
+            monthlyLimit: MonthlyLimit(limitAmount: 400, usedAmount: 90, remainingPercent: 78,
+                                       resetsAt: now.addingTimeInterval(10 * 86_400)),
+            planType: "enterprise")
+        let s = DisplayFormatter.localActivitySection(
+            tool: .codex, report: .available(report([], tool: .codex, sessions: 0, cache: nil)),
+            attribution: nil, snapshot: monthly, period: .thisMonth,
+            periodReports: [.thisMonth: .held(.read(.available(report([], tool: .codex, sessions: 0,
+                                                                       cache: nil))),
+                                              .thisMonth, for: monthly, now: now)],
+            monthlyAttribution: MonthlyAttribution(localAmount: 0, offMachineAmount: 30,
+                                                   unattributedAmount: 0, usedAmount: 30),
+            now: now)
+        XCTAssertNil(s.summary)
+        XCTAssertNotNil(s.sinceLine)
+        XCTAssertEqual(s.elsewhere?.value, "≈30 credits (est.)")
+    }
+
+    /// Two Codex apps and a newest project ranked sixth: on `Today` the app rows and model rows
+    /// are drawn and no shown project carries the marker; on `This week` neither the app rows nor
+    /// the model rows are drawn, and the marker does not move to a hidden row either.
+    func testAppRowsModelRowsAndAHiddenNewestAcrossShortAndLongPeriods() {
+        var projects: [DailyLocalReport.Project] = []
+        for n in 1...7 {
+            let tokens = 1_000 * (8 - n)
+            let at: TimeInterval = n == 6 ? 13 * 3600 : TimeInterval(n) * 600
+            projects.append(project("/Users/u/p\(n)", tokens: tokens, at: at,
+                                    models: [("gpt-5.5", tokens)]))
+        }
+        let surfaces = [surface("Desktop", tokens: 20_000, at: 13 * 3600),
+                        surface("CLI", tokens: 8_000, at: 600)]
+        let r = report(projects, tool: .codex, surfaces: surfaces)
+        let snap = QuotaSnapshot(tool: .codex, primaryUsedPct: 38,
+                                 primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                                 primaryWindowSeconds: 18_000, secondaryUsedPct: 14,
+                                 secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+                                 rateLimitReached: false, planType: "plus")
+        let today: LocalActivitySection = DisplayFormatter.localActivitySection(
+            tool: .codex, report: .available(r), attribution: nil, snapshot: snap,
+            period: .today, now: now)
+        XCTAssertEqual(today.surfaces.map { $0.name }, ["Desktop", "CLI"])
+        XCTAssertTrue(today.projects.contains { !$0.models.isEmpty })
+        XCTAssertEqual(today.projects.count, 5)
+        XCTAssertFalse(today.projects.contains { $0.isMostRecent }, "the newest is sixth")
+
+        let held = PeriodReportEntry.held(.read(.available(r)), .thisWeek, for: snap, now: now)
+        let week: LocalActivitySection = DisplayFormatter.localActivitySection(
+            tool: .codex, report: .available(r), attribution: nil, snapshot: snap,
+            period: .thisWeek, periodReports: [.thisWeek: held], now: now)
+        XCTAssertEqual(week.period, LocalReportPeriod.thisWeek)
+        XCTAssertTrue(week.surfaces.isEmpty)
+        XCTAssertTrue(week.projects.allSatisfy { $0.models.isEmpty })
+        XCTAssertFalse(week.projects.contains { $0.isMostRecent })
+        guard case .expands(_, let hidden)? = week.overflow else {
+            return XCTFail("expected an in-place overflow")
+        }
+        XCTAssertEqual(hidden.map { $0.name }, ["p6", "p7"])
+        XCTAssertFalse(hidden.contains { $0.isMostRecent })
     }
 }

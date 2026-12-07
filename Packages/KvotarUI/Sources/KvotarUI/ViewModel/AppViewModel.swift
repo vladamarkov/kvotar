@@ -266,11 +266,11 @@ public final class AppViewModel: ObservableObject {
     private var lastDailyReport: [Tool: DailyLocalReportState] = [:]
     /// The Usage breakdown period the reader picked on each tab (docs/spec/usage-breakdown.md,
     /// "The section"). Session-scoped like `manualPick`: not persisted, so a relaunch opens on
-    /// the opening rule; a pick the reading no longer offers gives way to it at render time.
+    /// the opening rule; a pick the reading no longer offers is dropped at render time.
     private var pickedPeriod: [Tool: LocalReportPeriod] = [:]
     /// The local report of each period other than `Today`, per tool, as the coordinator last
     /// handed it over. `Today` stays `lastDailyReport`, which alone feeds the value rows.
-    private var periodReports: [Tool: [LocalReportPeriod: LocalPeriodReportState]] = [:]
+    private var periodReports: [Tool: [LocalReportPeriod: PeriodReportEntry]] = [:]
 
     public init(claudeState: ClaudeDisplayState, codexState: CodexDisplayState, activeTab: Tool = .claude) {
         self.claudeState = claudeState
@@ -383,15 +383,16 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    /// Hands over one period's local report and re-renders the tool.
+    /// Hands over one period's local report, bound to the window it was read for, and
+    /// re-renders the tool.
     public func applyPeriodReport(tool: Tool, period: LocalReportPeriod,
-                                  _ state: LocalPeriodReportState, now: Date = Date()) {
-        periodReports[tool, default: [:]][period] = state
+                                  _ entry: PeriodReportEntry, now: Date = Date()) {
+        periodReports[tool, default: [:]][period] = entry
         renderDisplay(tool: tool, now: now)
     }
 
     /// The report held for one period, for the coordinator's retain-on-failure rule.
-    public func periodReport(for tool: Tool, period: LocalReportPeriod) -> LocalPeriodReportState? {
+    public func periodReport(for tool: Tool, period: LocalReportPeriod) -> PeriodReportEntry? {
         periodReports[tool]?[period]
     }
 
@@ -801,6 +802,11 @@ public final class AppViewModel: ObservableObject {
                     periodReports: shownPeriodReports(.codex), now: now)
             }
         }
+        // A pick the reading no longer offers is dropped, not kept for later: the section opens
+        // on the opening rule from here on, even once the step comes back.
+        if let picked = pickedPeriod[tool], let shown = shownPeriod(tool), shown != picked {
+            pickedPeriod[tool] = nil
+        }
     }
 
     // MARK: The reminder schedule (REV-97 §2.1 — STEP_199; the episode, REV-98 §2.3 — STEP_202)
@@ -1093,7 +1099,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// The period reports to draw, on the same rule as the day report.
-    private func shownPeriodReports(_ tool: Tool) -> [LocalReportPeriod: LocalPeriodReportState] {
+    private func shownPeriodReports(_ tool: Tool) -> [LocalReportPeriod: PeriodReportEntry] {
         renderIsCurrentAccount(tool) ? periodReports[tool] ?? [:] : [:]
     }
 

@@ -135,7 +135,8 @@ final class DisplayFormatterElsewhereRowTests: XCTestCase {
                                      cacheHitRatio: nil, projects: [], lastEventAt: nil, value: 0)
         let s = DisplayFormatter.localActivitySection(
             tool: .claude, report: .available(empty), attribution: nil, snapshot: window(),
-            period: .fiveHour, periodReports: [.fiveHour: .read(.available(empty))],
+            period: .fiveHour, periodReports: [.fiveHour: .held(.read(.available(empty)), .fiveHour, for: window(),
+                                              now: now)],
             offMachine: split, now: now)
         XCTAssertTrue(s.projects.isEmpty)
         XCTAssertEqual(s.elsewhere?.value, "≈6% of limit (est.)")

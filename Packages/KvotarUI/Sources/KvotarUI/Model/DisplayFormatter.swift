@@ -377,7 +377,7 @@ public enum DisplayFormatter {
                               localDay: LocalDayGrain? = nil,
                               dailyReport: DailyLocalReportState? = nil,
                               period: LocalReportPeriod? = nil,
-                              periodReports: [LocalReportPeriod: LocalPeriodReportState] = [:],
+                              periodReports: [LocalReportPeriod: PeriodReportEntry] = [:],
                               connection: ClaudeAppConnection? = nil,
                               now: Date = Date()) -> ClaudeDisplayState {
         // Stale render (STEP_32, §9.3): cached/restored data keeps showing with a grey dot and an
@@ -511,7 +511,7 @@ public enum DisplayFormatter {
                              localDay: LocalDayGrain? = nil,
                              dailyReport: DailyLocalReportState? = nil,
                              period: LocalReportPeriod? = nil,
-                             periodReports: [LocalReportPeriod: LocalPeriodReportState] = [:],
+                             periodReports: [LocalReportPeriod: PeriodReportEntry] = [:],
                              now: Date = Date()) -> CodexDisplayState {
         // Stale render + always-show: same rules as the Claude tab (STEP_32; REV-33 for the
         // hard-block red dot).

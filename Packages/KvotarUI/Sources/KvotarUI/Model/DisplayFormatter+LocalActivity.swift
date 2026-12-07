@@ -16,16 +16,23 @@ extension DisplayFormatter {
 
     /// Builds the section for one tool's render. `period` is the reader's pick for this tab
     /// (`nil`: none this session); the shown step falls back to the opening step when the
-    /// reading no longer offers it. `snapshot` is the effective reading the header draws.
+    /// reading no longer offers it. `snapshot` is the reading the header draws; its expired
+    /// windows are degraded here exactly as the header's selection degrades them, so the steps,
+    /// the Elsewhere row and the spans read the same windows the header names.
+    ///
+    /// A held period report is drawn only while its window anchor is the reading's
+    /// (`PeriodReportEntry`): a report of a window that has ended reads as loading until the
+    /// current window's report arrives.
     static func localActivitySection(tool: Tool, report state: DailyLocalReportState?,
-                                     attribution: LocalAttribution?, snapshot: QuotaSnapshot?,
+                                     attribution: LocalAttribution?, snapshot rawSnapshot: QuotaSnapshot?,
                                      period picked: LocalReportPeriod? = nil,
                                      selection: AccountLimitSelection = .empty,
-                                     periodReports: [LocalReportPeriod: LocalPeriodReportState] = [:],
+                                     periodReports: [LocalReportPeriod: PeriodReportEntry] = [:],
                                      offMachine: WindowAttribution? = nil,
                                      monthlyAttribution: MonthlyAttribution? = nil,
                                      staleAsOf: Date? = nil, retrospective: Bool = false,
                                      now: Date) -> LocalActivitySection {
+        let snapshot = rawSnapshot?.degradingExpiredWindows(now: now)
         let period = UsageBreakdownPeriods.selectedStep(picked: picked, selection: selection,
                                                         snapshot: snapshot)
         let steps = UsageBreakdownPeriods.steps(snapshot: snapshot).map {
@@ -39,9 +46,15 @@ extension DisplayFormatter {
             shown = .read(state ?? .loading)
         } else if period == .fiveHour, snapshot?.primaryWindowIsUnanchored == true {
             shown = .noSpan(.notStarted)
+        } else if let entry = periodReports[period],
+                  LocalReportPeriod.sameAnchor(entry.anchor,
+                                               period.windowAnchor(snapshot: snapshot, now: now,
+                                                                   calendar: .current)) {
+            shown = entry.state
         } else {
-            shown = periodReports[period]
+            shown = nil
         }
+        let heldSpan = period == .today ? nil : shown.flatMap { _ in periodReports[period]?.span }
 
         let availability: LocalActivitySection.Availability
         let statusCopy: String?
@@ -139,7 +152,10 @@ extension DisplayFormatter {
             period: period,
             title: LocalActivitySection.title(for: period,
                                               dates: shortWeekDates(period: period,
-                                                                    report: report)),
+                                                                    span: heldSpan ?? report.map {
+                                                                        DateInterval(start: $0.dayStart,
+                                                                                     end: max($0.dayStart, $0.readUntil))
+                                                                    })),
             titleCard: ExplanationRegistry.breakdownTitleCard(period: period, tool: tool),
             steps: steps,
             availability: availability,
@@ -175,26 +191,26 @@ extension DisplayFormatter {
             missing: .noAttribution)
     }
 
-    /// `3–4 Nov` for a week shorter than seven days (a window cut short), from the report's own
-    /// span; `30 Oct–2 Nov` across a month; `nil` for a full week and every other period.
-    static func shortWeekDates(period: LocalReportPeriod, report: DailyLocalReport?) -> String? {
-        guard period == .thisWeek || period == .lastWeek, let report else { return nil }
-        let span = report.readUntil.timeIntervalSince(report.dayStart)
-        guard period == .lastWeek,
-              span < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
+    /// `3–4 Nov` for a finished week shorter than seven days (a window cut short), from the span
+    /// read, which is known from the account's windows even when the local read failed;
+    /// `30 Oct–2 Nov` across a month; `nil` for a full week and every other period.
+    static func shortWeekDates(period: LocalReportPeriod, span interval: DateInterval?) -> String? {
+        guard period == .lastWeek, let interval else { return nil }
+        guard interval.duration < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
                 - QuotaSnapshot.resetJitterTolerance else { return nil }
-        let last = max(report.dayStart, report.readUntil.addingTimeInterval(-1))
+        let start = interval.start
+        let last = max(start, interval.end.addingTimeInterval(-1))
         let calendar = Calendar.current
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX")
         day.dateFormat = "d MMM"
-        if calendar.isDate(report.dayStart, inSameDayAs: last) { return day.string(from: last) }
-        let sameMonth = calendar.component(.month, from: report.dayStart)
+        if calendar.isDate(start, inSameDayAs: last) { return day.string(from: last) }
+        let sameMonth = calendar.component(.month, from: start)
             == calendar.component(.month, from: last)
         let first = DateFormatter()
         first.locale = Locale(identifier: "en_US_POSIX")
         first.dateFormat = sameMonth ? "d" : "d MMM"
-        return "\(first.string(from: report.dayStart))–\(day.string(from: last))"
+        return "\(first.string(from: start))–\(day.string(from: last))"
     }
 
     /// `since the limit reset on 1 Nov`: the monthly limit's cycle start, in UTC like the cycle.

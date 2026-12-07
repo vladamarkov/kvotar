@@ -8,14 +8,14 @@ import KvotarCore
 enum UsageBreakdownPeriods {
 
     /// The five-hour width. A reading whose five-hour object is absent still carries this width
-    /// on Claude, so the width alone is not a window: the window needs a value too. A primary
-    /// with no reported width is read at the same fallback the header uses
-    /// (`QuotaSnapshot.primaryWindowLength`).
-    static let fiveHourSeconds = 18_000
+    /// on Claude, so the width alone is not a window: the window needs a value too.
+    static let fiveHourSeconds = LocalReportPeriod.fiveHourSeconds
 
-    /// The primary window is five hours wide, by its reported width or the shared fallback.
+    /// The primary window reports a five-hour width. A primary with no reported width is not
+    /// five hours here (the header names it `Window`): the step and a share of "the 5-hour limit"
+    /// need the width in the reading.
     static func primaryIsFiveHour(_ snapshot: QuotaSnapshot) -> Bool {
-        snapshot.primaryWindowLength == TimeInterval(fiveHourSeconds)
+        snapshot.primaryWindowSeconds == fiveHourSeconds
     }
 
     /// The steps in switch order: `5-hour` when the reading carries a five-hour window, started or

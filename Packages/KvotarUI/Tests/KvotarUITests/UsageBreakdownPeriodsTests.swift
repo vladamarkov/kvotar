@@ -104,4 +104,54 @@ final class UsageBreakdownPeriodsTests: XCTestCase {
                                                           selection: hero(.primaryWindow),
                                                           snapshot: s), .fiveHour)
     }
+
+    // MARK: Through the real header
+
+    /// A Team seat's spend cap is the organisation's usage credits, not a monthly limit: no
+    /// `This month` step on any Team frame, and the section opens on the header's own period.
+    func testTeamSpendCapFramesOfferNoThisMonth() {
+        for f in LongLimitFixture.teamCredits {
+            let section = f.claude.localActivity
+            XCTAssertFalse(section?.steps.contains { $0.period == .thisMonth } ?? true, f.name)
+            let expected: LocalReportPeriod = f.header?.limit?.id == .secondaryWindow
+                ? .thisWeek : .fiveHour
+            XCTAssertEqual(section?.period, expected, f.name)
+        }
+    }
+
+    /// A Codex account whose only window is weekly: the weekly is the primary, and the section
+    /// opens on `This week` from the header's real selection.
+    func testWeeklyOnlyCodexOpensThisWeek() {
+        let weeklyOnly = QuotaSnapshot(tool: .codex, primaryUsedPct: 4,
+                                       primaryResetsAt: now.addingTimeInterval(6 * 86_400),
+                                       primaryWindowSeconds: week, secondaryUsedPct: nil,
+                                       secondaryResetsAt: nil, rateLimitReached: false,
+                                       source: .appServerRPC, planType: "plus")
+        let cx = DisplayFormatter.codex(state: .healthy, snapshot: weeklyOnly, forecast: nil,
+                                        now: now)
+        XCTAssertEqual(cx.header?.limit?.id, .primaryWindow)
+        XCTAssertEqual(cx.localActivity?.steps.map(\.period), [.today, .thisWeek, .lastWeek])
+        XCTAssertEqual(cx.localActivity?.period, .thisWeek)
+    }
+
+    /// A Codex primary with no reported width is `Window` in the header: no `5-hour` step, and
+    /// no estimate presented as a share of the five-hour limit.
+    func testAWidthlessCodexPrimaryHasNoFiveHourStep() {
+        let widthless = QuotaSnapshot(tool: .codex, primaryUsedPct: 40,
+                                      primaryResetsAt: now.addingTimeInterval(3600),
+                                      secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                      rateLimitReached: false, source: .appServerRPC,
+                                      planType: "plus")
+        let split = WindowAttribution(offMachinePct: 6, localPct: 20, unattributedPct: 0,
+                                      totalUsedPct: 26)
+        let cx = DisplayFormatter.codex(state: .healthy, snapshot: widthless, forecast: nil,
+                                        offMachine: split, now: now)
+        XCTAssertEqual(cx.header?.limitCaption, "Window quota left")
+        XCTAssertEqual(cx.localActivity?.steps.map(\.period), [.today])
+        XCTAssertEqual(cx.localActivity?.period, .today)
+        XCTAssertNil(cx.localActivity?.elsewhere)
+        let picked = DisplayFormatter.codex(state: .healthy, snapshot: widthless, forecast: nil,
+                                            offMachine: split, period: .fiveHour, now: now)
+        XCTAssertEqual(picked.localActivity?.period, .today)
+    }
 }
