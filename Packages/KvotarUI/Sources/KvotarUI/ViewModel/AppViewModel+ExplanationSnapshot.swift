@@ -235,8 +235,8 @@ private struct ExplanationWalk {
     /// The Usage breakdown section. **Only fixed rows are recorded**, each under a constant
     /// site: the project names, their paths and their per-model rows never enter the bundle,
     /// which keeps the §17 never-store list intact. What is recorded is what the view draws for
-    /// the selected period: the title only where it has a card, the rate rows and app rows only
-    /// on `5-hour` and `Today`, the projects heading only over a project list.
+    /// the selected period: the title only where it has a card, the cache-hit row only on `5-hour`
+    /// and `Today`, the projects heading only over a project list.
     private mutating func localActivity(_ section: LocalActivitySection?) {
         guard let section else { return }
         let site = "local activity"
@@ -247,11 +247,6 @@ private struct ExplanationWalk {
         if let summary = section.summary {
             add(.localActivity, site: site, label: summary.label, value: summary.value,
                 live: summary.explanationLive, card: summary.explanationCard(tool: tool, grain: grain))
-            if !section.surfaces.isEmpty {
-                add(.localSource, site: LocalActivitySection.surfacesSite, label: nil,
-                    value: section.surfaces.map { "\($0.name) \($0.tokens)" }
-                        .joined(separator: " · "), live: nil)
-            }
             if section.showsRateRows {
                 add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
                     value: section.cacheHit, live: nil)

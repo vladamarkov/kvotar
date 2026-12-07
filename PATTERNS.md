@@ -533,7 +533,7 @@ Use these terms everywhere — in code, comments, UI copy, and log messages:
 |---|---|---|
 | Claude menu-bar prefix | `CL` | `CC` |
 | Codex menu-bar prefix | `CX` | — |
-| External account burn not seen locally | `Not seen locally` in popover header (REV-92, refined REV-94 / D-116); `Elsewhere` remains on other surfaces (REV-81 / D-102) — `offMachine*` stays in identifiers | `Off-machine`, `Non-local`, `Multi-machine` |
+| External account burn not seen locally | `Elsewhere` everywhere, including the usage breakdown's `Elsewhere` row in the popover (the `Not seen locally` header fact is retired) — `offMachine*` stays in identifiers | `Off-machine`, `Non-local`, `Multi-machine` |
 | Primary short window | `5-hour` | `five hour`, `5h` |
 | Secondary long window | `Weekly` | `7-day`, `weekly` (lowercase in code constants is fine) |
 | The weekly + the monthly, together | `long limit` (`LongLimitAssessment`, `longLimit…`) | `secondary limit`, `big window` |

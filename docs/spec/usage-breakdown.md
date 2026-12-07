@@ -1,5 +1,5 @@
 ---
-summary: The agreed rules for a popover section that is not built yet — `USAGE BREAKDOWN`, which replaces `LOCAL ACTIVITY · TODAY` — its period steps and which one opens, the two views (by product, from the provider; by project, from this Mac), where the Elsewhere estimate moves, what Kvotar saves of Claude's weekly split and of Codex's finished weeks, the one new provider request (Codex's weekly history) with its account binding, timing and refusals, the hover cards, and the hidden off switch.
+summary: The agreed rules for the popover's `USAGE BREAKDOWN` section, which replaced `LOCAL ACTIVITY · TODAY` (built through the project view; the product view and the Codex history read are not built yet) — its period steps and which one opens, the two views (by product, from the provider; by project, from this Mac), where the Elsewhere estimate moves, what Kvotar saves of Claude's weekly split and of Codex's finished weeks, the one new provider request (Codex's weekly history) with its account binding, timing and refusals, the hover cards, and the hidden off switch.
 read_when: Building or changing the Usage breakdown section, its period switch or its view switch; the period-aware local report by project; where the Elsewhere estimate is shown; decoding or saving Claude's `seven_day_breakdown`; the record of weekly windows and their two ends; the Codex weekly history read, its account binding, its timing, its refusal handling or its diagnostics routing; the section's hover cards; the `usage_breakdown_products_enabled` setting.
 ---
 
@@ -12,7 +12,7 @@ None.
 ## Decided
 
 The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Steps A
-to C are built; steps D to F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
+to D are built; steps E and F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
@@ -66,8 +66,8 @@ steps of [How it lands](#how-it-lands).
 
 ## About this page
 
-This page is the agreed specification for work that is **mostly not built yet**: steps A to C
-are built, steps D to F are not. Until a step lands,
+This page is the agreed specification for work that is **partly built**: steps A to D are built,
+steps E and F are not. Until a step lands,
 the pages it names describe what the app does; each carries a short pointer here. As each step
 of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
 moves the matching rows out of *Known gaps*.
@@ -105,7 +105,7 @@ What this page does **not** own:
 
 ## The section
 
-`USAGE BREAKDOWN · <PERIOD>` sits where `LOCAL ACTIVITY · TODAY` sits today, in both tabs, and is
+`USAGE BREAKDOWN · <PERIOD>` sits where `LOCAL ACTIVITY · TODAY` used to, in both tabs, and is
 always drawn. Top to bottom: the title, the period switch, the view switch where it applies, then
 the rows of the chosen view.
 
@@ -542,7 +542,7 @@ command-line tool, and its JSON output does not change.
 | **A** | The unused `scope.surface` field of a scoped limit is no longer decoded, so an object there no longer drops Claude's whole limits list | [Claude account](claude-account.md) |
 | **B** | Built: Claude's split decoded on its own; the record of weekly windows for both tools; the saved split; one additive migration, `v29_weekly_windows_and_claude_split` | [Claude account](claude-account.md), [storage](storage.md), [quota readings](quota-readings.md) |
 | **C** | Built: the local report by project for any period, the period rule, the five-project selection and the rule for keeping a report after a failed read; nothing on screen changes | [Local usage](local-usage.md) |
-| **D** | The section: period switch, project view, the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
+| **D** | Built: the section, its period switch and the project view in every period; the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
 | **E** | Claude's product view, the view switch, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
 | **F** | The Codex history read and the finished-week view | [Codex account](codex-account.md), [polling](polling.md), [credentials](credentials.md), [diagnostics](diagnostics.md), [storage](storage.md), [decision 0006](../decisions/0006-accounts.md), `docs/credentials-and-privacy.md`, `docs/safety-checks.md`, `README.md` |
 
@@ -582,12 +582,11 @@ app does today, so it gains the new request only in step F, with the code.
 
 ## Known gaps
 
-Everything on this page except steps A to C is unbuilt. The code rows name the step that closes them; the evidence
+Everything on this page except steps A to D is unbuilt. The code rows name the step that closes them; the evidence
 rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| The section does not exist | `LOCAL ACTIVITY · TODAY` shows today only, though the local report reads any period; the Elsewhere estimate is the `Not seen locally` header fact | Step D |
 | Claude's split is saved, not shown | `seven_day_breakdown` is decoded and saved per account and weekly window; nothing draws it | Step E |
 | Codex's weekly history is not read | No such request | Step F |
 | The Codex network test pins one address | `NoRefreshNetworkSeamTests` asserts every Codex web request goes to the usage address | Step F keeps that assertion for ordinary polls and adds a separate test for an eligible history request |
@@ -675,15 +674,35 @@ Step C:
   `DailyLocalReport.periodSelection(limit:)`. (tests `LocalPeriodReportTests`,
   `AttributionEngineTests.testPeriodReportReadsOnlyTheLiveAccountsSessions`)
 - Keeping a report after a failed read: `LocalReportRetention.retained(_:for:)` with
-  `AttributionEngine.periodIdentity(for:period:start:)`. Step D wires it into the coordinator.
-  (tests `LocalReportRetentionTests`)
+  `AttributionEngine.periodIdentity(for:period:start:)`. (tests `LocalReportRetentionTests`)
 
-Steps D to F add their own. Where the work will sit:
+Step D:
 
-- The period-aware report: `Packages/KvotarCore/Sources/KvotarCore/Attribution`
-  (`DailyLocalReport`, `DailyLocalReportReader`), `SQLiteStore+DailyLocal.swift`.
-- The section: `Packages/KvotarUI/Sources/KvotarUI/Model` (`LocalActivitySection`,
-  `DisplayFormatter+LocalActivity`, `ExplanationRegistry`),
-  `Views/Sections/LocalActivitySectionView.swift`.
+- The steps and the opening step: `UsageBreakdownPeriods` in
+  `Packages/KvotarUI/Sources/KvotarUI/Model/UsageBreakdownPeriods.swift`, pure over the reading
+  the header draws and the header's `AccountLimitSelection`. A primary with no reported width is
+  read at the header's five-hour fallback (`QuotaSnapshot.primaryWindowLength`). (tests
+  `UsageBreakdownPeriodsTests`)
+- Which span a period reads for the reading on screen: `LocalReportPeriod.span(snapshot:polledAt:restored:account:store:now:calendar:)`
+  and `LocalPeriodSpan` / `LocalPeriodReportState` in
+  `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalPeriodSpan.swift`. A live reading finds
+  its week by its own reset, a restored one through `weeklyWindowOfLatestPoll`; a failed lookup is
+  unknown bounds, never "nothing recorded". (tests `LocalPeriodSpanTests`)
+- The section's render data and its copy: `LocalActivitySection`,
+  `DisplayFormatter+LocalActivity.swift` (`localActivitySection`, `elsewhereRow`,
+  `shortWeekDates`, `monthSinceLine`, `newestRequestLive`); the cards in `ExplanationRegistry`
+  (E-25 `breakdownTitle`, E-26 `byProject`, `breakdownTitleCard`); the view
+  `Views/Sections/LocalActivitySectionView.swift`. (tests `DisplayFormatterLocalActivityTests`,
+  `DisplayFormatterElsewhereRowTests`, `UsageBreakdownOverflowTests`, `ExplanationRegistryTests`)
+- The period pick, per tab for the session, and the period reports: `AppViewModel.selectPeriod`,
+  `shownPeriod`, `applyPeriodReport`, `onRequestPeriodReport`; the diagnostics snapshot records
+  the title, the projects heading and the Elsewhere row under constant sites. (tests
+  `AppViewModelUsageBreakdownTests`, `AppViewModelExplanationSnapshotTests.testALongPeriodRecordsOnlyWhatItDraws`)
+- The reads: `PollCoordinator.refreshPeriodReport` / `finishPeriodRefresh`, run when a period is
+  picked and at every daily refresh; a failed read keeps an earlier report only for the same
+  identity, today's included (`LocalReportRetention`). (tests in
+  `PollCoordinatorAccountSwitchTests`)
+
+Steps E and F add their own. Where the work will sit:
 - The history read: `Packages/CodexAdapter` (`CodexWhamHTTPClient`, `CodexAccountAdapter`),
   `App/PollCoordinator.swift`.

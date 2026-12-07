@@ -735,14 +735,16 @@ clean intervals is [polling](polling.md#extra-polls)'s; the monthly split is
 
 ## Today's local report
 
-The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalReport`,
-`DailyLocalReportReader`, `SQLiteStore.dailyLocalRead`):
+The data behind the popover's [Usage breakdown](usage-breakdown.md) section and its value rows
+(`DailyLocalReport`, `DailyLocalReportReader`, `SQLiteStore.dailyLocalRead`):
 
 - **A report is read for a period:** from its start (included) to its end (excluded), with one
-  query shape for every period. Today is one such period, and it is the only one the popover
-  draws until the [Usage breakdown](usage-breakdown.md#by-project) section is built. The other
-  periods (`5-hour`, `This week`, `Last week`, `This month`) and their spans come from
-  `LocalReportPeriod`; a period with no start (an unstarted five-hour window, no weekly window,
+  query shape for every period. Today is one such period; it is read at every daily refresh and
+  alone feeds the value rows. The period the [Usage breakdown](usage-breakdown.md#by-project)
+  shows, when it is not `Today`, is read when it is picked and at the same refreshes
+  (`PollCoordinator.refreshPeriodReport`). The other periods (`5-hour`, `This week`, `Last week`,
+  `This month`) and their spans come from `LocalReportPeriod` and, for the reading on screen,
+  `LocalReportPeriod.span` (tests `LocalPeriodSpanTests`); a period with no start (an unstarted five-hour window, no weekly window,
   no adjoining previous week, no monthly limit) is not read, and an end before its start reads
   nothing. Each report names which report it is (tool, live account, owner filter, period and
   start) and when it was read: for today the read time is the end; for a finished week it is
@@ -786,12 +788,10 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
 - **Apps:** a helper's tokens go to the app that spawned it (Codex: through its session's
   originator; Claude: `Claude Code`); a request without a bucket is `Unknown`. (tests
   `testCodexHelperThreadsCountInsideTheAppThatSpawnedThem`, `testClaudeHelpersFoldIntoClaudeCode`)
-- **Shown rows:** the top two projects by tokens, plus the project with the newest request if it is
-  not among them; the rest is a count. Equal tokens sort by name; equal recency goes to the
-  higher-ranked project. (tests `testSelectionOneTwoThreeAndMany`,
-  `testEqualRecencyBreaksByRankAndEqualTokensByName`) This is today's section until the Usage
-  breakdown replaces it.
-- **The five-project selection,** for the Usage breakdown: the top five projects by tokens and
+- **The older selection** (`DailyLocalReport.selection`): the top two projects by tokens, plus the
+  project with the newest request if it is not among them. The popover no longer draws it.
+  (tests `testSelectionOneTwoThreeAndMany`, `testEqualRecencyBreaksByRankAndEqualTokensByName`)
+- **The five-project selection,** which the Usage breakdown draws in every period: the top five projects by tokens and
   the count of the rest, `(no project)` included; the project with the newest request, with its
   rank in the whole list, marked only when it is among the five and never added to them. Equal
   recency goes to the higher-ranked project. (`DailyLocalReport.periodSelection`; tests
@@ -802,8 +802,13 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   `testReportStateExposesRetainedReportOnFailure`) For a period, an earlier report is kept only
   when its identity is the one asked for: the same tool, live account, owner filter, period and
   start. A new day, five-hour window, week or billing cycle has a new start and keeps nothing.
-  (`LocalReportRetention`; tests `LocalReportRetentionTests`) Today's path in the coordinator
-  keeps its own account-switch rules and does not use it yet.
+  (`LocalReportRetention`; tests `LocalReportRetentionTests`) The coordinator applies this rule to
+  today's report too, on top of its account-switch rules: a failed first read after midnight keeps
+  nothing of yesterday. A read of another period asked for while one is in flight (a week that
+  rolled over meanwhile) replaces it: only the newer read is drawn. (tests
+  `PollCoordinatorAccountSwitchTests.testTodaysFailureRetainsOnlyTheSameDay`,
+  `testAPeriodsFailureRetainsOnlyTheSameWindow`, `testARequestDuringAReadOvertakesIt`,
+  `testAnUnstartedFiveHourIsNotRead`)
 - **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live
   account,** with the same owner filter as today's report. An identified account leaves out the
   sessions tagged to another account (and its first identified account also reads the sessions

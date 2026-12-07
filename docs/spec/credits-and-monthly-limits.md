@@ -15,11 +15,11 @@ The maintainer ruled on these on 2026-10-04 (STEP_263). The code does not follow
 has a row in *Known gaps* below, which a later agreed issue closes.
 
 1. **The monthly split's hover cards are deleted, and its rows do not come back.** Delete the
-   `This machine` and `Unattributed` cards and the unused `Elsewhere` card text (keeping the
-   element id, which the `Not seen locally` fact still uses), and fix `MonthlyAttribution`'s doc
+   `This machine` and `Unattributed` cards (keeping E-19, which the usage breakdown's monthly
+   `Elsewhere` row uses, with its own card), and fix `MonthlyAttribution`'s doc
    comment. Reason: the rows went away with the retired Monthly section, and only the elsewhere
    share is shown; a card nothing can open, one titled with an internal name, is dead copy.
-   Today: the three card texts are still in `ExplanationRegistry`, none renders, and the doc
+   Today: the two card texts are still in `ExplanationRegistry`, neither renders, and the doc
    comment still describes rows on a Monthly card.
 
 ## About this page
@@ -365,9 +365,13 @@ claim no reading while one is held.
   `~14 credits/hr`), with a tier word. No rate yet, or a stale reading: the fact is not shown.
   A measured zero reads `No measurable burn`; a positive rate below one unit reads `<1 credit/hr`
   or `<$0.01/hr`. (`headerFacts`; test `testMonthlyBurnDistinguishesZeroFromASubPrecisionPositive`)
-- **`Not seen locally`** is the split's Elsewhere amount: `≈[amount] (est.)`, `<1 credit (est.)`
-  for a positive amount below one unit, hidden at zero, `—` when unknown or stale.
-  (test `testMonthlyNotSeenLocallyHidesZeroAndBoundsASmallPositive`)
+- **The Elsewhere amount is no longer a header fact.** It is the `Elsewhere` row of the
+  [usage breakdown](usage-breakdown.md#the-elsewhere-row) under `This month`: `≈[amount] (est.)`
+  (`≈$12.40 (est.)`), `<1 credit (est.)` or `<$0.01 (est.)` for a positive amount below one unit,
+  absent at zero, `—` when unknown or stale. The row opens the E-19 card, `—` included.
+  (`DisplayFormatter.elsewhereRow`; tests
+  `DisplayFormatterMonthlyTests.testMonthlyElsewhereHidesZeroAndBoundsASmallPositive`,
+  `DisplayFormatterElsewhereRowTests.testMonthlyAmountInDollarsAndCredits`)
 
 ## The monthly forecast
 
@@ -469,8 +473,8 @@ by design.
 `testSumInvariantAcrossMixedSequence`, `testPersistenceResumesMidCycle`,
 `testPerToolAccumulatorsAreIndependent`)
 
-**What users see.** Only the elsewhere share, as the `Not seen locally` fact on a monthly hero
-(above), always hedged `≈ … (est.)`: each rise is exact but which bucket it lands in is inferred
+**What users see.** Only the elsewhere share, as the `Elsewhere` row under the usage breakdown's
+`This month` (above), always hedged `≈ … (est.)`: each rise is exact but which bucket it lands in is inferred
 from timing, and how promptly the Claude meter updates is unverified. The diagnostics bundle's
 explanation snapshot carries all three amounts. No surface shows the split's own labels, and the
 rows do not return (Decided 1). `offMachine` and `unattributed` are internal names
@@ -495,7 +499,7 @@ rows do not return (Decided 1). `offMachine` and `unattributed` are internal nam
 |---|---|---|
 | A rise across an owner pass can be booked as Elsewhere | The note that a monthly rise spans a running owner pass is kept in memory, per tool. If Kvotar quits, or another monthly account of the same tool polls, before that account's next monthly reading, the outstanding rise can be booked as Elsewhere for the rest of the cycle. The monthly total is unaffected | Accept (once, at the first launch after an update), or keep the note per account and across a relaunch |
 | No credits or monthly limit for a Codex Business account | A Business workspace reports plan `team`, which falls under "other plans": no credits section, and no observed monthly limit to show ([decision 0006](../decisions/0006-accounts.md)) | Proposal: decide credits and the monthly limit for a Business account once one has real usage to read |
-| Orphan split cards | `ExplanationElement.thisMachine` and `.unattributed` have cards but no row uses them, and the `.monthlyOffMachine` registry body never renders (the `Not seen locally` fact passes its own body). `MonthlyAttribution`'s doc still describes rows on a Monthly card | (Decided 1) Delete the `This machine` and `Unattributed` cards and the unused `Elsewhere` text, keeping the element id; fix the doc |
+| Orphan split cards | `ExplanationElement.thisMachine` and `.unattributed` have cards but no row uses them. `MonthlyAttribution`'s doc still describes rows on a Monthly card | (Decided 1) Delete the `This machine` and `Unattributed` cards; fix the doc |
 | An internal name as user copy | The `.unattributed` card text opens `**Unattributed.**` (`ExplanationRegistry`), the internal name the maintainer ruled out of copy | (Decided 1) Deleted with the card |
 | Codex credits balance | `"0"` decodes as missing and reads `unavailable`; a number prints with `Fmt.dollarValue` (the estimated-value formatter) as dollars; `hasCredits` and `unlimited` are not decoded | Decide nothing until a capture with a non-zero balance exists (ruled 2026-10-04); then pick the unit and wording. The decoding fix is [Codex account](codex-account.md#known-gaps)'s |
 | Codex section gated on a plan string | Shown only for exactly `enterprise` | [Codex account Decided 1](codex-account.md#decided) |
@@ -507,7 +511,6 @@ rows do not return (Decided 1). `offMachine` and `unattributed` are internal nam
 | Provider remaining percent unused | `MonthlyLimit.remainingPercent` is decoded and stored, but no display reads it; its doc says the row layer does | Fix the doc, or drop it with an agreed issue |
 | Unreachable grey burn tier | `monthlyBurnTier`'s `—` grey for a missing rate cannot be reached: `headerFacts` hides the fact before calling it (the `—` for a passed reset can) | Remove the missing-rate branch or fix its doc |
 | Stale comments | `QuotaSnapshot.extraUsage` says always `nil` for Codex (the adapter sends the disabled shape); `PollCoordinator` says the monthly amounts go in as Claude dollars (they are minor units); `CreditsSpendSectionView` lists every row, not the slimmed form | Fix with the next change to each file |
-| The monthly `Not seen locally` fact is to go | A monthly hero shows the Elsewhere amount as a header fact | Ruled 2026-12-06, not built: it becomes the `Elsewhere` row under `This month` in the usage breakdown section ([usage breakdown](usage-breakdown.md#the-elsewhere-row)), which then holds the element id Decided 1 keeps. Its step D |
 
 ## Code and tests
 

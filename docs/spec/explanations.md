@@ -1,5 +1,5 @@
 ---
-summary: The explanation layer in the popover — every hover card (element IDs, the copy table, live lines, the bridge line, the source-tag card, the two header-fact cards), the peek-and-pin gesture rules, the verdict's anatomy (which verdicts open it, its rows, comparison and flip line), and the "Since you last looked" line (snapshot, noise gate, tokens, boundary form).
+summary: The explanation layer in the popover — every hover card (element IDs, the copy table, live lines, the bridge line, the source-tag card, the header-fact card), the peek-and-pin gesture rules, the verdict's anatomy (which verdicts open it, its rows, comparison and flip line), and the "Since you last looked" line (snapshot, noise gate, tokens, boundary form).
 read_when: Changing a hover card's text or live line (ExplanationRegistry, ExplanationElement, LiveVariant, the explainable modifier, ExplanationCardView, ExplanationCardOverlay); changing peek, pin, grace or settle timing (ExplanationTiming, AppViewModel+ExplanationLayer, handleEscape); changing the verdict anatomy (DisplayFormatter+Anatomy, VerdictAnatomy, VerdictAnatomyView, togglePinnedAnatomy); changing the "Since you last looked" line (DeltaLine, LastOpenSnapshot, AppViewModel+DeltaLine, DeltaLineView, the last_open_snapshot_<tool> setting); editing Fixtures/explanation_registry.md or ExplanationRegistryTests.
 ---
 
@@ -13,23 +13,24 @@ read_when: Changing a hover card's text or live line (ExplanationRegistry, Expla
 
 ## Decided
 
-The maintainer ruled on these on 2026-10-04. The code does not follow them yet; each has a row in
-*Known gaps* below, which a later agreed issue closes.
+The maintainer ruled on these on 2026-10-04. The code does not follow 1 and 2 yet; each has a row
+in *Known gaps* below, which a later agreed issue closes. 3 is built.
 
-1. **The two header-fact cards join the copy table.** The `Quota burn` and `Not seen locally` cards
-   become rows of the registry and its fixture, tested byte for byte like every other card. The
-   agreed issue that adds them decides how the dead E-05, E-07 and E-21 text is retired. Reason: two cards
-   that users see are tested only by substring, while three table cells for the same elements
-   never render. Today the two texts are built outside the table (`burnFactCard`,
-   `notSeenLocallyFactCard`), and the table below stays a byte-for-byte copy of today's fixture.
+1. **The header-fact card joins the copy table.** The `Quota burn` card becomes rows of the
+   registry and its fixture, tested byte for byte like every other card. The agreed issue that
+   adds it decides how the dead E-05 and E-21 text is retired. Reason: a card that users see is
+   tested only by substring, while table cells for the same elements never render. Today the text
+   is built outside the table (`burnFactCard`), and the table below stays a byte-for-byte copy of
+   today's fixture. (The `Not seen locally` card this ruling also named was retired with its
+   header fact, in the [usage breakdown](usage-breakdown.md)'s step D.)
 2. **The "Since you last looked" token says `elsewhere`, not `off-machine`.** Reason: `Elsewhere` is
    the app's label and the [product scope](product-scope.md#terms-a-newcomer-needs) term for this
    share; `off-machine` is a banned word. Today the token reads `+14% off-machine`
    (`DeltaLine.evaluate`).
 3. **E-24 is reworded so "window" no longer means an editor window.** Reason: on these pages
    "window" means a quota window, and Kvotar's own window is the app window
-   ([app lifecycle](app-lifecycle.md)). Today the `Most recent` card says "It doesn't mean the
-   window is open"; its table row below is today's text.
+   ([app lifecycle](app-lifecycle.md)). Built with the usage breakdown's step D: the card now
+   says "It doesn't mean the project is open".
 
 ## About this page
 
@@ -190,9 +191,9 @@ element each tagged place carries, and its live line.
 | E-02 Weekly window | The weekly row in `OTHER LIMITS`; a weekly hero; the long-limit strip on a weekly | Row and strip: the tier line (`·aheadOfPace`, `·nearlySpent`) when the weekly has one, else which window is tighter (`·primaryTighter`, `·weeklyTighter`). A weekly hero: none |
 | E-03 Reset | The hero's reset line under the verdict, when shown; the primary row's reset in `OTHER LIMITS` | — |
 | E-04 Percent left | The hero number on a windowed layout | `·pace` on a window a day or wider; `·runway` on a shorter one when a runway exists. Dropped while stale and on a `——` hero |
-| E-05 Burn | The `Quota burn` header fact (windowed) | Card body replaced; see [header-fact cards](#cards-built-outside-the-table) |
-| E-06 Local apps | The local-app rows under `LOCAL ACTIVITY · TODAY` | — |
-| E-07 Elsewhere | The `Not seen locally` header fact (windowed) | Card body replaced; the `·live` / `·none` templates are not shown (see Known gaps) |
+| E-05 Burn | The `Quota burn` header fact (windowed) | Card body replaced; see [header-fact card](#cards-built-outside-the-table) |
+| E-06 Local apps | Codex's local-app rows in the [usage breakdown](usage-breakdown.md)'s project view, on `5-hour` and `Today` | — |
+| E-07 Elsewhere | The `Elsewhere` row of the project view under `5-hour` or `This week`, the period of the window the estimate measures | `·live`: the limit it is a share of (`5-hour`, `weekly`). Its `—` form opens the whole card `E-07·unknown` instead |
 | E-08 Verdict detail | Verdict line 2 | The whole card is one `E-08·family` row ([below](#verdict-line-2)) |
 | E-09 Source tag | Every source tag | Built from what the tag shows ([below](#cards-built-outside-the-table)) |
 | E-10 Est. token value | The `Today` row of `LOCAL ACTIVITY · ESTIMATED VALUE` | — |
@@ -203,13 +204,17 @@ element each tagged place carries, and its live line.
 | E-15 Left this month | A monthly hero; the monthly row in `OTHER LIMITS`; the strip on a monthly | The monthly tier line (`·aheadOfPace`, `·nearlySpent`) when there is one |
 | E-16 Pace | The monthly meter's organization-and-pace note | — |
 | E-17 Reset | The monthly row's reset in `OTHER LIMITS` | — |
-| E-18, E-19, E-20 | Nothing; E-19's ID is carried by the monthly `Not seen locally` fact, with its own body | See [credits Decided 1](credits-and-monthly-limits.md#decided) |
+| E-18, E-20 | Nothing | See [credits Decided 1](credits-and-monthly-limits.md#decided) |
+| E-19 Elsewhere (monthly) | The `Elsewhere` row of the project view under `This month`, both the amount and its `—` form | — |
 | E-21 Spend rate | The `Quota burn` header fact on a monthly hero | Card body replaced |
 | E-22 Model limit | A model row in `OTHER LIMITS`; a per-model warning box under the verdict | — |
-| E-23 Today on this Mac | The `LOCAL ACTIVITY · TODAY` summary row | — |
+| E-23 On this Mac | The project view's summary row, in every period | `·live`: the age of the newest request in the period; dropped when the period has none |
 | E-24 Most recent | The `◷` marker beside the most recent project | — |
+| E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
+| E-26 By project | The `PROJECTS · TOKENS` heading of the project view | — |
 
-Section titles are never explainable. A row with no element is inert. (`RowView`,
+Section titles are never explainable, with one exception: the usage breakdown's title, which
+opens its E-25 card on the three periods that have one. A row with no element is inert. (`RowView`,
 `OtherLimitsSectionView`, `LocalActivitySectionView`, `HeaderSectionView`;
 `DisplayFormatter.header`, `otherLimitRow`, `otherLimitLive`, `heroLive`, `longLimitCardLive`,
 `secondaryLiveVariant`; tests `DisplayFormatterTests.testHeroCarriesE15OnTheMonthlyLayoutAndE04Otherwise`,
@@ -269,10 +274,10 @@ that tool. `[name]` is a placeholder the formatter fills.
 | **E-04·runway** | *live* — short window, forecast present | *About [runway] of usage left at today's speed.* | *About [runway] of usage left at today's speed.* |
 | **E-04·pace** | *live* — long window | *[elapsed]% of the [period] gone — you're [pace].* | *[elapsed]% of the [period] gone — you're [pace].* |
 | **E-05** | Burn card primary line | **Burn.** How fast you're using the quota, averaged over recent readings — per minute, or per hour on a long window. The account only reports whole percents, so when you're quiet it can't tell slow from stopped — it shows *Measuring…* until it can. | **Burn.** How fast you're using the quota, averaged over recent readings — per minute, or per hour on a long window. The account only reports whole percents, so when you're quiet it can't tell slow from stopped — it shows *Measuring…* until it can. |
-| **E-06** | Local-app rows under `LOCAL ACTIVITY · TODAY` *(retargeted 2026-09-13, STEP_197 — was the burn card's `Local source` row, inert since D-67)* | **Local apps.** What on this Mac used the quota today. A *subagent* is a helper that Claude Code starts for part of a task; its tokens count inside Claude Code's own figure. They all share one quota. | **Local apps.** Which Codex apps on this Mac used the quota today — the desktop app, the CLI, the editor extension. An app's figure includes helper threads it started. *Unknown app* is one this Mac hasn't seen before. ◷ marks the app seen most recently. |
-| **E-07** | `Elsewhere` row | **Elsewhere.** Usage that nothing Kvotar can see on this Mac explains — Claude Desktop here, claude.ai, mobile, or Claude Code on another computer. Worked out from timing, not measured. | **Elsewhere.** Usage that didn't come from this Mac — the web app, your phone, another computer. It can't be seen directly, so it's worked out by subtraction. |
-| **E-07·live** | *live* — share known | *The account says [total]% used, this Mac explains ≈[local]%, so ≈[off]% came from elsewhere.* | *The account says [total]% used, this Mac explains ≈[local]%, so ≈[off]% came from elsewhere.* |
-| **E-07·none** | *live* — "none this window" | *This window, everything the account shows is explained by this Mac.* | *This window, everything the account shows is explained by this Mac.* |
+| **E-06** | Codex's local-app rows in the Usage breakdown project view, on `5-hour` and `Today` | **Local apps.** What on this Mac used the quota in this period. A *subagent* is a helper that Claude Code starts for part of a task; its tokens count inside Claude Code's own figure. They all share one quota. | **Local apps.** Which Codex apps on this Mac used the quota in this period: the desktop app, the CLI, the editor extension. An app's figure includes its helper threads. *Unknown app* is one this Mac hasn't seen before. ◷ marks the most recent. |
+| **E-07** | `Elsewhere` row of the project view, a window estimate (`5-hour`, `This week`) | **Elsewhere.** The account meter rose when Kvotar saw no Claude Code activity on this Mac. It can miss usage elsewhere while you're coding here. | **Elsewhere.** The account meter rose when Kvotar saw no Codex activity on this Mac. It can miss usage elsewhere while you're coding here. |
+| **E-07·live** | *live* — the limit the estimate is a share of (`5-hour` or `weekly`) | *Estimate · of the [period] limit* | *Estimate · of the [period] limit* |
+| **E-07·unknown** | `Elsewhere` row reading `—` — the whole card | **Elsewhere.** Kvotar doesn't have a current estimate for this window. | **Elsewhere.** Kvotar doesn't have a current estimate for this window. |
 | **E-08·resetsFirst** | Verdict line 2 — Safe / Safe, barely / held | **Runway.** How long you can keep going at this speed before the quota runs out. *Yours: about [runway] — longer than the [countdown] to the reset, so the reset comes first.* The `~` means estimate. Reset times are exact. | **Runway.** How long you can keep going at this speed before the quota runs out. *Yours: about [runway] — longer than the [countdown] to the reset, so the reset comes first.* The `~` means estimate. Reset times are exact. |
 | **E-08·exhaustion** | Verdict line 2 — Won't make it (both) | **Runway.** How long you can keep going at this speed before the quota runs out. *Yours: about [runway] — shorter than the [countdown] to the reset, so you'd stop at ~[stops].* The `~` means estimate. Reset times are exact. | **Runway.** How long you can keep going at this speed before the quota runs out. *Yours: about [runway] — shorter than the [countdown] to the reset, so you'd stop at ~[stops].* The `~` means estimate. Reset times are exact. |
 | **E-08·nothingBurning** | Verdict line 2 — Nothing burning | **Runway.** How long you can keep going at this speed before the quota runs out. *Nothing is burning right now, so the reset comes first.* Reset times are exact. | **Runway.** How long you can keep going at this speed before the quota runs out. *Nothing is burning right now, so the reset comes first.* Reset times are exact. |
@@ -284,7 +289,7 @@ that tool. `[name]` is a placeholder the formatter fills.
 | **E-08·monthlyRunsOut** | Verdict line 2 — monthly, runs out | **Pace.** Your spend per day so far this month, against the limit. *~[pace] a day — at that rate you'd reach [limit] about [days] before the reset.* | **Pace.** Your credits per day so far this month, against the limit. *~[pace] a day — at that rate you'd reach [limit] about [days] before the reset.* |
 | **E-09** | Source tags (segments; only the shown terms render) | **exact:** straight from your account. **est.:** estimated from Claude Code's session logs on this Mac. **as of [t]:** the last good reading — nothing fresher was available. *Reconnecting…* — the account isn't answering right now. *sign-in expired* — open Claude Code to sign in again. | **exact:** straight from your account. **est.:** estimated from Codex's session logs on this Mac. **as of [t]:** the last good reading — nothing fresher was available. *Reconnecting…* — the account isn't answering right now. |
 | **E-10** | `This window` / `Last window` / `Today` value row | **Est. token value.** What this work would have cost if you paid per token at the public API prices. Not a bill — it shows how much work you're getting for what you pay. | **Est. token value.** What this work would have cost if you paid per token at the public API prices. Not a bill — it shows how much work you're getting for what you pay. |
-| **E-11** | `Cache hit` row | **Cache hit.** How much of the model's input today was reused from a cache instead of read fresh. Cached input is much cheaper at API prices. High is normal in long sessions. | **Cache hit.** How much of the model's input today was reused from a cache instead of read fresh. Cached input is much cheaper at API prices. High is normal in long sessions. |
+| **E-11** | `Cache hit` row | **Cache hit.** How much of the model's input in this period was reused from a cache instead of read fresh. Cached input is much cheaper at API prices. High is normal in long sessions. | **Cache hit.** How much of the model's input in this period was reused from a cache instead of read fresh. Cached input is much cheaper at API prices. High is normal in long sessions. |
 | **E-12** | `Usage credits` row | **Usage credits.** Optional prepaid money that lets you keep working after you hit 100%, paying API prices until the reset. | — |
 | **E-12·off** | *live* — credits off | *Yours are off — at 100%, Claude stops and waits for the reset.* | — |
 | **E-12·on** | *live* — credits on | *Yours are on — past 100%, work is paid from your [balance] balance until the reset.* | — |
@@ -297,12 +302,17 @@ that tool. `[name]` is a placeholder the formatter fills.
 | **E-16** | Monthly `Pace` row | **Pace.** Your spend per day so far this month, and where that lands against the limit — on pace, or running out before the reset. Worked out from the account's own meter, not from local sessions. | **Pace.** Your credits per day so far this month, and where that lands against the limit — on pace, or running out before the reset. Worked out from the account's own meter, not from local sessions. |
 | **E-17** | Monthly `Resets` row | **Reset.** When the monthly limit goes back to zero. The date comes from the account and is exact. Using Claude doesn't move it. | **Reset.** When the monthly limit goes back to zero. The date comes from the account and is exact. Using Codex doesn't move it. |
 | **E-18** | `This machine` row | **This machine.** The part of this month's spend that happened while Claude Code was active on this Mac. The meter is exact; which bucket each step lands in is an estimate. | **This machine.** The part of this month's credits used while a Codex app was active on this Mac. The meter is exact; which bucket each step lands in is an estimate. |
-| **E-19** | `Elsewhere` monthly row | **Elsewhere.** Usage that nothing Kvotar can see on this Mac explains — Claude Desktop here, claude.ai, mobile, or Claude Code on another computer. Worked out from timing, not measured. | **Elsewhere.** Credits used while no Codex app on this Mac was active — another computer, or the cloud. Worked out from timing, not measured. |
+| **E-19** | `Elsewhere` row of the project view on `This month` | **Elsewhere.** Money spent while Kvotar saw no Claude Code work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. | **Elsewhere.** Credits used while Kvotar saw no Codex work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. |
 | **E-20** | `Unattributed` row | **Unattributed.** Spend that was already on the meter before Kvotar was watching this month — after an install mid-month, or a long gap. It isn't guessed into either bucket. | **Unattributed.** Credits already on the meter before Kvotar was watching this month — after an install mid-month, or a long gap. They aren't guessed into either bucket. |
 | **E-21** | Burn line on the monthly layout (`~$4.10/hr` / `~14 credits/hr`) | **Spend rate.** How fast this month's limit is being used right now, averaged over the last hour, from the account's own meter. Blank until there are enough readings to average. | **Spend rate.** How fast this month's credits are being used right now, averaged over the last hour, from the account's own meter. Blank until there are enough readings to average. |
 | **E-22** | Model-scoped limit row (`Fable left`; since STEP_176 also a Codex model window in `OTHER LIMITS` and a model-window hero) | **Model limit.** A weekly cap on this model alone, on top of the weekly limit above. Use it all and that model stops until the weekly reset. Everything else keeps running on whatever the weekly limit has left. | **Model limit.** A separate cap on this model alone, with its own windows. Use it all and that model stops until its reset. Everything else keeps running on the account's own limit. |
-| **E-23** | `LOCAL ACTIVITY · TODAY` summary line (STEP_178) | **Today on this Mac.** Work Claude Code logged here since midnight, grouped by project. Anything else on your account — Claude Desktop, the web, another computer — isn't in it. These are grouped folders, not a list of open repositories. | **Today on this Mac.** Work the Codex apps logged here since midnight, grouped by project. Anything else on your account — the web app, your phone, another computer — isn't in it. These are grouped folders, not a list of open repositories. |
-| **E-24** | The neutral clock beside a project name (STEP_178) | **Most recent.** This project has the newest logged activity today. It doesn't mean the window is open or anything is running now. | **Most recent.** This project has the newest logged activity today. It doesn't mean the window is open or anything is running now. |
+| **E-23** | Summary line of the project view (`On this Mac`) | **On this Mac.** Claude Code work on this Mac, read from its session files. Shows tokens and sessions, not percent of the limit. Other computers are not included. | **On this Mac.** Codex work on this Mac, read from its session files. Shows tokens and threads, not percent of the limit. Other computers are not included. |
+| **E-23·live** | *live* — the age of the newest request in the period | *Newest request here: [age].* | *Newest request here: [age].* |
+| **E-24** | The neutral clock beside a project name | **Most recent.** This project has the newest logged activity in this period. It doesn't mean the project is open or anything is running now. | **Most recent.** This project has the newest logged activity in this period. It doesn't mean the project is open or anything is running now. |
+| **E-25·today** | Usage breakdown title on `Today` — the whole card | **Usage breakdown.** Today shows Claude Code activity recorded on this Mac since midnight. | **Usage breakdown.** Today shows Codex activity recorded on this Mac since midnight. |
+| **E-25·fiveHour** | Usage breakdown title on `5-hour` — the whole card | **Usage breakdown.** Anthropic splits usage by product for the week only. Here you see what this Mac recorded. | **Usage breakdown.** OpenAI splits usage by product for the week only. Here you see what this Mac recorded. |
+| **E-25·thisMonth** | Usage breakdown title on `This month` — the whole card | **Usage breakdown.** Money spent in this billing cycle, from your account. Tokens and sessions are Claude Code work on this Mac since the reset. Elsewhere is an estimate. | **Usage breakdown.** Credits used in this billing cycle, from your account. Tokens and threads are Codex work on this Mac since the reset. Elsewhere is an estimate. |
+| **E-26** | `PROJECTS · TOKENS` heading of the project view | **By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit. | **By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit. |
 
 **How the test reads it.** `ExplanationRegistryTests` loads the fixture from the test bundle,
 keeps every line that starts `| **E-`, and splits each on ` | ` into four cells. Then:
@@ -310,9 +320,10 @@ keeps every line that starts `| **E-`, and splits each on ` | ` into four cells.
 - every fixed row is compared to `ExplanationRegistry.card` for both tools, byte for byte; E-09 is
   compared to `sourceTagGlossary`, and the three Codex grain cells to their unfilled templates
   (`testEveryClaudeCellIsByteForByte`, `testEveryCodexCellIsByteForByte`);
-- there are 23 fixed rows, one per element except E-08 (`testSpecTableHasTwentyThreeFixedRowsAndTheIDsMatch`);
+- there are 24 fixed rows, one per element except E-08 and E-25, whose cards are whole-card live
+  rows (`testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch`);
 - every live row matches `liveTemplate`, and every template the registry answers for has a row:
-  no orphan in either direction (`testLiveRowsMatchTheRegistry` — 24 rows,
+  no orphan in either direction (`testLiveRowsMatchTheRegistry` — 28 rows,
   `testNoRegistryTemplateIsMissingFromTheSpec`);
 - a missing or empty fixture **fails**, never skips.
 
@@ -353,11 +364,10 @@ freeze. (`testSourceTagCardExactOnly`, `testSourceTagCardBurnTotalNamesBothTerms
 `testSourceTagCardAsOfFillsTheTime`, `testSourceTagCardFreezeReasonsInTheVerdictsWords`,
 `testSourceTagCardIsInertWithoutItsTerms`)
 
-**The two header-fact cards** replace the table's E-05 / E-21 and E-07 / E-19 text whenever a fact is
-shown. Each names the period the fact is about: `[period]` below is the primary window's name in lower
-case (`5-hour`), or `quota period` when its width is unknown. (`ExplanationRegistry.burnFactCard`,
-`notSeenLocallyFactCard`; `DisplayFormatter.headerFacts`;
-`testHeaderFactCardsCarryTheActualPeriodAndApprovedLimitations`)
+**The header-fact card** replaces the table's E-05 / E-21 text whenever the burn fact is shown. It
+names the period the fact is about: `[period]` below is the primary window's name in lower case
+(`5-hour`), or `quota period` when its width is unknown. (`ExplanationRegistry.burnFactCard`;
+`DisplayFormatter.headerFacts`; `testHeaderFactCardsCarryTheActualPeriodAndApprovedLimitations`)
 
 - `Quota burn`, windowed: "**Quota burn.** How fast the [period] quota is being used, averaged over
   recent account readings. The rate is derived from changes in the account meter. The account
@@ -365,13 +375,13 @@ case (`5-hour`), or `quota period` when its width is unknown. (`ExplanationRegis
 - `Quota burn`, monthly: "**Quota burn.** How fast the monthly limit (Codex: credit limit) is being
   used right now, averaged over recent account readings. The rate is derived from changes in the
   account meter; tiny positive rates use a less-than bound instead of rounding to zero."
-- `Not seen locally`: "**Not seen locally.** Estimated account usage not explained by local activity
-  logs during this [period] period. It may come from other apps on this Mac, other devices, or
-  missing or delayed data. It does not necessarily mean another device was used." `period` is not
-  doubled when `[period]` already ends in it; on a monthly hero the phrase is `this monthly period`.
-
 A fact that cannot apply on this shape (the low-allowance shape, the retrospective grain) is hidden,
 not dashed, so its element never opens the table's text.
+
+**Retired texts.** The `Not seen locally` card, the `E-07·live` subtraction sentence ("The account
+says [total]% used, this Mac explains ≈[local]%, so ≈[off]% came from elsewhere.") and the
+`E-07·none` line ("This window, everything the account shows is explained by this Mac.") were
+retired with the header fact; the `Elsewhere` row carries the E-07 and E-19 cards of the table.
 
 ### Claude app source and connection
 
@@ -712,13 +722,11 @@ first-run window teaches is [its page](first-run-window.md)'s.
 | Gap | Today | Proposed fix |
 |---|---|---|
 | The test does not read this page | `ExplanationRegistryTests` reads the fixture; this page's table is a copy, and the private drift guard skips here. The fixture header and `ExplanationRegistry`'s doc comment still say to edit the private UI Spec first | A later agreed issue points the test at this page's table (or checks fixture against page) and rewrites the fixture header and the doc comment |
-| Header-fact cards are not in the table | `burnFactCard` and `notSeenLocallyFactCard` are built outside the registry table and checked by substring only | (Decided 1) Add both to the registry and the fixture, tested byte for byte, and update this page's table in the same step |
-| Dead card text outside credits Decided 1 | The E-05 `Burn`, E-07 `Elsewhere` and E-21 `Spend rate` cells never render (the facts pass their own body). E-05 still says the burn shows `Measuring…`, which it no longer does | (Decided 1) The agreed issue that adds the header-fact cards retires these cells and their fixture rows |
-| Dead live lines | `E-07·live` and `E-07·none` are produced only by `DisplayFormatter.offMachineLive`, which nothing in the app calls; tests still pin it | Delete the two rows, the function and its test, or give the `Not seen locally` card a live line |
-| Dead monthly split cards | E-18, E-19 body, E-20 | [Credits Decided 1](credits-and-monthly-limits.md#decided) |
+| The header-fact card is not in the table | `burnFactCard` is built outside the registry table and checked by substring only | (Decided 1) Add it to the registry and the fixture, tested byte for byte, and update this page's table in the same step |
+| Dead card text outside credits Decided 1 | The E-05 `Burn` and E-21 `Spend rate` cells never render (the fact passes its own body). E-05 still says the burn shows `Measuring…`, which it no longer does | (Decided 1) The agreed issue that adds the header-fact card retires these cells and their fixture rows |
+| Dead monthly split cards | E-18, E-20 | [Credits Decided 1](credits-and-monthly-limits.md#decided) |
 | `calendar days` in E-13 | The figures are rolling 7 × 24 and 30 × 24 hours | [Estimated value — Known gaps](estimated-value.md#known-gaps) |
 | `off-machine` in the delta line | The token reads `+14% off-machine` (`DeltaLine.evaluate`), a banned word | (Decided 2) Say `elsewhere`, with its test; the same gap is on [product scope](product-scope.md#known-gaps) |
-| E-24 says "window" for an editor window | "It doesn't mean the window is open" (`ExplanationRegistry`, `.projectRecency`) | (Decided 3) Reword the card, its fixture row and this page's table row in one pull request |
 | Unreached anatomy forms | `longLimitAnatomy`'s ahead-of-pace form and monthly labels have no verdict that reaches them | Delete them, or give the monthly family an anatomy in its own agreed issue |
 | E-06 missing from the diagnostics snapshot | The local-app rows are tagged on screen, but the snapshot walker does not record E-06 | Add E-06 (fixed site, no app names) to `ExplanationWalk.localActivity` |
 | Two spellings of organization | E-15 says `organisation's`; E-12 `·orgManaged` and the verdict copy say `organization` | Pick one with the next copy change; a fixture row change |
@@ -727,7 +735,7 @@ first-run window teaches is [its page](first-run-window.md)'s.
 | Anatomy peek reads the constants | The anatomy's peek uses `ExplanationTiming` directly, not the view model's test-adjustable copies, so tests cannot shrink its delay | Read the view model's values |
 | Live diagnostics can open the real database | When `KVOTAR_LIVE_DB` is unset, `ExplanationLiveDiagnostics` (line 145) falls back to the live database path but copies the file and opens only the copy (line 146); `HistoryExperienceLiveDiagnostics` (line 18) falls back to the live file and opens it. Core `LiveDiagnostics` opens the live file directly in four tests (lines 31, 52, 129, 160) and falls back at lines 201 and 254; only its window-outcomes test (line 313) demands a copy. They run only with `KVOTAR_LIVE` set | Require an explicit `KVOTAR_LIVE_DB` copy in all of them, and refuse the live path, as the window-outcomes test already does |
 | Stale comments | `ExplanationElement` docs cite labels `5-hour used`, `Weekly used`, `Fable used` (rows now read left); the registry test's doc says "22 elements and 21 fixed rows" while it asserts 23; coach marks are still mentioned in `MenuBarController`, `AppViewModel` (two places) and `OnboardingView`; `HistoryViewModel` says the timings are 350/120 ms (peek is 600 ms) | Fix with the next change to each file |
-| The usage breakdown's cards are not in the registry | No section title carries a card; the local cards say "today"; the `Not seen locally` card is live | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#hover-cards)): the section title becomes the one explainable title, new cards are appended, three cards lose "today", and the old Elsewhere texts are retired. The copy table changes with the code, in its steps D and E |
+| The product view's cards are not in the registry | The project view's cards are built (step D); the product view's are not | Agreed 2026-12-06 ([usage breakdown](usage-breakdown.md#hover-cards)): appended with the product view, in its step E |
 
 ## Code and tests
 

@@ -249,7 +249,7 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | 2 | Codex notes card (Codex tab only) | On the low-allowance shape, or a null window without a monthly limit | This page, below |
 | 3 | Recommendation | When the builder returns a sentence | This page, below |
 | 4 | `OTHER LIMITS` | When there is any limit besides the hero | [account summary](account-summary.md) |
-| 5 | `LOCAL ACTIVITY · TODAY` | Always | Layout here; figures [local usage](local-usage.md#todays-local-report) |
+| 5 | `USAGE BREAKDOWN · <PERIOD>` | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
 | 6 | `LOCAL ACTIVITY · ESTIMATED VALUE` | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
 | 7 | Credits: `USAGE CREDITS` card (Claude) or `CREDITS / SPEND` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
 | 8 | `History · last 30 days ›` footer | Always | This page, below |
@@ -410,52 +410,47 @@ Claude has no notes card.
 
 ## The local-activity sections
 
-The figures, the Today population, which projects show and why the surface rows appear only on
-Codex are [local usage's](local-usage.md#todays-local-report). This section owns what is drawn
-and its strings. (`Packages/KvotarUI/Sources/KvotarUI/Model/LocalActivitySection.swift`,
+What the usage breakdown shows, in which period and with which cards, is
+[usage breakdown's](usage-breakdown.md#the-section); its figures are
+[local usage's](local-usage.md#todays-local-report). This section owns how it is drawn.
+(`Packages/KvotarUI/Sources/KvotarUI/Model/LocalActivitySection.swift`,
 `Packages/KvotarUI/Sources/KvotarUI/Views/Sections/LocalActivitySectionView.swift`)
 
-**`LOCAL ACTIVITY · TODAY`**, top to bottom:
+**`USAGE BREAKDOWN · <PERIOD>`**, top to bottom:
 
-1. A status line, when there is no live summary:
+1. The title, in the section-title style. It opens its card on `Today`, `5-hour` and
+   `This month` and is inert on the two weeks.
+2. The period switch, a small segmented control, when the reading offers more than one step.
+3. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
+   `Local activity unavailable`, `No record of last week`), or the summary row `On this Mac` with
+   `1.2M tokens · 3 sessions` (Codex: `threads`). After a failed refresh the dated line
+   `As of 9:47 pm · couldn’t refresh` sits under the kept totals.
+4. On `This month`, the muted `since the limit reset on 1 Nov` line.
+5. On `5-hour` and `Today`: Codex's app rows (two or more apps), styled like a project's model
+   rows, then `Recent local rate` and `Cache hit`.
+6. `PROJECTS · TOKENS` in the small-caps sub-heading style, then up to five projects: name (the
+   full path in the tooltip), tokens, and on `5-hour` and `Today` their model rows indented
+   beneath.
+7. `N more projects ›` in action blue when projects are hidden: on `Today` a link (see *Links to
+   History*); in every other period it opens the hidden rows in place and disappears. The
+   expansion closes when the period changes.
+8. The `Elsewhere` row, in the period whose window it measures: a small hatched chip, the label
+   and the estimate (`≈4% of limit (est.)`, `≈$12.40 (est.)`, `—`).
 
-   | Situation | Line |
-   |---|---|
-   | No report yet | `Loading local activity…` |
-   | A successful read that found nothing today | `No local activity observed today` |
-   | The read failed, nothing kept | `Local activity unavailable` |
-   | The read failed, earlier numbers kept | `As of 9:47 pm · couldn’t refresh`, above the kept numbers |
-
-   Reason: an empty day, a failed read and a stale read are three different facts; none is shown
-   as a zero or as yesterday.
-2. The summary row: the collector (`Claude Code` or `Codex`) on the left, `1.2M tokens · 3
-   sessions` (Codex: `threads`) on the right.
-3. Codex only, with two or more apps today: one indented row per app (`Desktop`, `CLI`,
-   `IDE extension`, `Unknown app`), styled like a project's model rows.
-4. With the summary: `Recent local rate` (`~2.3k tokens/min`, or `—`) and `Cache hit` (`71%`, or `—`).
-5. `TOP PROJECTS · BY OBSERVED TOKENS`, then each shown project: its name (the full path in the
-   tooltip), its tokens, and its model rows indented beneath (`(no project)`, `Unknown model`
-   when a name is missing).
-6. `N more projects ›` in action blue, when projects are hidden (see *Links to History*).
-7. The source tag of the newest local event (`Source: Claude Code JSONL · 35s ago`; Codex
-   `Source: Codex JSONL · originator field`).
+The section has no source tag.
 
 **The recency marker** `◷` sits beside at most one project and at most one app: the one with the
-newest event today. It is neutral grey, never a status colour, and VoiceOver reads it as `Most
-recently observed activity`. Reason: it means observed recency, not a running process or editor
-focus.
+newest request in the period, and only on a shown row. It is neutral grey, never a status colour,
+and VoiceOver reads it as `Most recently observed activity`. Reason: it means observed recency,
+not a running process or editor focus.
 
 **`LOCAL ACTIVITY · ESTIMATED VALUE`** shows the `Today`, `7-day` and `30-day` rows and the value
-note under them, on every plan. What the rows and the note say is
-[estimated value's](estimated-value.md#spans-and-where-each-figure-shows). The title is
+note under them, on every plan, whatever period the breakdown shows. What the rows and the note
+say is [estimated value's](estimated-value.md#spans-and-where-each-figure-shows). The title is
 Question 2.
 
-Tests: `DisplayFormatterLocalActivityTests` (`testNoReportYetIsLoading`,
-`testFreshEmptyReadSaysNothingObservedNotZeroSessions`, `testUnavailableWithNothingRetained`,
-`testFailedRefreshKeepsRetainedNumbersUnderADatedQualifier`,
-`testPopulatedSummaryRowsMarkerAndOverflow`, `testCodexUsesThreadsAndSingularForms`,
-`testOverflowLabelIsComposedAndAbsentWhenNothingIsHidden`, `testTwoAppDayNamesBothAndMarksTheMostRecent`,
-`testUnknownBucketRendersAsUnknownApp`, `testClaudeRendersNoSurfaceRows`).
+Tests: `DisplayFormatterLocalActivityTests`, `DisplayFormatterElsewhereRowTests`,
+`UsageBreakdownPeriodsTests`, `UsageBreakdownOverflowTests`, `AppViewModelUsageBreakdownTests`.
 
 ## Links to History
 
@@ -466,9 +461,11 @@ Both links close the active surface (popover or app window) before History opens
   darker blue under the pointer. It opens History with no destination, which today is the weekly
   recap (`AppViewModel.openHistory`; `HistoryViewModel.prepareForOpen`). Its label is to
   change (Decided 1).
-- **`N more projects ›`** opens History on this tool's local day, at the project breakdown. The day
-  is the one the section's report describes, so the click and the numbers above it cannot name
-  different days; with no report it is today. (`AppViewModel.openProjectHistory`)
+- **`N more projects ›` on `Today`** opens History on this tool's local day, at the project
+  breakdown. The day is the one the section's report describes, so the click and the numbers
+  above it cannot name different days; with no report it is today.
+  (`AppViewModel.openProjectHistory`) In every other period the same label expands the list in
+  place and opens nothing.
 
 Where each lands and what History shows there is [History window](history.md)'s.
 
@@ -552,7 +549,7 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 | Null-window note says "null" | `Account quota windows are null (healthy idle).` puts an internal word in user copy | Reword in plain language, for example "No quota window is open right now." |
 | `.info` box never produced | `RecommendationSectionView` has an info icon and `HintSeverity.info` a blue tint, but the builder returns only `danger` and `warning`. The `info` comment names null-window and credits cases that are drawn elsewhere | Keep for the credits card's sub-line (which uses it) and say so in the comment |
 | Glance comment | `SQLiteStore+Discontinuities.swift` says `popover_opens` is read only by the History window; nothing in the app reads it | Fix the comment with the next change to that file |
-| The local-activity section is to be replaced | `LOCAL ACTIVITY · TODAY` shows today only | Agreed 2026-12-06, not built: the `USAGE BREAKDOWN` section, with a period switch and two views ([usage breakdown](usage-breakdown.md)). This page's section-order row, *The local-activity sections* and *Links to History* change with its step D |
+| The usage breakdown has one view | The section shows the project view in every period | Agreed 2026-12-06: the product view and the view switch come with the [usage breakdown](usage-breakdown.md)'s step E |
 
 ## Code and tests
 
