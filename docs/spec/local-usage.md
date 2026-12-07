@@ -811,10 +811,11 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   neither shown nor allowed to keep yesterday's report: today is read again. Until that read
   lands, a report of another day is not drawn: `Today` shows loading and its value row no
   figure. A period's finished
-  read is handed over only while its population is still the one the reading resolves to: a read
-  of a week that rolled over meanwhile, of the same reset with a start supplied since, or of a
-  window whose reset moved even within the reset jitter, is dropped and the new population is
-  read. Every hand-over renders at its own time.
+  read is handed over only while the span it was read for is the one the reading on screen
+  resolved its period to; each reading's spans are resolved for that reading alone, after its
+  poll's write attempt ([usage breakdown](usage-breakdown.md#the-section)). A read for another
+  reading's span is dropped and the period is read again. Every hand-over renders at its own
+  time.
   A request for the same window during a read waits for it, and the finished result is handed
   over before that request runs. (tests
   `PollCoordinatorAccountSwitchTests.testTodaysFailureRetainsOnlyTheSameDay`,
@@ -824,6 +825,7 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   `testTheHandOverDecidesOnTheReadingAsItIsAfterTheRecheck`,
   `testATodayReadHeldAcrossMidnightIsNotHandedOver`,
   `testAResetMovedWithinTheJitterAfterTheRecheckIsNeverHandedOver`,
+  `testAFailedWriteThenASuccessfulRetryNeverDrawsTheWeekendProject`,
   `testAFailedLastWeekReadNeverKeepsTotalsOfAnotherEnd`,
   `testTodaysCachedReportIsNotDrawnAfterMidnight`, `testAnUnstartedFiveHourIsNotRead`)
 - **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live

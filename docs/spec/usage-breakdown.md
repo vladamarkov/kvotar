@@ -131,12 +131,17 @@ the rows of the chosen view.
   goes, on the next render, until a reading brings the new window.
 - **A week-wide primary with no usable reset**, and no started weekly beside it, keeps both week
   steps; their figures are unavailable, since nothing establishes either week's bounds.
-- **A report is drawn only for the population the reading on screen resolves to:** its start,
-  and its end for `Last week`, must be those of the span the current reading resolves to. A held
-  report of a window that has ended, of the same reset with another start (a start the
-  provider supplied later, or one the split's `as_of` now lets count), or of a reset that moved
-  even within the reset jitter, is not drawn; until the current span is known the step shows
-  the loading line. `Today`'s report is drawn only on its own local day.
+- **Every reading on screen carries its own spans.** Each new reading (a poll, a launch
+  restore) has every period's span resolved for that reading alone, with its own poll time and
+  the record as it is after that poll's write attempt, and reaches the screen with them. A span
+  resolved for another reading is never used, even when the two readings have identical values.
+  When one of the reading's windows passes its reset, its spans are resolved again. The outcome
+  stays what the resolver found: a span, not started, no record, bounds nobody can know, or a
+  failed lookup (unavailable figures, resolved again on the next read).
+- **A report is drawn only for the span the reading on screen resolved to:** the same start,
+  and for `Last week` the same end; an open period's end may advance. Until the reading's spans
+  are known the step shows the loading line. `Today`'s report is drawn only on its own local
+  day, and a failure observed on another day reads as loading until today's first read lands.
 - **A pick the reading stops offering is dropped,** and the section opens on the opening rule
   from then on, even when the step comes back. An expanded `N more projects` closes when the
   period changes, and is closed when the reader comes back to it.
@@ -704,7 +709,7 @@ Step D:
   and `LocalPeriodSpan` / `LocalPeriodReportState` in
   `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalPeriodSpan.swift`. A live reading finds
   its week by its own reset, a restored one through `weeklyWindowOfLatestPoll`; a failed lookup is
-  unknown bounds, never "nothing recorded". Expired windows are degraded first, as the header's
+  `lookupFailed`, never "nothing recorded" and never bounds nobody can know. Expired windows are degraded first, as the header's
   selection degrades them. A week's bound comes from the record's exact values
   (`WeeklyWindowRecord.periodStart`, `periodEnd`: the supplied start, else the latest reported
   reset less the width, each with its fraction), so a week read from the record and one read
@@ -720,21 +725,18 @@ Step D:
   `testASameSecondResetWithoutTheFractionKeepsTheFinishedWeeksEnd`;
   `SQLiteStoreWeeklyWindowsTests`, the fractional-start cases and
   `testASameSecondResetKeepsTheLargerExactValue`)
-- Which held report is drawn: `PeriodReports` (the entries and the span each period last resolved
-  to), `PeriodReportEntry` (state, the `PeriodSpanKey` of the reading it was read for, the span
-  read) and `PeriodReports.drawable`; `LocalReportPeriod.spanKey`. The key compares exactly the
-  reading's inputs to the span: the anchoring reset and width, for the weeks the supplied start
-  and whether the reading's own checks accept it, and the account. The reset jitter tolerance
-  groups windows (`sameAnchor`, retention) and never makes two keys equal. A resolution is
-  dropped as soon as the reading on screen has another key
-  (`AppViewModel.dropResolutionsOfAnotherReading`), so it is never reused for a later reading.
-  The check a supplied start gets against the poll time (at most 60 s after it) is not in the
-  key: a start rejected that way and accepted on a later poll with the same values is corrected
-  by the next resolution, which every poll's read brings. (tests
-  `AppViewModelUsageBreakdownTests.testTheSameResetWithALaterStartNeverDrawsTheFallbackWeek`,
-  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`,
-  `testAResetMovedWithinTheJitterNeverDrawsTheOldWindowsReport`,
-  `testAnAsOfThatMakesTheSuppliedStartCountNeverDrawsTheFallbackWeek`)
+- A reading's spans: `ReadingSpans` (the coordinator's number for the reading, every period's
+  `LocalPeriodSpan`, and `validUntil`, the first window expiry) from `LocalReportPeriod.spans`
+  and `QuotaSnapshot.windowsValidUntil`; resolved by `PollCoordinator.resolveReadingSpans` after
+  the poll's write attempt and before `AppViewModel.apply` / `applyCached`, which take them with
+  the reading; resolved again for the same reading by `PollCoordinator.refreshReadingSpans` when
+  they expire (`AppViewModel.onReadingSpansExpired`) or a lookup failed. A new poll handed over
+  without its spans draws no period report. Which held report is drawn: `PeriodReports`
+  (entries and the reading's spans), `PeriodReportEntry` (state and the span read) and
+  `PeriodReports.drawable`. (tests
+  `AppViewModelUsageBreakdownTests.testIdenticalReadingsWithDifferentSpansNeverShareADrawnReport`,
+  `testExpiredSpansDrawNothingAndAreAskedForAgainOnce`,
+  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`; `DisplayFormatterLocalActivityTests.testYesterdaysFailureReadsAsLoadingAfterMidnight`)
 - The section's render data and its copy: `LocalActivitySection`,
   `DisplayFormatter+LocalActivity.swift` (`localActivitySection`, `elsewhereRow`,
   `shortWeekDates`, `monthSinceLine`, `newestRequestLive`); the cards in `ExplanationRegistry`
@@ -750,19 +752,23 @@ Step D:
 - The reads: `PollCoordinator.refreshPeriodReport` / `finishPeriodRefresh`, run when a period is
   picked and at every daily refresh; a failed read keeps an earlier report only for the same
   identity, today's included (`LocalReportRetention`), and a period's only when the span it was
-  read for names the window asked for (for `Last week`, the same end), keeping that span. The span is handed to the view as soon as
-  it is resolved (`AppViewModel.applyPeriodSpan`). A finished read is handed over only when the
-  span resolved again after the read is for the key the reading has at the moment of the
-  hand-over, the same key the read was made for, and names the same population; otherwise it is
-  dropped and read again. A request for the same window during a read does not discard it: the
+  read for names the window asked for (for `Last week`, the same end), keeping that span. A read
+  reads the span the reading on screen resolved its period to (`AppViewModel.currentSpan`);
+  while that is unknown, the reading's spans are resolved first. A finished read is handed over
+  only when the span it was read for names the same window as the span the reading on screen
+  resolves to at the moment of the hand-over; otherwise it is dropped and read again. A request for the same window during a read does not discard it: the
   result is handed over, then the coalesced read runs. The view is rendered at the hand-over's
   time (`PollCoordinator.clock`), never the read's, and a today read that crosses midnight is
   dropped and read again. (tests in `PollCoordinatorAccountSwitchTests`, among them
   `testARequestForTheSameWindowStillPublishesThenReadsAgain`,
   `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`,
   `testTheHandOverDecidesOnTheReadingAsItIsAfterTheRecheck`,
-  `testAWeeklyReadReleasedAfterTheFiveHourExpiredLeavesItGone` and
-  `testATodayReadHeldAcrossMidnightIsNotHandedOver`)
+  `testAWeeklyReadReleasedAfterTheFiveHourExpiredLeavesItGone`,
+  `testATodayReadHeldAcrossMidnightIsNotHandedOver`,
+  `testASuppliedStartAcceptedOnlyAtTheLaterPollNeverDrawsTheFallbackWeek`,
+  `testAResetlessFiveHourGoingToTenPercentIsUnavailableNotEmpty`,
+  `testAFailedWriteThenASuccessfulRetryNeverDrawsTheWeekendProject` and
+  `testAFridayReadPendingAcrossTheRetryIsNeverHandedOver`)
 
 Steps E and F add their own. Where the work will sit:
 - The history read: `Packages/CodexAdapter` (`CodexWhamHTTPClient`, `CodexAccountAdapter`),
