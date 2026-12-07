@@ -232,7 +232,7 @@ window, is [usage breakdown](usage-breakdown.md#claudes-saved-split)'s. No new r
   every ordinary consumer ([Reset de-jitter](#reset-de-jitter)); the reset as the provider
   reported it rides beside it (`QuotaSnapshot.reportedSecondaryResetsAt`) for the record of
   weekly windows alone, which groups a window's jitter itself. Only the de-jittered reset is
-  stored with the poll, so after a relaunch the window is found through the poll's own row, not
+  stored with the poll, so after a relaunch the window is found through the poll's own link, not
   through the restored reset ([usage breakdown](usage-breakdown.md#code-and-tests)). (Tests
   `testWeeklyRecordGroupsTheReportedResetsNotTheSteadiedOnes`,
   `testLatestPollsWeeklyWindowSurvivesARelaunch`)

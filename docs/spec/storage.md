@@ -111,7 +111,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 
 ## Tables by purpose
 
-25 tables. "Kept" is what the code deletes, not a promise about disk size.
+26 tables. "Kept" is what the code deletes, not a promise about disk size.
 
 | Purpose | Table | One row is | Kept | Meaning owned by |
 |---|---|---|---|---|
@@ -122,7 +122,8 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | | `accounts` | One tool's live account: its key, email (plain text) and plan | Permanent, overwritten in place | [Accounts](#accounts) |
 | | `known_accounts` | One account ever proven for a tool: key, kind, email, plan, first and last seen, the adoption mark, the owed-baseline mark | Permanent | [Accounts](#accounts) |
 | | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover, an account switch | Permanent | [Quota readings](quota-readings.md#resets) |
-| Usage breakdown | `weekly_windows` | One weekly window of one account, for either tool: the latest and the earliest reset reported for it, the provider's start when a valid split supplied one, the width when reported, when it was first and last seen with the `poll_snapshots` row of the latest sighting, the last weekly meter reading with its time, and the observed end when it was cut short | Permanent | [Usage breakdown](usage-breakdown.md#weeks-and-their-two-ends) |
+| Usage breakdown | `weekly_windows` | One weekly window of one account, for either tool: the latest and the earliest reset reported for it, the provider's start when a valid split supplied one, the width when reported, when it was first and last seen, the last weekly meter reading with its time, and the observed end when it was cut short | Permanent | [Usage breakdown](usage-breakdown.md#weeks-and-their-two-ends) |
+| | `weekly_window_polls` | One `poll_snapshots` row that resolved to a weekly window, and that window, so the window of the poll the launch restore picks is found again | Goes with its `poll_snapshots` row | [Usage breakdown](usage-breakdown.md#code-and-tests) |
 | | `claude_weekly_split_rows` | One product of the latest valid split of one Claude weekly window: key, display name, both percentages, the provider's start and as-of, the read time and the weekly used percent of the same reply | Permanent | [Usage breakdown](usage-breakdown.md#claudes-saved-split) |
 | Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account it belongs to | Permanent | [Local usage](local-usage.md) |
 | | `local_usage_events` | One request's token counts | Permanent | [Local usage](local-usage.md) |
@@ -143,7 +144,8 @@ Who writes:
 - **One poll is one transaction.** `writePoll` writes the account part (below), appends the
   `poll_snapshots` row, the `quota_series` row (only when the primary window has a used percent
   and a reset) and a `model_limit_series` row per reported model window, each with the reading's
-  account. Then it records the reading's weekly window in `weekly_windows` and, when the reply
+  account. Then it records the reading's weekly window in `weekly_windows`, links the new
+  `poll_snapshots` row to it in `weekly_window_polls` and, when the reply
   carried a valid split, replaces that window's rows in `claude_weekly_split_rows`
   ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)). That part checks everything
   before it changes a row and skips odd data with a log line instead of failing. A failure rolls
@@ -198,8 +200,8 @@ extended-diagnostics consent window (`raw_payloads`) is the one place raw ids ar
   recorded under.
 - **`weekly_windows.account_key` is NOT NULL** and is never `unidentified`: a reading with no
   account or the unidentified account records no weekly window and saves no split.
-  `claude_weekly_split_rows` belongs to its window's account through `window_id`, a declared
-  foreign key. Both are read by exact owner only: every reader takes the tool and an account and
+  `claude_weekly_split_rows` and `weekly_window_polls` belong to their window's account through
+  `window_id`, a declared foreign key. Both are read by exact owner only: every reader takes the tool and an account and
   constrains both, and none takes a bare row id. (Tests
   `SQLiteStoreWeeklyWindowsTests.testEachAccountReadsOnlyItsOwnRecordAndSplit`,
   `testReadersEnforceTheOwner`, `testUnidentifiedAccountGetsNoRecordAndNoSplit`)
@@ -299,7 +301,7 @@ Two more rules with the same root:
    account. That row stays for the launch restore and is rolled up once a newer row replaces it.
    The rows with no account are exempt as a group only while the tool has no live account; once
    one is live, the last reading from before the update reaches its hourly summary like any other
-   old row.
+   old row. The `weekly_window_polls` links of the deleted rows go with them.
 3. **Summarize idle sessions:** every `local_sessions` row last seen more than 24 hours ago gets a
    full recomputed `session_summaries` row. A session that resumes is summarized again next time.
 4. **Delete after 90 days:** `poll_health_events` and `state_transitions` by `timestamp`,
@@ -403,7 +405,7 @@ diagnostics bundles report (`latestSchemaMigration`).
 |---|---|
 | `v27_rollups_per_account` | Rebuilds `history_rollups` without its `(tool, hour_start)` primary key, adds a nullable `account_key` and a unique index on `(tool, IFNULL(account_key, ''), hour_start)`. Every row is copied unchanged and keeps NULL. The empty string is reserved and is never an account key, so rows with no account, account A and account B each keep their own row in one tool-hour |
 | `v28_local_session_account` | Adds a nullable `account_key` on `local_sessions` and an index on `(tool, account_key, last_seen_at)`. `local_usage_events` and `session_summaries` do not change: an event's account is its session's |
-| `v29_weekly_windows_and_claude_split` | Adds `weekly_windows`, with an index on `(tool, account_key, scheduled_reset_at)`, and `claude_weekly_split_rows`, primary key `(window_id, position)`. Both empty at first; nothing existing changes |
+| `v29_weekly_windows_and_claude_split` | Adds `weekly_windows`, with an index on `(tool, account_key, scheduled_reset_at)`, `weekly_window_polls`, keyed by `poll_id`, and `claude_weekly_split_rows`, primary key `(window_id, position)`. All empty at first; nothing existing changes |
 
 (Tests `SQLiteStoreRetentionTests.testV27CopiesRollupsUnchanged`, `testFailedRollupRebuildKeepsOldRowsAndRetries`,
 `SQLiteStoreTokenEventsTests.testV28KeepsSessions`, `SQLiteStoreWeeklyWindowsTests.testV29MigrationIsAdditive`)

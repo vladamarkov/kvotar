@@ -104,8 +104,8 @@ extension SQLiteStore {
         }
     }
 
-    /// The record the account's latest poll resolved to: the one whose latest sighting is that
-    /// poll's own row, the row `readLatestPollSnapshot(tool:account:)` restores. `nil` when that
+    /// The record the account's latest poll resolved to, through that poll's own link; the poll
+    /// is the row `readLatestPollSnapshot(tool:account:)` restores, by the same order. `nil` when that
     /// poll resolved to none (no weekly window, no reset, an ambiguous reset), when the account
     /// has no poll, and for the unidentified account. Use it after a relaunch: the restored
     /// reading carries only the steadied weekly reset, and a lookup by that reset can pick
@@ -120,8 +120,9 @@ extension SQLiteStore {
                     ORDER BY polled_at DESC, id DESC LIMIT 1
                     """, arguments: [tool.rawValue, account.rawValue]) else { return nil }
                 return try Self.fetchWeeklyWindows(db, sql: """
-                    SELECT * FROM weekly_windows
-                    WHERE tool = ? AND account_key = ? AND last_sighting_poll_id = ?
+                    SELECT w.* FROM weekly_windows w
+                    JOIN weekly_window_polls l ON l.window_id = w.id
+                    WHERE w.tool = ? AND w.account_key = ? AND l.poll_id = ?
                     """, arguments: [tool.rawValue, account.rawValue, pollID]).first?.record
             }
         }
@@ -161,8 +162,8 @@ extension SQLiteStore {
     /// Records the reading's weekly window, ends the window it replaced early, and saves its
     /// split when the split is valid for that window. Does nothing for a reading with no account,
     /// the unidentified account, or no weekly window with a reset.
-    /// `pollID` is the `poll_snapshots` row this poll just wrote; the resolved record keeps it
-    /// as its latest sighting.
+    /// `pollID` is the `poll_snapshots` row this poll just wrote; it is linked to the resolved
+    /// record.
     static func writeWeeklyWindow(_ db: Database, snapshot: QuotaSnapshot, pollID: Int64,
                                   now: Int) throws {
         guard let account = snapshot.accountKey, !account.isUnidentified,
@@ -197,7 +198,6 @@ extension SQLiteStore {
                 UPDATE weekly_windows SET
                     last_seen_at = ?,
                     last_sighting_seq = ?,
-                    last_sighting_poll_id = ?,
                     earliest_reset_at = MIN(earliest_reset_at, ?),
                     scheduled_reset_at = MAX(scheduled_reset_at, ?),
                     last_used_pct = COALESCE(?, last_used_pct),
@@ -205,20 +205,21 @@ extension SQLiteStore {
                     window_seconds = COALESCE(window_seconds, ?),
                     observed_end_at = NULL
                 WHERE id = ?
-                """, arguments: [now, sighting, pollID, reset, reset, weekly.usedPct, usedAt,
+                """, arguments: [now, sighting, reset, reset, weekly.usedPct, usedAt,
                                  weekly.windowSeconds, match.record.id])
             windowID = match.record.id
         } else {
             try db.execute(sql: """
                 INSERT INTO weekly_windows
                     (tool, account_key, scheduled_reset_at, earliest_reset_at, window_seconds,
-                     first_seen_at, last_seen_at, last_sighting_seq, last_sighting_poll_id,
-                     last_used_pct, last_used_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     first_seen_at, last_seen_at, last_sighting_seq, last_used_pct, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [tool, account.rawValue, reset, reset, weekly.windowSeconds,
-                                 now, now, sighting, pollID, weekly.usedPct, usedAt])
+                                 now, now, sighting, weekly.usedPct, usedAt])
             windowID = db.lastInsertedRowID
         }
+        try db.execute(sql: "INSERT INTO weekly_window_polls (poll_id, window_id) VALUES (?, ?)",
+                       arguments: [pollID, windowID])
 
         // 3. The window this one replaced: ended at this poll when the resolved window's latest
         // reset is more than 60 s past the previous window's, and the poll was more than 60 s

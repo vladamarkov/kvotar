@@ -556,6 +556,33 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertNil(nobody)
     }
 
+    /// The clock moved back between two sightings of one window: the earlier-numbered poll has
+    /// the later time, so the launch restore picks it, and after retention only the later-numbered
+    /// one survives. Either way the window it resolved to is found, with its saved products.
+    func testLatestPollsWindowSurvivesABackwardClockAndRetention() async throws {
+        try await write(claude(alice, reset: resetA, used: 40, split: split()),
+                        at: "2026-11-06T12:01:00Z")
+        try await write(claude(alice, reset: resetA, used: 41), at: "2026-11-06T12:00:00Z")
+        let w = try await window(alice, resetA)
+        for step in ["reopened", "after retention"] {
+            if step == "after retention" { try await store.runRetentionCleanup() }
+            store = try SQLiteStore(path: dbPath)
+            let restored = try await store.readLatestPollSnapshot(tool: .claude, account: alice)
+            XCTAssertEqual(restored?.polledAt,
+                           d(step == "reopened" ? "2026-11-06T12:01:00Z" : "2026-11-06T12:00:00Z"),
+                           step)
+            let found = try await store.weeklyWindowOfLatestPoll(tool: .claude, account: alice)
+            let record = try XCTUnwrap(found, step)
+            XCTAssertEqual(record.id, w.id, step)
+            let products = try await store.savedWeeklySplit(tool: .claude, account: alice,
+                                                            window: record)
+            XCTAssertEqual(products?.rows, twoProducts, step)
+        }
+        // Retention took the older poll's link with its row.
+        let links = try await count("weekly_window_polls")
+        XCTAssertEqual(links, 1)
+    }
+
     func testSplitKeepsItsOwnTotalAndTime() async throws {
         try await write(claude(alice, reset: resetA, used: 40, split: split()),
                         at: "2026-11-06T12:00:00Z")
@@ -571,7 +598,7 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(record.lastSeenAt, d("2026-11-06T14:00:00Z"))
     }
 
-    /// A database written by a `v28` build keeps its rows and gains two empty tables.
+    /// A database written by a `v28` build keeps its rows and gains three empty tables.
     func testV29MigrationIsAdditive() throws {
         let path = NSTemporaryDirectory().appending("kvotar-weekly-v29-\(UUID().uuidString).db")
         defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
@@ -612,6 +639,7 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(try dump(), before)
         try pool.read { db in
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM weekly_windows"), 0)
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM weekly_window_polls"), 0)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM claude_weekly_split_rows"), 0)
             XCTAssertEqual(try String.fetchOne(
                 db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "29")

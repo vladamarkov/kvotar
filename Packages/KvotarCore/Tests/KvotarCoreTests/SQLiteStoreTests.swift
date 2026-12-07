@@ -116,7 +116,7 @@ final class SQLiteStoreTests: XCTestCase {
             // v26 account boundary (decision record 0006).
             "known_accounts",
             // v29 the record of weekly windows and Claude's saved split (usage breakdown).
-            "weekly_windows", "claude_weekly_split_rows",
+            "weekly_windows", "weekly_window_polls", "claude_weekly_split_rows",
         ]
 
         try await store.withPool { pool in

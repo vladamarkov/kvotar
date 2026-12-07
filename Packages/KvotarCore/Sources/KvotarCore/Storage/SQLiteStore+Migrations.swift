@@ -1317,9 +1317,10 @@ extension SQLiteStore {
         }
 
         // v29: the record of weekly windows and Claude's saved split (docs/spec/usage-breakdown.md,
-        // "Weeks and their two ends" and "Claude's saved split"). Two new tables, both keyed by
-        // the exact account: `account_key` is NOT NULL and is never `unidentified`, so neither
-        // table holds a row with no proven owner. Additive: nothing existing is changed.
+        // "Weeks and their two ends" and "Claude's saved split"). Three new tables, all owned by
+        // the exact account: `weekly_windows.account_key` is NOT NULL and is never
+        // `unidentified`, and the other two belong to a window, so no table holds a row with no
+        // proven owner. Additive: nothing existing is changed.
         //
         // `weekly_windows` is one row per account and weekly window, for both tools. It keeps
         // observations only: the resets the provider reported (the earliest and the maximum of
@@ -1327,10 +1328,13 @@ extension SQLiteStore {
         // reported, when the window was first and last seen, the last weekly meter reading with
         // its time, and the moment Kvotar saw it replaced before its scheduled reset. The start
         // is derived on read when the provider sent none. `last_sighting_seq` orders the
-        // account's sightings when two share a second. `last_sighting_poll_id` is the
-        // `poll_snapshots` row of the latest sighting, so the window an account's latest poll
-        // resolved to is found again after a relaunch, when the restored reading carries only
-        // the steadied reset. Not a foreign key: retention deletes old poll rows.
+        // account's sightings when two share a second.
+        //
+        // `weekly_window_polls` links each `poll_snapshots` row that resolved to a window to that
+        // window, so the window of whichever poll the launch restore picks is found again,
+        // although the restored reading carries only the steadied reset. One row per poll, not
+        // one per window: a clock moved back makes the restore's order (time, then id) differ
+        // from the order of sightings. Retention deletes a link with its poll row.
         //
         // `claude_weekly_split_rows` is the latest valid split of one window, one row per
         // product in the provider's order, with the split's own header (the provider's start
@@ -1348,7 +1352,6 @@ extension SQLiteStore {
                 t.column("first_seen_at", .integer).notNull()
                 t.column("last_seen_at", .integer).notNull()
                 t.column("last_sighting_seq", .integer).notNull()
-                t.column("last_sighting_poll_id", .integer).notNull()
                 t.column("last_used_pct", .real)
                 t.column("last_used_at", .integer)
                 t.column("observed_end_at", .integer)
@@ -1357,6 +1360,11 @@ extension SQLiteStore {
                 index: "weekly_windows_tool_account_reset",
                 on: "weekly_windows",
                 columns: ["tool", "account_key", "scheduled_reset_at"])
+            try db.create(table: "weekly_window_polls") { t in
+                t.primaryKey("poll_id", .integer)
+                t.column("window_id", .integer).notNull()
+                    .references("weekly_windows", onDelete: .cascade)
+            }
             try db.create(table: "claude_weekly_split_rows") { t in
                 t.column("window_id", .integer).notNull()
                     .references("weekly_windows", onDelete: .cascade)

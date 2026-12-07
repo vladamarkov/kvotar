@@ -626,11 +626,15 @@ Step B:
 - After a relaunch, the current window comes from `weeklyWindowOfLatestPoll`, not from a lookup
   by the restored reading's reset. The restored reading carries only Claude's de-jittered weekly
   reset, and that reset can match another recorded window than the one the poll was written to.
-  Each record keeps the `poll_snapshots` row of its latest sighting, so the reader returns the
-  record the account's latest poll (the row the launch restore reads) resolved to, or none when
-  that poll recorded no weekly window or its reset was ambiguous. (Tests
-  `ClaudeAccountAdapterTests.testLatestPollsWeeklyWindowSurvivesARelaunch`,
-  `SQLiteStoreWeeklyWindowsTests.testLatestPollsWindowIsRecoveredExactlyIncludingNone`)
+  Every poll that resolved to a window is linked to it (`weekly_window_polls`, one row per poll),
+  so the reader returns the record that the account's latest poll resolved to. The latest poll is
+  the row the launch restore reads, by the same order: time, then id. The reader returns none
+  when that poll recorded no weekly window or its reset was ambiguous. A link per poll, not one per
+  window, holds when a clock moved back and the restore's order differs from the order of
+  sightings, and after retention, which keeps the highest id. A link goes with its poll row.
+  (Tests `ClaudeAccountAdapterTests.testLatestPollsWeeklyWindowSurvivesARelaunch`,
+  `SQLiteStoreWeeklyWindowsTests.testLatestPollsWindowIsRecoveredExactlyIncludingNone`,
+  `testLatestPollsWindowSurvivesABackwardClockAndRetention`)
 - How the code applies "belongs to the window the same reply reports": the window is resolved
   from the weekly reading alone, never from the split. A split is not saved when no row names a
   product; when its `window_started_at` is within 60 seconds of another recorded window's start
