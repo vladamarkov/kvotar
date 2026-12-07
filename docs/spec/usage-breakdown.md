@@ -131,12 +131,14 @@ the rows of the chosen view.
   goes, on the next render, until a reading brings the new window.
 - **A week-wide primary with no usable reset**, and no started weekly beside it, keeps both week
   steps; their figures are unavailable, since nothing establishes either week's bounds.
-- **A report is drawn only under the window it was read for.** A held report of a window that
-  has since ended (an earlier week, an earlier five-hour window) is not drawn: the step shows the
-  loading line until the current window's report arrives.
+- **A report is drawn only for the population the reading on screen resolves to:** its start,
+  and its end for `Last week`, must be those of the span the current reading resolves to. A held
+  report of a window that has ended, or of the same reset with another start (a start the
+  provider supplied later), is not drawn; until the current span is known the step shows the
+  loading line.
 - **A pick the reading stops offering is dropped,** and the section opens on the opening rule
   from then on, even when the step comes back. An expanded `N more projects` closes when the
-  period changes.
+  period changes, and is closed when the reader comes back to it.
 
 **Which step opens.** The section reads the limit the header chose
 ([account summary](account-summary.md#which-limit-is-the-hero)) and opens on its period:
@@ -702,16 +704,29 @@ Step D:
   `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalPeriodSpan.swift`. A live reading finds
   its week by its own reset, a restored one through `weeklyWindowOfLatestPoll`; a failed lookup is
   unknown bounds, never "nothing recorded". Expired windows are degraded first, as the header's
-  selection degrades them. The weekly record keeps a supplied start rounded up to the whole
-  second, the same bound a read from the reading itself uses. Each held report is a
-  `PeriodReportEntry`, bound to its window by `LocalReportPeriod.windowAnchor`. (tests
-  `LocalPeriodSpanTests`,
-  `LocalPeriodReportTests.testAFractionalProviderStartCountsFromTheNextWholeSecond`)
+  selection degrades them. A week's bound comes from the record's exact values
+  (`WeeklyWindowRecord.periodStart`, `periodEnd`: the supplied start, else the latest reported
+  reset less the width, each with its fraction), so a week read from the record and one read
+  from the live reading count the same requests; the reader then rounds the bound up, as every
+  period bound. Belonging, freshness, reset matching and the adjoining-week check keep the
+  whole-second values. A row with no exact value keeps its whole-second start, which can be up
+  to one second earlier than the provider's own when that carried a fraction. (tests
+  `LocalPeriodSpanTests`, `LocalPeriodReportTests.testAFractionalProviderStartCountsFromTheNextWholeSecond`,
+  `testAMissingStartWithAFractionalResetCountsTheSameThroughRecordAndReading`,
+  `testAnExactLegacyStartKeepsTheRequestAtItsSecond`; `SQLiteStoreWeeklyWindowsTests`, the
+  fractional-start cases)
+- Which held report is drawn: `PeriodReports` (the entries and the span each period last resolved
+  to), `PeriodReportEntry` (state, the `PeriodSpanKey` of the reading it was read for, the span
+  read) and `PeriodReports.drawable`; `LocalReportPeriod.spanKey`. (tests
+  `AppViewModelUsageBreakdownTests.testTheSameResetWithALaterStartNeverDrawsTheFallbackWeek`,
+  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`)
 - The section's render data and its copy: `LocalActivitySection`,
   `DisplayFormatter+LocalActivity.swift` (`localActivitySection`, `elsewhereRow`,
   `shortWeekDates`, `monthSinceLine`, `newestRequestLive`); the cards in `ExplanationRegistry`
   (E-25 `breakdownTitle`, E-26 `byProject`, `breakdownTitleCard`); the view
-  `Views/Sections/LocalActivitySectionView.swift`. (tests `DisplayFormatterLocalActivityTests`,
+  `Views/Sections/LocalActivitySectionView.swift`, which draws the rows
+  `LocalActivitySection.visibleRows(projectsExpanded:)` decides, with the in-place expansion held
+  by `AppViewModel.expandProjects` / `projectsExpanded`. (tests `DisplayFormatterLocalActivityTests`,
   `DisplayFormatterElsewhereRowTests`, `UsageBreakdownOverflowTests`, `ExplanationRegistryTests`)
 - The period pick, per tab for the session, and the period reports: `AppViewModel.selectPeriod`,
   `shownPeriod`, `applyPeriodReport`, `onRequestPeriodReport`; the diagnostics snapshot records
@@ -719,13 +734,19 @@ Step D:
   `AppViewModelUsageBreakdownTests`, `AppViewModelExplanationSnapshotTests.testALongPeriodRecordsOnlyWhatItDraws`)
 - The reads: `PollCoordinator.refreshPeriodReport` / `finishPeriodRefresh`, run when a period is
   picked and at every daily refresh; a failed read keeps an earlier report only for the same
-  identity, today's included (`LocalReportRetention`). A finished read is handed over only when
-  its window is still the reading's (the span resolved again after the read); one of a window
-  that ended is dropped and read again. A request for the same window during a read does not
-  discard it: the result is handed over, then the coalesced read runs. (tests in
-  `PollCoordinatorAccountSwitchTests`, among them
-  `testARequestForTheSameWindowStillPublishesThenReadsAgain` and
-  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`)
+  identity, today's included (`LocalReportRetention`). The span is handed to the view as soon as
+  it is resolved (`AppViewModel.applyPeriodSpan`). A finished read is handed over only when the
+  span resolved again after the read is for the key the reading has at the moment of the
+  hand-over, the same key the read was made for, and names the same population; otherwise it is
+  dropped and read again. A request for the same window during a read does not discard it: the
+  result is handed over, then the coalesced read runs. The view is rendered at the hand-over's
+  time (`PollCoordinator.clock`), never the read's, and a today read that crosses midnight is
+  dropped and read again. (tests in `PollCoordinatorAccountSwitchTests`, among them
+  `testARequestForTheSameWindowStillPublishesThenReadsAgain`,
+  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`,
+  `testTheHandOverDecidesOnTheReadingAsItIsAfterTheRecheck`,
+  `testAWeeklyReadReleasedAfterTheFiveHourExpiredLeavesItGone` and
+  `testATodayReadHeldAcrossMidnightIsNotHandedOver`)
 
 Steps E and F add their own. Where the work will sit:
 - The history read: `Packages/CodexAdapter` (`CodexWhamHTTPClient`, `CodexAccountAdapter`),

@@ -71,7 +71,7 @@ What this page does **not** own:
 |---|---|
 | **Element** | One `ExplanationElement`, `E-01` … `E-24`. Its ID is the case's position, so new elements are appended only (`ExplanationElement.specID`) |
 | **Site** | Where an element is drawn, when it is drawn more than once (`ExplanationTarget.site`), so the card hangs under the one the pointer is on |
-| **Card** | What a hover shows: an optional bridge line, the concept text, an optional live line |
+| **Card** | What a hover shows: an optional bridge line, the concept text, an optional live line, and on an identified account's local-activity card (E-23) a closing line after it |
 | **Live line** | One italic sentence filled from the current render, below the concept text |
 | **Bridge line** | `*[left]% left · [used]% used*`, above the concept text on a percentage element |
 | **Peek** | A card shown because the pointer rests on its element |
@@ -339,18 +339,21 @@ line each, with cells separated by ` | `; a ` | ` inside a cell would break the 
 **The E-23 card for an identified account**, on either tab, is the table's cell, then the live
 line (the age of the newest request in the period), then one sentence naming the tool, last:
 `Activity is grouped by Claude account.` or `Activity is grouped by Codex account.`
-(`ExplanationRegistry.accountGroupingSentence(tool:)`, composed by
-`ExplanationRegistry.groupedCard`; the live line then sits inside the body and is not drawn again
-after it, `LabeledRow.shownLive`). The whole filled card stays within 45 words. The sentence is
+(`ExplanationRegistry.accountGroupingSentence(tool:)`). The live line keeps its own italic,
+secondary-colour line on every account; the grouping sentence is the card's closing line, drawn
+after it in the concept text's style (`LabeledRow.explanationCardParts`,
+`ExplanationCardContent.closing`). The explanation snapshot records the concept and the sentence
+as the card text and the filled age as the live line. The whole filled card stays within 45 words. The sentence is
 there because the figures are then that account's own sessions, and for the first identified account
 also the sessions that name no account ([local usage](local-usage.md#sessions-by-account)). Not
 in the "account not identified" mode, not before an account is proven. The fixture row stays the plain cell.
 `DisplayFormatter.localActivitySection` marks the summary row (`LabeledRow.explanationGroupedByAccount`),
-and the row's card comes from one place, `LabeledRow.explanationCard`, which both the popover's
+and the row's card comes from one place, `LabeledRow.explanationCardParts`, which both the popover's
 `RowView` and the explanation snapshot use, so the card shown and the card recorded are the same.
 (tests
 `DisplayFormatterLocalActivityTests.testLocalActivityCardNamesAccountGroupingForAnIdentifiedAccount`,
-`testSummaryRowShowsTheCardTheSnapshotRecords`)
+`testSummaryRowShowsTheCardTheSnapshotRecords`,
+`AppViewModelExplanationSnapshotTests.testTheIdentifiedSummaryKeepsItsAgeAsTheLiveLine`)
 
 **The source-tag card (E-09)** is assembled from what the tag shows right now, so it can never
 explain a term that is not on screen (`ExplanationRegistry.sourceTagCard`):

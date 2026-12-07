@@ -804,14 +804,19 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   start. A new day, five-hour window, week or billing cycle has a new start and keeps nothing.
   (`LocalReportRetention`; tests `LocalReportRetentionTests`) The coordinator applies this rule to
   today's report too, on top of its account-switch rules: a failed first read after midnight keeps
-  nothing of yesterday. A period's finished read is handed over only while its window is still
-  the reading's: a read of a week that rolled over meanwhile is dropped and the new week is read.
+  nothing of yesterday, and a today read that started before midnight and finishes after it is
+  neither shown nor allowed to keep yesterday's report: today is read again. A period's finished
+  read is handed over only while its population is still the one the reading resolves to: a read
+  of a week that rolled over meanwhile, or of the same reset with a start supplied since, is
+  dropped and the new population is read. Every hand-over renders at its own time.
   A request for the same window during a read waits for it, and the finished result is handed
   over before that request runs. (tests
   `PollCoordinatorAccountSwitchTests.testTodaysFailureRetainsOnlyTheSameDay`,
   `testAPeriodsFailureRetainsOnlyTheSameWindow`,
   `testARequestForTheSameWindowStillPublishesThenReadsAgain`,
-  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`, `testAnUnstartedFiveHourIsNotRead`)
+  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`,
+  `testTheHandOverDecidesOnTheReadingAsItIsAfterTheRecheck`,
+  `testATodayReadHeldAcrossMidnightIsNotHandedOver`, `testAnUnstartedFiveHourIsNotRead`)
 - **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live
   account,** with the same owner filter as today's report. An identified account leaves out the
   sessions tagged to another account (and its first identified account also reads the sessions
@@ -828,9 +833,13 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   (`DailyLocalReportReader.storeBounds`; tests
   `LocalPeriodReportTests.testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore`,
   `testOnlyTodayKeepsItsBoundsAsTheyAre`, `testTodayThroughThePeriodPathEqualsTodaysReport`)
-  The weekly record keeps a provider's start already rounded up, so a week read from the record
-  and one read from the reading count the same requests. (test
-  `testAFractionalProviderStartCountsFromTheNextWholeSecond`)
+  A week read from the record takes its bound from the exact start or reset kept beside the
+  whole second, so it counts the same requests as a week read from the live reading. A record row
+  without the exact value keeps its whole-second start: up to one second earlier than the
+  provider's own when that carried a fraction. (tests
+  `testAFractionalProviderStartCountsFromTheNextWholeSecond`,
+  `testAMissingStartWithAFractionalResetCountsTheSameThroughRecordAndReading`,
+  `testAnExactLegacyStartKeepsTheRequestAtItsSecond`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
   after each session-owner pass, also while it runs (the loading state; see
