@@ -589,7 +589,10 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         await poll(reading(weekly: 46, split: split(["Claude Code"])))
         viewModel.selectPeriod(.thisWeek, tool: .claude)
         _ = await until { self.drawsProducts }
+        await pause()
         try await store.writeSetting(key: "usage_breakdown_products_enabled", value: "false")
+        await pause()
+        XCTAssertTrue(viewModel.productsEnabled, "nothing else has read the setting since")
         coordinator.midnightForTesting()
         let off = await until { !self.viewModel.productsEnabled }
         XCTAssertTrue(off, "picked up at the midnight read")
