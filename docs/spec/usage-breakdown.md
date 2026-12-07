@@ -161,6 +161,10 @@ the rows of the chosen view.
   and for `Last week` the same end; an open period's end may advance. Until the reading's spans
   are known the step shows the loading line. `Today`'s report is drawn only on its own local
   day, and a failure observed on another day reads as loading until today's first read lands.
+- **With no reader, figures are unavailable.** When the database could not be opened there is
+  nothing to read local requests from: `Today` and every period with a span show
+  `Local activity unavailable` (a dated week keeps its dates), never a loading line that no read
+  will end. (test `PollCoordinatorAccountSwitchTests.testWithNoStoreAKnownPeriodIsUnavailableNotLoading`)
 - **A pick the reading stops offering is dropped,** and the section opens on the opening rule
   from then on, even when the step comes back. An expanded `N more projects` closes when the
   period changes, and is closed when the reader comes back to it.
