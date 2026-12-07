@@ -1447,4 +1447,24 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertGreaterThan(relaunched.firstPollDelayForTesting(tool: .codex), 280)
         _ = await cycle.value
     }
+
+    /// Successful polls keep returning a weekly reset that passed more than the tolerance ago:
+    /// the screen drops that window, and so does the history check. Nothing is sent and the
+    /// day's attempt stays unspent; a later reading with a current week is eligible.
+    func testAnExpiredWeeklyReadingLeavesTheAttemptUnspent() async throws {
+        try await recordPreviousWeek()
+        network.usage = usageReply(reset: base.addingTimeInterval(-120))
+        network.script(.answer(200, [:], historyBody()))
+        _ = await coordinator.codexCycleForTesting()
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 0, "an expired week asks for nothing")
+        var state = try await attemptState()
+        XCTAssertNil(state.lastAttemptAt, "the attempt is unspent")
+
+        network.usage = usageReply()
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 1, "a current week is eligible")
+        state = try await attemptState()
+        XCTAssertNotNil(state.lastAttemptAt)
+    }
 }

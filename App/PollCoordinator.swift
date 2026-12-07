@@ -1345,9 +1345,12 @@ final class PollCoordinator {
 
     /// Whether the account's saved weeks leave something to ask for, from one store read of the
     /// reading's weekly evidence. A failed or ambiguous lookup, or a reading with no weekly
-    /// window, asks for nothing.
-    private func historyMissing(account: AccountKey, snapshot: QuotaSnapshot,
+    /// window, asks for nothing. The reading is the one the screen resolves: a window whose
+    /// reset has passed (beyond the jitter tolerance) is dropped, so an expired week asks for
+    /// nothing and leaves the day's attempt unspent.
+    private func historyMissing(account: AccountKey, snapshot rawSnapshot: QuotaSnapshot,
                                 store: SQLiteStore) async -> Bool {
+        let snapshot = rawSnapshot.degradingExpiredWindows(now: clock())
         guard let weekly = snapshot.weeklyWindow,
               let evidence = try? await store.weeklyProductEvidence(
                   tool: .codex, account: account, reading: snapshot, restored: false,
