@@ -174,13 +174,12 @@ extension DisplayFormatter {
         let notStarted = shown == .noSpan(.notStarted)
         return LocalActivitySection(
             period: period,
-            title: LocalActivitySection.title(for: period,
-                                              dates: shortWeekDates(period: period,
-                                                                    assumed: currentSpan?.isAssumed == true,
-                                                                    span: heldSpan ?? report.map {
-                                                                        DateInterval(start: $0.dayStart,
-                                                                                     end: max($0.dayStart, $0.readUntil))
-                                                                    })),
+            title: LocalActivitySection.title(for: period),
+            titleDates: shortWeekDates(period: period, assumed: currentSpan?.isAssumed == true,
+                                       span: heldSpan ?? report.map {
+                                           DateInterval(start: $0.dayStart,
+                                                        end: max($0.dayStart, $0.readUntil))
+                                       })?.uppercased(),
             titleCard: ExplanationRegistry.breakdownTitleCard(period: period, tool: tool),
             steps: steps,
             availability: availability,

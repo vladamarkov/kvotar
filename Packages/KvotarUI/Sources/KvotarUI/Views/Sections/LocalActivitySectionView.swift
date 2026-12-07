@@ -51,14 +51,26 @@ struct LocalActivitySectionView: View {
         }
     }
 
+    private var titleText: Text {
+        let name = Text(section.titleName)
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(Theme.textSecondary)
+        guard let dates = section.titleDates else { return name }
+        return name + Text(LocalActivitySection.titleSeparator + dates)
+            .font(.system(size: 10, weight: .regular))
+            .tracking(0.6)
+            .foregroundStyle(Theme.textTertiary)
+    }
+
     @ViewBuilder
     private func rowView(_ row: LocalActivitySection.VisibleRow) -> some View {
         switch row {
         case .title:
-            Text(section.title)
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(Theme.textSecondary)
+            // A dated week's dates follow the name as a quieter run on the same baseline; the
+            // whole title, dates included, is what VoiceOver reads.
+            titleText
+                .accessibilityLabel(section.title)
                 .explainable(.breakdownTitle, site: LocalActivitySection.titleSite,
                              body: explanation == nil ? nil : section.titleCard)
         case .periodSwitch:

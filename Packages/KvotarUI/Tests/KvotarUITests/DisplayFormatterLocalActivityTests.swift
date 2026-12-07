@@ -580,6 +580,40 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         }
     }
 
+    /// A dated week's title comes in two parts, so the view draws the dates as a quieter run
+    /// without building copy: the name exactly as before, and the dates. The full title, dates
+    /// included, is unchanged (it is what VoiceOver reads and the diagnostics record).
+    func testADatedTitleSuppliesTheNameAndTheDatesApart() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let start = calendar.date(from: DateComponents(year: 2026, month: 11, day: 3, hour: 9))!
+        let span = DateInterval(start: start, end: start.addingTimeInterval(36 * 3600))
+        let short = section(.lastWeek, .read(.unavailable(retained: nil, failedAt: now)),
+                            span: span)
+        XCTAssertEqual(short.titleName, "USAGE BREAKDOWN · LAST WEEK")
+        XCTAssertEqual(short.titleDates, "3–4 NOV")
+        XCTAssertEqual(short.title, "USAGE BREAKDOWN · LAST WEEK · 3–4 NOV")
+
+        let thisWeekStart = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4,
+                                                               hour: 9))!
+        let interval = DateInterval(start: thisWeekStart.addingTimeInterval(-7 * 86_400),
+                                    end: thisWeekStart)
+        let assumed = DisplayFormatter.localActivitySection(
+            tool: .claude, report: .available(populated), attribution: nil,
+            snapshot: snapshot(tool: .claude), period: .lastWeek,
+            periodReports: PeriodReports(entries: [:], reading: ReadingSpans(
+                reading: 1, spans: [.lastWeek: .assumed(interval)], validUntil: nil)),
+            now: now)
+        XCTAssertEqual(assumed.titleName, "USAGE BREAKDOWN · LAST WEEK")
+        XCTAssertEqual(assumed.titleDates, "27 NOV–4 DEC")
+        XCTAssertEqual(assumed.title, "USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC")
+
+        let undated = section(.thisWeek, nil)
+        XCTAssertEqual(undated.titleName, "USAGE BREAKDOWN · THIS WEEK")
+        XCTAssertNil(undated.titleDates)
+        XCTAssertEqual(undated.title, "USAGE BREAKDOWN · THIS WEEK")
+    }
+
     /// An assumed week's last date is the end's local day when any part of that day is inside
     /// the span (an end half a second after midnight keeps the request at 00:00:00, so that day
     /// is named), and the day before when the end is exactly at midnight. A recorded short week

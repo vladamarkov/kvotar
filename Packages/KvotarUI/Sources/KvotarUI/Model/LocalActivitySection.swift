@@ -8,6 +8,8 @@ import KvotarCore
 /// verbatim and aggregate nothing.
 public struct LocalActivitySection: Sendable, Equatable {
     public static let titlePrefix = "USAGE BREAKDOWN"
+    /// Between the title's parts, and before a dated week's dates.
+    public static let titleSeparator = " · "
     public static let projectsHeading = "PROJECTS · TOKENS"
     public static let summaryLabel = "On this Mac"
     public static let valueTitle = "LOCAL ACTIVITY · ESTIMATED VALUE"
@@ -152,8 +154,15 @@ public struct LocalActivitySection: Sendable, Equatable {
 
     /// The selected period.
     public let period: LocalReportPeriod
-    /// `USAGE BREAKDOWN · THIS WEEK`, with the dates of a week shorter than seven days.
-    public let title: String
+    /// `USAGE BREAKDOWN · LAST WEEK`, without dates.
+    public let titleName: String
+    /// `27 NOV–4 DEC`: the dates of a dated week (an assumed `Last week`, a recorded week shorter
+    /// than seven days), drawn after the name as a quieter run; `nil` otherwise.
+    public let titleDates: String?
+    /// The full title, dates included: what is spoken and recorded.
+    public var title: String {
+        titleDates.map { titleName + Self.titleSeparator + $0 } ?? titleName
+    }
     /// The title's card on `Today`, `5-hour` and `This month`; `nil` (inert) elsewhere.
     public let titleCard: String?
     /// The period switch, in order.
@@ -195,7 +204,7 @@ public struct LocalActivitySection: Sendable, Equatable {
     public let groupedByAccount: Bool
 
     public init(period: LocalReportPeriod = .today, title: String? = nil,
-                titleCard: String? = nil, steps: [Step] = [],
+                titleDates: String? = nil, titleCard: String? = nil, steps: [Step] = [],
                 availability: Availability, statusCopy: String?, summary: LabeledRow?,
                 sinceLine: String? = nil, showsRateRows: Bool = true,
                 recentRate: String, cacheHit: String, surfaces: [SurfaceRow] = [],
@@ -204,7 +213,8 @@ public struct LocalActivitySection: Sendable, Equatable {
                 valueRows: [LabeledRow], valueNote: String,
                 lastEventAt: Date?, readAt: Date?, groupedByAccount: Bool = false) {
         self.period = period
-        self.title = title ?? Self.title(for: period)
+        self.titleName = title ?? Self.title(for: period)
+        self.titleDates = titleDates
         self.titleCard = titleCard
         self.steps = steps
         self.availability = availability
@@ -241,7 +251,7 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// `USAGE BREAKDOWN · TODAY`, plus `· 3–4 NOV` when given the dates of a short week.
     public static func title(for period: LocalReportPeriod, dates: String? = nil) -> String {
         ([titlePrefix, label(for: period).uppercased()] + [dates?.uppercased()].compactMap { $0 })
-            .joined(separator: " · ")
+            .joined(separator: titleSeparator)
     }
 
     /// One row of the section as the view draws it, in order.
