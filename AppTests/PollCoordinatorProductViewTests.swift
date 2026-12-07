@@ -185,18 +185,33 @@ final class PollCoordinatorProductViewTests: XCTestCase {
 
     /// The setting off: no switch, no product view and no no-split line on either tab, picked
     /// up at a Claude poll; a split is still saved while off, and is the one shown once on.
+    /// Codex shows its `Last week` line for a real recorded week; its `This week` never has one.
     func testTheSettingOffHidesProductsOnBothTabsAndStillSaves() async throws {
-        await codex.enqueue(codexReading())
+        // Codex's previous week, recorded by an earlier poll, so `Last week` is a real week.
+        let current = codexReading()
+        let previousReset = current.secondaryResetsAt!.addingTimeInterval(-604_800)
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 5, primaryResetsAt: previousReset.addingTimeInterval(-86_400),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 70, secondaryResetsAt: previousReset,
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, source: .appServerRPC,
+            planType: "plus", accountKey: personal), now: previousReset.addingTimeInterval(-86_400))
+        await codex.enqueue(current)
         await coordinator.pollOnceForTesting(tool: .codex)
         await poll(reading(weekly: 46, split: split(["Claude Code"])))
-        viewModel.selectPeriod(.thisWeek, tool: .claude)
         viewModel.selectPeriod(.thisWeek, tool: .codex)
+        let thisWeek = await until { self.viewModel.codexState.localActivity?.period == .thisWeek }
+        XCTAssertTrue(thisWeek)
+        XCTAssertNil(viewModel.codexState.localActivity?.noSplitLine,
+                     "Codex's current week has no product line")
+        XCTAssertNil(viewModel.codexState.localActivity?.viewSwitch)
+        viewModel.selectPeriod(.thisWeek, tool: .claude)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
         let ready = await until {
             self.products == ["Claude Code"]
                 && self.viewModel.codexState.localActivity?.noSplitLine
-                    == "OpenAI reports the split after the week ends."
+                    == "No breakdown for last week."
         }
-        XCTAssertTrue(ready)
+        XCTAssertTrue(ready, "\(String(describing: viewModel.codexState.localActivity?.noSplitLine))")
 
         try await store.writeSetting(key: "usage_breakdown_products_enabled", value: "false")
         await poll(reading(weekly: 48, split: split(["Written While Off"], limit: 30)))
@@ -215,7 +230,7 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         XCTAssertTrue(back, "the split saved while off: \(products)")
         XCTAssertEqual(total?.hasPrefix("48% used · split as of "), true)
         XCTAssertEqual(viewModel.codexState.localActivity?.noSplitLine,
-                       "OpenAI reports the split after the week ends.")
+                       "No breakdown for last week.")
     }
 
     /// Rows with no weekly percent keep the rows, the bar and the switch, with no total, from

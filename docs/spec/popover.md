@@ -437,7 +437,8 @@ What the usage breakdown shows, in which period and with which cards, is
 
    **The project view** is the rows that follow. A known week with no split puts one muted line
    above it (`No product breakdown available for this week.`, `No saved breakdown for last
-   week.`; Codex: `OpenAI reports the split after the week ends.`, `No breakdown for last week.`).
+   week.`; Codex, `Last week` only: `No breakdown for last week.`). Codex's `This week` has no
+   line.
 4. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
    `Local activity unavailable`), or the summary row `On this Mac` with
    `1.2M tokens · 3 sessions` (Codex: `threads`). After a failed refresh the dated line

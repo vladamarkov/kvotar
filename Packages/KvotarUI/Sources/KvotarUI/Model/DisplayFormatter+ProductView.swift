@@ -49,12 +49,13 @@ extension DisplayFormatter {
         }
     }
 
-    /// The line a known week with no split shows above the project list.
+    /// The line a known week with no split shows above the project list. Codex's current week
+    /// has none (maintainer, 2026-12-07): nothing can be shown there until the week ends, so it
+    /// shows projects only, for every account.
     static func noSplitLine(tool: Tool, period: LocalReportPeriod) -> String? {
         switch (tool, period) {
         case (.claude, .thisWeek): return LocalActivitySection.claudeThisWeekNoSplit
         case (.claude, .lastWeek): return LocalActivitySection.claudeLastWeekNoSplit
-        case (.codex, .thisWeek): return LocalActivitySection.codexThisWeekNoSplit
         case (.codex, .lastWeek): return LocalActivitySection.codexLastWeekNoSplit
         default: return nil
         }

@@ -277,14 +277,19 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         XCTAssertFalse(projects.visibleRows(projectsExpanded: false).contains(.productBar))
     }
 
-    /// The four no-split lines, each on its own tab and week; no switch.
+    /// The three no-split lines, each on its own tab and week; no switch. Codex's `This week`
+    /// has no line at all: projects only, no switch.
     func testAKnownWeekWithNoSplitSaysSo() {
         XCTAssertEqual(section(ProductSplit.none).noSplitLine,
                        "No product breakdown available for this week.")
         XCTAssertEqual(section(ProductSplit.none, period: .lastWeek).noSplitLine,
                        "No saved breakdown for last week.")
-        XCTAssertEqual(section(ProductSplit.none, tool: .codex).noSplitLine,
-                       "OpenAI reports the split after the week ends.")
+        let codexThisWeek = section(ProductSplit.none, tool: .codex)
+        XCTAssertNil(codexThisWeek.noSplitLine, "Codex's current week has no product line")
+        XCTAssertNil(codexThisWeek.viewSwitch)
+        XCTAssertFalse(codexThisWeek.visibleRows(projectsExpanded: false).contains {
+            if case .noSplit = $0 { return true } else { return false }
+        })
         XCTAssertEqual(section(ProductSplit.none, period: .lastWeek, tool: .codex).noSplitLine,
                        "No breakdown for last week.")
         let s = section(ProductSplit.none)

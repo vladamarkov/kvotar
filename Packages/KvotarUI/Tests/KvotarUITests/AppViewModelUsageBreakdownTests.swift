@@ -347,22 +347,27 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
     }
 
     /// One switch for both tabs: turning the setting off hides Claude's products and Codex's
-    /// no-split line in the same step, and turning it on brings both back with no new reading.
+    /// `Last week` no-split line in the same step, and turning it on brings both back with no
+    /// new reading. Codex's `This week` has no line either way.
     func testOneSwitchForBothTabs() {
         let vm = rendered()
         vm.resolveProducts(tool: .claude, [.thisWeek: split()], now: now)
-        vm.resolveProducts(tool: .codex, [.thisWeek: ProductSplit.none], now: now)
+        vm.resolveProducts(tool: .codex, [.thisWeek: ProductSplit.none,
+                                          .lastWeek: ProductSplit.none], now: now)
         vm.selectPeriod(.thisWeek, tool: .claude, now: now)
         vm.selectPeriod(.thisWeek, tool: .codex, now: now)
+        XCTAssertFalse(visible(vm, .codex).contains { if case .noSplit = $0 { return true } else { return false } },
+                       "Codex's current week has no product line")
+        vm.selectPeriod(.lastWeek, tool: .codex, now: now)
         XCTAssertTrue(visible(vm, .claude).contains(.productBar))
-        XCTAssertTrue(visible(vm, .codex).contains(.noSplit("OpenAI reports the split after the week ends.")))
+        XCTAssertTrue(visible(vm, .codex).contains(.noSplit("No breakdown for last week.")))
         vm.setProductsEnabled(false, now: now)
         XCTAssertFalse(visible(vm, .claude).contains(.productBar))
         XCTAssertFalse(visible(vm, .claude).contains(.viewSwitch))
         XCTAssertFalse(visible(vm, .codex).contains { if case .noSplit = $0 { return true } else { return false } })
         vm.setProductsEnabled(true, now: now)
         XCTAssertTrue(visible(vm, .claude).contains(.productBar))
-        XCTAssertTrue(visible(vm, .codex).contains(.noSplit("OpenAI reports the split after the week ends.")))
+        XCTAssertTrue(visible(vm, .codex).contains(.noSplit("No breakdown for last week.")))
     }
 
     /// A retry's products are handed over only to the reading they were resolved for.

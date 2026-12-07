@@ -52,7 +52,6 @@ public struct LocalActivitySection: Sendable, Equatable {
     public static let lessThanOneValue = "<1%"
     public static let claudeThisWeekNoSplit = "No product breakdown available for this week."
     public static let claudeLastWeekNoSplit = "No saved breakdown for last week."
-    public static let codexThisWeekNoSplit = "OpenAI reports the split after the week ends."
     public static let codexLastWeekNoSplit = "No breakdown for last week."
     /// The sites of the product view's tagged elements: constant, or by position, never a
     /// product's name or figure.

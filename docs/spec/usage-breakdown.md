@@ -79,6 +79,9 @@ steps of [How it lands](#how-it-lands).
     only, with its audit row, and rehearsed on a synthetic database. A running app picks the
     change up at its next poll or when the popover opens (maintainer, 2026-12-07;
     [The off switch](#the-off-switch)).
+28. **Codex's current week has no product line** (maintainer, 2026-12-07). On the Codex tab
+    `This week` shows projects only, for every account: no line, no link, no switch. Reason:
+    nothing can be shown there until the week ends.
 
 Defaults taken while building step E, where the rules above were silent:
 
@@ -88,7 +91,7 @@ Defaults taken while building step E, where the rules above were silent:
   it is, so turning it on needs no new reading.
 - **While a reading's spans are unknown or expired** the section shows its loading line and no
   view switch.
-- **Codex's two no-split lines land in step E without the link,** and Codex's cards for a
+- **Codex's `Last week` no-split line lands in step E without the link,** and Codex's cards for a
   coding-agent row and a `— not reported` row are written; nothing draws them until step F.
 - **Chip and bar colours follow the row's position** in a fixed palette with none of the status
   colours.
@@ -371,8 +374,7 @@ One line above the project list says so. It never prints zeros.
 |---|---|
 | Claude, `This week`, no split in the reading and none saved for this window | `No product breakdown available for this week.` |
 | Claude, `Last week`, nothing saved | `No saved breakdown for last week.` |
-| Codex, `This week` | `OpenAI reports the split after the week ends.`, then a link to the last reported week when one is saved: `View week ending 11 Nov ›` |
-| Codex, `Last week`, no report matches that window | `No breakdown for last week.`, then the same link when a report is saved |
+| Codex, `Last week`, no report matches that window | `No breakdown for last week.`, then a link to the last reported week when one is saved: `View week ending 11 Nov ›` |
 
 - **The link opens the newest saved report.** If that report is `Last week`'s, the link selects
   `Last week` by product. Any other report, also one that matches an older recorded window,
@@ -382,7 +384,8 @@ One line above the project list says so. It never prints zeros.
   that matches two recorded windows, or a week whose bounds are unknown draws the project view
   with no line and no switch. A read that failed is tried again once at the next read request (a
   pick, the popover opening, a wake), never on its own.
-- **Codex's two lines show without their link until step F.**
+- **Codex's `This week` has no line** (Decided 28): projects only, no link, no switch.
+- **Codex's `Last week` line shows without its link until step F.**
 - **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
   saved record of that window; a week assumed with no adjoining record
   ([Weeks and their two ends](#weeks-and-their-two-ends)) shows projects only.
