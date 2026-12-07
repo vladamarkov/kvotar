@@ -25,6 +25,28 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         func restart() async throws {}
     }
 
+    /// The app-server is down. When armed, its restart (made after the sign-in file changed)
+    /// runs `during` once and fails: the file can change again after the poll's first read and
+    /// before the web fallback reads it.
+    private final class RotatingDownRPC: CodexRPCPolling, @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: (() -> Void)?
+        func arm(_ during: @escaping () -> Void) { lock.withLock { pending = during } }
+        func start() async throws {}
+        func poll() async throws -> (account: CodexAccountRead, rateLimits: CodexRateLimits) {
+            throw AccountAdapterError.httpStatus(503)
+        }
+        func shutdown() {}
+        func restart() async throws {
+            let during = lock.withLock { () -> (() -> Void)? in
+                defer { pending = nil }
+                return pending
+            }
+            during?()
+            throw AccountAdapterError.httpStatus(503)
+        }
+    }
+
     private struct IdleAdapter: AccountAdapter {
         func fetchQuotaSnapshot() async throws -> QuotaSnapshot {
             throw AccountAdapterError.setupRequired
@@ -182,10 +204,10 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         """
     }
 
-    private func makeAdapter() -> CodexAccountAdapter {
+    private func makeAdapter(rpc: any CodexRPCPolling = DownRPC()) -> CodexAccountAdapter {
         let reader = CodexAuthFileReader(path: authURL)
         return CodexAccountAdapter(
-            rpc: DownRPC(),
+            rpc: rpc,
             wham: CodexWhamHTTPClient(fetcher: network, historyFetcher: network,
                                       tokenProvider: reader),
             auth: reader,
@@ -1348,5 +1370,43 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let gap = try thirdGap(times)
         XCTAssertGreaterThanOrEqual(gap, 5)
         XCTAssertLessThan(gap, 12)
+    }
+
+    /// The sign-in file changed since the last poll, so the poll restarts the app-server; Codex
+    /// rotates its token again during that restart, which fails, and the web fallback proves the
+    /// rotated token. History answers 403 for it. The next poll sees no new change, so the
+    /// marker survives it and an otherwise eligible cycle 25 h later.
+    func testAWebFallbackAfterARotationKeepsTheRefusalForThatToken() async throws {
+        try await recordPreviousWeek()
+        let rpc = RotatingDownRPC()
+        adapter = makeAdapter(rpc: rpc)
+        coordinator = makeCoordinator(viewModel: viewModel, adapter: adapter)
+        await coordinator.pollOnceForTesting(tool: .codex)
+        try writeAuth(token: "tok-b")
+        let auth = authURL
+        let accountId = workspace
+        rpc.arm {
+            try? """
+            {"OPENAI_API_KEY":null,"tokens":{"id_token":"id","access_token":"tok-rotated",\
+            "refresh_token":"REFRESH-MARKER-91ad","account_id":"\(accountId)"},\
+            "last_refresh":"2026-01-02T00:00:00Z"}
+            """.write(to: auth, atomically: true, encoding: .utf8)
+        }
+        network.script(.answer(403, [:], "{}"))
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        var state = try await attemptState()
+        XCTAssertTrue(state.refused)
+
+        await coordinator.pollOnceForTesting(tool: .codex)
+        state = try await attemptState()
+        XCTAssertTrue(state.refused, "the next poll sees the same token")
+
+        network.script(.answer(200, [:], historyBody()))
+        coordinator.clock = { Date().addingTimeInterval(25 * 3600) }
+        _ = await coordinator.codexCycleForTesting()
+        state = try await attemptState()
+        XCTAssertTrue(state.refused, "25 hours later")
+        XCTAssertEqual(network.historyRequests, 1, "nothing sent on the refused token")
     }
 }

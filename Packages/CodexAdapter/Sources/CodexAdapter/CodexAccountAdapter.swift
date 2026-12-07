@@ -138,8 +138,7 @@ public actor CodexAccountAdapter: AccountAdapter {
     private func fetchQuotaSnapshotInner() async throws -> QuotaSnapshot {
         historyBinding = nil
         let file = auth.signInFile()
-        if let last = lastSeenFingerprint, last != file.fingerprint { signInChangeCount += 1 }
-        lastSeenFingerprint = file.fingerprint
+        observe(file.fingerprint)
         let outcome: ChildOutcome
         do {
             outcome = try await readChild(file: file)
@@ -312,8 +311,18 @@ public actor CodexAccountAdapter: AccountAdapter {
 
     private static func nonBlank(_ value: String?) -> String? { AccountKey.usableId(value) }
 
+    /// Counts a change of the sign-in file and remembers the file seen, together.
+    private func observe(_ fingerprint: CodexSignInFile.Fingerprint) {
+        if let last = lastSeenFingerprint, last != fingerprint { signInChangeCount += 1 }
+        lastSeenFingerprint = fingerprint
+    }
+
     private func bind(_ owner: AccountKey, workspace: String,
                       fingerprint: CodexSignInFile.Fingerprint) {
+        // The file a reading proves is the file seen: a token the web fallback reads after the
+        // app-server leg was counted against the file read before it, so a binding never carries
+        // a count that the next poll would raise for the same token.
+        observe(fingerprint)
         guard !owner.isUnidentified, case .contents = fingerprint else { return }
         // A sign-in reached through a link (the file or the Codex home) gets no binding, so no
         // history request: its continuity cannot be established by `stat`.
