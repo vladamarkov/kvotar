@@ -1,0 +1,342 @@
+import XCTest
+import KvotarCore
+@testable import KvotarUI
+
+/// The usage breakdown's product view, view switch and no-split lines through the real
+/// `DisplayFormatter.claude` / `.codex` (docs/spec/usage-breakdown.md, "Two views", "By product",
+/// "When there is no split", "Hover cards"). Every product name and figure is invented.
+final class DisplayFormatterProductViewTests: XCTestCase {
+
+    /// Thu 12 Nov 2026, 9:00 am in the fixture zone.
+    private let now = Date(timeIntervalSince1970: 1_794_470_400)
+    /// Tue 10 Nov 2026, 2:03 am.
+    private let tuesday = Date(timeIntervalSince1970: 1_794_272_580)
+    /// Wed 11 Nov 2026, 1:58 pm.
+    private let wednesday = Date(timeIntervalSince1970: 1_794_401_880)
+
+    override func setUp() {
+        super.setUp()
+        FixtureTimeZone.pin(self)
+        let previous = Fmt.clockLocale
+        Fmt.clockLocale = Locale(identifier: "en_US")
+        addTeardownBlock { Fmt.clockLocale = previous }
+    }
+
+    // MARK: Fixtures
+
+    private func snapshot(_ tool: Tool = .claude) -> QuotaSnapshot {
+        QuotaSnapshot(tool: tool, primaryUsedPct: 20,
+                      primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                      primaryWindowSeconds: 18_000, secondaryUsedPct: 46,
+                      secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+                      rateLimitReached: false, extraUsage: .disabled, planType: "pro")
+    }
+
+    private func row(_ name: String?, key: String? = nil, limit: Double?,
+                     share: Double? = nil) -> WeeklySplit.Row {
+        WeeklySplit.Row(key: key, displayName: name, percentOfLimit: limit,
+                        percentOfUsage: share)!
+    }
+
+    private func live(_ rows: [WeeklySplit.Row], weekly: Double? = 46,
+                      asOf: Date? = nil) -> ProductSplit {
+        .live(.init(rows: rows, weeklyUsedPct: weekly, polledAt: now.addingTimeInterval(-10),
+                    asOf: asOf ?? now.addingTimeInterval(-120)))
+    }
+
+    private func saved(_ rows: [WeeklySplit.Row], weekly: Double? = 46, asOf: Date?,
+                       closed: Bool, meter: Double? = nil, meterAt: Date? = nil) -> ProductSplit {
+        .saved(.init(split: .init(rows: rows, windowStartedAt: nil, asOf: asOf,
+                                  readAt: now.addingTimeInterval(-3000), weeklyUsedPct: weekly),
+                     closed: closed, lastMeterPct: meter, lastMeterAt: meterAt))
+    }
+
+    private func reports(_ products: [LocalReportPeriod: ProductSplit]) -> PeriodReports {
+        let evidence = ProductEvidence(account: nil, window: .none, recorded: false)
+        return PeriodReports(entries: [:], reading: ReadingSpans(
+            reading: 1, spans: [:], validUntil: nil,
+            products: products.mapValues { ProductResult(split: $0, evidence: evidence) }))
+    }
+
+    private func section(_ split: ProductSplit?, period: LocalReportPeriod = .thisWeek,
+                         tool: Tool = .claude, view: LocalActivitySection.View? = nil,
+                         enabled: Bool = true) -> LocalActivitySection {
+        let r = split.map { reports([period: $0]) } ?? .empty
+        switch tool {
+        case .claude:
+            return DisplayFormatter.claude(state: .healthy, snapshot: snapshot(.claude),
+                                           forecast: nil, period: period, periodReports: r,
+                                           view: view, productsEnabled: enabled,
+                                           now: now).localActivity!
+        case .codex:
+            return DisplayFormatter.codex(state: .healthy, snapshot: snapshot(.codex),
+                                          forecast: nil, period: period, periodReports: r,
+                                          view: view, productsEnabled: enabled,
+                                          now: now).localActivity!
+        }
+    }
+
+    private func rows(_ s: LocalActivitySection) -> [LocalActivitySection.ProductRow] {
+        s.productView?.rows ?? []
+    }
+
+    // MARK: Done when
+
+    /// `0%`, `<1%` and `— not reported` each come from their own input.
+    func testThreeRowValuesComeFromThreeInputs() {
+        let s = section(live([row("Chats", limit: 0, share: 0), row("Design", limit: 0, share: 2),
+                              row("Other", limit: nil, share: 5)]))
+        XCTAssertEqual(rows(s).map(\.value), ["0%", "<1%", "— not reported"])
+        XCTAssertEqual(rows(s).map(\.explanation), [nil, .productLessThanOne, .productNotReported])
+    }
+
+    /// The `<1%` card gives both figures, from the row: two renders with different names and
+    /// shares, so literal example copy fails.
+    func testAClaudeLessThanOneRowCardGivesBothFigures() {
+        let a = rows(section(live([row("Chats", limit: 0, share: 2)])))[0]
+        XCTAssertEqual(a.card, "**Chats.** Anthropic reported 0% of the weekly limit and 2% of this week's usage.")
+        let b = rows(section(live([row("Sketchbook", limit: 0, share: 7.6)])))[0]
+        XCTAssertEqual(b.card, "**Sketchbook.** Anthropic reported 0% of the weekly limit and 8% of this week's usage.")
+        let tiny = rows(section(live([row("Notes", limit: 0, share: 0.2)])))[0]
+        XCTAssertEqual(tiny.card, "**Notes.** Anthropic reported 0% of the weekly limit and <1% of this week's usage.")
+    }
+
+    /// Rows that round below the total still show the provider's total, never a sum.
+    func testTheTotalIsTheProvidersNotASum() {
+        let s = section(live([row("A", limit: 10.4), row("B", limit: 10.4), row("C", limit: 10.4)],
+                             weekly: 34))
+        XCTAssertEqual(rows(s).map(\.value), ["10%", "10%", "10%"])
+        XCTAssertEqual(s.productView?.totalLeft, "34% used")
+        XCTAssertEqual(s.productView?.totalRight, "of the weekly limit")
+        let fractions = s.productView?.segments.map(\.fraction) ?? []
+        XCTAssertEqual(fractions.count, 3)
+        for f in fractions { XCTAssertEqual(f, 0.104, accuracy: 1e-9) }
+        XCTAssertEqual(s.productView?.segments.map(\.palette), [0, 1, 2])
+    }
+
+    /// An unknown product keeps its name and its place; a key-only row shows its key.
+    func testAnUnknownProductKeepsItsNameAndPlace() {
+        let s = section(live([row("Claude Code", key: "claude_code", limit: 30),
+                              row("Aardvark Studio", key: "zz_new", limit: 5),
+                              row(nil, key: "mystery_key", limit: 3),
+                              row("Chats", key: "chats", limit: 8)]))
+        XCTAssertEqual(rows(s).map(\.name), ["Claude Code", "Aardvark Studio", "mystery_key", "Chats"])
+        XCTAssertEqual(rows(s).map(\.palette), [0, 1, 2, 3])
+        XCTAssertEqual(rows(s).map(\.site),
+                       ["product row 1", "product row 2", "product row 3", "product row 4"])
+    }
+
+    /// No product card carries the "left · used" bridge line.
+    func testNoProductCardCarriesTheBridgeLine() {
+        let s = section(live([row("Claude Code", key: "claude_code", limit: 30),
+                              row("Chats", limit: 0, share: 2), row("Other", limit: nil)]))
+        let cards = rows(s).compactMap(\.card) + [s.productView?.totalCard].compactMap { $0 }
+        XCTAssertEqual(Set(rows(s).compactMap(\.explanation)),
+                       [.productAgent, .productLessThanOne, .productNotReported])
+        XCTAssertEqual(cards.count, 4)
+        for card in cards {
+            XCTAssertFalse(card.contains("left ·"), card)
+            XCTAssertFalse(card.contains("[") , card)
+        }
+    }
+
+    /// A saved split is labelled with its own report time, never the time Kvotar read it.
+    func testASavedSplitIsLabelledWithItsReportTime() {
+        let s = section(saved([row("Claude Code", key: "claude_code", limit: 31)], weekly: 46,
+                              asOf: tuesday, closed: false))
+        XCTAssertEqual(s.productView?.totalLeft, "46% used · split as of Tue 10 Nov, 2:03 am")
+        XCTAssertNil(s.productView?.totalRight)
+        XCTAssertEqual(s.productView?.totalCard,
+                       "**46% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Rows are rounded, so they may not add up to the total.")
+    }
+
+    /// The closed week's card with its meter sentence, and without it when no last reading is
+    /// known. The split's percent and the meter's differ, and so do the three times.
+    func testTheClosedWeekCardWithAndWithoutItsMeterSentence() {
+        let rows = [row("Claude Code", key: "claude_code", limit: 31)]
+        let with = section(saved(rows, weekly: 46, asOf: tuesday, closed: true, meter: 48,
+                                 meterAt: wednesday), period: .lastWeek)
+        XCTAssertEqual(with.productView?.totalCard,
+                       "**46% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Last meter reading before the week closed: 48% at 1:58 pm on Wed 11 Nov. Rows are rounded, so they may not add up to the total.")
+        let without = section(saved(rows, weekly: 46, asOf: tuesday, closed: true),
+                              period: .lastWeek)
+        XCTAssertEqual(without.productView?.totalCard,
+                       "**46% used.** Anthropic's split as of Tue 10 Nov, 2:03 am. Rows are rounded, so they may not add up to the total.")
+    }
+
+    // MARK: Rules
+
+    /// A saved split with no provider time reads "saved split" and its card has no as-of line.
+    func testASavedSplitWithNoTimeSaysSavedSplit() {
+        let s = section(saved([row("Chats", limit: 5)], weekly: 46, asOf: nil, closed: false))
+        XCTAssertEqual(s.productView?.totalLeft, "46% used · saved split")
+        XCTAssertEqual(s.productView?.totalCard,
+                       "**46% used.** Rows are rounded, so they may not add up to the total.")
+    }
+
+    /// The live card's age is spelled out and counted from Anthropic's `as_of`, not the poll.
+    func testTheLiveCardAgeIsSpelledOutFromAnthropicsTime() {
+        func card(_ asOf: Date?) -> String? {
+            let split = ProductSplit.live(.init(rows: [row("Chats", limit: 5)], weeklyUsedPct: 46,
+                                                polledAt: now.addingTimeInterval(-10), asOf: asOf))
+            return section(split).productView?.totalCard
+        }
+        XCTAssertEqual(card(now.addingTimeInterval(-120)),
+                       "**46% used.** How much of the weekly limit this account has used. Reported by Anthropic 2 minutes ago. Rows are rounded, so they may not add up.")
+        XCTAssertEqual(card(now.addingTimeInterval(-60))?.contains("Reported by Anthropic 1 minute ago."), true)
+        XCTAssertEqual(card(now.addingTimeInterval(-3 * 3600))?.contains("Reported by Anthropic 3 hours ago."), true)
+        XCTAssertEqual(card(nil),
+                       "**46% used.** How much of the weekly limit this account has used. Rows are rounded, so they may not add up.")
+    }
+
+    /// On a 24-hour Mac the new dates and times read on a 24-hour clock.
+    func testTheSavedTimeFollowsTheTwentyFourHourSetting() {
+        Fmt.clockLocale = Locale(identifier: "en_GB")
+        let s = section(saved([row("Chats", limit: 5)], weekly: 46, asOf: wednesday, closed: true,
+                              meter: 48, meterAt: wednesday), period: .lastWeek)
+        XCTAssertEqual(s.productView?.totalLeft, "46% used · split as of Wed 11 Nov, 13:58")
+        XCTAssertEqual(s.productView?.totalCard?.contains("48% at 13:58 on Wed 11 Nov."), true)
+    }
+
+    /// A `Claude Code` row opens the card of the value on screen.
+    func testAClaudeCodeRowOpensTheCardOfItsValue() {
+        func only(_ r: WeeklySplit.Row) -> LocalActivitySection.ProductRow {
+            rows(section(live([r])))[0]
+        }
+        let ordinary = only(row("Claude Code", key: "claude_code", limit: 30))
+        XCTAssertEqual(ordinary.explanation, .productAgent)
+        XCTAssertEqual(ordinary.card, "**Claude Code.** Reported by Anthropic. Includes Claude Code on every computer signed in to this account.")
+        let zero = only(row("Claude Code", key: "claude_code", limit: 0, share: 2))
+        XCTAssertEqual(zero.explanation, .productLessThanOne)
+        XCTAssertEqual(zero.card, "**Claude Code.** Anthropic reported 0% of the weekly limit and 2% of this week's usage.")
+        let missing = only(row("Claude Code", key: "claude_code", limit: nil))
+        XCTAssertEqual(missing.explanation, .productNotReported)
+        XCTAssertEqual(missing.card, "**Claude Code.** Anthropic sent no figure for this product.")
+        // An ordinary row that is not a coding agent is inert.
+        XCTAssertNil(only(row("Chats", limit: 12)).explanation)
+    }
+
+    /// A fractional figure that rounds to zero reads `<1%` without the `<1%` card.
+    func testAFractionalLimitFigureNeverOpensTheLessThanOneCard() {
+        let s = section(live([row("Chats", limit: 0.3), row("Design", limit: 10.4),
+                              row("Claude Code", key: "claude_code", limit: 0.3, share: 4)]))
+        XCTAssertEqual(rows(s).map(\.value), ["<1%", "10%", "<1%"])
+        XCTAssertNil(rows(s)[0].explanation)
+        XCTAssertEqual(rows(s)[2].explanation, .productAgent)
+    }
+
+    /// Unusable figures never trap and never read "not reported"; the bar stays inside itself.
+    func testUnusableFiguresNeverTrapAndNeverReadNotReported() {
+        for split in [live([row("Huge", limit: 1e30), row("Big", limit: 1001),
+                            row("Neg", limit: -3), row("NaN", limit: .nan),
+                            row("Inf", limit: .infinity)], weekly: .infinity),
+                      saved([row("Huge", limit: 1e30), row("Big", limit: 1001),
+                             row("Neg", limit: -3), row("NaN", limit: .nan),
+                             row("Inf", limit: .infinity)], weekly: -1, asOf: tuesday,
+                            closed: false)] {
+            let s = section(split)
+            XCTAssertEqual(rows(s).map(\.value),
+                           ["1000000000000000019884624838656%", "1001%", "—", "—", "—"])
+            XCTAssertEqual(rows(s).map(\.explanation), [nil, nil, nil, nil, nil])
+            XCTAssertNil(s.productView?.totalLeft, "an unusable total is no total")
+            XCTAssertNil(s.productView?.totalCard)
+            let fractions = s.productView?.segments.map(\.fraction) ?? []
+            XCTAssertEqual(fractions, [1.0], "the bar is clamped and drawn only for usable figures")
+        }
+    }
+
+    /// Rows with no weekly percent keep the rows, the bar and the switch, with no total.
+    func testRowsWithNoWeeklyMeterKeepTheRowsAndTheSwitch() {
+        let s = section(live([row("Chats", limit: 5)], weekly: nil))
+        XCTAssertEqual(s.viewSwitch, .product)
+        XCTAssertNil(s.productView?.totalLeft)
+        XCTAssertNil(s.productView?.totalCard)
+        XCTAssertEqual(s.visibleRows(projectsExpanded: false).filter {
+            if case .productTotal = $0 { return true } else { return false }
+        }.count, 0)
+        XCTAssertEqual(rows(s).count, 1)
+        XCTAssertEqual(s.productView?.segments.count, 1)
+    }
+
+    // MARK: The view, the switch and the lines
+
+    /// The product view replaces the project view whole; the picked view wins.
+    func testAWeekWithASplitOpensOnProductsAndThePickWins() {
+        let split = live([row("Chats", limit: 5)])
+        let products = section(split)
+        XCTAssertEqual(products.view, .product)
+        XCTAssertEqual(products.viewSwitch, .product)
+        XCTAssertEqual(products.byProjectCard, ExplanationRegistry.card(.byProject, tool: .claude))
+        let visible = products.visibleRows(projectsExpanded: false)
+        XCTAssertTrue(visible.contains(.viewSwitch))
+        XCTAssertTrue(visible.contains(.productBar))
+        XCTAssertFalse(visible.contains { if case .status = $0 { return true } else { return false } })
+        let projects = section(split, view: .project)
+        XCTAssertEqual(projects.view, .project)
+        XCTAssertEqual(projects.viewSwitch, .project)
+        XCTAssertFalse(projects.visibleRows(projectsExpanded: false).contains(.productBar))
+    }
+
+    /// The four no-split lines, each on its own tab and week; no switch.
+    func testAKnownWeekWithNoSplitSaysSo() {
+        XCTAssertEqual(section(ProductSplit.none).noSplitLine,
+                       "No product breakdown available for this week.")
+        XCTAssertEqual(section(ProductSplit.none, period: .lastWeek).noSplitLine,
+                       "No saved breakdown for last week.")
+        XCTAssertEqual(section(ProductSplit.none, tool: .codex).noSplitLine,
+                       "OpenAI reports the split after the week ends.")
+        XCTAssertEqual(section(ProductSplit.none, period: .lastWeek, tool: .codex).noSplitLine,
+                       "No breakdown for last week.")
+        let s = section(ProductSplit.none)
+        XCTAssertNil(s.viewSwitch)
+        XCTAssertTrue(s.visibleRows(projectsExpanded: false)
+            .contains(.noSplit("No product breakdown available for this week.")))
+    }
+
+    /// An assumed week, a failed or ambiguous lookup and unknown spans draw the project view
+    /// exactly as before: no line, no switch.
+    func testAnAssumedOrUnresolvedWeekIsTheProjectView() {
+        let plain = section(nil)
+        for split in [ProductSplit.assumedWeek, .unavailable(.readFailed),
+                      .unavailable(.ambiguousReset), .unavailable(.unknownBounds)] {
+            let s = section(split, period: .lastWeek)
+            XCTAssertNil(s.viewSwitch, "\(split)")
+            XCTAssertNil(s.noSplitLine, "\(split)")
+            XCTAssertNil(s.productView, "\(split)")
+        }
+        XCTAssertNil(plain.viewSwitch)
+        XCTAssertNil(plain.noSplitLine)
+    }
+
+    /// With the setting off: no switch, no product view, no line, on either tab.
+    func testTheSettingOffDrawsTheProjectViewOnly() {
+        let off = section(live([row("Chats", limit: 5)]), enabled: false)
+        XCTAssertEqual(off.view, .project)
+        XCTAssertNil(off.viewSwitch)
+        XCTAssertNil(off.productView)
+        XCTAssertNil(section(ProductSplit.none, tool: .codex, enabled: false).noSplitLine)
+    }
+
+    /// Expired spans draw no product view.
+    func testExpiredSpansDrawNoProductView() {
+        let evidence = ProductEvidence(account: nil, window: .none, recorded: false)
+        let r = PeriodReports(entries: [:], reading: ReadingSpans(
+            reading: 1, spans: [:], validUntil: now.addingTimeInterval(-1),
+            products: [.thisWeek: ProductResult(split: live([row("Chats", limit: 5)]),
+                                                evidence: evidence)]))
+        let s = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(), forecast: nil,
+                                        period: .thisWeek, periodReports: r,
+                                        now: now).localActivity!
+        XCTAssertNil(s.viewSwitch)
+        XCTAssertNil(s.productView)
+    }
+
+    /// The share-only reply shape reads `— not reported` on every row, with the total kept.
+    func testTheShareOnlyShapeReadsNotReportedWithTheTotal() {
+        let s = section(live([row("Claude Code", key: "claude_code", limit: nil, share: 74),
+                              row("Chats", limit: nil, share: 26)]))
+        XCTAssertEqual(rows(s).map(\.value), ["— not reported", "— not reported"])
+        XCTAssertEqual(s.productView?.totalLeft, "46% used")
+        XCTAssertEqual(s.productView?.segments, [])
+    }
+}

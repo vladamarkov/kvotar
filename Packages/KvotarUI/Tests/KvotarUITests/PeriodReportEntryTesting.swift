@@ -41,6 +41,20 @@ extension AppViewModel {
         var spans = held?.spans ?? [:]
         spans[period] = span
         applyReadingSpans(tool: tool, ReadingSpans(reading: held?.reading ?? 0, spans: spans,
-                                                   validUntil: held?.validUntil), now: now)
+                                                   validUntil: held?.validUntil,
+                                                   products: held?.products ?? [:]), now: now)
+    }
+
+    /// Gives the reading on screen the products `products`, as the coordinator's resolution
+    /// would, keeping its spans.
+    @MainActor
+    func resolveProducts(tool: Tool, _ products: [LocalReportPeriod: ProductSplit],
+                         account: AccountKey? = nil, now: Date) {
+        let held = readingSpans(for: tool)
+        let evidence = ProductEvidence(account: account, window: .none, recorded: false)
+        applyReadingSpans(tool: tool, ReadingSpans(
+            reading: held?.reading ?? 0, spans: held?.spans ?? [:], validUntil: held?.validUntil,
+            products: products.mapValues { ProductResult(split: $0, evidence: evidence) }),
+            now: now)
     }
 }

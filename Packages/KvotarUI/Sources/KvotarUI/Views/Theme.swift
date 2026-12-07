@@ -94,8 +94,8 @@ enum Theme {
         dyn(light: 0x5B4FC4, dark: 0x9D94F0),   // indigo
         dyn(light: 0x0F766E, dark: 0x5EC4B6),   // teal
         dyn(light: 0xA8327F, dark: 0xE58BCB),   // magenta
-        dyn(light: 0x806A12, dark: 0xD1B85E),   // olive
-        dyn(light: 0x2D6CB0, dark: 0x7FB5EA),   // slate blue
+        dyn(light: 0x7A5C2E, dark: 0xD4B27A),   // bronze
+        dyn(light: 0x8A4FA0, dark: 0xC99BE0),   // plum
     ]
 
     /// The product colour for a row at `index`.

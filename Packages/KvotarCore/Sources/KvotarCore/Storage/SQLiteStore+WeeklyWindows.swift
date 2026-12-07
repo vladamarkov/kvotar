@@ -77,6 +77,15 @@ extension SQLiteStore {
         public let readAt: Date
         /// The weekly used percent from the same reply; `nil` when it had none.
         public let weeklyUsedPct: Double?
+
+        public init(rows: [WeeklySplit.Row], windowStartedAt: Date?, asOf: Date?, readAt: Date,
+                    weeklyUsedPct: Double?) {
+            self.rows = rows
+            self.windowStartedAt = windowStartedAt
+            self.asOf = asOf
+            self.readAt = readAt
+            self.weeklyUsedPct = weeklyUsedPct
+        }
     }
 
     /// What a lookup of the window a reset belongs to found: one record, none, or more than one

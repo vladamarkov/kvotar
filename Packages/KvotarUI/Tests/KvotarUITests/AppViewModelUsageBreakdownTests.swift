@@ -288,4 +288,114 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         vm.refreshFreshness(now: later.addingTimeInterval(1))
         XCTAssertEqual(asked, [1], "asked once, for the reading whose spans expired")
     }
+
+    // MARK: The product view
+
+    private func split(_ name: String = "Chats", limit: Double = 5) -> ProductSplit {
+        .live(.init(rows: [WeeklySplit.Row(key: nil, displayName: name, percentOfLimit: limit,
+                                           percentOfUsage: nil)!],
+                    weeklyUsedPct: 14, polledAt: now, asOf: now.addingTimeInterval(-60)))
+    }
+
+    private func visible(_ vm: AppViewModel, _ tool: Tool) -> [LocalActivitySection.VisibleRow] {
+        let section = tool == .claude ? vm.claudeState.localActivity : vm.codexState.localActivity
+        return section?.visibleRows(projectsExpanded: false) ?? []
+    }
+
+    /// The pick is one value for the session: kept across weeks, a period with no split and a
+    /// visit to the other tab; a new view model opens on products again.
+    func testTheViewChoiceIsRememberedForTheSession() {
+        let vm = rendered()
+        vm.resolveProducts(tool: .claude, [.thisWeek: split("A"), .lastWeek: split("B")], now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .product, "opens on products")
+        vm.selectView(.project, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .project)
+        XCTAssertEqual(vm.claudeState.localActivity?.viewSwitch, .project)
+        vm.selectPeriod(.lastWeek, tool: .claude, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .project, "kept on the other week")
+        vm.selectPeriod(.today, tool: .claude, now: now)
+        XCTAssertNil(vm.claudeState.localActivity?.viewSwitch, "Today has no split")
+        vm.selectPeriod(.thisWeek, tool: .codex, now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .project, "kept after the other tab")
+        vm.selectView(.product, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .product)
+
+        let fresh = rendered()
+        fresh.resolveProducts(tool: .claude, [.thisWeek: split("A")], now: now)
+        fresh.selectPeriod(.thisWeek, tool: .claude, now: now)
+        XCTAssertEqual(fresh.claudeState.localActivity?.view, .product, "not persisted")
+    }
+
+    /// One click on `By project` selects the project view and pins E-26 at the button's own
+    /// site; the pin is released as any pin is. `By product` selects and pins nothing.
+    func testByProjectSelectsAndPinsItsCardInOneClick() {
+        let vm = rendered()
+        vm.resolveProducts(tool: .claude, [.thisWeek: split()], now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.selectView(.project, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .project)
+        XCTAssertEqual(vm.pinnedCard, ExplanationTarget(.byProject, site: "view switch by project"))
+        XCTAssertNotEqual(LocalActivitySection.byProjectButtonSite, LocalActivitySection.projectsSite,
+                          "the button and the heading are two sites")
+        vm.releasePinnedCard()
+        XCTAssertNil(vm.pinnedCard)
+        vm.selectView(.product, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .product)
+        XCTAssertNil(vm.pinnedCard, "By product has no card")
+    }
+
+    /// One switch for both tabs: turning the setting off hides Claude's products and Codex's
+    /// no-split line in the same step, and turning it on brings both back with no new reading.
+    func testOneSwitchForBothTabs() {
+        let vm = rendered()
+        vm.resolveProducts(tool: .claude, [.thisWeek: split()], now: now)
+        vm.resolveProducts(tool: .codex, [.thisWeek: ProductSplit.none], now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.selectPeriod(.thisWeek, tool: .codex, now: now)
+        XCTAssertTrue(visible(vm, .claude).contains(.productBar))
+        XCTAssertTrue(visible(vm, .codex).contains(.noSplit("OpenAI reports the split after the week ends.")))
+        vm.setProductsEnabled(false, now: now)
+        XCTAssertFalse(visible(vm, .claude).contains(.productBar))
+        XCTAssertFalse(visible(vm, .claude).contains(.viewSwitch))
+        XCTAssertFalse(visible(vm, .codex).contains { if case .noSplit = $0 { return true } else { return false } })
+        vm.setProductsEnabled(true, now: now)
+        XCTAssertTrue(visible(vm, .claude).contains(.productBar))
+        XCTAssertTrue(visible(vm, .codex).contains(.noSplit("OpenAI reports the split after the week ends.")))
+    }
+
+    /// A retry's products are handed over only to the reading they were resolved for.
+    func testRetriedProductsLandOnlyOnTheirReading() {
+        let vm = rendered()
+        vm.applyReadingSpans(tool: .claude, ReadingSpans(reading: 4, spans: [:], validUntil: nil),
+                             now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        let evidence = ProductEvidence(account: nil, window: .none, recorded: false)
+        vm.applyProducts(tool: .claude, reading: 3,
+                         [.thisWeek: ProductResult(split: split(), evidence: evidence)], now: now)
+        XCTAssertNil(vm.claudeState.localActivity?.productView, "an older reading's retry")
+        vm.applyProducts(tool: .claude, reading: 4,
+                         [.thisWeek: ProductResult(split: split(), evidence: evidence)], now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.productView?.rows.map(\.name), ["Chats"])
+    }
+
+    /// The outgoing account's products are never drawn under the incoming one.
+    func testAnAccountChangeDrawsNoProductsOfThePreviousAccount() {
+        let a = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                      workspaceId: "org-synthetic-a")
+        let b = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                      workspaceId: "org-synthetic-b")
+        let vm = AppViewModel()
+        vm.setAccount(tool: .claude, account: a)
+        vm.apply(tool: .claude, snapshot: snapshot(.claude, account: a),
+                 forecast: forecast(.claude), state: .healthy, now: now)
+        vm.resolveProducts(tool: .claude, [.thisWeek: split()], account: a, now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        XCTAssertNotNil(vm.claudeState.localActivity?.productView)
+        vm.setAccount(tool: .claude, account: b)
+        vm.refreshFreshness(now: now)
+        XCTAssertNil(vm.claudeState.localActivity?.productView)
+        XCTAssertNil(vm.claudeState.localActivity?.viewSwitch)
+    }
 }

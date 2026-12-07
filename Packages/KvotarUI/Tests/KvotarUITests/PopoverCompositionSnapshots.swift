@@ -189,7 +189,7 @@ final class PopoverCompositionSnapshots: XCTestCase {
             ("claude-local-unavailable", .localUnavailable),
             ("claude-local-retained", .localRetained),
             ("rev94-claude-fable-warning", rev94FableState()),
-        ]
+        ] + ProductViewPreviewFixture.all
         for (name, state) in claude {
             for dark in [false, true] {
                 snap(AppViewModel.previewModel(claude: state, activeTab: .claude),

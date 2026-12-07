@@ -220,6 +220,59 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
         XCTAssertFalse(json.contains(model))
     }
 
+    /// The product view is the one exception to "as rendered": each tagged product element is
+    /// recorded by its ID and constant site only, with a constant label, an empty value and the
+    /// unfilled template. First the expected entries are present; then the product entries hold
+    /// no invented name, no figure and no filled card; and the whole file holds no project path.
+    func testAProductViewRecordsItsElementsWithoutNamesOrFigures() throws {
+        let vm = rendered()
+        let week = DailyLocalReport(
+            tool: .claude, dayStart: now.addingTimeInterval(-2 * 86_400), readUntil: now,
+            totalTokens: 1_200, sessionCount: 1, cacheHitRatio: 0.5,
+            projects: [DailyLocalReport.Project(
+                name: "/Users/u/\(project)", tokens: 1_200, models: [],
+                latestEventAt: now.addingTimeInterval(-600), value: 0.2)],
+            lastEventAt: now.addingTimeInterval(-600), value: 0.2)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
+                               .held(.read(.available(week)), .thisWeek, for: snapshot(), now: now),
+                               now: now)
+        let names = ["Zebrafinch Agent", "Quasar Notes", "Mothwing Canvas", "Claude Code"]
+        let rows = [WeeklySplit.Row(key: "zz", displayName: names[0], percentOfLimit: 0,
+                                    percentOfUsage: 3)!,
+                    WeeklySplit.Row(key: nil, displayName: names[1], percentOfLimit: nil,
+                                    percentOfUsage: 9)!,
+                    WeeklySplit.Row(key: nil, displayName: names[2], percentOfLimit: 57.4,
+                                    percentOfUsage: 60)!,
+                    WeeklySplit.Row(key: "claude_code", displayName: names[3],
+                                    percentOfLimit: 31.2, percentOfUsage: 28)!]
+        vm.resolveProducts(tool: .claude, [.thisWeek: .live(.init(
+            rows: rows, weeklyUsedPct: 93.6, polledAt: now, asOf: now.addingTimeInterval(-420)))],
+            now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.view, .product)
+        let claude = try XCTUnwrap(vm.explanationSnapshot(now: now)?.tools.first { $0.tool == "claude" })
+        let product: Set<String> = ["E-27", "E-28", "E-29", "E-30"]
+        let entries = claude.entries.filter { product.contains($0.element) }
+        XCTAssertEqual(entries.map { "\($0.element) \($0.site)" },
+                       ["E-27 product bar", "E-27 product total", "E-29 product row 1",
+                        "E-30 product row 2", "E-28 product row 4"],
+                       "every visible tagged target, by position; the inert row 3 has none")
+        XCTAssertTrue(claude.entries.contains { $0.element == "E-26" && $0.site == "view switch by project" })
+        XCTAssertFalse(claude.entries.contains { $0.element == "E-26" && $0.site == LocalActivitySection.projectsSite },
+                       "the project view is not drawn")
+        let json = String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
+        for name in names { XCTAssertFalse(json.contains(name), name) }
+        for figure in ["94", "93", "31", "57", "3%", "9%", "7 minutes"] {
+            XCTAssertFalse(json.contains(figure), figure)
+        }
+        for entry in entries {
+            XCTAssertEqual(entry.value, "")
+            XCTAssertTrue(entry.cardText?.contains("[") == true, "the unfilled template: \(entry.cardText ?? "nil")")
+        }
+        let whole = String(decoding: try JSONEncoder().encode(claude), as: UTF8.self)
+        XCTAssertFalse(whole.contains(project))
+    }
+
     /// An identified account's summary records its card with the grouping sentence and keeps
     /// the filled age as the entry's live line, in the encoded file too.
     func testTheIdentifiedSummaryKeepsItsAgeAsTheLiveLine() throws {
