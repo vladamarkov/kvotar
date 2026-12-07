@@ -162,6 +162,9 @@ extension SQLiteStore {
         }
         let usedAt: Int? = weekly.usedPct == nil ? nil : now
         let windowID: Int64
+        // The resolved window's latest reset once this reading has joined it.
+        let resolvedReset = max(matches.first.map { epoch($0.record.scheduledResetAt) } ?? reset,
+                                reset)
         if let match = matches.first {
             // 2. A sighting of a window means it has not ended: any observed end is cleared.
             try db.execute(sql: """
@@ -189,12 +192,15 @@ extension SQLiteStore {
             windowID = db.lastInsertedRowID
         }
 
-        // 3. The window this one replaced: ended at this poll when that was more than 60 s
-        // before its scheduled reset and not before its last sighting. A reset that moved
-        // backwards, or a window first seen after the old one's scheduled reset, ends nothing.
+        // 3. The window this one replaced: ended at this poll when the resolved window's latest
+        // reset is more than 60 s past the previous window's, and the poll was more than 60 s
+        // before the previous window's scheduled reset and not before its last sighting. A reset
+        // that moved backwards, or a window first seen after the old one's scheduled reset, ends
+        // nothing. The resolved window's latest reset is compared, not this reading's: a reading
+        // can rejoin a window below that window's maximum.
         if let previous, previous.record.id != windowID {
             let old = epoch(previous.record.scheduledResetAt)
-            if reset > old + tolerance,
+            if resolvedReset > old + tolerance,
                now >= epoch(previous.record.lastSeenAt),
                now < old - tolerance {
                 try db.execute(sql: "UPDATE weekly_windows SET observed_end_at = ? WHERE id = ?",

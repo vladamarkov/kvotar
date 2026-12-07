@@ -412,6 +412,30 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(b.end, resetLater)
     }
 
+    func testReplacementIsJudgedByTheResolvedWindowsLatestReset() async throws {
+        // One Codex owner, resets at +200, 0, +60, +120, +170 s: B opens at +200, A groups 0 to
+        // +120, and +170 can only rejoin B (A would exceed the 120 s span). B's latest reset,
+        // +200, is 80 s past A's, so A was replaced at the fifth poll.
+        func codex(_ offset: TimeInterval) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: 10,
+                          primaryResetsAt: resetA.addingTimeInterval(offset),
+                          primaryWindowSeconds: 604_800, secondaryUsedPct: nil,
+                          secondaryResetsAt: nil, rateLimitReached: false, accountKey: alice)
+        }
+        for (offset, poll) in [(200.0, "12:00"), (0, "12:10"), (60, "12:20"), (120, "12:30"),
+                               (170, "12:40")] {
+            try await write(codex(offset), at: "2026-11-06T\(poll):00Z")
+        }
+        let a = try await window(alice, resetA, tool: .codex)
+        let b = try await window(alice, resetA.addingTimeInterval(200), tool: .codex)
+        XCTAssertEqual(a.scheduledResetAt, resetA.addingTimeInterval(120))
+        XCTAssertEqual(b.earliestResetAt, resetA.addingTimeInterval(170))
+        XCTAssertEqual(a.observedEndAt, d("2026-11-06T12:40:00Z"))
+        XCTAssertEqual(a.end, d("2026-11-06T12:40:00Z"))
+        XCTAssertNil(b.observedEndAt)
+        XCTAssertEqual(b.end, resetA.addingTimeInterval(200))
+    }
+
     func testAmbiguousMatchChangesNothingAndThePollStillCommits() async throws {
         try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
         try await write(claude(alice, reset: resetA.addingTimeInterval(100)),
