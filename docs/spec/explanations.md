@@ -108,10 +108,12 @@ gesture; two timings would make them disagree.
   `testPinReleasesAnatomyAndAnatomyReleasesPin`)
 - **Releasing a pin.** A click anywhere else (a clear scrim catches it), Esc, a tab switch,
   every popover or app-window open and close, and the pinned target leaving the render (the
-  product view's setting turned off, a new reading without the pinned row, any element no
-  longer laid out). Reason: a pin with no card on screen kept the scrim and swallowed the next
+  product view's setting turned off, a new reading without the pinned row or with another
+  product in its place, any element no longer laid out). Which product a pinned row belongs to
+  is kept in memory only (`AppViewModel.pinnedProduct`). Reason: a pin with no card on screen kept the scrim and swallowed the next
   click. (`releasePinIfNotDrawn`, `pinnedTargetLeftRender`;
-  `AppViewModelUsageBreakdownTests.testAPinnedProductTargetThatLeavesTheRenderReleasesItsPin`) Esc releases a pinned card first, then a pinned
+  `AppViewModelUsageBreakdownTests.testAPinnedProductTargetThatLeavesTheRenderReleasesItsPin`,
+  `testAPinnedRowIsReleasedWhenAnotherProductTakesItsPlace`) Esc releases a pinned card first, then a pinned
   anatomy; with nothing pinned it is passed through, so the popover's own Esc-to-close still
   works. The app window never closes on Esc ([app lifecycle](app-lifecycle.md#when-the-app-window-opens-and-closes)).
   (`AppViewModel.handleEscape`, `releaseExplanationLayer`, `QuotaSurfaceLifecycle.didOpen` /
@@ -158,10 +160,14 @@ Rules for a live line (`ExplanationRegistry.liveLine`):
   The card then shows its concept text alone. Reason: a half-filled sentence makes a claim the app
   cannot back. (`testLiveLineDropsOnAnyMissingValue`)
 - **A tool with no template has no line** (`—` in the table). (`testLiveLineDropsAsNoTemplateOnADashCell`)
-- **A filled value is literal text.** The card is read as inline Markdown, so every value a
-  fill puts in (a product name, a currency code) has its Markdown punctuation escaped and shows
-  exactly as sent; the template's own emphasis still renders. (`ExplanationRegistry.literal`;
-  `DisplayFormatterProductViewTests.testAProviderNameIsLiteralTextInItsCard`)
+- **A filled value is literal text.** A product card keeps its values apart from its markup:
+  the template's Markdown is parsed with a neutral token in each value's place, and only then is
+  each value put in, unparsed, in the style of the place it fills. A provider's name therefore
+  shows exactly as sent, character references and autolinks included.
+  (`ExplanationRegistry.CardText`;
+  `DisplayFormatterProductViewTests.testAProviderNameIsLiteralTextInItsCard`). A live line's
+  values, Kvotar's own figures with a provider currency code, have the characters that open
+  emphasis, code or a link escaped (`ExplanationRegistry.literal`).
 - **The registry owns the words, the formatter owns the values.** `DisplayFormatter` supplies
   `[name]` values and never assembles prose. The placeholder list is closed and tested
   (`testPlaceholderVocabularyIsClosed`). Debug builds assert that no `[name]` and no doubled `%%`

@@ -519,12 +519,30 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         let a = await until { self.products == ["Week A Product"] }
         XCTAssertTrue(a, "\(products)")
         XCTAssertNotNil(section?.productView?.totalCard)
+        XCTAssertNil(section?.titleDates, "a recorded seven-day week is not dated")
         let windows = try await windowIDs()
         let previousID = try XCTUnwrap(windows.first)
+        // The assumed week: the seven days that end where This week starts, titled by its first
+        // and last day (`27 NOV–4 DEC`).
+        let assumedEnd = previousReset
+        let assumedStart = assumedEnd.addingTimeInterval(-604_800)
+        let calendar = Calendar.current
+        let endDay = calendar.startOfDay(for: assumedEnd)
+        let lastDay = assumedEnd > endDay ? assumedEnd : endDay.addingTimeInterval(-86_400)
+        func format(_ date: Date, _ pattern: String) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = pattern
+            return formatter.string(from: date)
+        }
+        let sameMonth = calendar.component(.month, from: assumedStart)
+            == calendar.component(.month, from: lastDay)
+        let expectedDates = (format(assumedStart, sameMonth ? "d" : "d MMM") + "–"
+                             + format(lastDay, "d MMM")).uppercased()
 
         var resolved = 0
         coordinator.spansResolvedForTesting = { _ in resolved += 1 }
-        var during: (assumed: Bool?, view: LocalActivitySection.ProductView?,
+        var during: (assumed: Bool?, dates: String?, view: LocalActivitySection.ProductView?,
                      viewSwitch: LocalActivitySection.View?, line: String?)?
         coordinator.afterPollCachedForTesting = { [weak self] tool in
             guard let self, tool == .claude, during == nil else { return }
@@ -537,11 +555,13 @@ final class PollCoordinatorProductViewTests: XCTestCase {
             _ = await self.until { resolved >= 1 }
             await self.pause(100)
             during = (self.viewModel.readingSpans(for: .claude)?.spans[.lastWeek]?.isAssumed,
-                      self.section?.productView, self.section?.viewSwitch, self.section?.noSplitLine)
+                      self.section?.titleDates, self.section?.productView,
+                      self.section?.viewSwitch, self.section?.noSplitLine)
         }
         await poll(reading(weekly: 22, fiveHourReset: clock.now.addingTimeInterval(4 * 3600)))
         let seen = try XCTUnwrap(during)
-        XCTAssertEqual(seen.assumed, true, "the reading on screen has the assumed dates")
+        XCTAssertEqual(seen.assumed, true, "the reading on screen has the assumed week")
+        XCTAssertEqual(seen.dates, expectedDates, "the rendered title carries the assumed dates")
         XCTAssertNil(seen.view, "no saved card on an assumed week")
         XCTAssertNil(seen.viewSwitch)
         XCTAssertNil(seen.line)

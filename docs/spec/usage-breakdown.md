@@ -91,7 +91,7 @@ Defaults taken while building step E, where the rules above were silent:
   it is, so turning it on needs no new reading.
 - **While a reading's spans are unknown or expired** the section shows its loading line and no
   view switch.
-- **Codex's `Last week` no-split line lands in step E without the link,** and Codex's cards for a
+- **Codex's `Last week` no-split line lands in step E, with no link,** and Codex's cards for a
   coding-agent row and a `— not reported` row are written; nothing draws them until step F.
 - **Chip and bar colours follow the row's position** in a fixed palette with none of the status
   colours.
@@ -251,8 +251,10 @@ the rows of the chosen view.
   resting on it peeks. `By product` has no card: its click only selects.
 - **With the off switch off** there is no switch and the project view is drawn in every period
   ([The off switch](#the-off-switch)).
-- **A dated view is by product only.** The link that opens it shows products and leaves the
-  remembered choice alone.
+- **Superseded: the dated product view.** An earlier agreement had a link that opened an older
+  Codex week as a dated view by product. The revised step F plan drops both the link and that
+  view; the other mentions on this page are marked the same way, and step F removes them. The
+  dated title of an assumed `Last week` is not affected: it belongs to the project view.
 - **Whether a period has a split is decided by what was received or saved** for that account and
   window, never by the plan name.
 
@@ -374,16 +376,14 @@ One line above the project list says so. It never prints zeros.
 |---|---|
 | Claude, `This week`, no split in the reading and none saved for this window | `No product breakdown available for this week.` |
 | Claude, `Last week`, nothing saved | `No saved breakdown for last week.` |
-| Codex, `Last week`, no report matches that window | `No breakdown for last week.`, then a link to the last reported week when one is saved: `View week ending 11 Nov ›` |
+| Codex, `Last week`, a recorded week that no report matches | `No breakdown for last week.`, with no link |
 
-- **The link opens the newest saved report.** If that report is `Last week`'s, the link selects
-  `Last week` by product. Any other report, also one that matches an older recorded window,
-  opens as a [dated view](#weeks-and-their-two-ends).
 - **A period that has a split shows no such line** when the reader chooses `By project`.
 - **The line is for a known week with no split only.** A split that could not be read, a reset
   that matches two recorded windows, or a week whose bounds are unknown draws the project view
   with no line and no switch. A read that failed is tried again once at the next read request (a
-  pick, the popover opening, a wake, a calendar change), never on its own.
+  period pick that requests a report, the popover opening, a wake, a calendar change), never on
+  its own.
 - **A failed or ambiguous lookup wins over what was shown.** When the reading on screen is
   resolved again (its five-hour window expired) and the weekly lookup fails or finds two
   windows, the week drops whatever split or no-split line it showed, even one resting on the
@@ -392,18 +392,22 @@ One line above the project list says so. It never prints zeros.
   `testAFailedLookupAtARefreshClearsANoSplitLine`)
 - **One week's failure is that week's alone.** When only the query for the previous record,
   or for that week's rows, fails, `This week` keeps its bounds and its split and `Last week`
-  alone shows projects with no products, retried at the next request. When only the query for
-  the account's other recorded starts fails, the reading's own split cannot be judged, so
-  `This week` claims no products; both weeks keep their bounds.
+  alone shows projects with no products, retried at the next request. The account's other
+  recorded starts are read only for a split that supplies its own start, by the writer and the
+  display alike; a split with no start never depends on them. When that query fails for a
+  supplied start, the reading's own split cannot be judged, so `This week` claims no products;
+  both weeks keep their bounds.
   (`ProductSplitResolutionTests.testAFailedPreviousRecordQueryLeavesThisWeekStanding`,
-  `testAFailedOtherStartsQueryClaimsNoLiveSplit`;
+  `testAFailedOtherStartsQueryClaimsNoLiveSplitWithASuppliedStart`,
+  `testASplitWithNoStartNeverReadsTheOtherStarts`;
   `PollCoordinatorProductViewTests.testOneWeeksFailedRowsLeaveTheOtherWeekDrawn`)
 - **A reading is judged by the poll time it was written with.** An account's first reading is
   written when the account arrives; the published reading carries that same instant, so the
   display accepts a split exactly when the writer saved it.
   (`PollCoordinatorProductViewTests.testAnArrivingAccountsSplitIsJudgedByItsWriteTime`)
 - **Codex's `This week` has no line** (Decided 28): projects only, no link, no switch.
-- **Codex's `Last week` line shows without its link until step F.**
+- **Codex's `Last week` line has no link.** No step adds one (see the superseded dated view in
+  [Two views](#two-views)).
 - **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
   saved record of that window; a week assumed with no adjoining record
   ([Weeks and their two ends](#weeks-and-their-two-ends)) shows projects only.
@@ -484,9 +488,9 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   allowance, the same width, and a scheduled reset within 60 seconds of exactly one recorded
   window ([quota readings](quota-readings.md#resets) owns the tolerance). The match uses the
   scheduled end; the project list uses the window's end.
-- **A report for any week but `Last week` gets a dated view,** `WEEK ENDING 11 NOV`, by product
-  only, reached from the link in [When there is no split](#when-there-is-no-split). This covers
-  an older week, recorded or not, and a report that matches no recorded window.
+- **Superseded: a report for any week but `Last week` got a dated view** by product, reached
+  from a link. The revised step F plan drops it ([Two views](#two-views)); step F removes this
+  entry.
 
 ## Claude's saved split
 
@@ -633,12 +637,15 @@ the existing ones. `[agent]` is
   card only beside an ordinary value, a whole percent. A `<1%` for a positive fraction Anthropic
   reported is not an ordinary value: that row has no card. Other product rows with an ordinary
   value have no card.
-- **A product name is literal text in its card**, exactly as the provider sent it, even with
-  Markdown punctuation (`Studio *Beta*`).
+- **A product name is literal text in its card**, exactly as the provider sent it, whatever it
+  contains (`Studio *Beta*`, `Studio &amp; Co`, `Studio <1@a.test>`): the name is never parsed
+  as Markdown.
+- **A pinned row's card belongs to its product.** Another product taking the same place, even
+  with the same card, releases the pin. Diagnostics record the row by its place only.
 - **The bar and the total are two places of one card,** and product rows are told apart by
   position, so two rows with the same card keep separate places.
-- **The title has a card on `Today`, `5-hour` and `This month` only.** On `This week`,
-  `Last week` and a dated view the title is inert: the bar and total carry the source there.
+- **The title has a card on `Today`, `5-hour` and `This month` only.** On `This week` and
+  `Last week` the title is inert: the bar and total carry the source there.
 - **The Codex total's card is built from stored fields:** "with data up to" is the reply's
   `data_as_of`, and the "approximate" sentence shows only when the reply's `approximate` flag is
   set. Kvotar does not know when OpenAI published a week.
@@ -683,7 +690,7 @@ menu item in the first version.
 Off means:
 
 - no Codex history request is scheduled, and a reply already on its way is discarded;
-- neither tool draws a product view, a view switch, a no-split line or a dated-view link: the
+- neither tool draws a product view, a view switch or a no-split line: the
   section shows projects in every period;
 - Claude's split is still saved, and nothing saved is deleted.
 
@@ -708,7 +715,8 @@ sqlite3 ~/Library/Application\ Support/Kvotar/kvotar.db "BEGIN IMMEDIATE; INSERT
 - Off leaves the row `usage_breakdown_products_enabled` = `false` and one audit row, from the old value (none when
   the row was absent) to `false`. On leaves `true` and one audit row from `false` to `true`.
 - A running app picks the change up at its next poll of either tool, when the popover is opened,
-  at a pick, a wake, a calendar change, or the midnight read; no relaunch is needed. A setting that cannot be read hides the product views until the
+  at a period pick that requests a report, a wake, a calendar change, or the midnight read; no
+  relaunch is needed. Picking `Today` makes no report request, so it does not read the setting. A setting that cannot be read hides the product views until the
   next read that succeeds.
 - If `sqlite3` answers that the database is locked, the app was writing at that moment and
   nothing was changed: run the line again.
@@ -792,7 +800,7 @@ rows are what is not known yet.
 | The product figures rest on undocumented fields | Claude's `seven_day_breakdown` is not a documented field; its shape or meaning can change without notice | The off switch ([The off switch](#the-off-switch)) |
 | A split around a reset for an account that is not identified | Such an account has no record to check a split against, so a split still describing the old week could show under `This week` until the provider's next reply | None planned until a reset is observed (see "Claude's split around a weekly reset") |
 | The view switch at a window expiry | When a window expires, the switch and the product view disappear until the reading's spans are resolved again | None planned; the resolution follows at once |
-| A setting change waits for a read | The off switch takes effect at the next poll of either tool, when the popover opens, or at the next pick, wake, calendar change or midnight read; nothing watches the database | None planned; no relaunch is needed |
+| A setting change waits for a read | The off switch takes effect at the next poll of either tool, when the popover opens, or at the next period pick that requests a report, wake, calendar change or midnight read; nothing watches the database | None planned; no relaunch is needed |
 | The off switch is a raw `sqlite3` line | The setting has no menu item; the documented line is the one agreed way around the app's audited settings write, and writes its own audit row | A menu item or a command, as a backlog item if wanted |
 | A product retry and a span refresh at one popover open | When reopening the popover starts both a successful product retry and a span refresh for the same reading, the refresh can put its earlier empty result back, leaving projects visible until the next external read (`App/PollCoordinator.swift`, `retryProductsIfNeeded` and `refreshReadingSpans`) | None planned in step E; the next read request resolves it |
 | A setting change drawn one step late | If the hidden setting changes between polls, an open or a completed poll can briefly draw with the previous setting before the asynchronous setting read updates both tabs (`App/PollCoordinator.swift`, `refreshProductsSetting`) | None planned in step E; the read that follows draws both tabs right |
@@ -1001,8 +1009,8 @@ Step E:
   in `ReadingSpans.products` and drawn through `PeriodReports.currentProducts`. A refresh of the
   spans (`PollCoordinator.refreshSpansOnly`) reads no split row and keeps a week's products only
   while their evidence is unchanged. A failed read is tried again by
-  `PollCoordinator.retryProductsIfNeeded` at the popover opening, a pick, a wake or a calendar
-  change, deferred while a poll of the tool has begun its write and not published or finished,
+  `PollCoordinator.retryProductsIfNeeded` at the popover opening, a period pick that requests a
+  report, a wake or a calendar change, deferred while a poll of the tool has begun its write and not published or finished,
   and dropped at delivery if the reading or account changed or a poll wrote meanwhile
   (`AppViewModel.applyProducts`). (tests `PollCoordinatorProductViewTests`)
 - The render data: `DisplayFormatter+ProductView.swift` (`productParts`, `productView`,

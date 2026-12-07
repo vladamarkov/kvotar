@@ -1173,7 +1173,7 @@ final class PollCoordinator {
     }
 
     /// The read requests that read the hidden setting: a poll of either tool, the popover
-    /// opening, a pick, a wake, a calendar change, and the two scheduled reads of a new day (the
+    /// opening, a period pick that requests a report (not `Today`), a wake, a calendar change, and the two scheduled reads of a new day (the
     /// midnight timer, and a read that crossed midnight and starts again). Launch reads it on
     /// its own, before any restore draws. Each name is the `reason` its caller sends.
     static let settingReadReasons: Set<String> = ["poll", "open", "period", "wake", "calendar",
