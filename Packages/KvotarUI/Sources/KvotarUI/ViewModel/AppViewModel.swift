@@ -862,6 +862,7 @@ public final class AppViewModel: ObservableObject {
         defer {
             // A period change closes the in-place list: coming back finds it closed.
             if shownPeriod(tool) != shownBefore { expandedProjects[tool] = nil }
+            if tool == activeTab { releasePinIfNotDrawn(tool) }
         }
         switch render {
         case let .live(snapshot, forecast, state, attribution, offMachine, fastBurnDelta,

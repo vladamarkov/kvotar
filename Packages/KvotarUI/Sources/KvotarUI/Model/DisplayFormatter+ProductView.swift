@@ -130,8 +130,9 @@ extension DisplayFormatter {
     /// reads `— not reported` (E-30); a figure that cannot be used reads `—` with no card; a
     /// Claude reported zero beside a usage share above zero reads `<1%` with both figures
     /// (E-29); any other figure that rounds to zero reads `<1%` when it is above zero, `0%`
-    /// otherwise; and a coding agent beside an ordinary value opens the "every computer" card
-    /// (E-28). Other rows are inert.
+    /// otherwise; and a coding agent beside an ordinary value, a whole percent, opens the "every
+    /// computer" card (E-28). A `<1%` with no E-29 card (Anthropic reported a positive fraction)
+    /// is not an ordinary value, so that row is inert like every other row.
     static func productRow(_ row: WeeklySplit.Row, index: Int,
                            tool: Tool) -> LocalActivitySection.ProductRow {
         let name = row.displayName ?? row.key ?? ""
@@ -155,16 +156,16 @@ extension DisplayFormatter {
             return make(LocalActivitySection.unusableValue, nil, nil)
         }
         let share = usableFigure(row.percentOfUsage)
-        let value: String
         if limit.rounded() == 0 {
             if tool == .claude, limit == 0, let share, share > 0 {
                 return make(LocalActivitySection.lessThanOneValue, .productLessThanOne,
                             .lessThanOne, ["share": shareNumber(share)])
             }
-            value = limit > 0 || (share ?? 0) > 0 ? LocalActivitySection.lessThanOneValue : "0%"
-        } else {
-            value = "\(wholeNumber(limit))%"
+            if limit > 0 || (share ?? 0) > 0 {
+                return make(LocalActivitySection.lessThanOneValue, nil, nil)
+            }
         }
+        let value = "\(wholeNumber(limit))%"
         return isCodingAgent(row, tool: tool) ? make(value, .productAgent, .agent) : make(value, nil, nil)
     }
 

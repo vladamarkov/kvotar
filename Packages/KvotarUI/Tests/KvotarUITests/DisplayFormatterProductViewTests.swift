@@ -138,6 +138,31 @@ final class DisplayFormatterProductViewTests: XCTestCase {
             XCTAssertFalse(card.contains("left ·"), card)
             XCTAssertFalse(card.contains("[") , card)
         }
+        // The content each target is handed, the bridge slot included, as the view passes it.
+        let delivered = rows(s).compactMap(\.cardContent) + [s.productView?.totalCardContent].compactMap { $0 }
+        XCTAssertEqual(delivered.count, 4)
+        for content in delivered { XCTAssertNil(content.bridge, content.body) }
+        XCTAssertEqual(delivered.map(\.body), cards)
+    }
+
+    /// A name the provider sent with Markdown punctuation shows exactly as sent, in the row
+    /// and in the card as the card draws it; the template's own emphasis still renders.
+    func testAProviderNameIsLiteralTextInItsCard() {
+        let name = "Studio *Beta* [x] _y_ `z` <https://e.x> ~w~"
+        let s = section(live([row(name, limit: nil), row("Claude Code", key: "claude_code", limit: 30),
+                              row(name, limit: 0, share: 3)]))
+        XCTAssertEqual(rows(s)[0].name, name)
+        for index in [0, 2] {
+            let card = try! XCTUnwrap(rows(s)[index].card)
+            let drawn = String(ExplanationCardView.rendered(card).characters)
+            XCTAssertTrue(drawn.contains(name), drawn)
+            XCTAssertFalse(drawn.contains("**"), drawn)
+        }
+        let line = ExplanationRegistry.liveLine(.verdictDetail, variant: .monthlyOnPace, tool: .claude,
+                                                values: ["pace": "$4.00", "limit": "120 *C_F*"],
+                                                missing: .noBurn)
+        let drawn = String(ExplanationCardView.rendered(try! XCTUnwrap(line.text)).characters)
+        XCTAssertTrue(drawn.contains("120 *C_F*"), drawn)
     }
 
     /// A saved split is labelled with its own report time, never the time Kvotar read it.
@@ -216,13 +241,20 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         XCTAssertNil(only(row("Chats", limit: 12)).explanation)
     }
 
-    /// A fractional figure that rounds to zero reads `<1%` without the `<1%` card.
+    /// A fractional figure that rounds to zero reads `<1%` without the `<1%` card, and a
+    /// `Claude Code` row showing that `<1%` is inert: it is not an ordinary value, so not the
+    /// "every computer" card either. A literal zero beside a usage share keeps its E-29 card.
     func testAFractionalLimitFigureNeverOpensTheLessThanOneCard() {
         let s = section(live([row("Chats", limit: 0.3), row("Design", limit: 10.4),
                               row("Claude Code", key: "claude_code", limit: 0.3, share: 4)]))
         XCTAssertEqual(rows(s).map(\.value), ["<1%", "10%", "<1%"])
         XCTAssertNil(rows(s)[0].explanation)
-        XCTAssertEqual(rows(s)[2].explanation, .productAgent)
+        XCTAssertNil(rows(s)[2].explanation)
+        XCTAssertNil(rows(s)[2].card)
+        let zero = section(live([row("Claude Code", key: "claude_code", limit: 0, share: 4)]))
+        XCTAssertEqual(rows(zero)[0].value, "<1%")
+        XCTAssertEqual(rows(zero)[0].explanation, .productLessThanOne)
+        XCTAssertEqual(rows(zero)[0].card?.contains("4%"), true)
     }
 
     /// Unusable figures never trap and never read "not reported"; the bar stays inside itself.

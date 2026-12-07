@@ -96,13 +96,13 @@ struct LocalActivitySectionView: View {
                 ProductBarView(segments: product.segments)
                     .padding(.top, 2)
                     .explainable(.productTotal, site: LocalActivitySection.productBarSite,
-                                 body: explanation == nil ? nil : product.totalCard)
+                                 content: explanation == nil ? nil : product.totalCardContent)
             }
         case .productTotal:
             if let product = section.productView, let left = product.totalLeft {
                 ProductTotalView(left: left, right: product.totalRight)
                     .explainable(.productTotal, site: LocalActivitySection.productTotalSite,
-                                 body: explanation == nil ? nil : product.totalCard)
+                                 content: explanation == nil ? nil : product.totalCardContent)
             }
         case .productHeading:
             HStack {
@@ -275,7 +275,8 @@ private struct ProductRowView: View {
     var body: some View {
         if let element = row.explanation {
             ProductRowContent(row: row)
-                .explainable(element, site: row.site, body: explanation == nil ? nil : row.card)
+                .explainable(element, site: row.site,
+                             content: explanation == nil ? nil : row.cardContent)
         } else {
             ProductRowContent(row: row)
         }

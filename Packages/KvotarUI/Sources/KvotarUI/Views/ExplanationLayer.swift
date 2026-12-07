@@ -91,6 +91,19 @@ extension View {
     /// likewise, the rule 8 line a percentage element opens with (REV-77/D-97). `site`
     /// disambiguates repeated elements. The whole modified view is the hover and click target and
     /// the anchor the card hangs under.
+    /// The same, with the card content already assembled by the model (the product view's
+    /// cards, whose content is tested as delivered). `nil` content leaves the view inert.
+    @ViewBuilder
+    func explainable(_ element: ExplanationElement, site: String,
+                     content: ExplanationCardContent?) -> some View {
+        if let content {
+            modifier(ExplainableModifier(target: ExplanationTarget(element, site: site),
+                                         content: content))
+        } else {
+            self
+        }
+    }
+
     @ViewBuilder
     func explainable(_ element: ExplanationElement, site: String = "",
                      body: String?, live: String? = nil, closing: String? = nil,
@@ -217,7 +230,8 @@ struct ExplanationCardView: View {
         .hoverCardChrome()
     }
 
-    private static func rendered(_ markdown: String) -> AttributedString {
+    /// A card part as the card draws it: inline Markdown.
+    static func rendered(_ markdown: String) -> AttributedString {
         (try? AttributedString(markdown: markdown,
                                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(markdown)
@@ -289,6 +303,9 @@ struct ExplanationCardOverlay: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: vm.activeCard)
             .onChange(of: vm.activeCard) { _, _ in placedAbove = nil }
+            // A pin whose target is no longer laid out has no card to draw; its scrim would
+            // swallow the next click. Release it.
+            .onChange(of: Set(anchors.keys)) { _, drawn in vm.pinnedTargetLeftRender(drawn: drawn) }
         }
     }
 

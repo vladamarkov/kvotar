@@ -540,11 +540,29 @@ public enum ExplanationRegistry {
                 continue
             }
             guard let value = values[name] ?? nil else { return nil }
-            filled += value
+            filled += literal(value)
             rest = rest[rest.index(after: close)...]
         }
         filled += rest
         return filled
+    }
+
+    /// A value as literal text inside a card, which the card view reads as inline Markdown: every
+    /// character Markdown would act on is escaped, so a name the provider sent (`Studio *Beta*`,
+    /// a currency code) shows exactly as sent. Every fill of a card goes through it. `<` is
+    /// escaped only where it could open a link (`<` then a letter), so `<1` stays as it is.
+    static func literal(_ value: String) -> String {
+        var out = ""
+        var chars = value.makeIterator()
+        var next = chars.next()
+        while let char = next {
+            next = chars.next()
+            if "\\*_`[]~".contains(char) || (char == "<" && next?.isLetter == true) {
+                out.append("\\")
+            }
+            out.append(char)
+        }
+        return out
     }
 
     /// Fill a live template from the values `DisplayFormatter` supplies (rule 4). The registry
@@ -565,7 +583,7 @@ public enum ExplanationRegistry {
         var line = template
         for (name, value) in values {
             guard let value else { return .dropped(missing) }
-            line = line.replacingOccurrences(of: "[\(name)]", with: value)
+            line = line.replacingOccurrences(of: "[\(name)]", with: literal(value))
         }
         assert(line.range(of: "\\[[A-Za-z]+\\]", options: .regularExpression) == nil,
                "\(element.specID)·\(variant.rawValue) \(tool): unfilled placeholder in \(line)")

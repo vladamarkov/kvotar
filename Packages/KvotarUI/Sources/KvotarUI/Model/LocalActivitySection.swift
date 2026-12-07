@@ -180,6 +180,10 @@ public struct LocalActivitySection: Sendable, Equatable {
 
     /// One product row: a colour chip, the name, a whole percent.
     public struct ProductRow: Sendable, Equatable {
+        /// The card exactly as the row hands it to its hover target: the whole card as its
+        /// body, never a "left · used" bridge line (a product's share is not a gauge).
+        var cardContent: ExplanationCardContent? { card.map { ExplanationCardContent(body: $0) } }
+
         /// The row's colour, by its position in the provider's order; the same for its chip and
         /// its bar segment.
         public let palette: Int
@@ -220,6 +224,12 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// The product view: a bar against the whole weekly limit, the provider's total, the column
     /// heading and one row per product.
     public struct ProductView: Sendable, Equatable {
+        /// The total's card exactly as the bar and the total hand it to their hover targets,
+        /// with no bridge line.
+        var totalCardContent: ExplanationCardContent? {
+            totalCard.map { ExplanationCardContent(body: $0) }
+        }
+
         public let segments: [ProductSegment]
         /// `46% used`, or `46% used · split as of Tue 10 Nov, 2:03 am`; `nil` when the split
         /// came with no weekly percent.
@@ -394,6 +404,36 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// The rows the view draws, top to bottom. `projectsExpanded` is the view model's in-place
     /// expansion of the hidden projects (`AppViewModel.projectsExpanded`); the hidden rows are
     /// drawn only when the overflow opens in place. The single place the order is decided.
+    /// Whether `target` is one of the targets `drawsProductTarget` answers for.
+    public static func ownsProductTarget(_ target: ExplanationTarget) -> Bool {
+        if target.element == .byProject { return target.site == byProjectButtonSite }
+        return [.productTotal, .productAgent, .productLessThanOne,
+                .productNotReported].contains(target.element)
+    }
+
+    /// Whether the section draws `target` as a card target, for the targets it owns that come
+    /// and go with the product view: the `By project` button and the product view's bar, total
+    /// and rows. `nil` for any other target. A pin on a target the section no longer draws is
+    /// released (`AppViewModel.releasePinIfNotDrawn`).
+    public func drawsProductTarget(_ target: ExplanationTarget) -> Bool? {
+        guard Self.ownsProductTarget(target) else { return nil }
+        let element = target.element
+        if element == .byProject, target.site == Self.byProjectButtonSite {
+            return viewSwitch != nil && byProjectCard != nil
+        }
+        guard view == .product, let productView else { return false }
+        switch target.site {
+        case Self.productBarSite: return element == .productTotal && productView.totalCard != nil
+        case Self.productTotalSite:
+            return element == .productTotal && productView.totalCard != nil
+                && productView.totalLeft != nil
+        default:
+            return productView.rows.contains {
+                $0.site == target.site && $0.explanation == element && $0.card != nil
+            }
+        }
+    }
+
     public func visibleRows(projectsExpanded: Bool) -> [VisibleRow] {
         var rows: [VisibleRow] = [.title]
         // The switch is always drawn, also with a single step.

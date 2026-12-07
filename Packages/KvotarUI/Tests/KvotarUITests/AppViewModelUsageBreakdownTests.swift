@@ -316,9 +316,16 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         XCTAssertEqual(vm.claudeState.localActivity?.view, .project, "kept on the other week")
         vm.selectPeriod(.today, tool: .claude, now: now)
         XCTAssertNil(vm.claudeState.localActivity?.viewSwitch, "Today has no split")
-        vm.selectPeriod(.thisWeek, tool: .codex, now: now)
         vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        // A real visit to the other tab and back.
+        vm.selectTab(.codex, now: now)
+        XCTAssertEqual(vm.activeTab, .codex)
+        vm.selectPeriod(.thisWeek, tool: .codex, now: now)
+        vm.selectTab(.claude, now: now)
+        XCTAssertEqual(vm.activeTab, .claude)
+        XCTAssertEqual(vm.claudeState.localActivity?.period, .thisWeek)
         XCTAssertEqual(vm.claudeState.localActivity?.view, .project, "kept after the other tab")
+        XCTAssertFalse(visible(vm, .claude).contains(.productBar), "the week still shows projects")
         vm.selectView(.product, now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.view, .product)
 
@@ -344,6 +351,38 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         vm.selectView(.product, now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.view, .product)
         XCTAssertNil(vm.pinnedCard, "By product has no card")
+    }
+
+    /// A pin lives only while its target is drawn: the product total pinned, then the setting
+    /// turned off with the popover open, releases the pin; so does a new reading without the
+    /// pinned row. A render that keeps the target keeps the pin.
+    func testAPinnedProductTargetThatLeavesTheRenderReleasesItsPin() {
+        let vm = rendered()
+        vm.selectTab(.claude, now: now)
+        vm.resolveProducts(tool: .claude, [.thisWeek: split("Claude Code")], now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        let total = ExplanationTarget(.productTotal, site: LocalActivitySection.productTotalSite)
+        XCTAssertNotNil(vm.claudeState.localActivity?.productView?.totalCard)
+        vm.togglePinnedCard(total)
+        vm.refreshFreshness(now: now)
+        XCTAssertEqual(vm.pinnedCard, total, "still drawn: kept")
+        vm.setProductsEnabled(false, now: now)
+        XCTAssertNil(vm.pinnedCard, "the setting turned off removed the total")
+
+        vm.setProductsEnabled(true, now: now)
+        let row = ExplanationTarget(.productAgent, site: LocalActivitySection.productRowSite(0))
+        vm.togglePinnedCard(row)
+        XCTAssertEqual(vm.pinnedCard, row)
+        vm.resolveProducts(tool: .claude, [.thisWeek: split("Chats")], now: now)
+        XCTAssertNil(vm.pinnedCard, "a new reading without the pinned row")
+
+        // Any other target: released when the overlay no longer lays it out.
+        let other = ExplanationTarget(.breakdownTitle, site: LocalActivitySection.titleSite)
+        vm.togglePinnedCard(other)
+        vm.pinnedTargetLeftRender(drawn: [other, total])
+        XCTAssertEqual(vm.pinnedCard, other)
+        vm.pinnedTargetLeftRender(drawn: [total])
+        XCTAssertNil(vm.pinnedCard)
     }
 
     /// One switch for both tabs: turning the setting off hides Claude's products and Codex's
