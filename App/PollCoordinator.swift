@@ -379,6 +379,10 @@ final class PollCoordinator {
 
     // MARK: Codex's weekly history (docs/spec/usage-breakdown.md, "Codex's weekly history")
 
+    /// Codex's history step after a poll: given the poll's due time and a way to hand an
+    /// accepted 429's wait to the sleeper running it, returns a later deadline, or nil.
+    typealias HistoryStep = @MainActor (Date, @escaping @Sendable (Date) -> Void) async -> Date?
+
     /// The longest a history request may run, and never past the ordinary poll's due time.
     var historyDeadline: TimeInterval = 10
     /// The positive jitter added to the 120-second wait after a history 429 with a zero or
@@ -402,8 +406,6 @@ final class PollCoordinator {
     /// The wait an accepted history 429 with a zero or absent `Retry-After` set (one with a
     /// value sets the hold instead). Read by the ordinary poll's guard.
     private var historyPollNotBefore: Date?
-    /// Hands an accepted history 429's wait to the active sleeper, at once.
-    private var historyDeadlinePublisher: (@Sendable (Date) -> Void)?
     /// The accepting write in progress: its deadline and its ticket's revocation. It holds the
     /// ordinary poll only while it can still land.
     private var historyAcceptance: (deadline: Date, revocation: SQLiteStore.CodexHistoryRevocation)?
@@ -491,9 +493,9 @@ final class PollCoordinator {
             skipSleepAfterHistoryForTesting = false
         }
         await sleepRespectingHold(tool: .codex, adapter: codex, total: interval,
-                                  from: completedAt) { [weak self] due in
+                                  from: completedAt) { [weak self] due, publish in
             await self?.runHistoryStep(gate: gate, account: account, snapshot: snapshot,
-                                       due: due) ?? nil
+                                       due: due, publish: publish) ?? nil
         }
         return settled
     }
@@ -507,6 +509,15 @@ final class PollCoordinator {
         let task = Task { [weak self] in
             guard let self else { return }
             await self.runLoop(tool: .codex, adapter: self.codex)
+        }
+        tasks.append(task)
+        return task
+    }
+    /// Runs the real loop for Claude alone, beside a Codex loop started on its own. Tests only.
+    func startClaudeLoopForTesting() -> Task<Void, Never> {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runLoop(tool: .claude, adapter: self.claude)
         }
         tasks.append(task)
         return task
@@ -869,7 +880,7 @@ final class PollCoordinator {
             startRetentionIfNeeded()
 
             let interval: TimeInterval
-            var history: (@MainActor (Date) async -> Date?)?
+            var history: HistoryStep?
             switch outcome {
             case .success:
                 successfulPolls[tool, default: 0] += 1
@@ -933,9 +944,10 @@ final class PollCoordinator {
                         busy: successfulPolls[tool] == 1 || activation[tool] != activationBefore
                             || boundaryReplacedWait,
                         hasStore: store != nil)
-                    history = { [weak self] due in
+                    history = { [weak self] due, publish in
                         await self?.runHistoryStep(gate: gate, account: account,
-                                                   snapshot: snapshot, due: due) ?? nil
+                                                   snapshot: snapshot, due: due,
+                                                   publish: publish) ?? nil
                     }
                 }
             case .rateLimited(let retryAfter, let details):
@@ -1079,19 +1091,17 @@ final class PollCoordinator {
     /// the fixed deadline taken from the poll's completion. The deadline ends the step even while
     /// it waits on the store: the step is cancelled (its ticket revoked, so late work changes
     /// nothing) and the wait goes on to the next poll. A step that finishes in time with its own
-    /// deadline (an accepted history 429's wait) replaces the fixed one.
+    /// deadline (an accepted history 429's wait) replaces the fixed one. The step is handed its
+    /// own way to pass that deadline to this sleeper early; no other sleeper can take it away.
     private func sleepRespectingHold(tool: Tool, adapter: any AccountAdapter,
                                      total: TimeInterval, from anchor: Date? = nil,
-                                     before: (@MainActor (Date) async -> Date?)? = nil) async {
+                                     before: HistoryStep? = nil) async {
         let sleeper = Task { [weak self] in
             var deadline = (anchor ?? Date()).addingTimeInterval(max(1, total))
             if let before, !Task.isCancelled,
-               let replaced = await Self.runBounded(before, until: deadline, register: { publish in
-                   self?.historyDeadlinePublisher = publish
-               }) {
+               let replaced = await Self.runBounded(before, until: deadline) {
                 deadline = replaced
             }
-            self?.historyDeadlinePublisher = nil
             self?.sleeperDeadlineForTesting?(deadline)
             if self?.skipSleepAfterHistoryForTesting == true { return }
             while !Task.isCancelled {
@@ -1129,16 +1139,14 @@ final class PollCoordinator {
     /// first; otherwise the step is cancelled and left to wind down on its own, so a store wait
     /// inside it never holds the next poll.
     ///
-    /// `register` receives a way for the step to hand over its own deadline early (an accepted
-    /// history 429's wait, before its bookkeeping is written): the wait then takes it at once,
-    /// and the step finishes on its own.
-    private static func runBounded(_ step: @escaping @MainActor (Date) async -> Date?,
-                                   until deadline: Date,
-                                   register: (@escaping @Sendable (Date) -> Void) -> Void)
-        async -> Date? {
+    /// The step is handed a way to give its own deadline early (an accepted history 429's wait,
+    /// before its bookkeeping is written): the wait then takes it at once, and the step finishes
+    /// on its own.
+    private static func runBounded(_ step: @escaping HistoryStep,
+                                   until deadline: Date) async -> Date? {
         let gate = FirstResult()
-        register { gate.resume(.some($0)) }
-        let work = Task { @MainActor in await step(deadline) }
+        let publish: @Sendable (Date) -> Void = { gate.resume(.some($0)) }
+        let work = Task { @MainActor in await step(deadline, publish) }
         let timer = Task {
             let wait = max(0, deadline.timeIntervalSinceNow)
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
@@ -1198,8 +1206,10 @@ final class PollCoordinator {
     /// store (no ticket sends nothing), a cancellation check, the request under one deadline
     /// (the earlier of `due` and `historyDeadline`), the delivery checks, then the accepting
     /// write. Returns a later deadline for the next poll after an accepted 429, else nil.
+    /// `publish` hands an accepted 429's wait to the sleeper that runs this step, at once.
     private func runHistoryStep(gate sampled: CodexHistoryGate, account: AccountKey,
-                                snapshot: QuotaSnapshot, due: Date) async -> Date? {
+                                snapshot: QuotaSnapshot, due: Date,
+                                publish: @escaping @Sendable (Date) -> Void) async -> Date? {
         guard let codexHistory, let store else { return nil }
         var gate = sampled
         let proof = gate.identified ? await codexHistory.historyBindingProof(for: account) : nil
@@ -1237,7 +1247,7 @@ final class PollCoordinator {
         // and waiting for the store changes nothing.
         return await withTaskCancellationHandler {
             await requestHistory(ticket: ticket, proof: proof, account: account,
-                                 due: due, reader: codexHistory, store: store)
+                                 due: due, reader: codexHistory, store: store, publish: publish)
         } onCancel: {
             ticket.revocation.revoke()
         }
@@ -1247,7 +1257,8 @@ final class PollCoordinator {
     private func requestHistory(ticket: SQLiteStore.CodexHistoryTicket, proof: CodexHistoryProof,
                                 account: AccountKey, due: Date,
                                 reader codexHistory: any CodexHistoryReading,
-                                store: SQLiteStore) async -> Date? {
+                                store: SQLiteStore,
+                                publish: @escaping @Sendable (Date) -> Void) async -> Date? {
         let serial = proof.serial
         let startedUnder = activation[.codex]
         let remaining = min(due.timeIntervalSinceNow, historyDeadline)
@@ -1298,7 +1309,8 @@ final class PollCoordinator {
             historyRefusalBaseline[account] = proof.signInChanges
             return nil
         case .rateLimited(let retryAfter):
-            return await historyRateLimited(retryAfter: retryAfter, at: arrivedAt)
+            return await historyRateLimited(retryAfter: retryAfter, at: arrivedAt,
+                                            publish: publish)
         default:
             return nil
         }
@@ -1369,7 +1381,8 @@ final class PollCoordinator {
     /// the refusal's time, its health row and its persisted deadline. Zero or absent: 120 s plus
     /// the jitter, with the refused-recently floor and no stored hold. Returns the next poll's
     /// earliest time.
-    private func historyRateLimited(retryAfter: Int?, at refusedAt: Date) async -> Date {
+    private func historyRateLimited(retryAfter: Int?, at refusedAt: Date,
+                                    publish: @Sendable (Date) -> Void) async -> Date {
         let details = RateLimit429Details(statusCode: 429, headers: [:], body: nil,
                                           category: (retryAfter ?? 0) > 0 ? "rate_pressure"
                                               : (retryAfter == nil ? "unknown" : "transient"),
@@ -1378,7 +1391,7 @@ final class PollCoordinator {
             // The hold is set here, synchronously, before any bookkeeping is awaited: the
             // ordinary poll's own guard (`waitOutHistoryWait`) reads it.
             let step = backoff[.codex]!.rateLimited(retryAfter: seconds, now: refusedAt)
-            historyDeadlinePublisher?(refusedAt.addingTimeInterval(step.waitSeconds))
+            publish(refusedAt.addingTimeInterval(step.waitSeconds))
             await writePollHealthEvent(tool: .codex, retryAfter: seconds, step: step,
                                        details: details)
             if let holdUntil = backoff[.codex]!.holdUntil {
@@ -1393,7 +1406,7 @@ final class PollCoordinator {
         let notBefore = refusedAt.addingTimeInterval(120 + max(0, min(5, historyJitter())))
         // Published before any bookkeeping is awaited, so the next ordinary poll sees it.
         historyPollNotBefore = notBefore
-        historyDeadlinePublisher?(notBefore)
+        publish(notBefore)
         await writePollHealthEvent(tool: .codex, retryAfter: 0, step: step, details: details)
         return notBefore
     }

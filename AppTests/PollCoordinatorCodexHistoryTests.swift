@@ -1320,4 +1320,33 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let state = try await attemptState()
         XCTAssertNil(state.lastAttemptAt, "no reservation")
     }
+
+    // MARK: Final fixes
+
+    /// Both real loops: Codex's history GET is held while Claude's loop polls and starts its own
+    /// sleep; the GET then answers 429 with `Retry-After: 5` and the health write is blocked for
+    /// 20 s. Claude's sleeper does not take Codex's way to hand over the wait: the next ordinary
+    /// Codex request comes about 5 s after the refusal.
+    func testAClaudeSleeperDoesNotTakeCodexsAcceptedWait() async throws {
+        try await recordPreviousWeek()
+        network.script(.hold(429, ["Retry-After": "5"], "{}"))
+        coordinator.onHistoryOutcomeForTesting = { [unowned self] outcome, accepted in
+            if accepted, case .rateLimited = outcome { self.holdWriter(20) }
+        }
+        startLoop([1, 120])
+        let arrived = await until { self.network.hasArrived }
+        XCTAssertTrue(arrived)
+        let claudeLoop = coordinator.startClaudeLoopForTesting()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        network.release()
+        let third = await waitForUsage(3, within: 14)
+        let times = network.usageTimes
+        claudeLoop.cancel()
+        await claudeLoop.value
+        await stopLoop()
+        XCTAssertTrue(third, "the next ordinary request came before the bookkeeping ended")
+        let gap = try thirdGap(times)
+        XCTAssertGreaterThanOrEqual(gap, 5)
+        XCTAssertLessThan(gap, 12)
+    }
 }
