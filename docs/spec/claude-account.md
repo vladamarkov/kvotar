@@ -201,7 +201,7 @@ later, without notice, get the lenient decode.
 
 `limits[]` carries the bars claude.ai's usage page draws. (`scopedLimits`,
 `ClaudeUsageResponse.LimitEntry`; tests `testScopedWeeklyLimitMapped`,
-`testNoLimitsArrayYieldsNoScopedLimits`)
+`testNoLimitsArrayYieldsNoScopedLimits`, `testObjectInScopeSurfaceKeepsScopedLimits`)
 
 - **Only `kind: "weekly_scoped"` is read.** `session` and `weekly_all` restate `five_hour` and
   `seven_day`, which stay the source of the two windows. `group`, `is_active` and `severity` are
@@ -210,6 +210,8 @@ later, without notice, get the lenient decode.
   nothing keys on an id or on the name's value.
 - **An entry with no model name is skipped**, including a surface-scoped one, and counted in a log
   line. Reason: a placeholder row states a fact about a limit nobody can name.
+- **`scope.surface` is not decoded,** so its value, of any type, cannot affect the list. Nothing
+  reads it, and an object there would otherwise fail its entry and, with it, every scoped limit.
 - **Used percent is the whole-number `percent`, verbatim.** It matches claude.ai's bar.
 - **The reset is parsed like a window's;** an unparseable one becomes `nil`, silently.
 - **The width is seven days,** because `weekly_scoped` names the period. No secondary window.
@@ -436,7 +438,7 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Money unit guessed | `monthlyLimit(from:)` falls back to `USD` and exponent 2; `orgManagedExtraUsage` falls back to exponent 2 and passes a missing currency as `nil`. Two missing currencies pass the coherence check | Build nothing when the currency is missing |
 | Enterprise flag written, never read | `cachedIsEnterprise`; its comment says it drives the prepaid skip and badge | Remove it, or fix the comment |
 | Stale code comments | Adapter type doc names `PollEngine` (it is `PollCoordinator`); `coldPollThreshold` cites a 300 s cadence (120 s); `ClaudeUsageResponse.limits` cites a private polling document; `QuotaSnapshot.primaryWindowSeconds` says `nil` on Claude (always 18,000); `HTTPFetcher` and the `ClaudeResponses` header say two endpoints (three); `ExtraUsageResponse.usedCredits` cites a nonexistent `decimalUsedCredits` (it is `decimal(from:)`) | Fix with the next change to each file |
-| Claude's split by product is ignored | `seven_day_breakdown` is not decoded; `scope.surface` is declared as text and never used | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#claudes-saved-split)): stop decoding `scope.surface` (its step A), then decode and save the split on its own (its step B) |
+| Claude's split by product is ignored | `seven_day_breakdown` is not decoded | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#claudes-saved-split)): decode and save the split on its own (its step B) |
 
 ## Code and tests
 

@@ -11,8 +11,8 @@ None.
 
 ## Decided
 
-The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **None
-of it is built.** The code changes are the rows of *Known gaps*; they land on one branch, in the
+The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Step A
+is built; steps B to F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
@@ -66,7 +66,8 @@ steps of [How it lands](#how-it-lands).
 
 ## About this page
 
-This page is the agreed specification for work that is **not built yet**. Until a step lands,
+This page is the agreed specification for work that is **mostly not built yet**: step A is
+built, steps B to F are not. Until a step lands,
 the pages it names describe what the app does; each carries a short pointer here. As each step
 of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
 moves the matching rows out of *Known gaps*.
@@ -538,7 +539,7 @@ command-line tool, and its JSON output does not change.
 
 | Step | Delivers | Pages it rewrites |
 |---|---|---|
-| **A** | Stop decoding the unused `scope.surface` field of a scoped limit: an object there drops Claude's whole limits list today | [Claude account](claude-account.md) |
+| **A** | The unused `scope.surface` field of a scoped limit is no longer decoded, so an object there no longer drops Claude's whole limits list | [Claude account](claude-account.md) |
 | **B** | Decode Claude's split on its own; the record of weekly windows for both tools; the saved split; one additive migration | [Claude account](claude-account.md), [storage](storage.md), [quota readings](quota-readings.md) |
 | **C** | The local report by project for any period | [Local usage](local-usage.md) |
 | **D** | The section: period switch, project view, the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
@@ -581,13 +582,12 @@ app does today, so it gains the new request only in step F, with the code.
 
 ## Known gaps
 
-Everything on this page is unbuilt. The code rows name the step that closes them; the evidence
+Everything on this page except step A is unbuilt. The code rows name the step that closes them; the evidence
 rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
 | The section does not exist | `LOCAL ACTIVITY · TODAY` shows today only; the Elsewhere estimate is the `Not seen locally` header fact | Steps C and D |
-| An object in `scope.surface` drops Claude's limits list | The field is declared as text; one entry that fails to decode removes every scoped limit | Step A. The wider gap, any bad entry dropping the list, stays on [Claude account](claude-account.md#known-gaps) |
 | Claude's split is not read | `seven_day_breakdown` is ignored | Step B (saved), step E (shown) |
 | A weekly window is not recorded on its own | The permanent series keeps the weekly only beside a primary window with a value and a reset; only the newest detailed poll outlives two hours | Step B |
 | The local report covers one day | `DailyLocalReport` reads local midnight to now | Step C |
@@ -603,9 +603,14 @@ rows are what is not known yet.
 
 ## Code and tests
 
-None yet. Each step adds its own. Where the work will sit:
+Step A: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift`
+(`LimitEntry.Scope` no longer declares `surface`); test
+`ClaudeAccountAdapterTests.testObjectInScopeSurfaceKeepsScopedLimits`, fixture
+`usage_scoped_limits_surface_object.json`.
 
-- Claude's split and step A: `Packages/ClaudeAdapter` (`ClaudeResponses`, `ClaudeAccountAdapter`).
+Steps B to F add their own. Where the work will sit:
+
+- Claude's split: `Packages/ClaudeAdapter` (`ClaudeResponses`, `ClaudeAccountAdapter`).
 - The weekly-window record and the saved splits: `Packages/KvotarCore/Sources/KvotarCore/Storage`.
 - The period-aware report: `Packages/KvotarCore/Sources/KvotarCore/Attribution`
   (`DailyLocalReport`, `DailyLocalReportReader`), `SQLiteStore+DailyLocal.swift`.
