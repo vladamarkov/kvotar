@@ -54,6 +54,8 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
     private func rendered(withDailyReport: Bool = false) -> AppViewModel {
         let vm = AppViewModel()
         if withDailyReport {
+            // `Today` draws the per-model rows the privacy assertion hunts for.
+            vm.selectPeriod(.today, tool: .claude, now: now)
             vm.applyDailyReport(tool: .claude, .available(dailyReport()), now: now)
         }
         vm.apply(tool: .claude, snapshot: snapshot(), forecast: forecast(), state: .healthy,
@@ -186,6 +188,32 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
         let json = String(decoding: try encoder.encode(snapshot), as: UTF8.self)
 
         XCTAssertFalse(json.contains(email))
+        XCTAssertFalse(json.contains(project))
+        XCTAssertFalse(json.contains(model))
+    }
+
+    /// On a long period the walk records the project view the view draws: the projects heading
+    /// with its card, no cache-hit row, no title card (`This week` has none), and still no
+    /// project name or path.
+    func testALongPeriodRecordsOnlyWhatItDraws() throws {
+        let vm = rendered()
+        let week = DailyLocalReport(
+            tool: .claude, dayStart: now.addingTimeInterval(-2 * 86_400), readUntil: now,
+            totalTokens: 1_200, sessionCount: 1, cacheHitRatio: 0.5,
+            projects: [DailyLocalReport.Project(
+                name: "/Users/u/\(project)", tokens: 1_200,
+                models: [.init(model: model, tokens: 1_200, value: 0.2)],
+                latestEventAt: now.addingTimeInterval(-600), value: 0.2)],
+            lastEventAt: now.addingTimeInterval(-600), value: 0.2)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.applyPeriodReport(tool: .claude, period: .thisWeek, .read(.available(week)), now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.period, .thisWeek)
+        let claude = try XCTUnwrap(vm.explanationSnapshot(now: now)?.tools.first { $0.tool == "claude" })
+        let elements = claude.entries.map(\.element)
+        XCTAssertTrue(elements.contains(ExplanationElement.byProject.specID))
+        XCTAssertFalse(elements.contains(ExplanationElement.cacheHit.specID))
+        XCTAssertFalse(elements.contains(ExplanationElement.breakdownTitle.specID))
+        let json = String(decoding: try JSONEncoder().encode(claude), as: UTF8.self)
         XCTAssertFalse(json.contains(project))
         XCTAssertFalse(json.contains(model))
     }

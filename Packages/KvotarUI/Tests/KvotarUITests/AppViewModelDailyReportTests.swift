@@ -4,6 +4,8 @@ import KvotarCore
 
 /// STEP_177 — the daily report is retained per tool out of band from the poll paths: it survives
 /// a cached render, an unavailable state and a freshness tick, and never needs a poll to land.
+/// These shapes open the Usage breakdown on `5-hour`, so each test picks `Today` first: the
+/// section then draws the day report itself.
 @MainActor
 final class AppViewModelDailyReportTests: XCTestCase {
 
@@ -31,8 +33,16 @@ final class AppViewModelDailyReportTests: XCTestCase {
                                 cacheHitRatio: nil, projects: [p], lastEventAt: now, value: 0.01)
     }
 
-    func testReportAppliedBeforeAnyPollWaitsForTheRender() {
+    /// A view model with `Today` picked on both tabs. Picking before any poll renders nothing.
+    private func todayViewModel() -> AppViewModel {
         let vm = AppViewModel()
+        vm.selectPeriod(.today, tool: .claude, now: now)
+        vm.selectPeriod(.today, tool: .codex, now: now)
+        return vm
+    }
+
+    func testReportAppliedBeforeAnyPollWaitsForTheRender() {
+        let vm = todayViewModel()
         vm.applyDailyReport(tool: .claude, .available(report()), now: now)
         XCTAssertEqual(vm.claudeState.phase, .loading, "no poll yet — nothing to render into")
         XCTAssertEqual(vm.dailyReport(for: .claude), .available(report()))
@@ -42,7 +52,7 @@ final class AppViewModelDailyReportTests: XCTestCase {
     }
 
     func testReportAppliedAfterAPollReRendersAtOnce() {
-        let vm = AppViewModel()
+        let vm = todayViewModel()
         vm.apply(tool: .claude, snapshot: snapshot(), forecast: forecast(), state: .healthy, now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.availability, .loading)
         vm.applyDailyReport(tool: .claude, .available(report()), now: now)
@@ -51,7 +61,7 @@ final class AppViewModelDailyReportTests: XCTestCase {
     }
 
     func testCachedRenderKeepsTheReport() {
-        let vm = AppViewModel()
+        let vm = todayViewModel()
         vm.apply(tool: .codex, snapshot: snapshot(.codex), forecast: forecast(.codex), state: .healthy, now: now)
         vm.applyDailyReport(tool: .codex, .available(report(tool: .codex)), now: now)
         vm.applyCached(tool: .codex, state: .idleFallback, snapshot: snapshot(.codex),
@@ -62,7 +72,7 @@ final class AppViewModelDailyReportTests: XCTestCase {
     }
 
     func testUnavailableAccountDoesNotDiscardTheReport() {
-        let vm = AppViewModel()
+        let vm = todayViewModel()
         vm.apply(tool: .claude, snapshot: snapshot(), forecast: forecast(), state: .healthy, now: now)
         vm.applyDailyReport(tool: .claude, .available(report()), now: now)
         vm.applyUnavailable(tool: .claude, now: now)
@@ -72,7 +82,7 @@ final class AppViewModelDailyReportTests: XCTestCase {
     }
 
     func testFreshnessTickReRendersWithTheReport() {
-        let vm = AppViewModel()
+        let vm = todayViewModel()
         vm.apply(tool: .claude, snapshot: snapshot(), forecast: forecast(), state: .healthy, now: now)
         vm.applyDailyReport(tool: .claude, .unavailable(retained: report(), failedAt: now), now: now)
         vm.refreshFreshness(now: now.addingTimeInterval(600))
@@ -94,7 +104,7 @@ final class AppViewModelDailyReportTests: XCTestCase {
                           secondaryUsedPct: 14, secondaryResetsAt: nil,
                           rateLimitReached: false, planType: "pro", accountKey: key)
         }
-        let vm = AppViewModel()
+        let vm = todayViewModel()
         vm.setAccount(tool: .codex, account: a)
         vm.apply(tool: .codex, snapshot: keyed(a, used: 9), forecast: forecast(.codex),
                  state: .healthy, now: now)

@@ -93,20 +93,21 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
         XCTAssertEqual(positive.header?.accountBurn?.value, "Very low · <1 credit/hr")
     }
 
-    func testMonthlyNotSeenLocallyHidesZeroAndBoundsASmallPositive() {
+    func testMonthlyElsewhereHidesZeroAndBoundsASmallPositive() {
         let zeroSplit = MonthlyAttribution(localAmount: 10, offMachineAmount: 0,
                                            unattributedAmount: 0, usedAmount: 10)
         let zero = DisplayFormatter.codex(state: .nullWindow, snapshot: snapshot(monthly: monthly()),
                                           forecast: codexForecast(), monthlyAttribution: zeroSplit,
                                           now: nowHealthy)
-        XCTAssertNil(zero.header?.notSeenLocally)
+        XCTAssertNil(zero.localActivity?.elsewhere)
 
         let smallSplit = MonthlyAttribution(localAmount: 9.6, offMachineAmount: 0.4,
                                             unattributedAmount: 0, usedAmount: 10)
         let small = DisplayFormatter.codex(state: .nullWindow, snapshot: snapshot(monthly: monthly()),
                                            forecast: codexForecast(), monthlyAttribution: smallSplit,
                                            now: nowHealthy)
-        XCTAssertEqual(small.header?.notSeenLocally?.value, "<1 credit (est.)")
+        XCTAssertEqual(small.localActivity?.period, .thisMonth)
+        XCTAssertEqual(small.localActivity?.elsewhere?.value, "<1 credit (est.)")
     }
 
     func testMonthlyHealthyMenuBar() {

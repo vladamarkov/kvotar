@@ -502,6 +502,9 @@ final class ExplanationRegistryTests: XCTestCase {
         // Appended by STEP_178 for the daily local section and its recency marker.
         XCTAssertEqual(ExplanationElement.localActivity.specID, "E-23")
         XCTAssertEqual(ExplanationElement.projectRecency.specID, "E-24")
-        XCTAssertEqual(ExplanationElement.allCases.count, 24)
+        // Appended for the Usage breakdown section: its title and its projects heading.
+        XCTAssertEqual(ExplanationElement.breakdownTitle.specID, "E-25")
+        XCTAssertEqual(ExplanationElement.byProject.specID, "E-26")
+        XCTAssertEqual(ExplanationElement.allCases.count, 26)
     }
 }

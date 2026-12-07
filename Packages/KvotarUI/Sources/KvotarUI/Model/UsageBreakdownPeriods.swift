@@ -8,8 +8,15 @@ import KvotarCore
 enum UsageBreakdownPeriods {
 
     /// The five-hour width. A reading whose five-hour object is absent still carries this width
-    /// on Claude, so the width alone is not a window: the window needs a value too.
+    /// on Claude, so the width alone is not a window: the window needs a value too. A primary
+    /// with no reported width is read at the same fallback the header uses
+    /// (`QuotaSnapshot.primaryWindowLength`).
     static let fiveHourSeconds = 18_000
+
+    /// The primary window is five hours wide, by its reported width or the shared fallback.
+    static func primaryIsFiveHour(_ snapshot: QuotaSnapshot) -> Bool {
+        snapshot.primaryWindowLength == TimeInterval(fiveHourSeconds)
+    }
 
     /// The steps in switch order: `5-hour` when the reading carries a five-hour window, started or
     /// not; `Today` always; `This week` and `Last week` when it carries a weekly window, with or
@@ -34,11 +41,13 @@ enum UsageBreakdownPeriods {
         let wanted: LocalReportPeriod
         switch selection.hero?.id {
         case .primaryWindow?:
-            switch snapshot?.primaryWindowSeconds {
-            case fiveHourSeconds? where selection.hero?.usedPercent != nil: wanted = .fiveHour
-            case QuotaSnapshot.weeklyWindowSeconds? where selection.hero?.usedPercent != nil:
+            if let snapshot, selection.hero?.usedPercent != nil, primaryIsFiveHour(snapshot) {
+                wanted = .fiveHour
+            } else if snapshot?.primaryWindowSeconds == QuotaSnapshot.weeklyWindowSeconds,
+                      selection.hero?.usedPercent != nil {
                 wanted = .thisWeek
-            default: wanted = .today
+            } else {
+                wanted = .today
             }
         case .secondaryWindow?: wanted = .thisWeek
         case .monthly?: wanted = .thisMonth
@@ -57,7 +66,7 @@ enum UsageBreakdownPeriods {
 
     static func hasFiveHourWindow(_ snapshot: QuotaSnapshot?) -> Bool {
         guard let snapshot else { return false }
-        return snapshot.primaryWindowSeconds == fiveHourSeconds && snapshot.primaryUsedPct != nil
+        return primaryIsFiveHour(snapshot) && snapshot.primaryUsedPct != nil
     }
 
     /// A week-wide primary with a value or a reset, or a secondary that is a week wide or

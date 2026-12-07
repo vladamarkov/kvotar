@@ -234,9 +234,10 @@ extension DisplayFormatter {
             return .init(value: "\(amount) (est.)", explanation: .monthlyOffMachine, card: card,
                          live: nil)
         case .fiveHour, .thisWeek:
-            let width = period == .fiveHour ? UsageBreakdownPeriods.fiveHourSeconds
-                                            : QuotaSnapshot.weeklyWindowSeconds
-            guard snapshot.primaryWindowSeconds == width, snapshot.primaryUsedPct != nil,
+            let measured = period == .fiveHour
+                ? UsageBreakdownPeriods.primaryIsFiveHour(snapshot)
+                : snapshot.primaryWindowSeconds == QuotaSnapshot.weeklyWindowSeconds
+            guard measured, snapshot.primaryUsedPct != nil,
                   !snapshot.isLowAllowanceShape, !retrospective else { return nil }
             let unknown = ElsewhereUnknown.row(tool: tool)
             if stale { return unknown }

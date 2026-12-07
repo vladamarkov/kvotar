@@ -2,8 +2,9 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// STEP_177 — the `LOCAL ACTIVITY · TODAY` payload: three distinct empty-ish states, retained
-/// numbers under a dated qualifier, a recent rate that ages out, and value rows on every plan.
+/// The Usage breakdown section, by project (docs/spec/usage-breakdown.md): distinct empty-ish
+/// states, retained numbers under a dated qualifier, a recent rate that ages out, value rows on
+/// every plan that never follow the period, and what each period draws.
 final class DisplayFormatterLocalActivityTests: XCTestCase {
 
     private let now = Date(timeIntervalSince1970: 1_789_048_800)   // 2026-09-10 14:00 UTC
@@ -124,19 +125,20 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             attribution: attribution(computedAt: now), snapshot: snapshot(), now: now)
         XCTAssertEqual(s.availability, .available)
         XCTAssertNil(s.statusCopy)
-        XCTAssertEqual(s.summary?.label, "Claude Code")
+        XCTAssertEqual(s.summary?.label, "On this Mac")
         XCTAssertEqual(s.summary?.value, "1.6M tokens · 3 sessions")
         XCTAssertEqual(s.summary?.explanation, .localActivity)
         XCTAssertEqual(s.cacheHit, "71%")
         XCTAssertEqual(s.recentRate, "~350 tokens/min")
-        // Top two by tokens, then the most recent — the (no project) row, kept and named.
-        XCTAssertEqual(s.projects.map(\.name), ["big", "mid", "(no project)"])
-        XCTAssertEqual(s.projects.map(\.fullName), ["/Users/u/big", "/Users/u/mid", nil])
-        XCTAssertEqual(s.projects.map(\.isMostRecent), [false, false, true])
+        // The top five by tokens, the (no project) row kept and named, the marker on the newest.
+        XCTAssertEqual(s.projects.map(\.name), ["big", "mid", "(no project)", "tiny"])
+        XCTAssertEqual(s.projects.map(\.fullName), ["/Users/u/big", "/Users/u/mid", nil,
+                                                    "/Users/u/tiny"])
+        XCTAssertEqual(s.projects.map(\.isMostRecent), [false, false, true, false])
         XCTAssertEqual(s.projects[0].models.map(\.name), ["fable-5-1", "sonnet-5"])
         XCTAssertEqual(s.projects[0].models.map(\.tokens), ["1.0M", "200k"])
         XCTAssertEqual(s.projects[2].models.map(\.name), ["Unknown model"])
-        XCTAssertEqual(s.moreCount, 1)
+        XCTAssertEqual(s.moreCount, 0)
         XCTAssertEqual(s.valueRows.map(\.value), ["$2.00", "$8.20", "$33.97"])
         XCTAssertEqual(s.lastEventAt, dayStart.addingTimeInterval(13 * 3600))
         XCTAssertEqual(s.readAt, now)
@@ -148,7 +150,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         let s = DisplayFormatter.localActivitySection(
             tool: .codex, report: .available(one), attribution: nil,
             snapshot: snapshot(plan: "plus", tool: .codex), now: now)
-        XCTAssertEqual(s.summary?.label, "Codex")
+        XCTAssertEqual(s.summary?.label, "On this Mac")
         XCTAssertEqual(s.summary?.value, "10 tokens · 1 thread")
         XCTAssertEqual(s.projects[0].models[0].name, "gpt-5.5")
     }
@@ -202,26 +204,33 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
     /// The overflow label is composed by the formatter, never pluralised in a view, and absent
     /// when nothing is hidden.
     func testOverflowLabelIsComposedAndAbsentWhenNothingIsHidden() {
-        let many = built(populated)
+        let many = built(report(populated.projects + [
+            project("/Users/u/x", tokens: 500, at: 7 * 3600, models: [("m", 500)]),
+            project("/Users/u/y", tokens: 400, at: 6 * 3600, models: [("m", 400)]),
+        ]))
+        XCTAssertEqual(many.projects.count, 5)
         XCTAssertEqual(many.moreCount, 1)
-        XCTAssertEqual(many.overflowLabel, "1 more project")
+        XCTAssertEqual(many.overflow, .opensHistory(label: "1 more project"),
+                       "on Today the overflow opens that day's History")
 
         let two = built(report([
             project("/Users/u/big", tokens: 400, at: 10 * 3600, models: [("m", 400)]),
             project("/Users/u/mid", tokens: 300, at: 9 * 3600, models: [("m", 300)]),
         ]))
         XCTAssertEqual(two.moreCount, 0)
-        XCTAssertNil(two.overflowLabel)
+        XCTAssertNil(two.overflow)
     }
 
-    /// The collector's freshness tag stamps the **newest observed event of the day**, not the
-    /// poll and not the read: an old last event dates the evidence, never the reader.
-    func testSourceTagStampsTheNewestObservedEvent() {
+    /// The summary's card dates the **newest request of the period**, not the poll and not the
+    /// read: an old last request dates the evidence, never the reader. The section has no source
+    /// tag any more.
+    func testSummaryLiveLineStampsTheNewestRequest() {
         let s = built(report([
             project("/Users/u/big", tokens: 400, at: 14 * 3600 - 240, models: [("m", 400)]),
         ]))
-        XCTAssertEqual(s.sourceTag?.base, "Source: Claude Code JSONL")
-        XCTAssertEqual(s.sourceTag?.age, "4m ago")
+        XCTAssertEqual(s.summary?.explanationLive?.text, "*Newest request here: 4m ago.*")
+        XCTAssertEqual(DisplayFormatter.newestRequestLive(nil, tool: .claude, now: now).text, nil,
+                       "dropped when the period has no request")
     }
 
 
@@ -362,5 +371,116 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
                                                            groupedByAccount: grouped), label)
             XCTAssertEqual(shown?.contains(sentence), grouped, label)
         }
+    }
+
+    // MARK: - Periods (docs/spec/usage-breakdown.md, "The section" and "By project")
+
+    private func section(_ period: LocalReportPeriod,
+                         _ state: LocalPeriodReportState?,
+                         snapshot snap: QuotaSnapshot? = nil,
+                         tool: Tool = .claude) -> LocalActivitySection {
+        DisplayFormatter.localActivitySection(
+            tool: tool, report: .available(populated), attribution: attribution(computedAt: now),
+            snapshot: snap ?? snapshot(tool: tool), period: period,
+            periodReports: state.map { [period: $0] } ?? [:], now: now)
+    }
+
+    func testTodayTitleStepsAndCards() {
+        let s = built(populated)
+        XCTAssertEqual(s.period, .today)
+        XCTAssertEqual(s.title, "USAGE BREAKDOWN · TODAY")
+        XCTAssertEqual(s.steps.map(\.label), ["5-hour", "Today", "This week", "Last week"])
+        XCTAssertEqual(s.steps.filter(\.isSelected).map(\.period), [.today])
+        XCTAssertEqual(s.titleCard, ExplanationRegistry.breakdownTitleCard(period: .today,
+                                                                           tool: .claude))
+        XCTAssertNotNil(s.titleCard)
+        XCTAssertEqual(s.projectsCard, ExplanationRegistry.card(.byProject, tool: .claude))
+        XCTAssertTrue(s.showsRateRows)
+        XCTAssertNil(s.sinceLine)
+    }
+
+    /// A long period draws projects without their models, no rate rows and no app rows, an
+    /// overflow that opens in place with no marker on a hidden row, and today's value rows.
+    func testThisWeekDrawsProjectsOnlyAndExpandsInPlace() {
+        let week = DailyLocalReport(
+            tool: .claude, dayStart: now.addingTimeInterval(-3 * 86_400), readUntil: now,
+            totalTokens: 10_000, sessionCount: 4, cacheHitRatio: 0.4,
+            projects: (1...7).map { n in
+                DailyLocalReport.Project(name: "/Users/u/p\(n)", tokens: 1_000 * (8 - n),
+                                         models: [.init(model: "claude-fable-5-1",
+                                                        tokens: 1_000 * (8 - n), value: 0.1)],
+                                         latestEventAt: now.addingTimeInterval(-Double(n) * 60),
+                                         value: 0.1)
+            },
+            lastEventAt: now.addingTimeInterval(-60), value: 0.7)
+        let s = section(.thisWeek, .read(.available(week)))
+        XCTAssertEqual(s.title, "USAGE BREAKDOWN · THIS WEEK")
+        XCTAssertNil(s.titleCard, "This week's title is inert")
+        XCTAssertFalse(s.showsRateRows)
+        XCTAssertTrue(s.surfaces.isEmpty)
+        XCTAssertEqual(s.projects.count, 5)
+        XCTAssertTrue(s.projects.allSatisfy { $0.models.isEmpty })
+        guard case .expands(let label, let hidden)? = s.overflow else {
+            return XCTFail("expected an in-place overflow")
+        }
+        XCTAssertEqual(label, "2 more projects")
+        XCTAssertEqual(hidden.map(\.name), ["p6", "p7"])
+        XCTAssertFalse(hidden.contains(where: \.isMostRecent))
+        XCTAssertEqual(s.valueRows.map(\.value), ["$2.00", "$8.20", "$33.97"],
+                       "the value rows never follow the period")
+    }
+
+    func testPeriodStatesStayDistinct() {
+        let loading = section(.thisWeek, nil)
+        XCTAssertEqual(loading.availability, .loading)
+        let noRecord = section(.lastWeek, .noSpan(.noRecord))
+        XCTAssertEqual(noRecord.availability, .noRecord)
+        XCTAssertEqual(noRecord.statusCopy, "No record of last week")
+        XCTAssertTrue(noRecord.projects.isEmpty)
+        let unknown = section(.thisWeek, .noSpan(.unknownBounds))
+        XCTAssertEqual(unknown.availability, .unavailable)
+        XCTAssertEqual(unknown.statusCopy, "Local activity unavailable")
+        let empty = section(.thisWeek, .read(.available(report([], sessions: 0, cache: nil))))
+        XCTAssertEqual(empty.availability, .empty)
+        XCTAssertEqual(empty.statusCopy, "No local activity observed in this period")
+    }
+
+    /// A five-hour window at zero with no reset has not started: nothing recorded, no query, no
+    /// Elsewhere row.
+    func testUnstartedFiveHourSaysNothingRecorded() {
+        let unstarted = QuotaSnapshot(tool: .claude, primaryUsedPct: 0, primaryResetsAt: nil,
+                                      primaryWindowSeconds: 18_000, secondaryUsedPct: 14,
+                                      secondaryResetsAt: now.addingTimeInterval(86_400),
+                                      rateLimitReached: false, extraUsage: .disabled,
+                                      planType: "pro")
+        let s = DisplayFormatter.localActivitySection(
+            tool: .claude, report: .available(populated), attribution: nil,
+            snapshot: unstarted, period: .fiveHour,
+            offMachine: WindowAttribution(offMachinePct: 3, localPct: 0, unattributedPct: 0,
+                                          totalUsedPct: 3), now: now)
+        XCTAssertEqual(s.period, .fiveHour)
+        XCTAssertEqual(s.availability, .empty)
+        XCTAssertEqual(s.statusCopy, "No local activity observed in this period")
+        XCTAssertNil(s.elsewhere)
+    }
+
+    /// A pick the reading does not offer gives way to the opening step.
+    func testAPickTheReadingDoesNotOfferGivesWay() {
+        let s = section(.thisMonth, nil)
+        XCTAssertEqual(s.period, .today)
+    }
+
+    func testShortLastWeekTitleCarriesItsDates() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let start = calendar.date(from: DateComponents(year: 2026, month: 11, day: 3, hour: 9))!
+        let short = DailyLocalReport(tool: .claude, dayStart: start,
+                                     readUntil: start.addingTimeInterval(36 * 3600),
+                                     totalTokens: 0, sessionCount: 0, cacheHitRatio: nil,
+                                     projects: [], lastEventAt: nil, value: 0)
+        XCTAssertEqual(DisplayFormatter.shortWeekDates(period: .lastWeek, report: short), "3–4 Nov")
+        XCTAssertNil(DisplayFormatter.shortWeekDates(period: .thisWeek, report: short))
+        let s = section(.lastWeek, .read(.available(short)))
+        XCTAssertEqual(s.title, "USAGE BREAKDOWN · LAST WEEK · 3–4 NOV")
     }
 }
