@@ -106,8 +106,12 @@ gesture; two timings would make them disagree.
 - **One pinned thing at a time.** Pinning a card releases a pinned anatomy, and pinning the anatomy
   releases a card. (`togglePinnedCard`, `togglePinnedAnatomy`;
   `testPinReleasesAnatomyAndAnatomyReleasesPin`)
-- **Releasing a pin.** A click anywhere else (a clear scrim catches it), Esc, a tab switch, and
-  every popover or app-window open and close. Esc releases a pinned card first, then a pinned
+- **Releasing a pin.** A click anywhere else (a clear scrim catches it), Esc, a tab switch,
+  every popover or app-window open and close, and the pinned target leaving the render (the
+  product view's setting turned off, a new reading without the pinned row, any element no
+  longer laid out). Reason: a pin with no card on screen kept the scrim and swallowed the next
+  click. (`releasePinIfNotDrawn`, `pinnedTargetLeftRender`;
+  `AppViewModelUsageBreakdownTests.testAPinnedProductTargetThatLeavesTheRenderReleasesItsPin`) Esc releases a pinned card first, then a pinned
   anatomy; with nothing pinned it is passed through, so the popover's own Esc-to-close still
   works. The app window never closes on Esc ([app lifecycle](app-lifecycle.md#when-the-app-window-opens-and-closes)).
   (`AppViewModel.handleEscape`, `releaseExplanationLayer`, `QuotaSurfaceLifecycle.didOpen` /
@@ -154,6 +158,10 @@ Rules for a live line (`ExplanationRegistry.liveLine`):
   The card then shows its concept text alone. Reason: a half-filled sentence makes a claim the app
   cannot back. (`testLiveLineDropsOnAnyMissingValue`)
 - **A tool with no template has no line** (`—` in the table). (`testLiveLineDropsAsNoTemplateOnADashCell`)
+- **A filled value is literal text.** The card is read as inline Markdown, so every value a
+  fill puts in (a product name, a currency code) has its Markdown punctuation escaped and shows
+  exactly as sent; the template's own emphasis still renders. (`ExplanationRegistry.literal`;
+  `DisplayFormatterProductViewTests.testAProviderNameIsLiteralTextInItsCard`)
 - **The registry owns the words, the formatter owns the values.** `DisplayFormatter` supplies
   `[name]` values and never assembles prose. The placeholder list is closed and tested
   (`testPlaceholderVocabularyIsClosed`). Debug builds assert that no `[name]` and no doubled `%%`
@@ -213,13 +221,14 @@ element each tagged place carries, and its live line.
 | E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
 | E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where one click selects the project view and pins the card | — |
 | E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, filled from the provider's figures and its own time (`ExplanationRegistry.productCard`) |
-| E-28 Coding agent | A `Claude Code` product row with an ordinary value | The whole card `E-28·agent`, with the product's name |
+| E-28 Coding agent | A `Claude Code` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
 | E-29 Less than one | A Claude product row reading `<1%` for a reported 0 % beside a usage share above zero | The whole card `E-29·lessThanOne`, with the name and the share |
 | E-30 Not reported | A product row reading `— not reported` | The whole card `E-30·notReported`, with the name |
 
 Section titles are never explainable, with one exception: the usage breakdown's title, which
 opens its E-25 card on the three periods that have one. A row with no element is inert: an
-ordinary product row that is not a coding agent, and a product row reading `—`, have none.
+ordinary product row that is not a coding agent, a row reading `<1%` for a positive fraction,
+and a product row reading `—`, have none.
 Product rows are sited by position, so two rows with the same element keep their own places. (`RowView`,
 `OtherLimitsSectionView`, `LocalActivitySectionView`, `HeaderSectionView`;
 `DisplayFormatter.header`, `otherLimitRow`, `otherLimitLive`, `heroLive`, `longLimitCardLive`,

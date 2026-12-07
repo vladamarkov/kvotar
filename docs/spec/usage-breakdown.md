@@ -383,7 +383,25 @@ One line above the project list says so. It never prints zeros.
 - **The line is for a known week with no split only.** A split that could not be read, a reset
   that matches two recorded windows, or a week whose bounds are unknown draws the project view
   with no line and no switch. A read that failed is tried again once at the next read request (a
-  pick, the popover opening, a wake), never on its own.
+  pick, the popover opening, a wake, a calendar change), never on its own.
+- **A failed or ambiguous lookup wins over what was shown.** When the reading on screen is
+  resolved again (its five-hour window expired) and the weekly lookup fails or finds two
+  windows, the week drops whatever split or no-split line it showed, even one resting on the
+  same evidence, and shows projects only. (`ProductSplit.overridesHeld`;
+  `PollCoordinatorProductViewTests.testAFailedLookupAtARefreshClearsALiveSplit`,
+  `testAFailedLookupAtARefreshClearsANoSplitLine`)
+- **One week's failure is that week's alone.** When only the query for the previous record,
+  or for that week's rows, fails, `This week` keeps its bounds and its split and `Last week`
+  alone shows projects with no products, retried at the next request. When only the query for
+  the account's other recorded starts fails, the reading's own split cannot be judged, so
+  `This week` claims no products; both weeks keep their bounds.
+  (`ProductSplitResolutionTests.testAFailedPreviousRecordQueryLeavesThisWeekStanding`,
+  `testAFailedOtherStartsQueryClaimsNoLiveSplit`;
+  `PollCoordinatorProductViewTests.testOneWeeksFailedRowsLeaveTheOtherWeekDrawn`)
+- **A reading is judged by the poll time it was written with.** An account's first reading is
+  written when the account arrives; the published reading carries that same instant, so the
+  display accepts a split exactly when the writer saved it.
+  (`PollCoordinatorProductViewTests.testAnArrivingAccountsSplitIsJudgedByItsWriteTime`)
 - **Codex's `This week` has no line** (Decided 28): projects only, no link, no switch.
 - **Codex's `Last week` line shows without its link until step F.**
 - **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
@@ -612,7 +630,11 @@ the existing ones. `[agent]` is
   `as_of` the sentence is left out; the time Kvotar received the reply is never shown.
 - **A `Claude Code` row opens the card of the value it shows:** the `<1%` card for a reported
   0 % beside a usage share, the not-reported card for `— not reported`, and the "every computer"
-  card only beside an ordinary value. Other product rows with an ordinary value have no card.
+  card only beside an ordinary value, a whole percent. A `<1%` for a positive fraction Anthropic
+  reported is not an ordinary value: that row has no card. Other product rows with an ordinary
+  value have no card.
+- **A product name is literal text in its card**, exactly as the provider sent it, even with
+  Markdown punctuation (`Studio *Beta*`).
 - **The bar and the total are two places of one card,** and product rows are told apart by
   position, so two rows with the same card keep separate places.
 - **The title has a card on `Today`, `5-hour` and `This month` only.** On `This week`,
@@ -685,8 +707,8 @@ sqlite3 ~/Library/Application\ Support/Kvotar/kvotar.db "BEGIN IMMEDIATE; INSERT
 
 - Off leaves the row `usage_breakdown_products_enabled` = `false` and one audit row, from the old value (none when
   the row was absent) to `false`. On leaves `true` and one audit row from `false` to `true`.
-- A running app picks the change up at its next poll of either tool, or when the popover is
-  opened; no relaunch is needed. A setting that cannot be read hides the product views until the
+- A running app picks the change up at its next poll of either tool, when the popover is opened,
+  at a pick, a wake, a calendar change, or the midnight read; no relaunch is needed. A setting that cannot be read hides the product views until the
   next read that succeeds.
 - If `sqlite3` answers that the database is locked, the app was writing at that moment and
   nothing was changed: run the line again.
@@ -770,8 +792,10 @@ rows are what is not known yet.
 | The product figures rest on undocumented fields | Claude's `seven_day_breakdown` is not a documented field; its shape or meaning can change without notice | The off switch ([The off switch](#the-off-switch)) |
 | A split around a reset for an account that is not identified | Such an account has no record to check a split against, so a split still describing the old week could show under `This week` until the provider's next reply | None planned until a reset is observed (see "Claude's split around a weekly reset") |
 | The view switch at a window expiry | When a window expires, the switch and the product view disappear until the reading's spans are resolved again | None planned; the resolution follows at once |
-| A setting change waits for a read | The off switch takes effect at the next poll of either tool or when the popover opens; nothing watches the database | None planned; no relaunch is needed |
+| A setting change waits for a read | The off switch takes effect at the next poll of either tool, when the popover opens, or at the next pick, wake, calendar change or midnight read; nothing watches the database | None planned; no relaunch is needed |
 | The off switch is a raw `sqlite3` line | The setting has no menu item; the documented line is the one agreed way around the app's audited settings write, and writes its own audit row | A menu item or a command, as a backlog item if wanted |
+| A product retry and a span refresh at one popover open | When reopening the popover starts both a successful product retry and a span refresh for the same reading, the refresh can put its earlier empty result back, leaving projects visible until the next external read (`App/PollCoordinator.swift`, `retryProductsIfNeeded` and `refreshReadingSpans`) | None planned in step E; the next read request resolves it |
+| A setting change drawn one step late | If the hidden setting changes between polls, an open or a completed poll can briefly draw with the previous setting before the asynchronous setting read updates both tabs (`App/PollCoordinator.swift`, `refreshProductsSetting`) | None planned in step E; the read that follows draws both tabs right |
 | A week whose products stopped fitting at a refresh | When a refresh of the reading's spans finds a week's evidence changed (another account, window, or recorded status), that week shows projects only | The next read request or poll resolves it again |
 | The incoming reading drawn before its spans | At launch or just after an account switch, a local activity update can briefly draw the incoming quota reading before its period spans arrive; the selected window shows the loading line until the poll hands its spans over | None planned; the next read corrects it |
 
