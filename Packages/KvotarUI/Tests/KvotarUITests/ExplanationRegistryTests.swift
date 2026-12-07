@@ -98,18 +98,31 @@ final class ExplanationRegistryTests: XCTestCase {
     }
 
     /// The *fixed* rows only — an ID with a `·` is a live/family template (STEP_130, now landed),
-    /// counted by `liveRows` below and deliberately outside this count. There are 22 elements and **21** fixed rows:
-    /// E-08's card changes with the verdict family, so it has no generic cell (REV-75/D-90).
+    /// counted by `liveRows` below and deliberately outside this count. Two elements have no
+    /// fixed row: E-08's card changes with the verdict family (REV-75/D-90), and E-25's, the
+    /// Usage breakdown title, with the period.
     private func fixedRows(_ rows: [String: (claude: String, codex: String)])
         -> [String: (claude: String, codex: String)] {
         rows.filter { !$0.key.contains("·") }
     }
 
-    func testSpecTableHasTwentyThreeFixedRowsAndTheIDsMatch() throws {
+    func testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch() throws {
         let rows = fixedRows(try spec())
-        XCTAssertEqual(rows.count, 23)
+        XCTAssertEqual(rows.count, 24)
         XCTAssertEqual(Set(rows.keys),
-                       Set(ExplanationElement.allCases.map(\.specID)).subtracting(["E-08"]))
+                       Set(ExplanationElement.allCases.map(\.specID)).subtracting(["E-08", "E-25"]))
+    }
+
+    /// The title has a card on `Today`, `5-hour` and `This month` only, and no fixed cell.
+    func testBreakdownTitleHasACardOnThreePeriodsOnly() {
+        for tool in [Tool.claude, .codex] {
+            XCTAssertNil(ExplanationRegistry.card(.breakdownTitle, tool: tool))
+            for period in [LocalReportPeriod.today, .fiveHour, .thisMonth] {
+                XCTAssertNotNil(ExplanationRegistry.breakdownTitleCard(period: period, tool: tool))
+            }
+            XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: .thisWeek, tool: tool))
+            XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: .lastWeek, tool: tool))
+        }
     }
 
     /// E-08 is the one element with no fixed cell — its per-family cards land in STEP_130, and
@@ -123,7 +136,8 @@ final class ExplanationRegistryTests: XCTestCase {
 
     func testEveryClaudeCellIsByteForByte() throws {
         let rows = try spec()
-        for element in ExplanationElement.allCases where element != .verdictDetail {
+        for element in ExplanationElement.allCases
+        where element != .verdictDetail && element != .breakdownTitle {
             XCTAssertEqual(registryCell(element, tool: .claude), rows[element.specID]?.claude,
                            "\(element.specID) Claude cell drifted from the spec")
         }
@@ -131,7 +145,8 @@ final class ExplanationRegistryTests: XCTestCase {
 
     func testEveryCodexCellIsByteForByte() throws {
         let rows = try spec()
-        for element in ExplanationElement.allCases where element != .verdictDetail {
+        for element in ExplanationElement.allCases
+        where element != .verdictDetail && element != .breakdownTitle {
             XCTAssertEqual(registryCell(element, tool: .codex), rows[element.specID]?.codex,
                            "\(element.specID) Codex cell drifted from the spec")
         }
@@ -169,11 +184,6 @@ final class ExplanationRegistryTests: XCTestCase {
         XCTAssertTrue(burn.contains("derived from changes in the account meter"))
         XCTAssertTrue(burn.contains("bounded rather than shown as zero"))
 
-        let gap = ExplanationRegistry.notSeenLocallyFactCard(period: "5-hour")
-        XCTAssertTrue(gap.contains("during this 5-hour period"))
-        XCTAssertTrue(gap.contains("other apps on this Mac, other devices"))
-        XCTAssertTrue(gap.contains("missing or delayed data"))
-        XCTAssertTrue(gap.contains("does not necessarily mean another device was used"))
     }
 
     /// §5.2 rule 7 (D-87): the app has no first person. "we" would spread from one card.
@@ -316,9 +326,9 @@ final class ExplanationRegistryTests: XCTestCase {
     /// Direction 1: every live row in the spec is a template in the registry, byte for byte.
     func testLiveRowsMatchTheRegistry() throws {
         let rows = liveRows(try spec())
-        XCTAssertEqual(rows.count, 24,
-                       "REV-94 removed the model-hero verdict row; STEP_194 adds four tier lines; "
-                       + "STEP_220 adds E-12·orgManaged")
+        XCTAssertEqual(rows.count, 28,
+                       "the Usage breakdown section retired E-07·none and added E-07·unknown, "
+                       + "E-23·live and the three E-25 title cards")
         for row in rows {
             for (tool, cell) in [(Tool.claude, row.claude), (Tool.codex, row.codex)] {
                 let template = ExplanationRegistry.liveTemplate(row.element, variant: row.variant,
@@ -364,12 +374,14 @@ final class ExplanationRegistryTests: XCTestCase {
     }
 
     /// §5.2 rule 5, the amended form: 45 words **concept + live line together**, per (element,
-    /// variant, tool). E-08's rows are whole cards and count on their own.
+    /// variant, tool). E-08's, E-25's and E-07·unknown are whole cards and count on their own.
     func testConceptPlusLiveLineIsAtMost45Words() throws {
         for row in liveRows(try spec()) {
             for (tool, cell) in [(Tool.claude, row.claude), (Tool.codex, row.codex)] {
                 guard cell != "—" else { continue }
-                let concept = row.element == .verdictDetail
+                let whole = row.element == .verdictDetail || row.element == .breakdownTitle
+                    || row.variant == .unknown
+                let concept = whole
                     ? "" : (ExplanationRegistry.card(row.element, tool: tool, grain: "Weekly") ?? "")
                 let body = (concept + " " + cell).trimmingCharacters(in: .whitespaces)
                 let words = body.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
@@ -393,10 +405,11 @@ final class ExplanationRegistryTests: XCTestCase {
     /// to the fixed Codex E-01 cell and to no live template; the union is what is checked.
     func testPlaceholderVocabularyIsClosed() throws {
         // `[left]` / `[wkLeft]` replaced `[used]` / `[wk]` / `[remaining]` in the percentage cells
-        // (REV-77 / D-97); `[used]` survives in E-07·live and in the rule 8 bridge line.
+        // (REV-77 / D-97); `[used]` survives in the tier lines and in the rule 8 bridge line.
         let allowed: Set<String> = ["start", "reset", "wkReset", "left", "wkLeft", "used", "grain",
                                     "runway", "countdown", "stops", "elapsed", "period", "pace",
-                                    "total", "local", "off", "balance", "limit", "days", "Width",
+                                    "balance", "limit", "days", "Width",
+                                    "age",   // E-23·live, the newest request's age
                                     "diff", "line",   // the STEP_194 long-limit tier lines
                                     "t"]   // `[t]` is E-09's own, from STEP_111
         var seen: Set<String> = []
