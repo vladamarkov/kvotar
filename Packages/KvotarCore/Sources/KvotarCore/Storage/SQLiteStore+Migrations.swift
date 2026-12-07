@@ -1315,6 +1315,63 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "28", Int(Date().timeIntervalSince1970)])
         }
+
+        // v29: the record of weekly windows and Claude's saved split (docs/spec/usage-breakdown.md,
+        // "Weeks and their two ends" and "Claude's saved split"). Two new tables, both keyed by
+        // the exact account: `account_key` is NOT NULL and is never `unidentified`, so neither
+        // table holds a row with no proven owner. Additive: nothing existing is changed.
+        //
+        // `weekly_windows` is one row per account and weekly window, for both tools. It keeps
+        // observations only: the resets the provider reported (the earliest and the maximum of
+        // one window's jitter), its start when a valid split supplied one, its width when
+        // reported, when the window was first and last seen, the last weekly meter reading with
+        // its time, and the moment Kvotar saw it replaced before its scheduled reset. The start
+        // is derived on read when the provider sent none. `last_sighting_seq` orders the
+        // account's sightings when two share a second.
+        //
+        // `claude_weekly_split_rows` is the latest valid split of one window, one row per
+        // product in the provider's order, with the split's own header (the provider's start
+        // and as-of, Kvotar's read time, the weekly used percent of the same reply) repeated on
+        // each row. A new valid split replaces the window's rows in the poll's transaction.
+        migrator.registerMigration("v29_weekly_windows_and_claude_split") { db in
+            try db.create(table: "weekly_windows") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("tool", .text).notNull()
+                t.column("account_key", .text).notNull()
+                t.column("scheduled_reset_at", .integer).notNull()
+                t.column("earliest_reset_at", .integer).notNull()
+                t.column("provider_started_at", .integer)
+                t.column("window_seconds", .integer)
+                t.column("first_seen_at", .integer).notNull()
+                t.column("last_seen_at", .integer).notNull()
+                t.column("last_sighting_seq", .integer).notNull()
+                t.column("last_used_pct", .real)
+                t.column("last_used_at", .integer)
+                t.column("observed_end_at", .integer)
+            }
+            try db.create(
+                index: "weekly_windows_tool_account_reset",
+                on: "weekly_windows",
+                columns: ["tool", "account_key", "scheduled_reset_at"])
+            try db.create(table: "claude_weekly_split_rows") { t in
+                t.column("window_id", .integer).notNull()
+                    .references("weekly_windows", onDelete: .cascade)
+                t.column("position", .integer).notNull()
+                t.column("product_key", .text)
+                t.column("display_name", .text)
+                t.column("percent_of_limit", .real)
+                t.column("percent_of_usage", .real)
+                t.column("window_started_at", .integer)
+                t.column("as_of", .integer)
+                t.column("read_at", .integer).notNull()
+                t.column("weekly_used_pct", .real)
+                t.primaryKey(["window_id", "position"])
+                t.check(sql: "product_key IS NOT NULL OR display_name IS NOT NULL")
+            }
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "29", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

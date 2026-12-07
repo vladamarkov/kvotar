@@ -234,7 +234,9 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   not the full path). (`SQLiteStore.extendedDiagnosticsJSON`)
 - `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders,
   months of usage, and every account Kvotar has seen (`known_accounts`: the digest, email and plan
-  of each, the same digest in every export). That is why it is behind the consent window. If the copy fails, the manifest
+  of each, the same digest in every export). It also holds each account's record of weekly
+  windows and Claude's saved splits, product names and percentages included
+  ([usage breakdown](usage-breakdown.md#claudes-saved-split)); the default bundle holds neither. That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.
 

@@ -269,6 +269,17 @@ that is correct. (Tests `DiscontinuityDetectorTests`:
 `testEarlyResetAtZeroPercentWritesNothing`, `testEarlyResetSuppressedOnPlanChange`,
 `testWindowRemovedWhenSlotVanishesWithAnchorAheadAndOtherWindowLive`)
 
+**Each weekly window is also recorded on its own,** per account, for both tools, on every
+successful poll that carries one, whatever the primary window holds: the permanent series keeps
+a weekly reading only beside a primary with a value and a reset. The weekly window is the one a
+week wide by its reported width, in either slot (a secondary that reports no width counts as a
+week). The record keeps the scheduled reset and an observed end when a later weekly window was
+read more than 60 s before it, the same rule as `early_reset`; the reset tolerance groups its
+jitter. No record is kept for a reading with no account or the unidentified one. What the record
+holds and how it is read is [usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)'s.
+(`QuotaSnapshot.weeklyWindow`, `SQLiteStore+WeeklyWindows.swift`; tests
+`SQLiteStoreWeeklyWindowsTests`)
+
 The monthly limit's cycle end comes from the payload on Codex. On a Claude seat it is derived as the
 start of the next calendar month in UTC and tagged `derived_calendar_month_utc`, never shown as
 payload data. A `monthly_rollover` fact is written when the cycle end advances by more than 60 s.
@@ -345,4 +356,3 @@ Claude prepaid wallet from its own fetch time. Neither changes the quota reading
 | Copies of the 60 s tolerance | `QuotaSnapshot.resetJitterTolerance` is the rule, aliased only by `StateEngine`. Own `60` constants: `ClaudeAccountAdapter.resetJitterTolerance`, `ForecastEngine.resetJitterTolerance`, `MonthlySpendRate.resetJitterTolerance`, `OffMachineEstimator.resetJitterToleranceUnix`, `MonthlyAttributionEstimator.resetJitterToleranceUnix`, `DeltaLine.resetJitterTolerance`, `QuotaWindowOutcomes.anchorJitterTolerance`, `NotificationEngine.minResetAdvanceForRollover` | Alias each to `QuotaSnapshot.resetJitterTolerance` |
 | Stale "2 minutes" amber comments | Private Baseline §9.3 says the stamp turns amber after 2 minutes; the code uses 240 s. Comments in `DisplayFormatter.sourceTag` and `PopoverDisplay.swift` still say 2 minutes | This page and display-semantics.md win; fix the comments with the next change to those files |
 | Stale code comments about windows | `QuotaSnapshot` doc says Claude always fills both windows (it can send no `five_hour`, or a not-started one). `AdditionalRateLimit` and a `selectLimit` comment say Claude's scoped limits carry no width; the Claude adapter sets seven days, so a 0 %, reset-less scoped limit would read not started. A `StateEngine.classify` comment says the null-window rank catches a not-started window; it classifies Healthy (used 0) | Fix the comments with the next change to each file; settle on [Claude account](claude-account.md#questions-for-owner) whether a scoped limit can be not started |
-| A weekly window's two ends are not recorded | The permanent series keeps a weekly reading only beside a primary window with a value and a reset | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)): a per-account record of each weekly window, with its scheduled end and its observed end. Its step B |

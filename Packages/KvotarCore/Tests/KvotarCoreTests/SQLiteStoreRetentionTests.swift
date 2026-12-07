@@ -665,7 +665,7 @@ final class SQLiteStoreRetentionTests: XCTestCase {
         let version = try after.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
         }
-        XCTAssertEqual(version, "28")
+        XCTAssertEqual(version, "29")
     }
 
     /// A rebuild that fails at its last step, the unique index, after the copy, the drop and

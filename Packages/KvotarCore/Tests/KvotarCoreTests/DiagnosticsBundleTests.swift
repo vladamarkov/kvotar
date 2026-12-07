@@ -136,7 +136,7 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertEqual(manifest.appVersion, "0.2.0 (5)")
         XCTAssertEqual(manifest.database?.capturedPayloadsWindow, 1)
         XCTAssertEqual(manifest.database?.capturedPayloadsShapeKeeps, 0)
-        XCTAssertEqual(manifest.database?.schemaMigration, "v28_local_session_account")
+        XCTAssertEqual(manifest.database?.schemaMigration, "v29_weekly_windows_and_claude_split")
         XCTAssertTrue(manifest.contents.contains("extended-payloads.json"))
     }
 

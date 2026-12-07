@@ -213,6 +213,11 @@ extension SQLiteStore {
                         }
                     }
                 }
+
+                // The record of weekly windows and the saved split (usage breakdown), after the
+                // ordinary writes, which it does not change. It skips odd data instead of
+                // throwing, so only a database error can fail the poll here.
+                try Self.writeWeeklyWindow(db, snapshot: snapshot, now: now)
                 return outcome
             }
             }

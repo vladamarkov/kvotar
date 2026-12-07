@@ -1,6 +1,6 @@
 ---
 summary: Where Kvotar keeps its data and how — the one database file, its tables grouped by purpose and how long each kind of row lives, which account each row belongs to, the retention job, the settings table, how migrations are numbered and pinned in tests, which code may write to disk, the copy-only AgentPilot import and the single-instance lock.
-read_when: Adding or changing a table, a column or a migration (SQLiteStore+Migrations.swift); changing a retention rule (runRetentionCleanup, RetentionScheduler); adding a settings key or changing writeSetting; changing how SQLiteStore opens the database or what happens when it cannot; changing the account tables or columns (known_accounts, account_key, writeAccount, historyOwner, the owner filters); changing LegacyDataMigrator or PIDLock; adding a file writer to the R2 list in scripts/check_rules.sh.
+read_when: Adding or changing a table, a column or a migration (SQLiteStore+Migrations.swift); changing a retention rule (runRetentionCleanup, RetentionScheduler); adding a settings key or changing writeSetting; changing how SQLiteStore opens the database or what happens when it cannot; changing the account tables or columns (known_accounts, account_key, writeAccount, historyOwner, the owner filters); changing the record of weekly windows or the saved split (weekly_windows, claude_weekly_split_rows, SQLiteStore+WeeklyWindows.swift); changing LegacyDataMigrator or PIDLock; adding a file writer to the R2 list in scripts/check_rules.sh.
 ---
 
 # Storage
@@ -111,7 +111,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 
 ## Tables by purpose
 
-23 tables. "Kept" is what the code deletes, not a promise about disk size.
+25 tables. "Kept" is what the code deletes, not a promise about disk size.
 
 | Purpose | Table | One row is | Kept | Meaning owned by |
 |---|---|---|---|---|
@@ -122,6 +122,8 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | | `accounts` | One tool's live account: its key, email (plain text) and plan | Permanent, overwritten in place | [Accounts](#accounts) |
 | | `known_accounts` | One account ever proven for a tool: key, kind, email, plan, first and last seen, the adoption mark, the owed-baseline mark | Permanent | [Accounts](#accounts) |
 | | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover, an account switch | Permanent | [Quota readings](quota-readings.md#resets) |
+| Usage breakdown | `weekly_windows` | One weekly window of one account, for either tool: the latest and the earliest reset reported for it, the provider's start when a valid split supplied one, the width when reported, when it was first and last seen, the last weekly meter reading with its time, and the observed end when it was cut short | Permanent | [Usage breakdown](usage-breakdown.md#weeks-and-their-two-ends) |
+| | `claude_weekly_split_rows` | One product of the latest valid split of one Claude weekly window: key, display name, both percentages, the provider's start and as-of, the read time and the weekly used percent of the same reply | Permanent | [Usage breakdown](usage-breakdown.md#claudes-saved-split) |
 | Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account it belongs to | Permanent | [Local usage](local-usage.md) |
 | | `local_usage_events` | One request's token counts | Permanent | [Local usage](local-usage.md) |
 | | `session_summaries` | One session's totals, written once it has been idle 24 hours | Permanent | [Local usage](local-usage.md) |
@@ -141,7 +143,11 @@ Who writes:
 - **One poll is one transaction.** `writePoll` writes the account part (below), appends the
   `poll_snapshots` row, the `quota_series` row (only when the primary window has a used percent
   and a reset) and a `model_limit_series` row per reported model window, each with the reading's
-  account. A failure rolls back all of them. (`SQLiteStore+Poll.swift`)
+  account. Then it records the reading's weekly window in `weekly_windows` and, when the reply
+  carried a valid split, replaces that window's rows in `claude_weekly_split_rows`
+  ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)). That part checks everything
+  before it changes a row and skips odd data with a log line instead of failing. A failure rolls
+  back all of them. (`SQLiteStore+Poll.swift`, `SQLiteStore+WeeklyWindows.swift`)
 - **The account email is stored in plain text** in `accounts.email`, for both tools (maintainer's
   ruling, 2026-10-04). Reason: the launch restore shows it in the popover header before the first
   poll, and [credentials and privacy](../credentials-and-privacy.md#what-kvotar-keeps) tells users
@@ -190,6 +196,13 @@ extended-diagnostics consent window (`raw_payloads`) is the one place raw ids ar
   a tool recorded before accounts were tracked for it.
 - **`poll_snapshots.plan_type`** is the plan at poll time, so an hour keeps the plan it was
   recorded under.
+- **`weekly_windows.account_key` is NOT NULL** and is never `unidentified`: a reading with no
+  account or the unidentified account records no weekly window and saves no split.
+  `claude_weekly_split_rows` belongs to its window's account through `window_id`, a declared
+  foreign key. Both are read by exact owner only: every reader takes the tool and an account and
+  constrains both, and none takes a bare row id. (Tests
+  `SQLiteStoreWeeklyWindowsTests.testEachAccountReadsOnlyItsOwnRecordAndSplit`,
+  `testReadersEnforceTheOwner`, `testUnidentifiedAccountGetsNoRecordAndNoSplit`)
 
 **The account part of a poll write** (`SQLiteStore.writeAccount`, inside `writePoll`'s
 transaction) upserts the account's `known_accounts` row and moves the live pointer. When the live
@@ -220,7 +233,7 @@ it at launch ([notifications](notifications.md)).
 - *Exact owner*: a reader's `owner:` or `account:` parameter returns rows whose `account_key` is
   that key and nothing else (nil inside means the rows with no account). Launch restore, the
   forecast seed, the first comparison, plan damping, notification caps, the Elsewhere estimate,
-  shadow training and window outcomes use only this. A reader called without it reads every row of
+  shadow training, window outcomes and the record of weekly windows use only this. A reader called without it reads every row of
   the tool, as before.
 - *Legacy presentation*: a reader's `history:` entry point, with the `HistoryOwner` that
   `historyOwner(tool:)` decides: the live account's rows, plus the tool's rows with no account
@@ -382,18 +395,17 @@ unapplied migration at launch, before the first read or write. GRDB records each
 identifier in its own `grdb_migrations` table; the newest one is what logs, `kvotar doctor` and
 diagnostics bundles report (`latestSchemaMigration`).
 
-**Today the schema is at `v28_local_session_account`, and `schema_version` is `"28"`.** The
-three newest:
+**Today the schema is at `v29_weekly_windows_and_claude_split`, and `schema_version` is
+`"29"`.** The three newest:
 
 | Migration | What it does |
 |---|---|
-| `v26_account_boundary` | Adds `known_accounts`, `accounts.account_key`, the nullable `account_key` on the eight quota tables and `poll_snapshots.plan_type`. Additive; nothing rebuilt or backfilled |
 | `v27_rollups_per_account` | Rebuilds `history_rollups` without its `(tool, hour_start)` primary key, adds a nullable `account_key` and a unique index on `(tool, IFNULL(account_key, ''), hour_start)`. Every row is copied unchanged and keeps NULL. The empty string is reserved and is never an account key, so rows with no account, account A and account B each keep their own row in one tool-hour |
 | `v28_local_session_account` | Adds a nullable `account_key` on `local_sessions` and an index on `(tool, account_key, last_seen_at)`. `local_usage_events` and `session_summaries` do not change: an event's account is its session's |
+| `v29_weekly_windows_and_claude_split` | Adds `weekly_windows`, with an index on `(tool, account_key, scheduled_reset_at)`, and `claude_weekly_split_rows`, primary key `(window_id, position)`. Both empty at first; nothing existing changes |
 
-(Tests `SQLiteStoreAccountsTests.testV26KeepsOldRowsAndAddsNullColumns`,
-`SQLiteStoreRetentionTests.testV27CopiesRollupsUnchanged`, `testFailedRollupRebuildKeepsOldRowsAndRetries`,
-`SQLiteStoreTokenEventsTests.testV28KeepsSessions`)
+(Tests `SQLiteStoreRetentionTests.testV27CopiesRollupsUnchanged`, `testFailedRollupRebuildKeepsOldRowsAndRetries`,
+`SQLiteStoreTokenEventsTests.testV28KeepsSessions`, `SQLiteStoreWeeklyWindowsTests.testV29MigrationIsAdditive`)
 
 ### Rules for a new migration
 
@@ -401,7 +413,7 @@ three newest:
    rename or remove one that has shipped. Reason: GRDB keys on the identifier string, so a database
    that already ran a migration never runs it again, and a renamed one runs twice.
 2. **Name it `v<N>_<what_it_does>`,** with N one more than the highest in the file (the next is
-   `v29_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
+   `v30_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
    and `v3_codex_desktop_surface_bucket` from work whose migrations were never registered here, so `v4` was named past
    them. Do not reuse those names.
 3. **End it by writing `schema_version`** = N, with `INSERT OR REPLACE INTO settings` (as every
@@ -432,14 +444,15 @@ commit:
 
 | Test file (`Packages/KvotarCore/Tests/KvotarCoreTests/`) | Pins |
 |---|---|
-| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"28"`, and the list of every table (add a new table here) |
-| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"28"` |
-| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"28"` |
-| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"28"` |
-| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"28"` |
-| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"28"` |
-| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"28"` |
-| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v28_local_session_account"` |
+| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"29"`, and the list of every table (add a new table here) |
+| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"29"` |
+| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"29"` |
+| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"29"` |
+| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"29"` |
+| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"29"` |
+| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"29"` |
+| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"29"` |
+| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v29_weekly_windows_and_claude_split"` |
 
 ## The AgentPilot import
 
@@ -523,7 +536,7 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 
 | Gap | Today | Proposed |
 |---|---|---|
-| The version pin is copied into eight test files | Each migration edits eight files by hand | One test constant read by each test, plus a test that it matches the last registered migration |
+| The version pin is copied into nine test files | Each migration edits nine files by hand | One test constant read by each test, plus a test that it matches the last registered migration |
 | `extra_usage_is_enabled` cannot say "unknown" | `writePoll` writes `0` when a reading has no extra-usage data, including every Codex row; the restore always builds `isEnabled = false`. The column comment says Claude-only | Write `NULL` and restore `nil`, with a test; check the readers of a restored reading first |
 | A lock-file failure takes the second-copy path | `acquire` returns `.alreadyRunning(pid: -1)` on an open or write failure, and the app hands off and quits, quits silently, or shows the conflict window | (Decided 1) Report a distinct lock error (not PID −1), show the real cause, do not poll; tests for the open and write failures |
 | A missing support folder runs unguarded | `PIDLock.defaultPath` fails, the app logs an error and polls with no lock | (Decided 2) Report the same lock error and do not poll; a test with no support folder |
@@ -534,7 +547,7 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 | An account is never forgotten | `known_accounts` rows and their settings keys stay for good | Proposal, its own decision: a way to forget an account |
 | `RetentionScheduler` has no test | Start-after-first-poll and the 30-minute repeat are untested | Add a test with an injected interval with the next change to it |
 | Stale code comments | `SQLiteStore+Retention.swift` (permanent list omits `unpriced_models`, `model_limit_series`); `SQLiteStore.swift` (says `debug` is the CLI's only write); `SQLiteStore+Migrations.swift` (header cites a private file; `v1` "Pre-Alpha keys", "AgentPilot-caused"; `v13` "fixed at 60s"); `RetentionScheduler.swift` ("Step 15") | Fix with the next change to each file. The "7-day" comment in `SQLiteStore+PollHealth.swift` is on [polling](polling.md#known-gaps) |
-| The usage breakdown's tables do not exist | No table holds a weekly window on its own, Claude's split by product or Codex's finished weeks | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)): small per-account tables in additive migrations, each taking the next free version when its step lands, and the `usage_breakdown_products_enabled` setting. Its steps B, E and F |
+| The rest of the usage breakdown's storage does not exist | The record of weekly windows and Claude's saved split are built (`v29`); no table holds Codex's finished weeks, and the `usage_breakdown_products_enabled` setting does not exist | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#codexs-weekly-history)): a small per-account table in an additive migration, taking the next free version when its step lands, and the setting. Its steps E and F |
 
 ## Code and tests
 
@@ -542,13 +555,15 @@ Under `Packages/KvotarCore/Sources/KvotarCore/`: `Storage/SQLiteStore.swift` (op
 `Storage/SQLiteStore+Migrations.swift`, `Storage/SQLiteStore+Poll.swift` (poll write, restore
 read), `Storage/SQLiteStore+Accounts.swift` (the account part of a write, `known_accounts`),
 `Storage/SQLiteStore+HistoryOwner.swift` (the two kinds of read), `Storage/SQLiteStore+LocalOwner.swift`,
+`Storage/SQLiteStore+WeeklyWindows.swift` (the record of weekly windows, the saved split),
 `Accounts/AccountKey.swift`, `Storage/SQLiteStore+Retention.swift`, `Lifecycle/RetentionScheduler.swift`,
 `Storage/SQLiteStore+Settings.swift`, `Storage/LegacyDataMigrator.swift`, `Lifecycle/PIDLock.swift`,
 `ProductIdentity.swift`. Launch order: `App/AppDelegate.swift`. Writer list: `scripts/check_rules.sh`.
 
 Tests in `Packages/KvotarCore/Tests/KvotarCoreTests/`: `SQLiteStoreTests` (tables, version,
 settings audit, `v21`), `SQLiteStoreAccountsTests` (`v26`, accounts, the guarded series writes),
-`SQLiteStoreRetentionTests` (`v27`, retention per account), `AccountKeyTests`, `SQLiteStorePollTests`,
+`SQLiteStoreRetentionTests` (`v27`, retention per account), `SQLiteStoreWeeklyWindowsTests` (`v29`,
+the weekly-window record and the saved split), `AccountKeyTests`, `SQLiteStorePollTests`,
 `SQLiteStoreQuotaSeriesTests` and `SQLiteStoreModelLimitSeriesTests` (migrating from the previous
 version), `SQLiteStoreTokenEventsTests` (`v19`), `SQLiteStoreQuotaLimitEventsTests` (`v11`,
 `v13`), `LegacyDataMigratorTests`, `PIDLockTests`, `CredentialTreesUntouchedTests`; and
