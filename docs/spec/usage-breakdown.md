@@ -106,6 +106,16 @@ Defaults taken while building step E, where the rules above were silent:
 - **An ambiguous reset or a failed lookup** draws no product view and no no-split line; only a
   failed read is tried again, at the next read request.
 
+Provisional until the maintainer's look at the running app (coordinator ruling, 2026-12-07):
+
+- **An age under one minute** on the live total's card reads in seconds ("Reported by Anthropic
+  30 seconds ago."), as the summary card's age line does.
+- **A usage share above zero that rounds to zero** reads `<1%` in the `<1%` card.
+- **The view switch's VoiceOver label** is `View`, like the period switch's `Period`.
+- **On a 24-hour Mac the new times are zero-padded** (`02:03`, `Wed 11 Nov, 13:58`). The rest
+  of the popover still shows a fixed 12-hour clock; that mix stays under the existing
+  [display semantics](display-semantics.md#known-gaps) gap for Decided 1.
+
 ## About this page
 
 This page is the agreed specification for work that is **partly built**: steps A to E are built,
