@@ -230,6 +230,12 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertNil(asCodex)
         XCTAssertNil(previousAsBob)
         XCTAssertNil(windowAsBob)
+        // Bob's own current window, whose only adjoining predecessor is Alice's: still none.
+        try await write(claude(bob, reset: resetB), at: "2026-11-10T12:00:00Z")
+        let bobsWindow = try await window(bob, resetB)
+        let bobsPrevious = try await store.previousWeeklyWindow(tool: .claude, account: bob,
+                                                                before: bobsWindow)
+        XCTAssertNil(bobsPrevious)
         let own = try await store.savedWeeklySplit(tool: .claude, account: alice, window: a)
         XCTAssertNotNil(own, "the owner still reads it")
     }
@@ -398,7 +404,10 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
     }
 
     func testSameSecondSightingsThenRelaunchThenANewWindowEndsOnlyTheLatestSighting() async throws {
+        // A is created first, so neither creation order nor time can tell the two sightings in
+        // one second apart: only the sighting number can.
         let resetLater = resetA.addingTimeInterval(86_400)
+        try await write(claude(alice, reset: resetA), at: "2026-11-06T11:00:00Z")
         try await write(claude(alice, reset: resetLater), at: "2026-11-06T12:00:00Z")
         try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
         store = try SQLiteStore(path: dbPath)
@@ -666,8 +675,9 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
     func testStartInTheFutureOrAtTheResetIsNotSaved() async throws {
         try await write(claude(alice, reset: resetA, split: split(start: d("2026-11-06T12:02:00Z"))),
                         at: "2026-11-06T12:00:00Z")
+        // 59 s before the reset, so only the reset bound can refuse this start, not the future one.
         try await write(claude(bob, reset: resetA, split: split(start: resetA)),
-                        at: "2026-11-06T12:00:00Z")
+                        at: "2026-11-10T08:59:01Z")
         let aliceSplit = try await saved(alice, resetA)
         let bobSplit = try await saved(bob, resetA)
         XCTAssertNil(aliceSplit)
