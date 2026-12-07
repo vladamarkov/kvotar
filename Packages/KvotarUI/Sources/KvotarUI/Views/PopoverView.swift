@@ -175,12 +175,16 @@ public struct PopoverView: View {
             ClaudePopoverContent(state: vm.claudeState, deltaLine: vm.deltaLines[.claude],
                                  onDismissDeltaLine: { vm.dismissDeltaLine(.claude) },
                                  onOpenProjects: { vm.openProjectHistory(.claude) },
-                                 onSelectPeriod: { vm.selectPeriod($0, tool: .claude) })
+                                 onSelectPeriod: { vm.selectPeriod($0, tool: .claude) },
+                                 projectsExpanded: vm.projectsExpanded(.claude),
+                                 onExpandProjects: { vm.expandProjects(tool: .claude) })
         case .codex:
             CodexPopoverContent(state: vm.codexState, deltaLine: vm.deltaLines[.codex],
                                 onDismissDeltaLine: { vm.dismissDeltaLine(.codex) },
                                 onOpenProjects: { vm.openProjectHistory(.codex) },
-                                 onSelectPeriod: { vm.selectPeriod($0, tool: .codex) })
+                                 onSelectPeriod: { vm.selectPeriod($0, tool: .codex) },
+                                projectsExpanded: vm.projectsExpanded(.codex),
+                                onExpandProjects: { vm.expandProjects(tool: .codex) })
         }
     }
 }

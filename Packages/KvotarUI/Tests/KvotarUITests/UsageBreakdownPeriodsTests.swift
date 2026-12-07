@@ -150,6 +150,8 @@ final class UsageBreakdownPeriodsTests: XCTestCase {
         XCTAssertEqual(cx.localActivity?.steps.map(\.period), [.today])
         XCTAssertEqual(cx.localActivity?.period, .today)
         XCTAssertNil(cx.localActivity?.elsewhere)
+        XCTAssertEqual(cx.localActivity?.visibleRows(projectsExpanded: false).prefix(2),
+                       [.title, .periodSwitch], "the single step is still drawn")
         let picked = DisplayFormatter.codex(state: .healthy, snapshot: widthless, forecast: nil,
                                             offMachine: split, period: .fiveHour, now: now)
         XCTAssertEqual(picked.localActivity?.period, .today)

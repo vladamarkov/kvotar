@@ -12,6 +12,9 @@ struct CodexPopoverContent: View {
     var onOpenProjects: () -> Void = {}
     /// The reader picked another Usage breakdown period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
+    /// The in-place expansion of the hidden projects, and the click that opens it.
+    var projectsExpanded: Bool = false
+    var onExpandProjects: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -66,7 +69,9 @@ struct CodexPopoverContent: View {
                     OtherLimitsSectionView(section: otherLimits)
                 }
                 if let local = state.localActivity {
-                    LocalActivitySectionView(section: local, onOpenProjects: onOpenProjects,
+                    LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
+                                             onOpenProjects: onOpenProjects,
+                                             onExpandProjects: onExpandProjects,
                                              onSelectPeriod: onSelectPeriod)
                     LocalValueSectionView(section: local)
                 }

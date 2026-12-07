@@ -22,39 +22,77 @@ final class UsageBreakdownOverflowTests: XCTestCase {
 
     func testTodayOpensHistoryAndNothingInPlace() {
         let today = section(.today, overflow: .opensHistory(label: "2 more projects"))
-        var expanded: LocalReportPeriod?
-        var opened = 0
-        LocalActivitySectionView.overflowTapped(section: today, expandedPeriod: &expanded) {
-            opened += 1
-        }
+        var opened = 0, expanded = 0
+        LocalActivitySectionView.overflowTapped(section: today, expand: { expanded += 1 },
+                                                openHistory: { opened += 1 })
         XCTAssertEqual(opened, 1)
-        XCTAssertNil(expanded)
-        XCTAssertFalse(LocalActivitySectionView.isExpanded(expanded, section: today))
+        XCTAssertEqual(expanded, 0)
+        XCTAssertTrue(today.visibleRows(projectsExpanded: true).contains(.overflow("2 more projects")),
+                      "Today never opens in place")
     }
 
-    func testALongPeriodExpandsInPlaceAndOpensNothing() {
+    func testAnotherPeriodOpensInPlaceAndOpensNothing() {
         let week = section(.thisWeek, overflow: .expands(label: "1 more project", hidden: hidden))
-        var expanded: LocalReportPeriod?
-        var opened = 0
-        LocalActivitySectionView.overflowTapped(section: week, expandedPeriod: &expanded) {
-            opened += 1
-        }
+        var opened = 0, expanded = 0
+        LocalActivitySectionView.overflowTapped(section: week, expand: { expanded += 1 },
+                                                openHistory: { opened += 1 })
         XCTAssertEqual(opened, 0)
-        XCTAssertTrue(LocalActivitySectionView.isExpanded(expanded, section: week))
-        let lastWeek = section(.lastWeek,
-                               overflow: .expands(label: "1 more project", hidden: hidden))
-        XCTAssertFalse(LocalActivitySectionView.isExpanded(expanded, section: lastWeek),
-                       "the expansion closes when the period changes")
+        XCTAssertEqual(expanded, 1)
+        let open = week.visibleRows(projectsExpanded: true)
+        XCTAssertTrue(open.contains(.project(hidden[0])))
+        XCTAssertFalse(open.contains(.overflow("1 more project")), "the link goes once open")
+        XCTAssertTrue(week.visibleRows(projectsExpanded: false).contains(.overflow("1 more project")))
     }
 
-    /// Expanded on `This week`, a visit to `Today`, then back: the list is closed again.
-    func testAReturnToThePeriodFindsTheListClosed() {
-        let week = section(.thisWeek, overflow: .expands(label: "1 more project", hidden: hidden))
-        var expanded: LocalReportPeriod?
-        LocalActivitySectionView.overflowTapped(section: week, expandedPeriod: &expanded) {}
-        XCTAssertTrue(LocalActivitySectionView.isExpanded(expanded, section: week))
-        expanded = LocalActivitySectionView.expansionAfterPeriodChange(expanded)   // to Today
-        expanded = LocalActivitySectionView.expansionAfterPeriodChange(expanded)   // back
-        XCTAssertFalse(LocalActivitySectionView.isExpanded(expanded, section: week))
+    // MARK: Through the view model, whose state decides the rows drawn
+
+    private let now = Date(timeIntervalSince1970: 1_789_048_800)
+
+    private func weekWithSevenProjects() -> DailyLocalReport {
+        let projects = (1...7).map { n in
+            DailyLocalReport.Project(name: "/u/p\(n)", tokens: 1_000 * (8 - n), models: [],
+                                     latestEventAt: now.addingTimeInterval(-Double(n) * 600),
+                                     value: 0)
+        }
+        return DailyLocalReport(tool: .claude, dayStart: now.addingTimeInterval(-2 * 86_400),
+                                readUntil: now, totalTokens: projects.reduce(0) { $0 + $1.tokens },
+                                sessionCount: 7, cacheHitRatio: nil, projects: projects,
+                                lastEventAt: now.addingTimeInterval(-600), value: 0)
+    }
+
+    /// Expanded on `This week`, a visit to `Today`, then back: the rows drawn are the five
+    /// projects and the link again, not the hidden ones.
+    func testAReturnToThePeriodFindsTheListClosed() throws {
+        let reading = QuotaSnapshot(tool: .claude, primaryUsedPct: 38,
+                                    primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                                    primaryWindowSeconds: 18_000, secondaryUsedPct: 14,
+                                    secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+                                    rateLimitReached: false, extraUsage: .disabled,
+                                    planType: "pro")
+        let vm = AppViewModel()
+        vm.apply(tool: .claude, snapshot: reading,
+                 forecast: Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: nil,
+                                    burnRatePerMin: nil, isEstimate: false, pollCount: 3),
+                 state: .healthy, now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
+                               .held(.read(.available(weekWithSevenProjects())), .thisWeek,
+                                     for: reading, now: now), now: now)
+        func rows() throws -> [LocalActivitySection.VisibleRow] {
+            try XCTUnwrap(vm.claudeState.localActivity)
+                .visibleRows(projectsExpanded: vm.projectsExpanded(.claude))
+        }
+        func names(_ rows: [LocalActivitySection.VisibleRow]) -> [String] {
+            rows.compactMap { if case .project(let p) = $0 { return p.name } else { return nil } }
+        }
+        XCTAssertEqual(names(try rows()), ["p1", "p2", "p3", "p4", "p5"])
+        vm.expandProjects(tool: .claude)
+        XCTAssertEqual(names(try rows()), ["p1", "p2", "p3", "p4", "p5", "p6", "p7"])
+
+        vm.selectPeriod(.today, tool: .claude, now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        XCTAssertFalse(vm.projectsExpanded(.claude))
+        XCTAssertEqual(names(try rows()), ["p1", "p2", "p3", "p4", "p5"])
+        XCTAssertTrue(try rows().contains(.overflow("2 more projects")))
     }
 }

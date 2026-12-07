@@ -247,4 +247,53 @@ public struct LocalActivitySection: Sendable, Equatable {
         ([titlePrefix, label(for: period).uppercased()] + [dates?.uppercased()].compactMap { $0 })
             .joined(separator: " · ")
     }
+
+    /// One row of the section as the view draws it, in order.
+    public enum VisibleRow: Equatable, Sendable {
+        case title
+        case periodSwitch
+        /// The status line: in place of the summary, or the dated qualifier under kept totals.
+        case status(String)
+        case summary
+        /// The period's own context (the cycle line), whatever the local read found.
+        case since(String)
+        case surfaces
+        case rateRows
+        case projectsHeading
+        case project(ProjectRow)
+        /// The `N more projects` link.
+        case overflow(String)
+        case elsewhere
+    }
+
+    /// The rows the view draws, top to bottom. `projectsExpanded` is the view model's in-place
+    /// expansion of the hidden projects (`AppViewModel.projectsExpanded`); the hidden rows are
+    /// drawn only when the overflow opens in place. The single place the order is decided.
+    public func visibleRows(projectsExpanded: Bool) -> [VisibleRow] {
+        var rows: [VisibleRow] = [.title]
+        // The switch is always drawn, also with a single step.
+        if !steps.isEmpty { rows.append(.periodSwitch) }
+        if summary == nil, let statusCopy { rows.append(.status(statusCopy)) }
+        if summary != nil {
+            rows.append(.summary)
+            if let statusCopy { rows.append(.status(statusCopy)) }
+        }
+        // Known from the account, so drawn with or without a local summary.
+        if let sinceLine { rows.append(.since(sinceLine)) }
+        if summary != nil {
+            if !surfaces.isEmpty { rows.append(.surfaces) }
+            if showsRateRows { rows.append(.rateRows) }
+        }
+        if !projects.isEmpty {
+            rows.append(.projectsHeading)
+            rows += projects.map(VisibleRow.project)
+        }
+        if case .expands(_, let hidden)? = overflow, projectsExpanded {
+            rows += hidden.map(VisibleRow.project)
+        } else if let overflow {
+            rows.append(.overflow(overflow.label))
+        }
+        if elsewhere != nil { rows.append(.elsewhere) }
+        return rows
+    }
 }

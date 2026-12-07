@@ -3,132 +3,44 @@ import KvotarCore
 
 /// `USAGE BREAKDOWN · <PERIOD>`, by project (docs/spec/usage-breakdown.md, "The section" and "By
 /// project"): the title, the period switch, then the project view of the selected period. Every
-/// figure, label and pluralisation is the formatter's; this view sums nothing and decides
-/// nothing but whether the in-place overflow is open.
+/// figure, label and pluralisation is the formatter's, which rows show and in what order is
+/// `LocalActivitySection.visibleRows`, and whether the hidden projects are open is the view
+/// model's; this view draws the rows it is given and decides nothing.
 ///
 /// The report states stay distinguishable (REV-92 §3): an empty period says so, a failed read
 /// says so, a missing previous week says so, and a failed refresh keeps the numbers of the same
 /// period under a dated qualifier. None of them is ever a fabricated zero.
 struct LocalActivitySectionView: View {
     let section: LocalActivitySection
+    /// Whether the hidden projects are open in place: the view model's state, closed again
+    /// whenever the shown period changes (`AppViewModel.projectsExpanded`).
+    var projectsExpanded: Bool = false
     /// Opens History on this provider's own local day, at the project breakdown (`Today` only).
     var onOpenProjects: () -> Void = {}
+    /// Opens the hidden projects in place (every period but `Today`).
+    var onExpandProjects: () -> Void = {}
     /// The reader picked another period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
     /// Pointer feedback on the projects-overflow link (STEP_180). Transient view state.
     @State private var overflowHovered = false
-    /// The in-place expansion of `N more projects` on a period other than `Today`: the period
-    /// it was opened on. Cleared whenever the period changes, so a return to that period finds
-    /// the list closed again. Transient view state.
-    @State private var expandedPeriod: LocalReportPeriod?
     @Environment(\.explanationContext) private var explanation
-
-    private var expanded: Bool { Self.isExpanded(expandedPeriod, section: section) }
-
-    /// Whether the hidden projects are drawn: only on the period the expansion was opened on.
-    static func isExpanded(_ expandedPeriod: LocalReportPeriod?,
-                           section: LocalActivitySection) -> Bool {
-        guard case .expands? = section.overflow else { return false }
-        return expandedPeriod == section.period
-    }
-
-    /// The expansion after the period changed: always closed.
-    static func expansionAfterPeriodChange(_ expandedPeriod: LocalReportPeriod?)
-        -> LocalReportPeriod? { nil }
 
     /// What a click on `N more projects` does: on `Today` it opens that day's History and opens
     /// nothing in place; on any other period it opens the list in place and nothing else.
-    static func overflowTapped(section: LocalActivitySection,
-                               expandedPeriod: inout LocalReportPeriod?,
+    static func overflowTapped(section: LocalActivitySection, expand: () -> Void,
                                openHistory: () -> Void) {
         switch section.overflow {
         case .opensHistory?: openHistory()
-        case .expands?: expandedPeriod = section.period
+        case .expands?: expand()
         case nil: break
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(section.title)
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(Theme.textSecondary)
-                .explainable(.breakdownTitle, site: LocalActivitySection.titleSite,
-                             body: explanation == nil ? nil : section.titleCard)
-            if !section.steps.isEmpty {
-                Picker("", selection: Binding(get: { section.period },
-                                              set: { onSelectPeriod($0) })) {
-                    ForEach(section.steps, id: \.period) { step in
-                        Text(step.label).tag(step.period)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .accessibilityLabel(LocalActivitySection.periodSwitchAccessibilityLabel)
-            }
-            if let status = section.statusCopy, section.summary == nil {
-                statusLine(status)
-            }
-            if let summary = section.summary {
-                RowView(row: summary)
-                if let status = section.statusCopy {
-                    // The dated qualifier sits under the kept totals.
-                    statusLine(status)
-                }
-            }
-            // The period's own context, known from the account whatever the local read found.
-            if let since = section.sinceLine {
-                Text(since)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textTertiary)
-            }
-            if section.summary != nil {
-                // STEP_197: the period's local apps, directly under the summary and styled as its
-                // sub-rows — the same relationship the model rows have to a project.
-                if !section.surfaces.isEmpty {
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(section.surfaces.enumerated()), id: \.offset) { _, surface in
-                            SurfaceRowView(surface: surface)
-                        }
-                    }
-                    .explainable(.localSource,
-                                 site: LocalActivitySection.surfacesSite,
-                                 body: card(.localSource))
-                }
-                if section.showsRateRows {
-                    RowView(row: LabeledRow(label: LocalActivitySection.recentRateLabel,
-                                            value: section.recentRate))
-                    RowView(row: LabeledRow(label: LocalActivitySection.cacheHitLabel,
-                                            value: section.cacheHit,
-                                            explanation: .cacheHit))
-                }
-            }
-            if !section.projects.isEmpty {
-                Text(LocalActivitySection.projectsHeading)
-                    .font(.caption2.weight(.semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(Theme.textTertiary)
-                    .padding(.top, 2)
-                    .explainable(.byProject, site: LocalActivitySection.projectsSite,
-                                 body: explanation == nil ? nil : section.projectsCard)
-                ForEach(Array(section.projects.enumerated()), id: \.offset) { _, project in
-                    ProjectRowView(project: project)
-                }
-            }
-            if case .expands(_, let hidden)? = section.overflow, expanded {
-                ForEach(Array(hidden.enumerated()), id: \.offset) { _, project in
-                    ProjectRowView(project: project)
-                }
-            } else if let overflow = section.overflow {
-                overflowButton(overflow.label) {
-                    Self.overflowTapped(section: section, expandedPeriod: &expandedPeriod,
-                                        openHistory: onOpenProjects)
-                }
-            }
-            if let elsewhere = section.elsewhere {
-                ElsewhereRowView(row: elsewhere)
+            ForEach(Array(section.visibleRows(projectsExpanded: projectsExpanded).enumerated()),
+                    id: \.offset) { _, row in
+                rowView(row)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,8 +49,69 @@ struct LocalActivitySectionView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.borderLight).frame(height: 1)
         }
-        .onChange(of: section.period) { _, _ in
-            expandedPeriod = Self.expansionAfterPeriodChange(expandedPeriod)
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: LocalActivitySection.VisibleRow) -> some View {
+        switch row {
+        case .title:
+            Text(section.title)
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(Theme.textSecondary)
+                .explainable(.breakdownTitle, site: LocalActivitySection.titleSite,
+                             body: explanation == nil ? nil : section.titleCard)
+        case .periodSwitch:
+            Picker("", selection: Binding(get: { section.period },
+                                          set: { onSelectPeriod($0) })) {
+                ForEach(section.steps, id: \.period) { step in
+                    Text(step.label).tag(step.period)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .accessibilityLabel(LocalActivitySection.periodSwitchAccessibilityLabel)
+        case .status(let text):
+            statusLine(text)
+        case .summary:
+            if let summary = section.summary { RowView(row: summary) }
+        case .since(let text):
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(Theme.textTertiary)
+        case .surfaces:
+            // STEP_197: the period's local apps, directly under the summary and styled as its
+            // sub-rows — the same relationship the model rows have to a project.
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(section.surfaces.enumerated()), id: \.offset) { _, surface in
+                    SurfaceRowView(surface: surface)
+                }
+            }
+            .explainable(.localSource, site: LocalActivitySection.surfacesSite,
+                         body: card(.localSource))
+        case .rateRows:
+            RowView(row: LabeledRow(label: LocalActivitySection.recentRateLabel,
+                                    value: section.recentRate))
+            RowView(row: LabeledRow(label: LocalActivitySection.cacheHitLabel,
+                                    value: section.cacheHit, explanation: .cacheHit))
+        case .projectsHeading:
+            Text(LocalActivitySection.projectsHeading)
+                .font(.caption2.weight(.semibold))
+                .tracking(0.6)
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.top, 2)
+                .explainable(.byProject, site: LocalActivitySection.projectsSite,
+                             body: explanation == nil ? nil : section.projectsCard)
+        case .project(let project):
+            ProjectRowView(project: project)
+        case .overflow(let label):
+            overflowButton(label) {
+                Self.overflowTapped(section: section, expand: onExpandProjects,
+                                    openHistory: onOpenProjects)
+            }
+        case .elsewhere:
+            if let elsewhere = section.elsewhere { ElsewhereRowView(row: elsewhere) }
         }
     }
 

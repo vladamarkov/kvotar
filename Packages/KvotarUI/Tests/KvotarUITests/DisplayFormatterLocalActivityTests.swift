@@ -505,7 +505,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
 
     /// On `This month` the cycle line is the account's: it stays when nothing was recorded here
     /// and only the estimate is drawn.
-    func testTheCycleLineStaysWithoutALocalSummary() {
+    func testTheCycleLineStaysWithoutALocalSummary() throws {
         let monthly = QuotaSnapshot(
             tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil, secondaryUsedPct: nil,
             secondaryResetsAt: nil, rateLimitReached: nil,
@@ -522,8 +522,13 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
                                                    unattributedAmount: 0, usedAmount: 30),
             now: now)
         XCTAssertNil(s.summary)
-        XCTAssertNotNil(s.sinceLine)
+        let since = try XCTUnwrap(s.sinceLine)
         XCTAssertEqual(s.elsewhere?.value, "≈30 credits (est.)")
+        // What the view draws: the cycle line and the estimate, with no local summary.
+        let rows = s.visibleRows(projectsExpanded: false)
+        XCTAssertTrue(rows.contains(.since(since)), "\(rows)")
+        XCTAssertFalse(rows.contains(.summary))
+        XCTAssertTrue(rows.contains(.elsewhere))
     }
 
     /// Two Codex apps and a newest project ranked sixth: on `Today` the app rows and model rows

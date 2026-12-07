@@ -271,6 +271,9 @@ public final class AppViewModel: ObservableObject {
     /// The local report of each period other than `Today`, per tool, as the coordinator last
     /// handed it over. `Today` stays `lastDailyReport`, which alone feeds the value rows.
     private var periodReports: [Tool: PeriodReports] = [:]
+    /// The period whose hidden projects are open in place, per tab. Closed whenever the shown
+    /// period changes (`renderDisplay`), so a return to that period finds the list closed.
+    @Published private var expandedProjects: [Tool: LocalReportPeriod] = [:]
 
     public init(claudeState: ClaudeDisplayState, codexState: CodexDisplayState, activeTab: Tool = .claude) {
         self.claudeState = claudeState
@@ -399,6 +402,20 @@ public final class AppViewModel: ObservableObject {
         guard periodReports[tool]?.spans[period] != resolved else { return }
         periodReports[tool, default: .empty].spans[period] = resolved
         if shownPeriod(tool) == period { renderDisplay(tool: tool, now: now) }
+    }
+
+    /// Opens the hidden projects in place, on the period shown now; only where the overflow
+    /// opens in place (every period but `Today`).
+    public func expandProjects(tool: Tool) {
+        let section = tool == .claude ? claudeState.localActivity : codexState.localActivity
+        guard let section, case .expands? = section.overflow else { return }
+        expandedProjects[tool] = section.period
+    }
+
+    /// Whether the hidden projects are drawn: only on the period they were opened on.
+    public func projectsExpanded(_ tool: Tool) -> Bool {
+        guard let open = expandedProjects[tool] else { return false }
+        return open == shownPeriod(tool)
     }
 
     /// The report held for one period, for the coordinator's retain-on-failure rule.
@@ -757,6 +774,11 @@ public final class AppViewModel: ObservableObject {
     /// cached distinction onto the formatter's `pollAsOf` (quota freshness `asOf`) and `staleAsOf`.
     func renderDisplay(tool: Tool, now: Date) {
         guard let render = lastRender[tool] else { return }
+        let shownBefore = shownPeriod(tool)
+        defer {
+            // A period change closes the in-place list: coming back finds it closed.
+            if shownPeriod(tool) != shownBefore { expandedProjects[tool] = nil }
+        }
         switch render {
         case let .live(snapshot, forecast, state, attribution, offMachine, fastBurnDelta,
                        lastActiveWindow, monthlyAttribution, monthlyRatePerHour, localDay):
