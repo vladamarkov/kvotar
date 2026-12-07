@@ -571,8 +571,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator?.refreshPeriodReport(tool, period, reason: "period")
         }
         // The spans of a reading on screen expired (a window passed its reset) → resolve again.
-        viewModel.onReadingSpansExpired = { [weak coordinator] tool in
-            coordinator?.refreshReadingSpans(tool)
+        viewModel.onReadingSpansExpired = { [weak coordinator] tool, reading in
+            coordinator?.refreshReadingSpans(tool, reading: reading)
         }
         viewModel.onConnectClaudeApp = { [weak coordinator] in
             Task { await coordinator?.connectClaudeApp() }

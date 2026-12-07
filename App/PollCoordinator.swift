@@ -229,9 +229,19 @@ final class PollCoordinator {
     }
     private var periodRefreshInFlight: Set<PeriodSlot> = []
     private var periodRefreshPending: Set<PeriodSlot> = []
-    /// The coordinator's number for the reading each tool shows, raised with every new reading
+    /// The coordinator's last number for a reading of each tool, raised with every new reading
     /// (a poll, a launch restore); spans resolved for another number are never handed over.
     private var readingSerial: [Tool: Int] = [:]
+    /// The reading the view model shows for each tool, as it was handed over: its number,
+    /// snapshot, poll time and whether it is the launch restore. A redraw, an expiry and a lookup
+    /// retry are bound to it, never to the values a poll still in progress has assigned.
+    private struct PublishedReading {
+        let serial: Int
+        let snapshot: QuotaSnapshot
+        let polledAt: Date?
+        let restored: Bool
+    }
+    private var published: [Tool: PublishedReading] = [:]
     /// A resolution of the reading's spans under way, per tool.
     private var spansRefreshInFlight: Set<Tool> = []
     /// The next local-midnight refresh, re-armed after each fire and on wake / calendar change.
@@ -334,6 +344,14 @@ final class PollCoordinator {
     var duringPublishForTesting: (() async -> Void)?
     /// Tests only: called with the local attribution of every redraw from the cached reading.
     var onCachedRedrawForTesting: ((Tool, LocalAttribution?) -> Void)?
+    /// Awaited by a cached redraw (a local delta's, a failed poll's stale one) after its reads,
+    /// before it decides whether to draw. Tests only.
+    var beforeCachedRedrawForTesting: ((Tool) async -> Void)?
+    /// Called each time a re-resolution of a reading's spans finishes. Tests only.
+    var spansResolvedForTesting: ((Tool) -> Void)?
+    /// Awaited by a successful poll right after it cached its snapshot, before its reading is
+    /// handed over. Tests only.
+    var afterPollCachedForTesting: ((Tool) async -> Void)?
     /// Tests only: called with every daily report a finished read hands to the view model.
     var onDailyReportAppliedForTesting: ((Tool, DailyLocalReportState) -> Void)?
     /// Tests only: called with every period report a finished read hands to the view model.
@@ -452,7 +470,7 @@ final class PollCoordinator {
         // poll clock (R33-5) and never races the restore render.
         // STEP_177: both tools start `loading` so the section never reads "no local activity"
         // before the first read; the midnight timer is armed once per launch and re-arms itself.
-        for tool in Tool.allCases { viewModel.applyDailyReport(tool: tool, .loading) }
+        for tool in Tool.allCases { viewModel.applyDailyReport(tool: tool, .loading, now: clock()) }
         armMidnightRefresh()
         let restore = Task { await self.restorePersistedSnapshots() }
         tasks.append(restore)
@@ -502,7 +520,7 @@ final class PollCoordinator {
                 // the tool: the new generation drops one still in flight, and one already shown
                 // is taken away, so the launch read below is the first that counts.
                 activation[tool, default: 0] += 1
-                viewModel.applyDailyReport(tool: tool, .loading)
+                viewModel.applyDailyReport(tool: tool, .loading, now: clock())
             }
             // Before any account was proven (both tools name their account): the stored readings
             // have no owner, so none of them is restored as live state. No forecast seed, no
@@ -571,13 +589,16 @@ final class PollCoordinator {
             let evaluation = await stateEngine.evaluate(inputs)
             await logForecast(tool: tool, snapshot: snapshot, forecast: restoredForecast,
                               evaluation: evaluation, now: now)
-            let readingSpans = await resolveReadingSpans(tool, newReading: true)
+            let reading = newReading(tool, snapshot: snapshot, polledAt: polledAt, restored: true)
+            let readingSpans = await resolveSpans(for: reading)
             guard !viewModel.hasSucceeded(tool) else { continue }
             // The restore render *is* the stale render — register it so JSONL-delta re-renders
             // route through the stale path instead of stripping the "as of" marker (STEP_32).
             staleShown[tool] = evaluation.state
+            publish(tool, reading)
+            // Drawn at the clock of this hand-over, not the evaluation's.
             viewModel.applyCached(tool: tool, state: evaluation.state, snapshot: snapshot,
-                                  asOf: polledAt, localAttribution: local, now: now,
+                                  asOf: polledAt, localAttribution: local, now: clock(),
                                   readingSpans: readingSpans)
             // A switch whose silent baseline was never recorded (the process ended in between):
             // the stored reading is the arrival reading, so the baseline is taken from it now.
@@ -935,7 +956,7 @@ final class PollCoordinator {
             refreshPeriodReport(tool, shown, reason: reason)
         }
         guard !holdsLocalRead(tool) else {
-            viewModel.applyDailyReport(tool: tool, .loading)
+            viewModel.applyDailyReport(tool: tool, .loading, now: clock())
             return
         }
         // Mid-switch the generation is already the incoming account's while the attribution
@@ -1039,49 +1060,68 @@ final class PollCoordinator {
 
     // MARK: - Usage breakdown period reports (docs/spec/usage-breakdown.md, "By project")
 
-    /// The reading a period's bounds come from: the live reading and its poll time, else the
-    /// one restored at launch. `restored` tells the weekly lookup to follow the latest poll's
-    /// link rather than the restored reading's steadied reset.
-    private func periodInputs(_ tool: Tool)
-        -> (snapshot: QuotaSnapshot?, polledAt: Date?, restored: Bool) {
-        if let live = lastSnapshot[tool] { return (live, lastSuccessAt[tool], false) }
-        return (restoredSnapshot[tool], restoredAt[tool], restoredSnapshot[tool] != nil)
+    /// A new reading of `tool`, numbered: a poll's (`restored: false`) or the launch restore's,
+    /// whose weekly lookup follows the latest poll's link rather than its steadied reset.
+    private func newReading(_ tool: Tool, snapshot: QuotaSnapshot, polledAt: Date?,
+                            restored: Bool) -> PublishedReading {
+        readingSerial[tool, default: 0] += 1
+        return PublishedReading(serial: readingSerial[tool, default: 0], snapshot: snapshot,
+                                polledAt: polledAt, restored: restored)
     }
 
-    /// The spans the reading `tool` shows now resolves its periods to, with that reading's own
-    /// poll time and the store as it is now. `newReading` raises the reading's number first: a
-    /// poll or a restore has just brought a reading, and nothing resolved before it is used.
-    private func resolveReadingSpans(_ tool: Tool, newReading: Bool) async -> ReadingSpans {
-        if newReading { readingSerial[tool, default: 0] += 1 }
-        let serial = readingSerial[tool, default: 0]
-        let inputs = periodInputs(tool)
+    /// The spans `reading` resolves its periods to, with that reading's own snapshot, poll time
+    /// and restore status, and the store as it is now.
+    private func resolveSpans(for reading: PublishedReading) async -> ReadingSpans {
         let now = clock()
-        let spans = await LocalReportPeriod.spans(snapshot: inputs.snapshot,
-                                                  polledAt: inputs.polledAt,
-                                                  restored: inputs.restored, store: store,
+        let spans = await LocalReportPeriod.spans(snapshot: reading.snapshot,
+                                                  polledAt: reading.polledAt,
+                                                  restored: reading.restored, store: store,
                                                   now: now, calendar: .current)
-        return ReadingSpans(reading: serial, spans: spans,
-                            validUntil: inputs.snapshot?.windowsValidUntil(after: now))
+        return ReadingSpans(reading: reading.serial, spans: spans,
+                            validUntil: reading.snapshot.windowsValidUntil(after: now))
     }
 
-    /// Resolves the spans of the reading on screen again, for the same reading: its spans expired
-    /// (a window passed its reset) or a lookup failed. When they change, the period on screen is
-    /// read for them.
-    func refreshReadingSpans(_ tool: Tool) {
-        guard !spansRefreshInFlight.contains(tool) else { return }
+    /// Hands `reading` over as the one on screen. Called in the same main-actor step as the view
+    /// model's `apply` / `applyCached` that draws it.
+    private func publish(_ tool: Tool, _ reading: PublishedReading) {
+        published[tool] = reading
+    }
+
+    /// Whether a redraw that captured `reading` (nil: none was on screen) may still draw
+    /// `snapshot`: the reading on screen is still that one, and the snapshot is its own. A redraw
+    /// of an older reading, or of a snapshot a poll in progress assigned, is dropped; the reading
+    /// that replaced it drew itself.
+    private func redrawStillBound(_ tool: Tool, captured reading: PublishedReading?,
+                                  snapshot: QuotaSnapshot) -> Bool {
+        guard published[tool]?.serial == reading?.serial else { return false }
+        return reading.map { $0.snapshot == snapshot } ?? true
+    }
+
+    /// Resolves the spans of the reading on screen again, for that same reading (`reading` is
+    /// its number): its spans expired (a window passed its reset), or a read request found them
+    /// unknown or the selected period's lookup failed. The resolution reads the published
+    /// reading's own inputs, and is handed over only while that reading is still on screen. The
+    /// period on screen is read again only when no report is held for the window its span now
+    /// names, and never while its lookup still fails: the next read request retries it.
+    func refreshReadingSpans(_ tool: Tool, reading serial: Int?) {
+        guard let reading = published[tool], reading.serial == serial,
+              !spansRefreshInFlight.contains(tool) else { return }
         spansRefreshInFlight.insert(tool)
         let startedUnder = activation[tool]
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let spans = await self.resolveReadingSpans(tool, newReading: false)
+            let spans = await self.resolveSpans(for: reading)
             self.spansRefreshInFlight.remove(tool)
+            self.spansResolvedForTesting?(tool)
             guard self.activation[tool] == startedUnder,
-                  self.readingSerial[tool, default: 0] == spans.reading else { return }
-            let changed = self.viewModel.readingSpans(for: tool) != spans
+                  self.published[tool]?.serial == reading.serial else { return }
             self.viewModel.applyReadingSpans(tool: tool, spans, now: self.clock())
-            if changed, let shown = self.viewModel.shownPeriod(tool), shown != .today {
-                self.refreshPeriodReport(tool, shown, reason: "spans")
-            }
+            guard let shown = self.viewModel.shownPeriod(tool), shown != .today,
+                  let after = spans.spans[shown], after != .lookupFailed else { return }
+            // A report held for this very window stays; otherwise the period is read for it.
+            if let held = self.viewModel.periodReport(for: tool, period: shown),
+               held.span.sameWindow(as: after, period: shown) { return }
+            self.refreshPeriodReport(tool, shown, reason: "spans")
         }
     }
 
@@ -1112,7 +1152,8 @@ final class PollCoordinator {
         let now = clock()
         guard let span = viewModel.currentSpan(tool: tool, period: period, now: now),
               span != .lookupFailed else {
-            refreshReadingSpans(tool)
+            // A read request is the retry of unknown or failed spans.
+            refreshReadingSpans(tool, reading: published[tool]?.serial)
             return
         }
         periodRefreshInFlight.insert(slot)
@@ -1164,7 +1205,7 @@ final class PollCoordinator {
         guard let current = viewModel.currentSpan(tool: tool, period: period, now: handedOverAt)
         else {
             periodRefreshPending.remove(slot)
-            refreshReadingSpans(tool)
+            refreshReadingSpans(tool, reading: published[tool]?.serial)
             return
         }
         guard current.sameWindow(as: span, period: period) else {
@@ -1339,6 +1380,7 @@ final class PollCoordinator {
             }
         }
         lastSnapshot[tool] = nil
+        published[tool] = nil
         // The first comparison is against this account's own last reading, or nothing.
         restoredSnapshot[tool] = ownLast?.0
         lastSuccessAt[tool] = nil
@@ -1429,6 +1471,7 @@ final class PollCoordinator {
             await forecast.reset(tool: .claude)
             await stateEngine.resetAccount(tool: .claude)
             lastSnapshot[.claude] = nil
+            published[.claude] = nil
             restoredSnapshot[.claude] = nil
             lastSuccessAt[.claude] = nil
             staleShown[.claude] = nil
@@ -1619,6 +1662,7 @@ final class PollCoordinator {
             lastSnapshot[tool] = snapshot
             lastSuccessAt[tool] = now
             staleShown[tool] = nil
+            await afterPollCachedForTesting?(tool)
             // Cumulative window attribution for the Burn-rate split bar / Off-machine row
             // (REV-53 — STEP_76): retrospective whole-window recompute. The estimator re-walks
             // this window's `quota_series` (this poll's row included — `writePoll` ran above)
@@ -1676,7 +1720,9 @@ final class PollCoordinator {
             gracePolicy.succeeded(tool: tool)
             // The reading's own period spans, resolved after this poll's write attempt and handed
             // over with it.
-            let readingSpans = await resolveReadingSpans(tool, newReading: true)
+            let reading = newReading(tool, snapshot: snapshot, polledAt: now, restored: false)
+            let readingSpans = await resolveSpans(for: reading)
+            publish(tool, reading)
             viewModel.apply(tool: tool, snapshot: snapshot, forecast: forecastResult,
                             state: state, localAttribution: localInputs,
                             offMachine: windowAttribution,
@@ -1685,7 +1731,7 @@ final class PollCoordinator {
                             lastActiveWindow: lastActiveWindow,
                             monthlyAttribution: monthlyAttributionResult,
                             monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                            readingSpans: readingSpans)
+                            now: clock(), readingSpans: readingSpans)
 
             // One notification cycle: the Path 1 transition (if any) and the Path 2 poll signal —
             // off-machine idle inputs, Multi-surface bucket count, active model/project/surfaces
@@ -1741,7 +1787,7 @@ final class PollCoordinator {
             // below keeps (or re-renders) the stale card, correctly classified.
             if !viewModel.hasSucceeded(tool), gracePolicy.rateLimited(tool: tool, now: Date()),
                restoredSnapshot[tool] == nil {
-                viewModel.applyUnavailable(tool: tool)
+                viewModel.applyUnavailable(tool: tool, now: clock())
                 Logger.info("First-launch grace expired — showing fallback",
                             component: .pollEngine, metadata: ["tool": tool.rawValue])
             }
@@ -1756,7 +1802,7 @@ final class PollCoordinator {
             // staleness path so the freeze reason (`.credentialExpired`) reaches the display, then
             // return the credential-shaped outcome so `runLoop` leaves the ladder untouched.
             if !viewModel.hasSucceeded(tool), restoredSnapshot[tool] == nil {
-                viewModel.applyUnavailable(tool: tool)
+                viewModel.applyUnavailable(tool: tool, now: clock())
             }
             await evaluateStaleness(tool: tool, adapter: adapter)
             return .credentialExpired(details: details)
@@ -1770,11 +1816,11 @@ final class PollCoordinator {
             if !viewModel.hasSucceeded(tool) {
                 let hasLocalActivity = await attribution?.lastActivityAt(for: tool) != nil
                 switch DetectionStatus.classify(error: error, hasLocalActivity: hasLocalActivity) {
-                case .firstRun: viewModel.applyUndetected(tool: tool)
+                case .firstRun: viewModel.applyUndetected(tool: tool, now: clock())
                 case .idle:
                     // R33-4 (same rule as grace expiry): a pre-success failure must not wipe a
                     // restorable render — the restored card, incl. a still-true block, stands.
-                    if restoredSnapshot[tool] == nil { viewModel.applyUnavailable(tool: tool) }
+                    if restoredSnapshot[tool] == nil { viewModel.applyUnavailable(tool: tool, now: clock()) }
                 }
             }
             Logger.warning("Poll failed", component: .pollEngine,
@@ -1797,6 +1843,8 @@ final class PollCoordinator {
     /// post-recovery burn. The loop keeps retrying on its normal cadence.
     private func evaluateStaleness(tool: Tool, adapter: any AccountAdapter) async {
         let cached = lastSnapshot[tool] ?? restoredSnapshot[tool]
+        // The reading this redraw is for: it is drawn only while that reading is on screen.
+        let captured = published[tool]
         let forecastResult: Forecast
         if let cached {
             forecastResult = await forecast.forecast(for: cached,
@@ -1805,7 +1853,7 @@ final class PollCoordinator {
             forecastResult = Forecast(tool: tool, tier: .unknown, runwayMinutes: nil,
                                       burnRatePerMin: nil, isEstimate: false, pollCount: 0)
         }
-        let now = Date()
+        let now = clock()
         let health = await adapter.health
         let inputs = StateInputs(tool: tool, snapshot: cached, health: health,
                                  forecast: forecastResult, trigger: .pollFailure, now: now)
@@ -1822,16 +1870,21 @@ final class PollCoordinator {
         let pastTTL = StateEngine.isStale(lastPollAt: lastSuccessAt[tool], now: now)
         let wantsStaleRender = state == .idleFallback || (state.isHardBlock && pastTTL)
         if wantsStaleRender, let cached, let asOf = lastSuccessAt[tool] ?? restoredAt[tool],
-           staleShown[tool] != state {
+           staleShown[tool] != state,
+           redrawStillBound(tool, captured: captured, snapshot: cached) {
             if staleShown[tool] == nil { await forecast.reset(tool: tool) }
             staleShown[tool] = state
             // REV-44: reset-anchored window for the §2.5a/§2.5b local card (matches the live path).
             let windowStart = cached.primaryWindowStart
             let local = await attribution?.attribution(for: tool, windowStart: windowStart)
+            await beforeCachedRedrawForTesting?(tool)
+            // Another reading reached the screen meanwhile: it drew itself.
+            guard redrawStillBound(tool, captured: captured, snapshot: cached) else { return }
             // Freeze reason (REV-37 — STEP_41): a `.rateLimited` health forks the null verdict to
             // "Reconnecting…" (throttled, not idle). Reuses the `health` already fetched above.
+            // Drawn at the clock of this hand-over: `now` stays the evaluation's.
             viewModel.applyCached(tool: tool, state: state, snapshot: cached, asOf: asOf,
-                                  localAttribution: local, freezeReason: health, now: now)
+                                  localAttribution: local, freezeReason: health, now: clock())
             Logger.info("Cached state stale — keeping last-known display",
                         component: .pollEngine,
                         metadata: ["tool": tool.rawValue,
@@ -2138,7 +2191,7 @@ final class PollCoordinator {
             monthlyPassSpanned.insert(tool)
             // What is on screen was read with the narrower rule: the loading state replaces it
             // now, not at the next read.
-            viewModel.applyDailyReport(tool: tool, .loading)
+            viewModel.applyDailyReport(tool: tool, .loading, now: clock())
             onOwnerPassHoldStarted?()
         }
         await whileOwnerPassRunsForTesting?(tool)
@@ -2294,6 +2347,8 @@ final class PollCoordinator {
         // Before any live success the launch-restored snapshot backs delta evaluations (R33-4) —
         // without it a JSONL delta would classify from a nil snapshot and wipe a restored block.
         let cached = lastSnapshot[tool] ?? restoredSnapshot[tool]
+        // The reading this redraw is for: it is drawn only while that reading is on screen.
+        let captured = published[tool]
         // One table set and one instant for the forecast and its shadow row — see `pollOnceInner`.
         let blendTables = shadowTables[tool] ?? .empty
         let forecastAt = Date()
@@ -2384,10 +2439,16 @@ final class PollCoordinator {
         // A tool already showing the stale (past-TTL) render stays on the stale path so the
         // delta refreshes the local rows without stripping the "as of" marker (STEP_32).
         if let cached {
+            await beforeCachedRedrawForTesting?(tool)
+            // Another reading reached the screen meanwhile (or a poll in progress assigned the
+            // snapshot): that reading drew itself, and this one is not put back over it.
+            guard activation[tool] == startedUnder,
+                  redrawStillBound(tool, captured: captured, snapshot: cached) else { return state }
             if staleShown[tool] != nil, let asOf = lastSuccessAt[tool] ?? restoredAt[tool] {
                 staleShown[tool] = state
+                // Drawn at the clock of this hand-over: `now` stays the evaluation's.
                 viewModel.applyCached(tool: tool, state: state, snapshot: cached, asOf: asOf,
-                                      localAttribution: local, freezeReason: health, now: now)
+                                      localAttribution: local, freezeReason: health, now: clock())
             } else {
                 // A JSONL delta between polls carries no fresh account utilization, so no new
                 // usage may be invented — but the recompute may legitimately *improve*: the
@@ -2410,8 +2471,12 @@ final class PollCoordinator {
                         owner: .some(cached.accountKey))) ?? nil) ?? []
                     monthlyRate = MonthlySpendRate.compute(samples: samples)
                 }
-                // The reads above suspended: the account may have changed under them.
+                // The reads above suspended: the account, or the reading on screen, may have
+                // changed under them.
                 guard activation[tool] == startedUnder else { return nil }
+                guard redrawStillBound(tool, captured: captured, snapshot: cached) else {
+                    return state
+                }
                 viewModel.apply(tool: tool, snapshot: cached, forecast: forecastResult,
                                 state: state, localAttribution: localInputs,
                                 offMachine: windowAttribution,
@@ -2420,7 +2485,7 @@ final class PollCoordinator {
                                 lastActiveWindow: lastActiveWindow,
                                 monthlyAttribution: monthlySplit,
                                 monthlyRatePerHour: monthlyRate,
-                                localDay: localDay, recordsPoll: false)
+                                localDay: localDay, now: clock(), recordsPoll: false)
             }
             onCachedRedrawForTesting?(tool, local)
         }

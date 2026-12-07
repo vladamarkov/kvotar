@@ -407,8 +407,10 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// Asks the coordinator to resolve the spans of the reading on screen again: they expired
-    /// (one of its windows passed its reset), so the effective windows changed under them.
-    public var onReadingSpansExpired: ((Tool) -> Void)?
+    /// (one of its windows passed its reset), so the effective windows changed under them. It
+    /// carries the number of the reading whose spans expired, so the coordinator resolves that
+    /// reading and no other.
+    public var onReadingSpansExpired: ((Tool, Int) -> Void)?
 
     /// Hands over the spans the reading on screen resolves to (`ReadingSpans`), for a reading
     /// already applied; spans of an older reading than the one held are ignored. A new reading
@@ -437,7 +439,7 @@ public final class AppViewModel: ObservableObject {
         guard let reading = periodReports[tool]?.reading, !reading.isValid(at: now),
               expiryRequested[tool] != reading else { return }
         expiryRequested[tool] = reading
-        onReadingSpansExpired?(tool)
+        onReadingSpansExpired?(tool, reading.reading)
     }
 
     /// Opens the hidden projects in place, on the period shown now; only where the overflow

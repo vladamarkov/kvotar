@@ -268,8 +268,8 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
                                     source: .appServerRPC, planType: "plus")
         let start = reset.addingTimeInterval(-18_000)
         let vm = AppViewModel()
-        var asked = 0
-        vm.onReadingSpansExpired = { _ in asked += 1 }
+        var asked: [Int] = []
+        vm.onReadingSpansExpired = { _, reading in asked.append(reading) }
         vm.apply(tool: .codex, snapshot: reading, forecast: forecast(.codex), state: .healthy,
                  now: now, readingSpans: ReadingSpans(
                     reading: 1, spans: [.fiveHour: .interval(DateInterval(start: start, end: now)),
@@ -286,6 +286,6 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         XCTAssertEqual(vm.codexState.localActivity?.availability, .loading)
         XCTAssertEqual(vm.codexState.localActivity?.projects.map(\.name), [])
         vm.refreshFreshness(now: later.addingTimeInterval(1))
-        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(asked, [1], "asked once, for the reading whose spans expired")
     }
 }
