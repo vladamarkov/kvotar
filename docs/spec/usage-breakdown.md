@@ -619,10 +619,18 @@ Step B:
 - The record of weekly windows and the saved split: migration
   `v29_weekly_windows_and_claude_split`, tables `weekly_windows` and `claude_weekly_split_rows`
   ([storage](storage.md#tables-by-purpose)); written inside `writePoll`'s transaction and read by
-  `weeklyWindow(tool:account:resetNear:)`, `previousWeeklyWindow(tool:account:before:)` and
-  `savedWeeklySplit(tool:account:window:)` in
+  `weeklyWindow(tool:account:resetNear:)`, `weeklyWindowOfLatestPoll(tool:account:)`,
+  `previousWeeklyWindow(tool:account:before:)` and `savedWeeklySplit(tool:account:window:)` in
   `Packages/KvotarCore/Sources/KvotarCore/Storage/SQLiteStore+WeeklyWindows.swift`. Tests in
   `SQLiteStoreWeeklyWindowsTests`.
+- After a relaunch, the current window comes from `weeklyWindowOfLatestPoll`, not from a lookup
+  by the restored reading's reset. The restored reading carries only Claude's de-jittered weekly
+  reset, and that reset can match another recorded window than the one the poll was written to.
+  Each record keeps the `poll_snapshots` row of its latest sighting, so the reader returns the
+  record the account's latest poll (the row the launch restore reads) resolved to, or none when
+  that poll recorded no weekly window or its reset was ambiguous. (Tests
+  `ClaudeAccountAdapterTests.testLatestPollsWeeklyWindowSurvivesARelaunch`,
+  `SQLiteStoreWeeklyWindowsTests.testLatestPollsWindowIsRecoveredExactlyIncludingNone`)
 - How the code applies "belongs to the window the same reply reports": the window is resolved
   from the weekly reading alone, never from the split. A split is not saved when no row names a
   product; when its `window_started_at` is within 60 seconds of another recorded window's start

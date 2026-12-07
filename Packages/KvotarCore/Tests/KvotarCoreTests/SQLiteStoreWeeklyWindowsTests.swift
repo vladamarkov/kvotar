@@ -526,6 +526,36 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(record.start, resetA.addingTimeInterval(-week))
     }
 
+    func testLatestPollsWindowIsRecoveredExactlyIncludingNone() async throws {
+        try await write(claude(alice, reset: resetA, used: 40), at: "2026-11-06T12:00:00Z")
+        // Another account's later poll does not move Alice's latest poll.
+        try await write(claude(bob, reset: resetB, used: 5), at: "2026-11-06T12:05:00Z")
+        store = try SQLiteStore(path: dbPath)
+        let a = try await window(alice, resetA)
+        let found = try await store.weeklyWindowOfLatestPoll(tool: .claude, account: alice)
+        XCTAssertEqual(found?.id, a.id)
+
+        // A poll with no weekly window in the very same second resolved to none.
+        try await write(claude(alice, reset: nil, used: nil), at: "2026-11-06T12:00:00Z")
+        store = try SQLiteStore(path: dbPath)
+        let none = try await store.weeklyWindowOfLatestPoll(tool: .claude, account: alice)
+        XCTAssertNil(none)
+
+        // An ambiguous reset resolved to none too.
+        try await write(claude(alice, reset: resetA.addingTimeInterval(100)),
+                        at: "2026-11-06T13:00:00Z")
+        let second = try await window(alice, resetA.addingTimeInterval(100))
+        let latest = try await store.weeklyWindowOfLatestPoll(tool: .claude, account: alice)
+        XCTAssertEqual(latest?.id, second.id)
+        try await write(claude(alice, reset: resetA.addingTimeInterval(50)),
+                        at: "2026-11-06T14:00:00Z")
+        store = try SQLiteStore(path: dbPath)
+        let ambiguous = try await store.weeklyWindowOfLatestPoll(tool: .claude, account: alice)
+        XCTAssertNil(ambiguous)
+        let nobody = try await store.weeklyWindowOfLatestPoll(tool: .claude, account: .unidentified)
+        XCTAssertNil(nobody)
+    }
+
     func testSplitKeepsItsOwnTotalAndTime() async throws {
         try await write(claude(alice, reset: resetA, used: 40, split: split()),
                         at: "2026-11-06T12:00:00Z")

@@ -1327,7 +1327,10 @@ extension SQLiteStore {
         // reported, when the window was first and last seen, the last weekly meter reading with
         // its time, and the moment Kvotar saw it replaced before its scheduled reset. The start
         // is derived on read when the provider sent none. `last_sighting_seq` orders the
-        // account's sightings when two share a second.
+        // account's sightings when two share a second. `last_sighting_poll_id` is the
+        // `poll_snapshots` row of the latest sighting, so the window an account's latest poll
+        // resolved to is found again after a relaunch, when the restored reading carries only
+        // the steadied reset. Not a foreign key: retention deletes old poll rows.
         //
         // `claude_weekly_split_rows` is the latest valid split of one window, one row per
         // product in the provider's order, with the split's own header (the provider's start
@@ -1345,6 +1348,7 @@ extension SQLiteStore {
                 t.column("first_seen_at", .integer).notNull()
                 t.column("last_seen_at", .integer).notNull()
                 t.column("last_sighting_seq", .integer).notNull()
+                t.column("last_sighting_poll_id", .integer).notNull()
                 t.column("last_used_pct", .real)
                 t.column("last_used_at", .integer)
                 t.column("observed_end_at", .integer)

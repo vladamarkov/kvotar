@@ -1228,6 +1228,60 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         XCTAssertEqual(kept, saved)
     }
 
+    /// After a relaunch, the record the account's latest poll resolved to is recovered exactly,
+    /// although the restored reading carries only the de-jittered weekly reset. Resets at +200,
+    /// +260, 0, +60, +120 and +170 s: the sixth poll's de-jittered reset is +120 (window A,
+    /// 0 to +120), while the reported +170 can only join window B (+200 to +260).
+    func testLatestPollsWeeklyWindowSurvivesARelaunch() async throws {
+        let h = try harness()
+        let r = iso("2026-11-10T09:00:00Z")
+        func reset(_ offset: TimeInterval) -> String {
+            ISO8601DateFormatter().string(from: r.addingTimeInterval(offset))
+        }
+        let replies: [(offset: TimeInterval, meter: Double, product: String?, time: String)] = [
+            (200, 20, "code", "2026-11-06T12:00:00Z"),
+            (260, 24, nil, "2026-11-06T13:00:00Z"),
+            (0, 28, "chats", "2026-11-06T14:00:00Z"),
+            (60, 30, nil, "2026-11-06T15:00:00Z"),
+            (120, 32, nil, "2026-11-06T16:00:00Z"),
+            (170, 22, nil, "2026-11-06T17:00:00Z"),
+        ]
+        var last: QuotaSnapshot?
+        for reply in replies {
+            let split = reply.product.map {
+                breakdown(start: nil, asOf: "2026-11-06T11:00:00Z", product: $0, limit: 9)
+            }
+            last = try await poll(h, try splitBody(weeklyReset: reset(reply.offset),
+                                                   meter: reply.meter, breakdown: split),
+                                  at: reply.time)
+        }
+        let sixth = try XCTUnwrap(last)
+        let owner = try XCTUnwrap(sixth.accountKey)
+        XCTAssertEqual(sixth.secondaryResetsAt, r.addingTimeInterval(120), "de-jittered for consumers")
+        let liveReset = try XCTUnwrap(sixth.weeklyWindow?.resetsAt)
+        let liveFound = try await h.store.weeklyWindow(tool: .claude, account: owner,
+                                                       resetNear: liveReset)
+        let live = try XCTUnwrap(liveFound)
+        let liveSplit = try await h.store.savedWeeklySplit(tool: .claude, account: owner,
+                                                           window: live)
+        XCTAssertEqual(live.lastUsedPct, 22)
+        XCTAssertEqual(liveSplit?.rows.map(\.key), ["code"])
+        let liveLatest = try await h.store.weeklyWindowOfLatestPoll(tool: .claude, account: owner)
+        XCTAssertEqual(liveLatest?.id, live.id)
+
+        let reopened = try SQLiteStore(path: h.path)
+        let restored = try await reopened.readLatestPollSnapshot(tool: .claude, account: owner)
+        XCTAssertEqual(restored?.polledAt, iso("2026-11-06T17:00:00Z"))
+        XCTAssertEqual(restored?.snapshot.secondaryResetsAt, r.addingTimeInterval(120))
+        let found = try await reopened.weeklyWindowOfLatestPoll(tool: .claude, account: owner)
+        let record = try XCTUnwrap(found)
+        XCTAssertEqual(record.id, live.id)
+        XCTAssertEqual(record.lastUsedPct, 22)
+        let split = try await reopened.savedWeeklySplit(tool: .claude, account: owner,
+                                                        window: record)
+        XCTAssertEqual(split, liveSplit)
+    }
+
     /// Each header date decodes on its own: a malformed one (wrong type or unparseable) reads as
     /// missing, and the split is saved on the dates that survived.
     func testMalformedHeaderDateWithAValidOtherDateIsSaved() async throws {

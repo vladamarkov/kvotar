@@ -231,8 +231,11 @@ window, is [usage breakdown](usage-breakdown.md#claudes-saved-split)'s. No new r
 - **The weekly reset is carried twice.** The reading's weekly reset is the de-jittered one, for
   every ordinary consumer ([Reset de-jitter](#reset-de-jitter)); the reset as the provider
   reported it rides beside it (`QuotaSnapshot.reportedSecondaryResetsAt`) for the record of
-  weekly windows alone, which groups a window's jitter itself. (Test
-  `testWeeklyRecordGroupsTheReportedResetsNotTheSteadiedOnes`)
+  weekly windows alone, which groups a window's jitter itself. Only the de-jittered reset is
+  stored with the poll, so after a relaunch the window is found through the poll's own row, not
+  through the restored reset ([usage breakdown](usage-breakdown.md#code-and-tests)). (Tests
+  `testWeeklyRecordGroupsTheReportedResetsNotTheSteadiedOnes`,
+  `testLatestPollsWeeklyWindowSurvivesARelaunch`)
 - **A bad split never costs the poll write.** (Test `testBadSplitNeverFailsOrRollsBackThePollWrite`)
 
 ## Model-scoped weekly limits

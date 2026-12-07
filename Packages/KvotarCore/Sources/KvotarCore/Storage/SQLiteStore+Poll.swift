@@ -108,6 +108,7 @@ extension SQLiteStore {
                         accountKey,
                         snapshot.planType,
                     ])
+                let pollID = db.lastInsertedRowID
 
                 // quota_series — the permanent off-machine recompute substrate (REV-53). Only
                 // window polls land here: a pct without a resets_at can't be attributed to a
@@ -217,7 +218,7 @@ extension SQLiteStore {
                 // The record of weekly windows and the saved split (usage breakdown), after the
                 // ordinary writes, which it does not change. It skips odd data instead of
                 // throwing, so only a database error can fail the poll here.
-                try Self.writeWeeklyWindow(db, snapshot: snapshot, now: now)
+                try Self.writeWeeklyWindow(db, snapshot: snapshot, pollID: pollID, now: now)
                 return outcome
             }
             }
