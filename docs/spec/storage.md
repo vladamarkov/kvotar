@@ -366,6 +366,10 @@ One row per key: `key` (primary key), `value` (text, may be `NULL`), `updated_at
   the convention per key is the owner's (`"1"`/`"0"`, `"true"`/`"false"`, unix seconds, JSON).
 - **Raw SQL in a migration bypasses the audit.** A migration that changes a value a person chose
   writes its own `settings_changes` row, as `v21_retire_menu_bar_modes` does.
+- **One documented exception: the usage breakdown's off switch.** It has no menu item, so it
+  is changed with a raw `sqlite3` line that writes the row and its own `settings_changes` row in
+  one transaction, and nothing when the value is already set
+  ([usage breakdown](usage-breakdown.md#the-off-switch)).
 - **A key that might ever hold something sensitive** must log its change with both values `NULL`.
   No key does today, so no such branch exists.
 
@@ -382,6 +386,7 @@ The keys in use, by owner:
 | `menu_bar_display_mode`, `reminder_episode.<tool>.<limit>` (`.<account key>`) | [menu bar](menu-bar.md) |
 | `last_open_snapshot_<tool>` (`.<account key>`) | [explanations](explanations.md) |
 | `monthly_attrib_accum_<tool>` (`.<account key>`) | [Credits and monthly limits](credits-and-monthly-limits.md) |
+| `usage_breakdown_products_enabled`: absent is on, `false` is off, any other value is on; one value for the whole app | [usage breakdown](usage-breakdown.md#the-off-switch) |
 | `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_<tool>` | [Local usage](local-usage.md) |
 
 The notification preferences and `poll_cooldown_until.<tool>` stay per tool. A key written before
@@ -550,7 +555,7 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 | An account is never forgotten | `known_accounts` rows and their settings keys stay for good | Proposal, its own decision: a way to forget an account |
 | `RetentionScheduler` has no test | Start-after-first-poll and the 30-minute repeat are untested | Add a test with an injected interval with the next change to it |
 | Stale code comments | `SQLiteStore+Retention.swift` (permanent list omits `unpriced_models`, `model_limit_series`); `SQLiteStore.swift` (says `debug` is the CLI's only write); `SQLiteStore+Migrations.swift` (header cites a private file; `v1` "Pre-Alpha keys", "AgentPilot-caused"; `v13` "fixed at 60s"); `RetentionScheduler.swift` ("Step 15") | Fix with the next change to each file. The "7-day" comment in `SQLiteStore+PollHealth.swift` is on [polling](polling.md#known-gaps) |
-| The rest of the usage breakdown's storage does not exist | The record of weekly windows and Claude's saved split are built (`v29`); no table holds Codex's finished weeks, and the `usage_breakdown_products_enabled` setting does not exist | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#codexs-weekly-history)): a small per-account table in an additive migration, taking the next free version when its step lands, and the setting. Its steps E and F |
+| The rest of the usage breakdown's storage does not exist | The record of weekly windows and Claude's saved split are built (`v29`), and so is the `usage_breakdown_products_enabled` setting (step E); no table holds Codex's finished weeks | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#codexs-weekly-history)): a small per-account table in an additive migration, taking the next free version when its step lands. Its step F |
 
 ## Code and tests
 

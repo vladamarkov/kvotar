@@ -479,7 +479,6 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Money unit guessed | `monthlyLimit(from:)` falls back to `USD` and exponent 2; `orgManagedExtraUsage` falls back to exponent 2 and passes a missing currency as `nil`. Two missing currencies pass the coherence check | Build nothing when the currency is missing |
 | Enterprise flag written, never read | `cachedIsEnterprise`; its comment says it drives the prepaid skip and badge | Remove it, or fix the comment |
 | Stale code comments | Adapter type doc names `PollEngine` (it is `PollCoordinator`); `coldPollThreshold` cites a 300 s cadence (120 s); `ClaudeUsageResponse.limits` cites a private polling document; `QuotaSnapshot.primaryWindowSeconds` says `nil` on Claude (always 18,000); `HTTPFetcher` and the `ClaudeResponses` header say two endpoints (three); `ExtraUsageResponse.usedCredits` cites a nonexistent `decimalUsedCredits` (it is `decimal(from:)`) | Fix with the next change to each file |
-| Claude's split by product is saved, not shown | `seven_day_breakdown` is decoded and saved per account and weekly window; nothing draws it | Agreed 2026-12-06 ([usage breakdown](usage-breakdown.md#by-product)): the product view, its step E |
 
 ## Code and tests
 

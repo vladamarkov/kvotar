@@ -86,6 +86,8 @@ one hover away. (D-97)
 | Pace statements (verdict, anatomy) | Used against time gone | `Above pace — 87% used`, `87% used at 64% of the window` | `headerVerdict`; `DisplayFormatter+Anatomy.swift` |
 | Anatomy threshold rows | Used against a used-based line | `Weekly used 91%` | `DisplayFormatter+Anatomy.swift` |
 | Hover-card bridge line | Left, then used (uncapped) | *`0% left · 106% used`* | `ExplanationRegistry.bridgeLine` |
+| Usage breakdown product total | Used; the string says so | `46% used` · `of the weekly limit`; `46% used · split as of Tue 10 Nov, 2:03 am` | `DisplayFormatter.productView` |
+| Usage breakdown product rows | Used, under the heading `Weekly limit used`; a share of consumption, not a gauge, so no bridge line on their cards | `Claude Code 31%` | `DisplayFormatter.productRow` |
 | Monthly money or credits amount | Spend, as an amount of a limit | `$69.16 of $120.00` | `DisplayFormatter.usedOfLimitText` (verdict detail), `otherLimitRow` (row detail) |
 | Notifications | Left | `13% left · runs out in ~11 min at this pace.` | `App/UserNotificationPresenter.swift`: `coreBody`, `nearlySpentBody`, `aheadOfPaceBody` |
 | Weekly ahead-of-pace notification average | Used per day, named | `this week has averaged 15% a day` | `aheadOfPaceBody` |
@@ -121,6 +123,8 @@ bare row value).
 | Estimated token value | `$12.00` | Always USD (Kvotar's own estimate from a USD price list) | `Fmt.dollarValue` |
 | Credits | `1,250` | Whole credits, grouped | `Fmt.credits` |
 | Token counts | `900k`, `1.2M`, `2.50B` | Compact | `Fmt.tokens` |
+| A product row of the usage breakdown | `31%`; `0%`; `<1%`; `— not reported`; `—` | The provider's figure as a whole percent, however large; `<1%` when it rounds to zero and it or the row's usage share is above zero, `0%` for any other zero; `— not reported` when the provider sent no figure; `—` for a figure that is not finite or is negative. Rows are rounded on their own and may not add up to the provider's total, which is kept | `DisplayFormatter.productRow`, `wholeNumber` (cannot trap) |
+| The product total and its card's dates | `46% used`; `Tue 10 Nov, 2:03 am`; "2 minutes ago" spelled out on the live card | The provider's own weekly percent and its own `as_of`; times follow the Mac's 12/24-hour setting (Decided 1), the first strings to do so | `DisplayFormatter.productView`, `Fmt.dayAndClock`, `Fmt.spelledAge` |
 
 **One rounding for one figure.** A row and the card that explains it, and a notification and the
 popover, must print the same figure the same way, so they all call `Fmt.percent` /
@@ -343,4 +347,3 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 | Stale code comments | `UserCopyRules` says History reads the list; `Fmt.relativeAge` and `sourceTag` say the stamp turns amber at 2 minutes; `ExplanationRegistry` says the bridge line is the only place a used figure appears | Fix with the next change to each file |
 | Dead builders | `DisplayFormatter.quotaRows`, `quotaRowLabel` and `windowAccountingRows` have no production caller; tests still pin `quotaRows` | Delete them and their tests with the next change to `DisplayFormatter` |
 | Older design records disagree | They describe a percentage on the tab, a menu-bar gauge, an overflow stripe past 100 %, green for idle and loading, and an amber stamp at 2 minutes | Code wins; nothing to change in code |
-| A provider's split by product is not on this page | The by-surface table has no row for it | Agreed 2026-12-06, not built: whole-percent *used* rows, with `0%`, `<1%` and `— not reported` kept distinct ([usage breakdown](usage-breakdown.md#by-product)). The tables here gain them with its steps D and E |

@@ -1,5 +1,5 @@
 ---
-summary: The agreed rules for the popover's `USAGE BREAKDOWN` section, which replaced `LOCAL ACTIVITY · TODAY` (built through the project view; the product view and the Codex history read are not built yet) — its period steps and which one opens, the two views (by product, from the provider; by project, from this Mac), where the Elsewhere estimate moves, what Kvotar saves of Claude's weekly split and of Codex's finished weeks, the one new provider request (Codex's weekly history) with its account binding, timing and refusals, the hover cards, and the hidden off switch.
+summary: The agreed rules for the popover's `USAGE BREAKDOWN` section, which replaced `LOCAL ACTIVITY · TODAY` (built through the project view and Claude's product view; the Codex history read and the finished-week view are not built yet) — its period steps and which one opens, the two views (by product, from the provider; by project, from this Mac), where the Elsewhere estimate moves, what Kvotar saves of Claude's weekly split and of Codex's finished weeks, the one new provider request (Codex's weekly history) with its account binding, timing and refusals, the hover cards, and the hidden off switch.
 read_when: Building or changing the Usage breakdown section, its period switch or its view switch; the period-aware local report by project; where the Elsewhere estimate is shown; decoding or saving Claude's `seven_day_breakdown`; the record of weekly windows and their two ends; the Codex weekly history read, its account binding, its timing, its refusal handling or its diagnostics routing; the section's hover cards; the `usage_breakdown_products_enabled` setting.
 ---
 
@@ -12,7 +12,7 @@ None.
 ## Decided
 
 The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Steps A
-to D are built; steps E and F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
+to E are built; step F is not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
@@ -67,11 +67,49 @@ steps of [How it lands](#how-it-lands).
     `This week` starts, and its title shows the dates** (maintainer, 2026-12-07). Reason: an
     empty step for the first week after an update tells the reader nothing, and the local
     requests are already stored.
+24. **The age on the live total's card keeps the approved wording,** "Reported by Anthropic 2
+    minutes ago.", spelled out, not the short `2m ago` form (maintainer, 2026-12-07).
+25. **Ages and the saved line use Anthropic's own time,** the split's `as_of`. When Anthropic
+    sent no time, the age is left out; the time Kvotar received the reply is never shown in its
+    place (maintainer, 2026-12-07).
+26. **A `Claude Code` row opens the card that explains the value on screen:** the `<1%` card or
+    the not-reported card when its value is one of those, the "every computer" card only beside
+    an ordinary value (maintainer, 2026-12-07).
+27. **The off switch is turned off and on with one `sqlite3` line,** documented on this page
+    only, with its audit row, and rehearsed on a synthetic database. A running app picks the
+    change up at its next poll or when the popover opens (maintainer, 2026-12-07;
+    [The off switch](#the-off-switch)).
+
+Defaults taken while building step E, where the rules above were silent:
+
+- **A setting read that fails hides the product views** until the next read that succeeds,
+  whatever the last value was. Absent is on, the literal `false` is off, every other value is
+  on. One value for the whole app, applied to both tabs at once; products are resolved whatever
+  it is, so turning it on needs no new reading.
+- **While a reading's spans are unknown or expired** the section shows its loading line and no
+  view switch.
+- **Codex's two no-split lines land in step E without the link,** and Codex's cards for a
+  coding-agent row and a `— not reported` row are written; nothing draws them until step F.
+- **Chip and bar colours follow the row's position** in a fixed palette with none of the status
+  colours.
+- **The `By project` button keeps click-to-pin:** one click selects the project view and pins
+  its card at the button.
+- **A split with no provider time** reads `46% used · saved split`, and its card drops the
+  "as of" sentence; the live card drops its "Reported … ago" sentence.
+- **Rows with no weekly total keep the rows, the bar and the switch;** the total line and its
+  card, which both state the total, are left out. No total is computed.
+- **A missing figure and an unusable one stay distinct.** Missing reads `— not reported` with
+  its card; a figure that is not finite or is negative reads `—` with no card and no bar
+  segment. Any other figure is printed as sent, however large; the bar is clamped to itself.
+- **A Claude figure above zero that rounds to zero** reads `<1%` without the `<1%` card, whose
+  sentence is only for a reported zero beside a usage share above zero.
+- **An ambiguous reset or a failed lookup** draws no product view and no no-split line; only a
+  failed read is tried again, at the next read request.
 
 ## About this page
 
-This page is the agreed specification for work that is **partly built**: steps A to D are built,
-steps E and F are not. Until a step lands,
+This page is the agreed specification for work that is **partly built**: steps A to E are built,
+step F is not. Until a step lands,
 the pages it names describe what the app does; each carries a short pointer here. As each step
 of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
 moves the matching rows out of *Known gaps*.
@@ -194,6 +232,12 @@ the rows of the chosen view.
   project view with no switch.
 - **A period with a split opens on products.** A click on the switch is remembered across
   periods and tabs for the session, like the tab pick ([popover](popover.md#which-tab-opens)).
+  It is not kept across a relaunch.
+- **One click on `By project` selects the project view and pins that button's card** (the
+  `By project` card in [Hover cards](#hover-cards)) at the button, which stays on screen;
+  resting on it peeks. `By product` has no card: its click only selects.
+- **With the off switch off** there is no switch and the project view is drawn in every period
+  ([The off switch](#the-off-switch)).
 - **A dated view is by product only.** The link that opens it shows products and leaves the
   remembered choice alone.
 - **Whether a period has a split is decided by what was received or saved** for that account and
@@ -295,7 +339,19 @@ Rules:
   carries none.
 - **A saved split is labelled by when it was reported, never as the week's final figure.** The
   weekly meter can move after the last split arrived. For a closed week, the card gives the last
-  meter reading before it closed.
+  meter reading before it closed, and leaves that sentence out when no last reading is known.
+- **Every time is Anthropic's own,** the split's `as_of`: the saved line, the saved card and the
+  age on the live card. With no `as_of`, the saved total reads `46% used · saved split` and the
+  cards leave out the sentence that would name the time. The time Kvotar received the reply is
+  never shown. The new dates and times follow the Mac's 12/24-hour setting.
+- **The total is the provider's weekly percent,** from the reading for a live split and from
+  the saved split's own reply for a saved one, never a sum of rows. A split that came with no
+  weekly percent keeps its rows, its bar and the switch, with no total line and no total card.
+- **Each row's value comes from its own input:** no figure reads `— not reported`; a figure
+  that is not finite or is negative reads `—`, with no card and no bar segment; a figure that
+  rounds to zero reads `<1%` when it or the row's usage share is above zero, `0%` otherwise;
+  any other figure reads its whole percent, however large. The bar is clamped to its own width.
+- **The name is the provider's display name,** else its key as sent.
 
 ### When there is no split
 
@@ -312,6 +368,11 @@ One line above the project list says so. It never prints zeros.
   `Last week` by product. Any other report, also one that matches an older recorded window,
   opens as a [dated view](#weeks-and-their-two-ends).
 - **A period that has a split shows no such line** when the reader chooses `By project`.
+- **The line is for a known week with no split only.** A split that could not be read, a reset
+  that matches two recorded windows, or a week whose bounds are unknown draws the project view
+  with no line and no switch. A read that failed is tried again once at the next read request (a
+  pick, the popover opening, a wake), never on its own.
+- **Codex's two lines show without their link until step F.**
 - **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
   saved record of that window; a week assumed with no adjoining record
   ([Weeks and their two ends](#weeks-and-their-two-ends)) shows projects only.
@@ -533,6 +594,14 @@ the existing ones. `[agent]` is
 | A Claude `<1%` row | **Chats.** Anthropic reported 0% of the weekly limit and 2% of this week's usage. |
 | A `— not reported` row | **Other.** [provider] sent no figure for this product. |
 
+- **Ages and the saved card's time are Anthropic's own** (the split's `as_of`): "Reported by
+  Anthropic 2 minutes ago." counts from it, spelled out (`1 minute ago`, `3 hours ago`). With no
+  `as_of` the sentence is left out; the time Kvotar received the reply is never shown.
+- **A `Claude Code` row opens the card of the value it shows:** the `<1%` card for a reported
+  0 % beside a usage share, the not-reported card for `— not reported`, and the "every computer"
+  card only beside an ordinary value. Other product rows with an ordinary value have no card.
+- **The bar and the total are two places of one card,** and product rows are told apart by
+  position, so two rows with the same card keep separate places.
 - **The title has a card on `Today`, `5-hour` and `This month` only.** On `This week`,
   `Last week` and a dated view the title is inert: the bar and total carry the source there.
 - **The Codex total's card is built from stored fields:** "with data up to" is the reply's
@@ -624,7 +693,7 @@ command-line tool, and its JSON output does not change.
 | **B** | Built: Claude's split decoded on its own; the record of weekly windows for both tools; the saved split; one additive migration, `v29_weekly_windows_and_claude_split` | [Claude account](claude-account.md), [storage](storage.md), [quota readings](quota-readings.md) |
 | **C** | Built: the local report by project for any period, the period rule, the five-project selection and the rule for keeping a report after a failed read; nothing on screen changes | [Local usage](local-usage.md) |
 | **D** | Built: the section, its period switch and the project view in every period; the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
-| **E** | Claude's product view, the view switch, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
+| **E** | Built: Claude's product view, the view switch, the no-split lines, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
 | **F** | The Codex history read and the finished-week view | [Codex account](codex-account.md), [polling](polling.md), [credentials](credentials.md), [diagnostics](diagnostics.md), [storage](storage.md), [decision 0006](../decisions/0006-accounts.md), `docs/credentials-and-privacy.md`, `docs/safety-checks.md`, `README.md` |
 
 The user-facing network list in `docs/credentials-and-privacy.md` and `README.md` states what the
@@ -663,12 +732,11 @@ app does today, so it gains the new request only in step F, with the code.
 
 ## Known gaps
 
-Everything on this page except steps A to D is unbuilt. The code rows name the step that closes them; the evidence
+Everything on this page except steps A to E is unbuilt. The code rows name the step that closes them; the evidence
 rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| Claude's split is saved, not shown | `seven_day_breakdown` is decoded and saved per account and weekly window; nothing draws it | Step E |
 | Codex's weekly history is not read | No such request | Step F |
 | The Codex network test pins one address | `NoRefreshNetworkSeamTests` asserts every Codex web request goes to the usage address | Step F keeps that assertion for ordinary polls and adds a separate test for an eligible history request |
 | How soon OpenAI publishes a finished week | One reply was read 4.9 days after its data date; that is an age, not a delay | Read again on a later day, with the maintainer's go |
@@ -686,6 +754,12 @@ rows are what is not known yet.
 | An assumed `Last week` after an early end | When the provider ended the previous window early, the real window started less than seven days before `This week`, so the assumed week also takes in the end of the window before it | None planned; the recorded bounds are used once an adjoining previous record exists |
 | An assumed `Last week` before a window that starts at first use | A window that starts at the first request after a quiet spell leaves a gap after the previous window; the assumed week covers that gap and, by its length, the end of an earlier window. After a quiet spell of eight days or more, the whole assumed week falls in the gap and overlaps no earlier window | None planned; the recorded bounds are used once an adjoining previous record exists |
 | Today's failure stamped just before midnight with no database | With the database unavailable, if local midnight falls between stamping Today's failure and drawing it, Today can briefly show the loading line | None planned; the midnight refresh restores the unavailable line |
+| The product figures rest on undocumented fields | Claude's `seven_day_breakdown` is not a documented field; its shape or meaning can change without notice | The off switch ([The off switch](#the-off-switch)) |
+| A split around a reset for an account that is not identified | Such an account has no record to check a split against, so a split still describing the old week could show under `This week` until the provider's next reply | None planned until a reset is observed (see "Claude's split around a weekly reset") |
+| The view switch at a window expiry | When a window expires, the switch and the product view disappear until the reading's spans are resolved again | None planned; the resolution follows at once |
+| A setting change waits for a read | The off switch takes effect at the next poll of either tool or when the popover opens; nothing watches the database | None planned; no relaunch is needed |
+| The off switch is a raw `sqlite3` line | The setting has no menu item; the documented line is the one agreed way around the app's audited settings write, and writes its own audit row | A menu item or a command, as a backlog item if wanted |
+| A week whose products stopped fitting at a refresh | When a refresh of the reading's spans finds a week's evidence changed (another account, window, or recorded status), that week shows projects only | The next read request or poll resolves it again |
 | The incoming reading drawn before its spans | At launch or just after an account switch, a local activity update can briefly draw the incoming quota reading before its period spans arrive; the selected window shows the loading line until the poll hands its spans over | None planned; the next read corrects it |
 
 ## Code and tests
@@ -866,6 +940,45 @@ Step D:
   `testAFailedWriteThenASuccessfulRetryNeverDrawsTheWeekendProject` and
   `testAFridayReadPendingAcrossTheRetryIsNeverHandedOver`)
 
-Steps E and F add their own. Where the work will sit:
+Step E:
+
+- The setting: `UsageBreakdownSettings` (`productsEnabledKey`, `isEnabled(_:)`) in
+  `Packages/KvotarCore/Sources/KvotarCore/Attribution/UsageBreakdownSettings.swift`; read by
+  `PollCoordinator.refreshProductsSetting` at launch (`restorePersistedSnapshots`), after every
+  poll and at every read request (`noteReadRequest`), handed to
+  `AppViewModel.setProductsEnabled`. (tests `ProductSplitResolutionTests.testTheSettingsValues`,
+  `testTheDocumentedOffAndOnLinesWork`; `PollCoordinatorProductViewTests.testTheSettingOffHidesProductsOnBothTabsAndStillSaves`,
+  `testTheSettingIsReadAtEveryReadRequestAndAFailedReadHides`, `testTheSettingIsReadAtLaunch`;
+  `AppViewModelUsageBreakdownTests.testOneSwitchForBothTabs`)
+- One rule for saving and drawing: `WeeklySplit.validity(reset:acceptedStart:fallbackStart:otherStarts:polledAt:)`
+  with its named result, called by the writer (`validSplitRows`) and by the display.
+- One read: `SQLiteStore.weeklyProductEvidence(tool:account:reading:restored:polledAt:includeRows:)`
+  returns, in one read transaction, the current window's lookup (`WeeklyWindowLookup`: found,
+  none, ambiguous), the adjoining previous record, each one's saved split (`SavedSplitRead`, per
+  week, so one week's failed read leaves the other) and whether the reading's own split fits.
+  (tests `ProductSplitResolutionTests`)
+- Which split each week has: `ProductSplit` (`live`, `saved`, `none`, `assumedWeek`,
+  `unavailable` with its reason) and `ProductResult` with its `ProductEvidence` (account, window,
+  recorded or assumed), resolved by `ProductSplit.resolve` and
+  `LocalReportPeriod.resolveReading(...)` with the reading's week spans from the same read, kept
+  in `ReadingSpans.products` and drawn through `PeriodReports.currentProducts`. A refresh of the
+  spans (`PollCoordinator.refreshSpansOnly`) reads no split row and keeps a week's products only
+  while their evidence is unchanged. A failed read is tried again by
+  `PollCoordinator.retryProductsIfNeeded` at the popover opening, a pick, a wake or a calendar
+  change, deferred while a poll of the tool has begun its write and not published or finished,
+  and dropped at delivery if the reading or account changed or a poll wrote meanwhile
+  (`AppViewModel.applyProducts`). (tests `PollCoordinatorProductViewTests`)
+- The render data: `DisplayFormatter+ProductView.swift` (`productParts`, `productView`,
+  `productRow`, `noSplitLine`, `Fmt.spelledAge`, `Fmt.dayAndClock`); `LocalActivitySection.View`,
+  `ProductView`, `ProductRow`, `ProductSegment` and the new `VisibleRow` cases; the cards E-27 to
+  E-30 in `ExplanationRegistry` (`productCard`); `Theme.productPalette`. The view choice and the
+  pin: `AppViewModel.pickedView`, `selectView`, `pinCard`. The diagnostics snapshot records a
+  product element by its ID and constant site only. (tests `DisplayFormatterProductViewTests`,
+  `AppViewModelUsageBreakdownTests`, `AppViewModelExplanationSnapshotTests.testAProductViewRecordsItsElementsWithoutNamesOrFigures`,
+  `ExplanationRegistryTests`, `ThemeContrastTests.testProductColoursReadAsGraphics`,
+  `testNoProductColourIsAStatusColour`; previews and composition frames in
+  `Previews/ProductViewPreviews.swift`)
+
+Step F adds its own. Where the work will sit:
 - The history read: `Packages/CodexAdapter` (`CodexWhamHTTPClient`, `CodexAccountAdapter`),
   `App/PollCoordinator.swift`.

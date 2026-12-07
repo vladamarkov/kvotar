@@ -422,21 +422,37 @@ What the usage breakdown shows, in which period and with which cards, is
    `This month` and is inert on the two weeks.
 2. The period switch, a small segmented control, always drawn: a reading that offers only
    `Today` shows that one step.
-3. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
+3. In a period that has a split (Claude's weeks), the view switch `By product | By project`,
+   the same segmented style. Its `By project` segment carries the `By project` card at its own
+   place: one click selects the project view and pins the card. It is not drawn without a split
+   or with the off switch off.
+
+   **The product view** replaces everything below the switches: a bar against the whole weekly
+   limit, one segment per product in the row's colour; the total `46% used` with
+   `of the weekly limit` on the right (a saved split: `46% used · split as of Tue 10 Nov, 2:03 am`
+   alone); the column heading `Product` and `Weekly limit used` in the sub-heading style; and one
+   row per product: a colour chip, the name and a whole percent. The colours come by row
+   position from a fixed palette with none of the status colours. The bar and the total open the
+   total's card; a row opens its card only when its value has one.
+
+   **The project view** is the rows that follow. A known week with no split puts one muted line
+   above it (`No product breakdown available for this week.`, `No saved breakdown for last
+   week.`; Codex: `OpenAI reports the split after the week ends.`, `No breakdown for last week.`).
+4. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
    `Local activity unavailable`), or the summary row `On this Mac` with
    `1.2M tokens · 3 sessions` (Codex: `threads`). After a failed refresh the dated line
    `As of 9:47 pm · couldn’t refresh` sits under the kept totals.
-4. On `This month`, the muted `since the limit reset on 1 Nov` line, also when nothing was
+5. On `This month`, the muted `since the limit reset on 1 Nov` line, also when nothing was
    recorded on this Mac and only the Elsewhere estimate is drawn.
-5. On `5-hour` and `Today`: Codex's app rows (two or more apps), styled like a project's model
+6. On `5-hour` and `Today`: Codex's app rows (two or more apps), styled like a project's model
    rows, then `Recent local rate` and `Cache hit`.
-6. `PROJECTS · TOKENS` in the small-caps sub-heading style, then up to five projects: name (the
+7. `PROJECTS · TOKENS` in the small-caps sub-heading style, then up to five projects: name (the
    full path in the tooltip), tokens, and on `5-hour` and `Today` their model rows indented
    beneath.
-7. `N more projects ›` in action blue when projects are hidden: on `Today` a link (see *Links to
+8. `N more projects ›` in action blue when projects are hidden: on `Today` a link (see *Links to
    History*); in every other period it opens the hidden rows in place and disappears. The
    expansion closes when the period changes.
-8. The `Elsewhere` row, in the period whose window it measures: a small hatched chip, the label
+9. The `Elsewhere` row, in the period whose window it measures: a small hatched chip, the label
    and the estimate (`≈4% of limit (est.)`, `≈$12.40 (est.)`, `—`).
 
 The section has no source tag.
@@ -551,7 +567,6 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 | Null-window note says "null" | `Account quota windows are null (healthy idle).` puts an internal word in user copy | Reword in plain language, for example "No quota window is open right now." |
 | `.info` box never produced | `RecommendationSectionView` has an info icon and `HintSeverity.info` a blue tint, but the builder returns only `danger` and `warning`. The `info` comment names null-window and credits cases that are drawn elsewhere | Keep for the credits card's sub-line (which uses it) and say so in the comment |
 | Glance comment | `SQLiteStore+Discontinuities.swift` says `popover_opens` is read only by the History window; nothing in the app reads it | Fix the comment with the next change to that file |
-| The usage breakdown has one view | The section shows the project view in every period | Agreed 2026-12-06: the product view and the view switch come with the [usage breakdown](usage-breakdown.md)'s step E |
 
 ## Code and tests
 

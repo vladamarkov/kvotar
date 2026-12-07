@@ -8,7 +8,9 @@ the line of their change.
 - The popover's local activity card is now `Usage breakdown`, with a period switch (`5-hour`,
   `Today`, `This week`, `Last week`, `This month`, as your account has them) showing this Mac's top
   five projects for that period. The estimate of usage from elsewhere moved from the header into
-  the card, as an `Elsewhere` row under the period it measures.
+  the card, as an `Elsewhere` row under the period it measures. On Claude's `This week` and
+  `Last week` the card opens on Anthropic's own split of the weekly limit by product, with a
+  `By product | By project` switch to go back to this Mac's projects.
 
 ## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
 

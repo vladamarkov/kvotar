@@ -69,7 +69,7 @@ What this page does **not** own:
 
 | Term | Meaning |
 |---|---|
-| **Element** | One `ExplanationElement`, `E-01` … `E-24`. Its ID is the case's position, so new elements are appended only (`ExplanationElement.specID`) |
+| **Element** | One `ExplanationElement`, `E-01` … `E-30`. Its ID is the case's position, so new elements are appended only (`ExplanationElement.specID`) |
 | **Site** | Where an element is drawn, when it is drawn more than once (`ExplanationTarget.site`), so the card hangs under the one the pointer is on |
 | **Card** | What a hover shows: an optional bridge line, the concept text, an optional live line, and on an identified account's local-activity card (E-23) a closing line after it |
 | **Live line** | One italic sentence filled from the current render, below the concept text |
@@ -211,10 +211,16 @@ element each tagged place carries, and its live line.
 | E-23 On this Mac | The project view's summary row, in every period | `·live`: the age of the newest request in the period; dropped when the period has none |
 | E-24 Most recent | The `◷` marker beside the most recent project | — |
 | E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
-| E-26 By project | The `PROJECTS · TOKENS` heading of the project view | — |
+| E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where one click selects the project view and pins the card | — |
+| E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, filled from the provider's figures and its own time (`ExplanationRegistry.productCard`) |
+| E-28 Coding agent | A `Claude Code` product row with an ordinary value | The whole card `E-28·agent`, with the product's name |
+| E-29 Less than one | A Claude product row reading `<1%` for a reported 0 % beside a usage share above zero | The whole card `E-29·lessThanOne`, with the name and the share |
+| E-30 Not reported | A product row reading `— not reported` | The whole card `E-30·notReported`, with the name |
 
 Section titles are never explainable, with one exception: the usage breakdown's title, which
-opens its E-25 card on the three periods that have one. A row with no element is inert. (`RowView`,
+opens its E-25 card on the three periods that have one. A row with no element is inert: an
+ordinary product row that is not a coding agent, and a product row reading `—`, have none.
+Product rows are sited by position, so two rows with the same element keep their own places. (`RowView`,
 `OtherLimitsSectionView`, `LocalActivitySectionView`, `HeaderSectionView`;
 `DisplayFormatter.header`, `otherLimitRow`, `otherLimitLive`, `heroLive`, `longLimitCardLive`,
 `secondaryLiveVariant`; tests `DisplayFormatterTests.testHeroCarriesE15OnTheMonthlyLayoutAndE04Otherwise`,
@@ -327,10 +333,10 @@ keeps every line that starts `| **E-`, and splits each on ` | ` into four cells.
 - every fixed row is compared to `ExplanationRegistry.card` for both tools, byte for byte; E-09 is
   compared to `sourceTagGlossary`, and the three Codex grain cells to their unfilled templates
   (`testEveryClaudeCellIsByteForByte`, `testEveryCodexCellIsByteForByte`);
-- there are 24 fixed rows, one per element except E-08 and E-25, whose cards are whole-card live
-  rows (`testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch`);
+- there are 24 fixed rows, one per element except E-08, E-25 and E-27 to E-30, whose cards are
+  whole-card live rows (`testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch`);
 - every live row matches `liveTemplate`, and every template the registry answers for has a row:
-  no orphan in either direction (`testLiveRowsMatchTheRegistry` — 28 rows,
+  no orphan in either direction (`testLiveRowsMatchTheRegistry` — 35 rows,
   `testNoRegistryTemplateIsMissingFromTheSpec`);
 - a missing or empty fixture **fails**, never skips.
 
@@ -706,6 +712,14 @@ are [diagnostics](diagnostics.md#save-diagnostics)'. (`AppViewModel.explanationS
 `AppViewModelExplanationSnapshotTests.testEveryTaggedElementOnTheRenderedTabIsRecorded`,
 `testADroppedLiveLineRecordsItsReason`, `testTheVerdictAnatomyTravelsOnAComputedFamily`)
 
+**The product view is the one exception to "as rendered".** Its elements (E-27 to E-30) are
+recorded by their ID and constant site only (`product bar`, `product total`, `product row N`),
+with a constant label, an empty value and the card's unfilled template, so no product name, no
+figure and no filled card reaches the bundle. Only the tagged targets on screen are recorded: a
+bar with no total has no E-27 entry, and an inert row none. The `By project` button is recorded
+under its own site. (`ExplanationWalk.productView`;
+`AppViewModelExplanationSnapshotTests.testAProductViewRecordsItsElementsWithoutNamesOrFigures`)
+
 ## Coach marks
 
 Three one-time callouts in the popover were built once and then removed. No code for them remains:
@@ -748,7 +762,6 @@ first-run window teaches is [its page](first-run-window.md)'s.
 | Anatomy peek reads the constants | The anatomy's peek uses `ExplanationTiming` directly, not the view model's test-adjustable copies, so tests cannot shrink its delay | Read the view model's values |
 | Live diagnostics can open the real database | When `KVOTAR_LIVE_DB` is unset, `ExplanationLiveDiagnostics` (line 145) falls back to the live database path but copies the file and opens only the copy (line 146); `HistoryExperienceLiveDiagnostics` (line 18) falls back to the live file and opens it. Core `LiveDiagnostics` opens the live file directly in four tests (lines 31, 52, 129, 160) and falls back at lines 201 and 254; only its window-outcomes test (line 313) demands a copy. They run only with `KVOTAR_LIVE` set | Require an explicit `KVOTAR_LIVE_DB` copy in all of them, and refuse the live path, as the window-outcomes test already does |
 | Stale comments | `ExplanationElement` docs cite labels `5-hour used`, `Weekly used`, `Fable used` (rows now read left); the registry test's doc says "22 elements and 21 fixed rows" while it asserts 23; coach marks are still mentioned in `MenuBarController`, `AppViewModel` (two places) and `OnboardingView`; `HistoryViewModel` says the timings are 350/120 ms (peek is 600 ms) | Fix with the next change to each file |
-| The product view's cards are not in the registry | The project view's cards are built (step D); the product view's are not | Agreed 2026-12-06 ([usage breakdown](usage-breakdown.md#hover-cards)): appended with the product view, in its step E |
 
 ## Code and tests
 

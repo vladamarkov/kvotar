@@ -227,7 +227,10 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   They contain the home folder path and no prompts, code, transcripts, bodies or emails.
 - `explanation-snapshot.json`: what the popover was showing, element by element, for **tagged**
   elements only, except E-06, the local-app rows (an [explanations](explanations.md#known-gaps)
-  Known gap). Untagged rows (project names, model rows, email, plan badge) are not in it. Its key
+  Known gap). Untagged rows (project names, model rows, email, plan badge) are not in it. The
+  usage breakdown's product view is recorded by element ID and constant site only, with an empty
+  value and the unfilled card, never a product name, figure or filled card
+  ([explanations](explanations.md#the-diagnostics-snapshot)). Its key
   names avoid the sanitizer's fragments, and a test checks that against the sanitizer's own list.
   (`Packages/KvotarCore/Sources/KvotarCore/Diagnostics/ExplanationSnapshot.swift`)
 - `extended-payloads.json`: the redacted replies, the shapes, and the parse anomalies (file name only,
