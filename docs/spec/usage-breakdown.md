@@ -628,6 +628,10 @@ rows are what is not known yet.
 | When a Codex period is final | One reply; both periods had `accounting_complete` true | Read again on a later day, with the maintainer's go |
 | The clock set back across an expiry | Once a window has expired and the reading's spans were resolved again, setting the system clock back before that expiry can show the window's step again while its span still says the figures are unavailable: the spans' validity has only an upper bound, and a clock change asks for reports with the spans held | None planned; the next successful poll resolves the reading's spans afresh |
 | A short `Last week` ending just after midnight | When a short `Last week` ends a fraction of a second after local midnight (say 00:00:00.5), a request at 00:00:00 belongs to it, but the title takes one whole second off the end and prints the day before as the last date | None planned; the query and the totals include the request, only the title's date range is one day short |
+| A poll's stored week shown under the previous reading | If a poll updates the stored week while the previous reading is still on screen, an expiry or lookup retry can briefly show the updated week's projects under the previous reading, until the poll reaches the screen | None planned; the next read corrects it |
+| A recovered weekly lookup keeps the held report | When a weekly lookup recovers, a report already held for the same window can keep its previous totals, loading line or unavailable status | None planned; the next read corrects it |
+| A new reading expiring during the previous reading's lookup | If a new reading expires while the previous reading's span lookup is still running, its selected period can stay on the loading line | None planned; the next read corrects it |
+| The incoming reading drawn before its spans | At launch or just after an account switch, a local activity update can briefly draw the incoming quota reading before its period spans arrive; the selected window shows the loading line until the poll hands its spans over | None planned; the next read corrects it |
 
 ## Code and tests
 
