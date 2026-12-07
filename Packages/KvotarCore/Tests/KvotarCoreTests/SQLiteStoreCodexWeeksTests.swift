@@ -181,6 +181,31 @@ final class SQLiteStoreCodexWeeksTests: XCTestCase {
         XCTAssertNotNil(cleared)
     }
 
+    /// The stored limits are rounded up, never down: an attempt at .950 s blocks until a full
+    /// 24 hours later, and a 404 read at .950 s holds for a full seven days.
+    func testFractionalTimesNeverShortenALimit() async throws {
+        let now = d("2026-11-12T10:00:00Z").addingTimeInterval(0.95)
+        _ = try await ticket(at: now)
+        let inside = await store.beginHistoryAttempt(account: alice,
+                                                     now: now.addingTimeInterval(86_400 - 0.9))
+        XCTAssertNil(inside, "0.9 s inside the 24 hours")
+        let outside = await store.beginHistoryAttempt(account: alice,
+                                                      now: now.addingTimeInterval(86_400 + 0.05))
+        XCTAssertNotNil(outside, "just past the 24 hours, after rounding up")
+
+        try await clearAttempt(alice)
+        let readAt = d("2026-11-20T10:00:00Z").addingTimeInterval(0.95)
+        try await accept(.noReport, at: readAt)
+        try await clearAttempt(alice)
+        let early = await store.beginHistoryAttempt(
+            account: alice, now: readAt.addingTimeInterval(7 * 86_400 - 0.9))
+        XCTAssertNil(early, "0.9 s inside the seven days")
+        try await clearAttempt(alice)
+        let after = await store.beginHistoryAttempt(
+            account: alice, now: readAt.addingTimeInterval(7 * 86_400 + 0.05))
+        XCTAssertNotNil(after, "just past the seven days, after rounding up")
+    }
+
     // MARK: - The accepting write
 
     /// A revoked ticket, the setting turned off (also off then on again), and a failed sign-in

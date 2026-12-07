@@ -87,7 +87,7 @@ extension SQLiteStore {
                         INSERT INTO codex_history_accounts (account_key, last_attempt_at)
                         VALUES (?, ?)
                         ON CONFLICT(account_key) DO UPDATE SET last_attempt_at = excluded.last_attempt_at
-                        """, arguments: [account.rawValue, Int(now.timeIntervalSince1970)])
+                        """, arguments: [account.rawValue, Self.secondUp(now)])
                     return CodexHistoryTicket(
                         account: account, reservedAt: now,
                         settingChangeId: try Self.latestSettingChange(db),
@@ -100,6 +100,10 @@ extension SQLiteStore {
             return nil
         }
     }
+
+    /// A limit's time as stored: whole seconds, rounded **up**, so a stored attempt or "no
+    /// report" never ends earlier than the moment it was taken from.
+    static func secondUp(_ date: Date) -> Int { Int(date.timeIntervalSince1970.rounded(.up)) }
 
     /// Whether the account's record allows an attempt at `now`: no attempt within 24 hours (one
     /// in the future, a clock set back, counts as within), not refused, and no "no report" still
@@ -175,8 +179,8 @@ extension SQLiteStore {
                         try db.execute(sql: """
                             UPDATE codex_history_accounts SET no_report_until = ?
                             WHERE account_key = ?
-                            """, arguments: [Int(readAt.addingTimeInterval(Self.codexNoReportHold)
-                                .timeIntervalSince1970), account.rawValue])
+                            """, arguments: [Self.secondUp(readAt.addingTimeInterval(
+                                Self.codexNoReportHold)), account.rawValue])
                         return CodexHistoryAcceptance(accepted: true, evidenceChanged: false,
                                                       saved: 0, skipped: 0)
                     case .refused:
