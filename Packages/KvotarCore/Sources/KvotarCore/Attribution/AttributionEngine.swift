@@ -439,7 +439,28 @@ public actor AttributionEngine {
     public func dailyReport(for tool: Tool, now: Date = Date(),
                             calendar: Calendar = .current) async throws -> DailyLocalReport {
         try await DailyLocalReportReader(store: store, valueEngine: valueEngine)
-            .report(tool: tool, now: now, calendar: calendar, owner: localOwner(tool))
+            .report(tool: tool, now: now, calendar: calendar, account: liveAccounts[tool],
+                    owner: localOwner(tool))
+    }
+
+    /// The local report of `period` for `tool` over `interval` (`LocalReportPeriod.interval`),
+    /// with the same owner, live account and pricing engine as `dailyReport(for:)`. **Throws** on
+    /// a store failure; the caller then keeps an earlier report only through
+    /// `LocalReportRetention` with `periodIdentity(for:period:start:)`. Today's value keeps coming
+    /// from `dailyReport(for:)`: a report of another period must never feed it.
+    public func periodReport(for tool: Tool, period: LocalReportPeriod, interval: DateInterval,
+                             now: Date = Date()) async throws -> DailyLocalReport {
+        try await DailyLocalReportReader(store: store, valueEngine: valueEngine)
+            .report(tool: tool, period: period, interval: interval, readAt: now,
+                    account: liveAccounts[tool], owner: localOwner(tool))
+    }
+
+    /// The identity a report of `period` starting at `start` would carry now: what a caller asked
+    /// for, so it can be named when the read throws.
+    public func periodIdentity(for tool: Tool, period: LocalReportPeriod,
+                               start: Date) -> LocalReportIdentity {
+        LocalReportIdentity(tool: tool, account: liveAccounts[tool], owner: localOwner(tool),
+                            period: period, start: start)
     }
 
     /// Local tokens attributed on this machine over the last 2 minutes — the Off-machine idle-floor
