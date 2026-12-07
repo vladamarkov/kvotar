@@ -30,6 +30,7 @@ final class PollCoordinatorProductViewTests: XCTestCase {
             bound ? CodexHistoryProof(serial: 1, signInChanges: 0) : nil
         }
         func historySignInIsPlain() async -> Bool { true }
+        func historySignInCheck() async -> @Sendable () -> Bool { { true } }
         func enqueue(_ snapshot: QuotaSnapshot) { script.append(.success(snapshot)) }
         func enqueue(error: Error) { script.append(.failure(error)) }
         func fetchQuotaSnapshot() async throws -> QuotaSnapshot {

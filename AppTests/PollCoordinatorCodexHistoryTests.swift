@@ -485,7 +485,13 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let wait = due.timeIntervalSince(before)
         XCTAssertGreaterThanOrEqual(wait, 30)
         XCTAssertLessThan(wait, 120)
-        let value8 = try await store.readSetting(key: "poll_cooldown_until.codex")
+        // The wait reaches the sleeper before its bookkeeping; the health row and the persisted
+        // deadline follow.
+        var value8: String?
+        for _ in 0..<150 where value8 == nil {
+            value8 = try await store.readSetting(key: "poll_cooldown_until.codex")
+            if value8 == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
         XCTAssertNotNil(value8)
         let rows = try await store.withPool { pool in
             try pool.read { db in
@@ -1062,6 +1068,14 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         loop = nil
     }
 
+    /// The time from the second ordinary request to the third; a missing request fails the
+    /// test instead of trapping the host.
+    private func thirdGap(_ times: [Date]) throws -> TimeInterval {
+        let pair = times.count >= 3 ? (times[1], times[2]) : nil
+        let (second, third) = try XCTUnwrap(pair, "the third ordinary request never came: \(times.count)")
+        return third.timeIntervalSince(second)
+    }
+
     private func waitForUsage(_ count: Int, within seconds: Double) async -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
@@ -1097,7 +1111,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertTrue(third)
         XCTAssertEqual(network.historyRequests, 1)
         let times = network.usageTimes
-        let gap = times[2].timeIntervalSince(times[1])
+        let gap = try thirdGap(times)
         XCTAssertGreaterThanOrEqual(gap, 5)
         XCTAssertLessThan(gap, 10, "the refusal's own deadline, not the ordinary 30 s")
     }
@@ -1117,7 +1131,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let times = network.usageTimes
         await stopLoop()
         XCTAssertTrue(third)
-        XCTAssertLessThan(times[2].timeIntervalSince(times[1]), 2,
+        XCTAssertLessThan(try thirdGap(times), 2,
                           "the next ordinary request did not wait for the store")
         try await Task.sleep(nanoseconds: 2_000_000_000)
         XCTAssertEqual(network.historyRequests, 0)
@@ -1139,7 +1153,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let times = network.usageTimes
         await stopLoop()
         XCTAssertTrue(third)
-        XCTAssertEqual(times[2].timeIntervalSince(times[1]), 10, accuracy: 1)
+        XCTAssertEqual(try thirdGap(times), 10, accuracy: 1)
         let saved = try await savedWeeks()
         XCTAssertEqual(saved.count, 1)
     }
@@ -1227,6 +1241,81 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: target)
         network.script(.answer(200, [:], historyBody()))
         _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 0)
+        let state = try await attemptState()
+        XCTAssertNil(state.lastAttemptAt, "no reservation")
+    }
+
+    // MARK: Fix round 3
+
+    /// The real loop: a 404 whose write is queued past the poll's time. The ordinary request is
+    /// made while the writer is still blocked, and the write, released, leaves no marker.
+    func testTheLoopIsNotHeldByAWriteThatCanNoLongerLand() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(404, [:], ""))
+        var once = true
+        var outcome: Bool?
+        coordinator.onHistoryOutcomeForTesting = { _, accepted in outcome = accepted }
+        coordinator.beforeHistoryAcceptForTesting = { [unowned self] in
+            guard once else { return }
+            once = false
+            self.holdWriter(4)
+        }
+        startLoop([1, 1])
+        let second = await waitForUsage(2, within: 10)
+        XCTAssertTrue(second)
+        let blockedFrom = Date()
+        let third = await waitForUsage(3, within: 3)
+        let times = network.usageTimes
+        XCTAssertTrue(third, "the ordinary request came while the writer was blocked")
+        if third { XCTAssertLessThan(times[2].timeIntervalSince(blockedFrom), 3) }
+        let written = await until { outcome != nil }
+        await stopLoop()
+        XCTAssertTrue(written)
+        XCTAssertEqual(outcome, false)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let state = try await attemptState()
+        XCTAssertNil(state.noReportUntil, "no 404 marker")
+    }
+
+    /// The real loop: an accepted `Retry-After: 5` with a 120 s ordinary wait and the health
+    /// write blocked for 20 s. The wait reaches the sleeper at once: the next ordinary request
+    /// comes about 5 s after the refusal.
+    func testAnAcceptedWaitReachesTheSleeperBeforeItsBookkeeping() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(429, ["Retry-After": "5"], "{}"))
+        coordinator.onHistoryOutcomeForTesting = { [unowned self] outcome, accepted in
+            if accepted, case .rateLimited = outcome { self.holdWriter(20) }
+        }
+        startLoop([1, 120])
+        let third = await waitForUsage(3, within: 14)
+        let times = network.usageTimes
+        await stopLoop()
+        XCTAssertTrue(third, "the next ordinary request came before the bookkeeping ended")
+        let gap = try thirdGap(times)
+        XCTAssertGreaterThanOrEqual(gap, 5)
+        XCTAssertLessThan(gap, 10)
+    }
+
+    /// A link installed while the reservation waits for the writer, after the check outside it
+    /// saw a regular file: the check inside the transaction refuses. No reservation, no GET.
+    func testALinkInstalledWhileTheReservationWaitsSpendsNothing() async throws {
+        try await recordPreviousWeek()
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let target = directory.appendingPathComponent("linked-auth.json")
+        let auth = authURL
+        coordinator.beforeHistoryReserveForTesting = { [unowned self] in
+            self.holdWriter(1.5)
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                try? FileManager.default.moveItem(at: auth, to: target)
+                try? FileManager.default.createSymbolicLink(at: auth, withDestinationURL: target)
+            }
+        }
+        network.script(.answer(200, [:], historyBody()))
+        _ = await coordinator.codexHistoryStepForTesting(interval: 5)
+        let linked = (try? FileManager.default.destinationOfSymbolicLink(atPath: auth.path)) != nil
+        XCTAssertTrue(linked, "the link was in place when the writer ran")
         XCTAssertEqual(network.historyRequests, 0)
         let state = try await attemptState()
         XCTAssertNil(state.lastAttemptAt, "no reservation")

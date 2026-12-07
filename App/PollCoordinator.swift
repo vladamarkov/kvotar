@@ -402,6 +402,11 @@ final class PollCoordinator {
     /// The wait an accepted history 429 with a zero or absent `Retry-After` set (one with a
     /// value sets the hold instead). Read by the ordinary poll's guard.
     private var historyPollNotBefore: Date?
+    /// Hands an accepted history 429's wait to the active sleeper, at once.
+    private var historyDeadlinePublisher: (@Sendable (Date) -> Void)?
+    /// The accepting write in progress: its deadline and its ticket's revocation. It holds the
+    /// ordinary poll only while it can still land.
+    private var historyAcceptance: (deadline: Date, revocation: SQLiteStore.CodexHistoryRevocation)?
     /// A Re-check cut the wait short: the next ordinary poll goes through a hold, as before.
     private var recheckBypass: Set<Tool> = []
     /// Successful polls in this launch, per tool: the first is busy.
@@ -977,7 +982,11 @@ final class PollCoordinator {
                 historyPollNotBefore = nil
                 return
             }
-            if historyChanging.contains(tool) {
+            // A write that can still land holds the poll; one past its deadline or revoked will
+            // be refused by the database, so it holds nothing (an accepted 429 already set its
+            // wait above).
+            if let pending = historyAcceptance, Date() <= pending.deadline,
+               !pending.revocation.isRevoked {
                 try? await Task.sleep(nanoseconds: 20_000_000)
                 continue
             }
@@ -1077,9 +1086,12 @@ final class PollCoordinator {
         let sleeper = Task { [weak self] in
             var deadline = (anchor ?? Date()).addingTimeInterval(max(1, total))
             if let before, !Task.isCancelled,
-               let replaced = await Self.runBounded(before, until: deadline) {
+               let replaced = await Self.runBounded(before, until: deadline, register: { publish in
+                   self?.historyDeadlinePublisher = publish
+               }) {
                 deadline = replaced
             }
+            self?.historyDeadlinePublisher = nil
             self?.sleeperDeadlineForTesting?(deadline)
             if self?.skipSleepAfterHistoryForTesting == true { return }
             while !Task.isCancelled {
@@ -1116,10 +1128,17 @@ final class PollCoordinator {
     /// cancellation, whichever comes first. Returns the step's own deadline only when it finished
     /// first; otherwise the step is cancelled and left to wind down on its own, so a store wait
     /// inside it never holds the next poll.
+    ///
+    /// `register` receives a way for the step to hand over its own deadline early (an accepted
+    /// history 429's wait, before its bookkeeping is written): the wait then takes it at once,
+    /// and the step finishes on its own.
     private static func runBounded(_ step: @escaping @MainActor (Date) async -> Date?,
-                                   until deadline: Date) async -> Date? {
-        let work = Task { @MainActor in await step(deadline) }
+                                   until deadline: Date,
+                                   register: (@escaping @Sendable (Date) -> Void) -> Void)
+        async -> Date? {
         let gate = FirstResult()
+        register { gate.resume(.some($0)) }
+        let work = Task { @MainActor in await step(deadline) }
         let timer = Task {
             let wait = max(0, deadline.timeIntervalSinceNow)
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
@@ -1197,7 +1216,6 @@ final class PollCoordinator {
         guard await historyMissing(account: account, snapshot: snapshot, store: store) else {
             return nil
         }
-        await beforeHistoryReserveForTesting?()
         // The plain-file rule again, right before the attempt is spent: a link installed since
         // the reading was proven gets no reservation and no request.
         guard !Task.isCancelled, await codexHistory.historySignInIsPlain() else {
@@ -1205,8 +1223,13 @@ final class PollCoordinator {
                          metadata: ["reason": "sign_in_not_plain"])
             return nil
         }
+        await beforeHistoryReserveForTesting?()
+        // And once more inside the reservation transaction, before the attempt is written: a
+        // link installed while the reservation waited for the writer spends nothing.
+        let stillPlain = await codexHistory.historySignInCheck()
         guard !Task.isCancelled,
-              let ticket = await store.beginHistoryAttempt(account: account, now: clock())
+              let ticket = await store.beginHistoryAttempt(account: account, now: clock(),
+                                                           signInStillPlain: stillPlain)
         else { return nil }
         historyRevocation = ticket.revocation
         defer { if historyRevocation === ticket.revocation { historyRevocation = nil } }
@@ -1253,6 +1276,7 @@ final class PollCoordinator {
         }
 
         historyChanging.insert(.codex)
+        historyAcceptance = (due, ticket.revocation)
         await beforeHistoryAcceptForTesting?()
         // The poll's time travels into the transaction, which refuses to commit after it.
         let acceptance = try? await store.acceptHistory(
@@ -1260,6 +1284,7 @@ final class PollCoordinator {
             stillValid: fetch.stillValid)
         if acceptance?.evidenceChanged == true { historyNumber[.codex, default: 0] += 1 }
         historyChanging.remove(.codex)
+        if historyAcceptance?.revocation === ticket.revocation { historyAcceptance = nil }
         let accepted = acceptance?.accepted == true
         onHistoryOutcomeForTesting?(fetch.outcome, accepted)
         Logger.info("Codex history outcome", component: .pollEngine,
@@ -1353,6 +1378,7 @@ final class PollCoordinator {
             // The hold is set here, synchronously, before any bookkeeping is awaited: the
             // ordinary poll's own guard (`waitOutHistoryWait`) reads it.
             let step = backoff[.codex]!.rateLimited(retryAfter: seconds, now: refusedAt)
+            historyDeadlinePublisher?(refusedAt.addingTimeInterval(step.waitSeconds))
             await writePollHealthEvent(tool: .codex, retryAfter: seconds, step: step,
                                        details: details)
             if let holdUntil = backoff[.codex]!.holdUntil {
@@ -1367,6 +1393,7 @@ final class PollCoordinator {
         let notBefore = refusedAt.addingTimeInterval(120 + max(0, min(5, historyJitter())))
         // Published before any bookkeeping is awaited, so the next ordinary poll sees it.
         historyPollNotBefore = notBefore
+        historyDeadlinePublisher?(notBefore)
         await writePollHealthEvent(tool: .codex, retryAfter: 0, step: step, details: details)
         return notBefore
     }
