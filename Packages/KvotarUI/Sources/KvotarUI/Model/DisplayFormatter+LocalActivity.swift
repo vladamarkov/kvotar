@@ -220,15 +220,25 @@ extension DisplayFormatter {
     /// read, which is known from the account's windows even when the local read failed;
     /// `30 Oct–2 Nov` across a month; `nil` for a full recorded week and every other period. An
     /// assumed week (no adjoining record, `LocalPeriodSpan.assumed`) always shows its dates: no
-    /// record says the provider's window ran there.
+    /// record says the provider's window ran there. Its last date is the end's local day when any
+    /// part of that day is inside the span, the day before when the end is exactly at midnight.
+    /// A recorded short week takes one second off its end (a Known gap).
     static func shortWeekDates(period: LocalReportPeriod, assumed: Bool = false,
                                span interval: DateInterval?) -> String? {
         guard period == .lastWeek, let interval else { return nil }
         guard assumed || interval.duration < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
                 - QuotaSnapshot.resetJitterTolerance else { return nil }
         let start = interval.start
-        let last = max(start, interval.end.addingTimeInterval(-1))
         let calendar = Calendar.current
+        let last: Date
+        if assumed {
+            let endDay = calendar.startOfDay(for: interval.end)
+            last = max(start, interval.end > endDay
+                ? interval.end
+                : calendar.date(byAdding: .day, value: -1, to: endDay) ?? endDay)
+        } else {
+            last = max(start, interval.end.addingTimeInterval(-1))
+        }
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX")
         day.dateFormat = "d MMM"

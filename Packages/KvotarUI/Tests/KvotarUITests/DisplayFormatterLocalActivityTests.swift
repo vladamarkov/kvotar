@@ -580,6 +580,27 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         }
     }
 
+    /// An assumed week's last date is the end's local day when any part of that day is inside
+    /// the span (an end half a second after midnight keeps the request at 00:00:00, so that day
+    /// is named), and the day before when the end is exactly at midnight. A recorded short week
+    /// keeps its own rule (one second off the end, a Known gap).
+    func testAnAssumedWeeksLastDateFollowsTheDayItsEndReaches() {
+        let calendar = Calendar.current
+        let midnight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4))!
+        func dates(endingAt end: Date, assumed: Bool = true) -> String? {
+            DisplayFormatter.shortWeekDates(
+                period: .lastWeek, assumed: assumed,
+                span: DateInterval(start: end.addingTimeInterval(-7 * 86_400), end: end))
+        }
+        XCTAssertEqual(dates(endingAt: midnight.addingTimeInterval(0.5)), "27 Nov–4 Dec")
+        XCTAssertEqual(dates(endingAt: midnight), "27 Nov–3 Dec")
+        XCTAssertEqual(dates(endingAt: midnight.addingTimeInterval(9 * 3600)), "27 Nov–4 Dec")
+        let short = DateInterval(start: midnight.addingTimeInterval(-2 * 86_400),
+                                 end: midnight.addingTimeInterval(0.5))
+        XCTAssertEqual(DisplayFormatter.shortWeekDates(period: .lastWeek, span: short), "2–3 Dec",
+                       "a recorded short week keeps its rule")
+    }
+
     /// On `This month` the cycle line is the account's: it stays when nothing was recorded here
     /// and only the estimate is drawn.
     /// Just after midnight, yesterday's last read had failed: today's first read is still to
