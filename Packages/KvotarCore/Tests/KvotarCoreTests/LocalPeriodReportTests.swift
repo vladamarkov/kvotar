@@ -1,0 +1,366 @@
+import XCTest
+@testable import KvotarCore
+
+/// The local report for any period (docs/spec/usage-breakdown.md, "By project" and "Weeks and
+/// their two ends"): one half-open read from the period's start to its end, the weeks from the
+/// record of weekly windows or the live reading, five project rows and the newest project's true
+/// rank. Every figure, date and folder here is invented.
+final class LocalPeriodReportTests: XCTestCase {
+
+    private var dbPath: String!
+
+    override func setUp() {
+        super.setUp()
+        dbPath = NSTemporaryDirectory().appending("kvotar-period-test-\(UUID().uuidString).db")
+    }
+
+    override func tearDown() {
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: dbPath + suffix)
+        }
+        dbPath = nil
+        super.tearDown()
+    }
+
+    // MARK: - Fixtures
+
+    private let week: TimeInterval = 604_800
+    private let alice = AccountKey(rawValue: String(repeating: "a1", count: 32))
+    private var utc: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }
+
+    private func d(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }
+
+    /// Week A ends on Tue 10 Nov at 09:00; its fallback start is Tue 3 Nov at 09:00.
+    private var resetA: Date { d("2026-11-10T09:00:00Z") }
+
+    private func pricingBundle() throws -> Bundle {
+        let table = PricingTable(
+            version: "1.0.0", updated: "2026-11-01",
+            models: ["claude-fable-5-1": ModelPricing(inputPerMtok: 5.00, outputPerMtok: 25.00,
+                                                      cacheCreationPerMtok: 6.25,
+                                                      cacheReadPerMtok: 0.125)],
+            fallback: ["claude": ModelPricing(inputPerMtok: 3.00, outputPerMtok: 15.00,
+                                              cacheCreationPerMtok: 3.75, cacheReadPerMtok: 0.30)]
+        )
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("period-pricing-\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(table).write(to: dir.appendingPathComponent("pricing.json"))
+        return try XCTUnwrap(Bundle(url: dir))
+    }
+
+    private func request(_ key: String, at: Date, project: String? = "/u/proj-a",
+                         session: String? = nil, input: Int = 1_000, output: Int = 100,
+                         account: AccountKey? = nil) -> TokenEvent {
+        var event = TokenEvent(tool: .claude, sessionId: session ?? key, project: project,
+                               model: "claude-fable-5-1", surfaceBucket: "Claude Code",
+                               startedAt: at, inputTokens: input, outputTokens: output,
+                               cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at,
+                               dedupKey: key)
+        event.accountKey = account
+        return event
+    }
+
+    private func makeStore(_ events: [TokenEvent]) async throws -> SQLiteStore {
+        let store = try SQLiteStore(path: dbPath)
+        if !events.isEmpty { try await store.writeTokenEvents(events) }
+        return store
+    }
+
+    private func reader(_ store: SQLiteStore) async throws -> DailyLocalReportReader {
+        let value = EstimatedValueEngine(store: store, bundle: try pricingBundle())
+        await value.loadPricingTable()
+        return DailyLocalReportReader(store: store, valueEngine: value)
+    }
+
+    private func read(_ store: SQLiteStore, period: LocalReportPeriod, interval: DateInterval,
+                      readAt: Date? = nil) async throws -> DailyLocalReport {
+        try await reader(store).report(tool: .claude, period: period, interval: interval,
+                                       readAt: readAt ?? interval.end, account: nil, owner: nil)
+    }
+
+    /// A Claude reading as the adapter builds it: a weekly secondary with no width.
+    private func claude(_ account: AccountKey?, reset: Date,
+                        split: WeeklySplit? = nil) -> QuotaSnapshot {
+        QuotaSnapshot(tool: .claude, primaryUsedPct: 12,
+                      primaryResetsAt: reset.addingTimeInterval(-6 * 86_400),
+                      primaryWindowSeconds: 18_000, secondaryUsedPct: 30,
+                      secondaryResetsAt: reset, rateLimitReached: false, accountKey: account,
+                      weeklySplit: split)
+    }
+
+    private func split(start: Date?, asOf: Date? = nil) -> WeeklySplit {
+        WeeklySplit(rows: [WeeklySplit.Row(key: "claude_code", displayName: "Claude Code",
+                                           percentOfLimit: 31, percentOfUsage: 74)!],
+                    windowStartedAt: start, asOf: asOf)
+    }
+
+    /// The previous week of Alice's latest poll, as step D's caller will find it.
+    private func lastWeek(_ store: SQLiteStore) async throws -> (start: Date, end: Date)? {
+        guard let current = try await store.weeklyWindowOfLatestPoll(tool: .claude,
+                                                                     account: alice),
+              let previous = try await store.previousWeeklyWindow(tool: .claude, account: alice,
+                                                                  before: current)
+        else { return nil }
+        return (previous.start, previous.end)
+    }
+
+    /// Four requests around `[start, end)`: one second before the start, at it, one second
+    /// before the end, at it.
+    private func edges(start: Date, end: Date) -> [TokenEvent] {
+        [request("before-start", at: start.addingTimeInterval(-1), input: 1),
+         request("at-start", at: start, input: 10),
+         request("before-end", at: end.addingTimeInterval(-1), input: 100),
+         request("at-end", at: end, input: 1_000)]
+    }
+
+    // MARK: - The two ends of a period
+
+    func testRequestAtStartCountsAndAtEndDoesNot() async throws {
+        let start = d("2026-11-04T07:30:00Z"), end = d("2026-11-06T19:45:00Z")
+        let store = try await makeStore(edges(start: start, end: end))
+        let r = try await read(store, period: .thisWeek,
+                               interval: DateInterval(start: start, end: end))
+        XCTAssertEqual(r.totalTokens, (10 + 100) + 2 * 100, "input + output of the middle two")
+        XCTAssertEqual(r.sessionCount, 2)
+        XCTAssertEqual(r.lastEventAt, end.addingTimeInterval(-1))
+        XCTAssertEqual(r.dayStart, start)
+        XCTAssertEqual(r.readUntil, end)
+    }
+
+    // MARK: - Last week
+
+    func testLastWeekEndsAtScheduledEndOtherwise() async throws {
+        let startA = resetA.addingTimeInterval(-week)
+        let store = try await makeStore(edges(start: startA, end: resetA))
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA),
+                                      now: d("2026-11-05T10:00:00Z"))
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA + week),
+                                      now: d("2026-11-11T10:00:00Z"))
+        let previous = try await lastWeek(store)
+        let interval = try XCTUnwrap(LocalReportPeriod.lastWeek.interval(
+            now: d("2026-11-11T10:00:00Z"), calendar: utc, previousWeek: previous))
+        XCTAssertEqual(interval, DateInterval(start: startA, end: resetA))
+        let r = try await read(store, period: .lastWeek, interval: interval)
+        XCTAssertEqual(r.totalTokens, 110 + 200)
+    }
+
+    func testLastWeekEndsAtObservedEndWhenCutShort() async throws {
+        let startA = resetA.addingTimeInterval(-week)
+        let replacedAt = d("2026-11-06T10:00:00Z")
+        let store = try await makeStore(edges(start: startA, end: replacedAt) + [
+            request("between-ends", at: d("2026-11-08T12:00:00Z"), input: 10_000)])
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA),
+                                      now: d("2026-11-05T10:00:00Z"))
+        // A new window three days early: week A ends at this poll.
+        _ = try await store.writePoll(snapshot: claude(alice, reset: d("2026-11-13T09:00:00Z")),
+                                      now: replacedAt)
+        let found = try await lastWeek(store)
+        let previous = try XCTUnwrap(found)
+        XCTAssertEqual(previous.end, replacedAt)
+        let interval = try XCTUnwrap(LocalReportPeriod.lastWeek.interval(
+            now: d("2026-11-07T10:00:00Z"), calendar: utc, previousWeek: previous))
+        XCTAssertEqual(interval, DateInterval(start: startA, end: replacedAt))
+        let r = try await read(store, period: .lastWeek, interval: interval)
+        XCTAssertEqual(r.totalTokens, 110 + 200,
+                       "nothing at or after the observed end, nor before the scheduled one")
+    }
+
+    func testLastWeekStartsAtTheProvidersOwnStart() async throws {
+        let ownStart = d("2026-11-04T12:00:00Z")   // reset less a week is 3 Nov 09:00
+        let store = try await makeStore(edges(start: ownStart, end: resetA))
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA,
+                                                       split: split(start: ownStart)),
+                                      now: d("2026-11-05T10:00:00Z"))
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA + week),
+                                      now: d("2026-11-11T10:00:00Z"))
+        let found = try await lastWeek(store)
+        let previous = try XCTUnwrap(found)
+        XCTAssertEqual(previous.start, ownStart)
+        let interval = try XCTUnwrap(LocalReportPeriod.lastWeek.interval(
+            now: d("2026-11-11T10:00:00Z"), calendar: utc, previousWeek: previous))
+        let r = try await read(store, period: .lastWeek, interval: interval)
+        XCTAssertEqual(r.totalTokens, 110 + 200, "the request a second before the provider's start is out")
+    }
+
+    func testLastWeekWithEndBeforeStartCountsNothing() async throws {
+        let polledAt = d("2026-11-05T10:00:00Z")
+        let store = try await makeStore([
+            request("between", at: polledAt.addingTimeInterval(20)),
+            request("after", at: polledAt.addingTimeInterval(40))])
+        // The provider says the window starts 30 s after the poll (within the 60 s allowed),
+        // and a new window replaces it 10 s after the poll.
+        _ = try await store.writePoll(
+            snapshot: claude(alice, reset: resetA,
+                             split: split(start: polledAt.addingTimeInterval(30))),
+            now: polledAt)
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA + week),
+                                      now: polledAt.addingTimeInterval(10))
+        let found = try await lastWeek(store)
+        let previous = try XCTUnwrap(found)
+        XCTAssertLessThan(previous.end, previous.start)
+        let interval = try XCTUnwrap(LocalReportPeriod.lastWeek.interval(
+            now: polledAt.addingTimeInterval(60), calendar: utc, previousWeek: previous))
+        XCTAssertEqual(interval.duration, 0)
+        let r = try await read(store, period: .lastWeek, interval: interval)
+        XCTAssertTrue(r.isEmpty)
+    }
+
+    func testLastWeekHasNoIntervalWithoutAnAdjoiningRecord() async throws {
+        let store = try await makeStore([])
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA),
+                                      now: d("2026-11-05T10:00:00Z"))
+        // Three weeks later: the window before the current one was never seen.
+        _ = try await store.writePoll(snapshot: claude(alice, reset: resetA + 3 * week),
+                                      now: d("2026-11-26T10:00:00Z"))
+        let previous = try await lastWeek(store)
+        XCTAssertNil(previous)
+        XCTAssertNil(LocalReportPeriod.lastWeek.interval(
+            now: d("2026-11-26T10:00:00Z"), calendar: utc, previousWeek: previous))
+    }
+
+    // MARK: - This week from the live reading
+
+    /// Reset on Mon 16 Nov 09:00, so the reset less seven days is Mon 9 Nov 09:00.
+    private var liveReset: Date { d("2026-11-16T09:00:00Z") }
+    private var tuesday: Date { d("2026-11-10T12:00:00Z") }
+    private var wednesday: Date { d("2026-11-11T09:00:00Z") }
+    private var livePoll: Date { d("2026-11-12T10:00:00Z") }
+    private var liveNow: Date { d("2026-11-12T12:00:00Z") }
+
+    /// An unidentified account's `This week`: no record is kept for it, so the start comes from
+    /// the live reading at its own poll time.
+    private func unidentifiedThisWeek(split weeklySplit: WeeklySplit?) async throws
+        -> DailyLocalReport {
+        let store = try await makeStore([request("tue", at: tuesday, input: 1),
+                                         request("wed", at: wednesday, input: 10)])
+        let reading = claude(.unidentified, reset: liveReset, split: weeklySplit)
+        _ = try await store.writePoll(snapshot: reading, now: livePoll)
+        let recorded = try await store.weeklyWindowOfLatestPoll(tool: .claude,
+                                                                account: .unidentified)
+        XCTAssertNil(recorded, "the unidentified account has no record")
+        XCTAssertNil(LocalReportPeriod.lastWeek.interval(now: liveNow, calendar: utc,
+                                                         previousWeek: nil))
+        let interval = try XCTUnwrap(LocalReportPeriod.thisWeek.interval(
+            now: liveNow, calendar: utc,
+            currentWeekStart: reading.liveWeeklyStart(polledAt: livePoll)))
+        return try await read(store, period: .thisWeek, interval: interval)
+    }
+
+    func testThisWeekOfAnUnidentifiedAccountUsesTheProvidersStart() async throws {
+        let r = try await unidentifiedThisWeek(split: split(start: wednesday))
+        XCTAssertEqual(r.dayStart, wednesday)
+        XCTAssertEqual(r.totalTokens, 10 + 100, "Tuesday is before the provider's start")
+    }
+
+    func testThisWeekWithoutAProvidersStartFallsBackToResetLessWidth() async throws {
+        let r = try await unidentifiedThisWeek(split: split(start: nil))
+        XCTAssertEqual(r.dayStart, d("2026-11-09T09:00:00Z"))
+        XCTAssertEqual(r.totalTokens, (1 + 100) + (10 + 100))
+    }
+
+    func testThisWeekWithAStaleSplitFallsBackAndCountsTuesday() async throws {
+        let r = try await unidentifiedThisWeek(split: split(start: wednesday, asOf: tuesday))
+        XCTAssertEqual(r.dayStart, d("2026-11-09T09:00:00Z"))
+        XCTAssertEqual(r.totalTokens, (1 + 100) + (10 + 100))
+    }
+
+    // MARK: - Projects
+
+    func testProjectsGroupByCanonicalFolderAndNoFolderIsOneGroup() async throws {
+        let start = d("2026-11-03T09:00:00Z"), end = d("2026-11-10T09:00:00Z")
+        let store = try await makeStore([
+            request("a", at: d("2026-11-03T10:00:00Z"), project: "/u/one/kvotar", input: 5_000),
+            request("b", at: d("2026-11-05T10:00:00Z"), project: "/u/two/kvotar", input: 4_000),
+            request("c", at: d("2026-11-06T10:00:00Z"), project: "/u/one/./kvotar",
+                    input: 1_000),
+            request("t", at: d("2026-11-07T10:00:00Z"), project: "/private/tmp/scratch", input: 1),
+            request("h", at: d("2026-11-08T10:00:00Z"), project: "/Users/someone", input: 2),
+            request("n", at: d("2026-11-09T10:00:00Z"), project: nil, input: 3),
+        ])
+        let r = try await read(store, period: .lastWeek,
+                               interval: DateInterval(start: start, end: end))
+        XCTAssertEqual(r.projects.map(\.name), ["/u/one/kvotar", "/u/two/kvotar", nil])
+        XCTAssertEqual(r.projects.map(\.tokens), [6_200, 4_100, 306])
+        XCTAssertEqual(r.sessionCount, 6)
+    }
+
+    private func project(_ name: String?, tokens: Int, at: TimeInterval) -> DailyLocalReport.Project {
+        DailyLocalReport.Project(name: name, tokens: tokens,
+                                 models: [.init(model: "m", tokens: tokens, value: 0)],
+                                 latestEventAt: resetA.addingTimeInterval(at), value: 0)
+    }
+
+    private func synthetic(_ projects: [DailyLocalReport.Project]) -> DailyLocalReport {
+        DailyLocalReport(tool: .claude, dayStart: resetA - week, readUntil: resetA,
+                         totalTokens: projects.reduce(0) { $0 + $1.tokens },
+                         sessionCount: projects.count, cacheHitRatio: nil, projects: projects,
+                         lastEventAt: projects.map(\.latestEventAt).max(), value: 0)
+    }
+
+    func testNewestProjectKeepsItsTrueRankWhenSixth() {
+        let ranked = (0..<7).map { project("/p\($0)", tokens: 700 - $0 * 10, at: Double($0)) }
+        var projects = ranked
+        projects[5] = project("/p5", tokens: 650, at: 9_999)   // sixth by tokens, newest
+        let sel = synthetic(projects).periodSelection()
+        XCTAssertEqual(sel.rows.map(\.name), ["/p0", "/p1", "/p2", "/p3", "/p4"])
+        XCTAssertEqual(sel.newest?.name, "/p5")
+        XCTAssertEqual(sel.newestRank, 5)
+        XCTAssertNil(sel.newestIndexInRows, "the marker never moves to another project")
+        XCTAssertEqual(sel.moreCount, 2, "the newest sixth project counts in the rest")
+    }
+
+    func testNewestAmongTopFiveIsMarkedInRows() {
+        let projects = [project("/a", tokens: 500, at: 1), project("/b", tokens: 400, at: 2),
+                        project("/c", tokens: 300, at: 900), project("/d", tokens: 200, at: 3),
+                        project(nil, tokens: 100, at: 4), project("/f", tokens: 50, at: 5)]
+        let sel = synthetic(projects).periodSelection()
+        XCTAssertEqual(sel.rows.map(\.name), ["/a", "/b", "/c", "/d", nil])
+        XCTAssertEqual(sel.newestRank, 2)
+        XCTAssertEqual(sel.newestIndexInRows, 2)
+        XCTAssertEqual(sel.moreCount, 1)
+
+        let empty = synthetic([]).periodSelection()
+        XCTAssertTrue(empty.rows.isEmpty)
+        XCTAssertNil(empty.newest)
+        XCTAssertNil(empty.newestRank)
+        XCTAssertEqual(empty.moreCount, 0)
+    }
+
+    func testEqualRecencyGoesToTheHigherRank() {
+        let projects = (0..<7).map { project("/p\($0)", tokens: 700 - $0 * 10, at: 50) }
+        let sel = synthetic(projects).periodSelection()
+        XCTAssertEqual(sel.newestRank, 0)
+        XCTAssertEqual(sel.newestIndexInRows, 0)
+        let below = synthetic(projects.enumerated().map { index, p in
+            index >= 5 ? project(p.name, tokens: p.tokens, at: 80) : p
+        }).periodSelection()
+        XCTAssertEqual(below.newestRank, 5, "the higher of the two equally newest, sixth and seventh")
+    }
+
+    // MARK: - Today through the period path
+
+    func testTodayThroughThePeriodPathEqualsTodaysReport() async throws {
+        let now = d("2026-11-05T14:00:00Z")
+        let store = try await makeStore([
+            request("y", at: d("2026-11-04T23:59:59Z"), project: "/u/a"),
+            request("m", at: d("2026-11-05T00:00:00Z"), project: "/u/a", input: 7_000),
+            request("x", at: d("2026-11-05T09:00:00Z"), project: "/u/b", input: 3_000),
+            request("n", at: now, project: "/u/c"),
+        ])
+        let r = try await reader(store)
+        let today = try await r.report(tool: .claude, now: now, calendar: utc)
+        let viaPeriod = try await r.report(
+            tool: .claude, period: .today,
+            interval: try XCTUnwrap(LocalReportPeriod.today.interval(now: now, calendar: utc)),
+            readAt: now, account: nil, owner: nil)
+        XCTAssertEqual(viaPeriod, today)
+        XCTAssertEqual(today.readAt, today.readUntil, "today's stamp is unchanged")
+        XCTAssertEqual(today.identity?.period, .today)
+        XCTAssertEqual(today.totalTokens, 7_100 + 3_100)
+    }
+}
