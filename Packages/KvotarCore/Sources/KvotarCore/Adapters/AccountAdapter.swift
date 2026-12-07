@@ -954,14 +954,14 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// The width that makes a window weekly. Provider-reported, never inferred.
     public static let weeklyWindowSeconds = 7 * 86_400
 
-    /// The reading's weekly window: the primary when its reported width is seven days; otherwise
-    /// the secondary when its reported width is seven days or it reports none (Claude's
-    /// `seven_day`, the shared fallback); otherwise none. A window of any other width is not
-    /// weekly. A weekly window with no reset (not started, or unreadable) is not returned: the
-    /// record of weekly windows starts a window only once the provider has started it.
+    /// The reading's weekly window: the primary when its reported width is seven days and it has
+    /// a reset; otherwise the secondary when its reported width is seven days or it reports none
+    /// (Claude's `seven_day`, the shared fallback) and it has a reset; otherwise none. A window
+    /// of any other width is not weekly. A weekly window with no reset (not started, or
+    /// unreadable) is not returned: the record of weekly windows starts a window only once the
+    /// provider has started it.
     public var weeklyWindow: WeeklyWindowReading? {
-        if primaryWindowSeconds == Self.weeklyWindowSeconds {
-            guard let reset = primaryResetsAt else { return nil }
+        if primaryWindowSeconds == Self.weeklyWindowSeconds, let reset = primaryResetsAt {
             return WeeklyWindowReading(slot: .primary, usedPct: primaryUsedPct, resetsAt: reset,
                                        windowSeconds: primaryWindowSeconds)
         }

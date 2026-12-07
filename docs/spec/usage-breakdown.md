@@ -634,6 +634,9 @@ Step B:
 - Grouping a window's jittering resets: a reset joins a record when it is within 60 seconds of
   the record's resets and the record's span stays within 120 seconds, the rule of History's
   window fold. A reset that matches two records records nothing for that poll.
+- Which window a reading's week is: the primary when it is a week wide and has a reset;
+  otherwise the secondary when it is a week wide or reports no width and has a reset. A
+  week-wide primary that has not started does not hide a started weekly secondary.
 - The previous window was cut short when the resolved window's latest reset, after this
   reading, is more than 60 seconds past the previous window's latest reset, and the poll was
   more than 60 seconds before the previous window's scheduled reset and not before its last

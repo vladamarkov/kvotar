@@ -436,6 +436,21 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(b.end, resetA.addingTimeInterval(200))
     }
 
+    func testUnstartedWeeklyPrimaryDoesNotHideAStartedWeeklySecondary() async throws {
+        for (account, width) in [(alice, 604_800 as Int?), (bob, nil)] {
+            let reading = QuotaSnapshot(tool: .codex, primaryUsedPct: 0, primaryResetsAt: nil,
+                                        primaryWindowSeconds: 604_800, secondaryUsedPct: 33,
+                                        secondaryResetsAt: resetA, secondaryWindowSeconds: width,
+                                        rateLimitReached: false, accountKey: account)
+            try await write(reading, at: "2026-11-06T12:00:00Z")
+            let record = try await window(account, resetA, tool: .codex)
+            XCTAssertEqual(record.lastUsedPct, 33)
+            XCTAssertEqual(record.windowSeconds, width)
+        }
+        let count = try await count("weekly_windows")
+        XCTAssertEqual(count, 2)
+    }
+
     func testAmbiguousMatchChangesNothingAndThePollStillCommits() async throws {
         try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
         try await write(claude(alice, reset: resetA.addingTimeInterval(100)),
