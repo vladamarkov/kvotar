@@ -90,6 +90,34 @@ final class UsageBreakdownPeriodsTests: XCTestCase {
                        .today)
     }
 
+    /// Through the real Claude header: the five-hour object is absent (no value, no reset, the
+    /// adapter's 18,000-second width still there) and the empty primary still leads. The section
+    /// opens `Today`, never the weekly the header did not choose, and offers no `5-hour`.
+    func testAnAbsentFiveHourWithTheEmptyPrimaryLeadingOpensTodayThroughTheHeader() {
+        let s = snap(primary: nil, primaryReset: nil)
+        let claude = DisplayFormatter.claude(state: .healthy, snapshot: s, forecast: nil, now: now)
+        XCTAssertEqual(claude.header?.limit?.id, .primaryWindow, "the empty primary leads")
+        XCTAssertNil(claude.header?.limit?.usedPercent)
+        XCTAssertEqual(claude.localActivity?.steps.map(\.period), [.today, .thisWeek, .lastWeek])
+        XCTAssertEqual(claude.localActivity?.period, .today)
+    }
+
+    /// Through the real Codex header: a primary window reported 30 days wide is named by its own
+    /// width and opens `Today`; no window step is offered for it.
+    func testAReportedWindowOfAnotherWidthOpensTodayThroughTheHeader() {
+        let month = QuotaSnapshot(tool: .codex, primaryUsedPct: 22,
+                                  primaryResetsAt: now.addingTimeInterval(12 * 86_400),
+                                  primaryWindowSeconds: 30 * 86_400, secondaryUsedPct: nil,
+                                  secondaryResetsAt: nil, rateLimitReached: false,
+                                  source: .appServerRPC, planType: "go")
+        let cx = DisplayFormatter.codex(state: .healthy, snapshot: month, forecast: nil, now: now)
+        XCTAssertEqual(cx.header?.limit?.id, .primaryWindow)
+        XCTAssertEqual(cx.header?.limit?.usedPercent, 22)
+        XCTAssertNotEqual(cx.header?.limitCaption, "5-hour quota left")
+        XCTAssertEqual(cx.localActivity?.steps.map(\.period), [.today])
+        XCTAssertEqual(cx.localActivity?.period, .today)
+    }
+
     func testNoReadingOffersTodayOnly() {
         XCTAssertEqual(UsageBreakdownPeriods.steps(snapshot: nil), [.today])
         XCTAssertEqual(UsageBreakdownPeriods.openingStep(selection: .empty, snapshot: nil), .today)
