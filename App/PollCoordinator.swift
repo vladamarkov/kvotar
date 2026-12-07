@@ -335,6 +335,15 @@ final class PollCoordinator {
     var onPeriodReportAppliedForTesting: ((Tool, LocalReportPeriod, LocalPeriodReportState) -> Void)?
     /// Tests only: runs after a period read, before its result is handed over.
     var beforePeriodFinishForTesting: (() async -> Void)?
+    /// Tests only: runs after a period read's window was checked again, just before the
+    /// hand-over decides on the reading as it is then.
+    var beforePeriodPublishForTesting: (() async -> Void)?
+    /// Tests only: runs after today's read, before its result is handed over.
+    var beforeDailyFinishForTesting: (() async -> Void)?
+    /// The time local reads are taken and handed over at; a test moves it across a reset or a
+    /// midnight. A read keeps its own observation time (`DailyLocalReport.readAt`); the view is
+    /// rendered at the moment of the hand-over.
+    var clock: () -> Date = Date.init
     /// Tests only: runs in a table rebuild after the tables are built and before they are
     /// handed over; and when a rebuild has ended.
     var beforeShadowAdoptForTesting: (() async -> Void)?
@@ -935,8 +944,9 @@ final class PollCoordinator {
         dailyRefreshInFlight.insert(tool)
         let startedUnder = activation[tool]
         let epoch = localReadEpoch[tool, default: 0]
+        let clock = self.clock
         Task(priority: .utility) { [weak self] in
-            let now = Date()
+            let now = clock()
             let calendar = Calendar.current
             // What was asked for, named before the read so a failure can be matched against it.
             let requested = await attribution.periodIdentity(
@@ -949,6 +959,7 @@ final class PollCoordinator {
             } catch {
                 result = .failure(error)
             }
+            await self?.beforeDailyFinishForTesting?()
             await MainActor.run { self?.finishDailyRefresh(tool: tool, reason: reason,
                                                             result: result, now: now,
                                                             startedUnder: startedUnder,
@@ -973,12 +984,23 @@ final class PollCoordinator {
             refreshDailyReport(tool, reason: "account")
             return
         }
+        // A read of a day that has ended meanwhile (started before midnight, finished after) is
+        // neither shown nor allowed to keep yesterday's report: today is read again.
+        let handedOverAt = clock()
+        if let requested,
+           requested.start != LocalDayPolicy.population(now: handedOverAt,
+                                                       calendar: .current).start {
+            dailyRefreshInFlight.remove(tool)
+            dailyRefreshPending.remove(tool)
+            refreshDailyReport(tool, reason: "day")
+            return
+        }
         switch result {
         case .success where holdsLocalRead(tool):
             // Read before the pass began: partial for this account. The pass's end reads again.
-            viewModel.applyDailyReport(tool: tool, .loading, now: now)
+            viewModel.applyDailyReport(tool: tool, .loading, now: handedOverAt)
         case .success(let report):
-            viewModel.applyDailyReport(tool: tool, .available(report), now: now)
+            viewModel.applyDailyReport(tool: tool, .available(report), now: handedOverAt)
             onDailyReportAppliedForTesting?(tool, .available(report))
             let selection = report.periodSelection()
             Logger.info("Daily local report", component: .attributionEngine,
@@ -994,7 +1016,8 @@ final class PollCoordinator {
                 LocalReportRetention.retained(viewModel.dailyReport(for: tool)?.report, for: $0)
             }
             viewModel.applyDailyReport(tool: tool,
-                                       .unavailable(retained: retained, failedAt: now), now: now)
+                                       .unavailable(retained: retained, failedAt: now),
+                                       now: handedOverAt)
             onDailyReportAppliedForTesting?(tool, .unavailable(retained: retained, failedAt: now))
             Logger.warning("Daily local report read failed", component: .attributionEngine,
                            metadata: ["tool": tool.rawValue, "reason": reason,
@@ -1024,17 +1047,20 @@ final class PollCoordinator {
     /// queried. Same guards as today's read: the account generation, the owner pass, one read at
     /// a time per tool and period (a request during a read runs once that read is done).
     ///
-    /// Every hand-over is bound to the window it was read for (`PeriodReportEntry`), so the view
-    /// draws it only while the reading on screen still names that window.
+    /// The span is handed to the view as soon as it is resolved (`applyPeriodSpan`), so a report
+    /// held for that same population is drawn at once and any other one is not. Every report is
+    /// handed over with the key of the reading it was read for and the span it read
+    /// (`PeriodReportEntry`).
     func refreshPeriodReport(_ tool: Tool, _ period: LocalReportPeriod, reason: String) {
         guard period != .today, let attribution else { return }
         let slot = PeriodSlot(tool: tool, period: period)
         guard !holdsLocalRead(tool) else {
-            let anchor = period.windowAnchor(snapshot: periodInputs(tool).snapshot, now: Date(),
-                                             calendar: .current)
+            // The owner pass is running: anything held is partial for this account.
             viewModel.applyPeriodReport(tool: tool, period: period,
-                                        PeriodReportEntry(state: .read(.loading), anchor: anchor,
-                                                          span: nil))
+                                        PeriodReportEntry(state: .read(.loading),
+                                                          key: currentSpanKey(tool, period),
+                                                          span: .unknownBounds),
+                                        now: clock())
             return
         }
         // Mid-switch: the read after the publish (today's, which brings this one) decides.
@@ -1048,24 +1074,22 @@ final class PollCoordinator {
         let epoch = localReadEpoch[tool, default: 0]
         let inputs = periodInputs(tool)
         let store = self.store
+        let clock = self.clock
         Task(priority: .utility) { [weak self] in
-            let now = Date()
+            let now = clock()
             let calendar = Calendar.current
-            let anchor = period.windowAnchor(snapshot: inputs.snapshot, now: now, calendar: calendar)
+            let key = period.spanKey(snapshot: inputs.snapshot, now: now, calendar: calendar)
             let span = await period.span(snapshot: inputs.snapshot, polledAt: inputs.polledAt,
                                          restored: inputs.restored,
                                          account: inputs.snapshot?.accountKey,
                                          store: store, now: now, calendar: calendar)
+            await MainActor.run { self?.offerPeriodSpan(tool: tool, period: period, span: span,
+                                                        key: key) }
             var requested: LocalReportIdentity?
             var result: Result<DailyLocalReport, Error>?
             if let interval = span.interval {
-                let identity = await attribution.periodIdentity(for: tool, period: period,
-                                                                start: interval.start)
-                requested = identity
-                // A report held for another window of this period (an earlier week, an earlier
-                // five-hour window) is not drawn while the new one is read.
-                await MainActor.run { self?.dropPeriodReport(tool: tool, period: period,
-                                                             unless: identity, anchor: anchor) }
+                requested = await attribution.periodIdentity(for: tool, period: period,
+                                                             start: interval.start)
                 do {
                     result = .success(try await attribution.periodReport(
                         for: tool, period: period, interval: interval, now: now))
@@ -1074,57 +1098,62 @@ final class PollCoordinator {
                 }
             }
             await self?.beforePeriodFinishForTesting?()
-            // Still the window on screen? Resolved again from the reading as it is now: a read of
-            // a window that ended meanwhile is never handed over.
+            // The span resolved again from the reading as it is now, with that reading's key: the
+            // hand-over compares this key with the reading on screen at that very moment.
             let latest = await MainActor.run { self?.periodInputs(tool) }
-            let current: Bool
+            var recheck: ResolvedPeriodSpan?
             if let latest {
-                let checkedAt = Date()
-                let nowSpan = await period.span(snapshot: latest.snapshot,
-                                                polledAt: latest.polledAt,
-                                                restored: latest.restored,
-                                                account: latest.snapshot?.accountKey,
-                                                store: store, now: checkedAt, calendar: calendar)
-                current = nowSpan.sameWindow(as: span, period: period)
-                    && LocalReportPeriod.sameAnchor(
-                        anchor, period.windowAnchor(snapshot: latest.snapshot, now: checkedAt,
-                                                    calendar: calendar))
-            } else {
-                current = false
+                let checkedAt = clock()
+                let again = await period.span(snapshot: latest.snapshot,
+                                              polledAt: latest.polledAt,
+                                              restored: latest.restored,
+                                              account: latest.snapshot?.accountKey,
+                                              store: store, now: checkedAt, calendar: calendar)
+                recheck = ResolvedPeriodSpan(
+                    span: again, key: period.spanKey(snapshot: latest.snapshot, now: checkedAt,
+                                                     calendar: calendar))
             }
-            await MainActor.run { [requested, result] in
+            await self?.beforePeriodPublishForTesting?()
+            await MainActor.run { [requested, result, recheck] in
                 self?.finishPeriodRefresh(tool: tool, period: period, reason: reason,
-                                          span: span, anchor: anchor, stillCurrent: current,
+                                          span: span, key: key, recheck: recheck,
                                           requested: requested, result: result,
                                           now: now, startedUnder: startedUnder, epoch: epoch)
             }
         }
     }
 
-    private func dropPeriodReport(tool: Tool, period: LocalReportPeriod,
-                                  unless identity: LocalReportIdentity, anchor: Date?) {
-        guard let held = viewModel.periodReport(for: tool, period: period),
-              held.state.report?.identity != identity else { return }
-        if case .read(.loading) = held.state, LocalReportPeriod.sameAnchor(held.anchor, anchor) {
-            return
-        }
-        viewModel.applyPeriodReport(tool: tool, period: period,
-                                    PeriodReportEntry(state: .read(.loading), anchor: anchor,
-                                                      span: nil))
+    /// The key of the reading a period's bounds come from, as it is now.
+    private func currentSpanKey(_ tool: Tool, _ period: LocalReportPeriod) -> PeriodSpanKey {
+        period.spanKey(snapshot: periodInputs(tool).snapshot, now: clock(), calendar: .current)
+    }
+
+    /// Hands a resolved span to the view, only while it is still the reading's: a span resolved
+    /// for a reading that has since changed is not offered.
+    private func offerPeriodSpan(tool: Tool, period: LocalReportPeriod, span: LocalPeriodSpan,
+                                 key: PeriodSpanKey) {
+        guard currentSpanKey(tool, period) == key else { return }
+        viewModel.applyPeriodSpan(tool: tool, period: period,
+                                  ResolvedPeriodSpan(span: span, key: key), now: clock())
     }
 
     /// Hands a finished period read to the view model.
     ///
     /// - Dropped and read again when the account generation or the owner pass changed under it,
-    ///   or when the window it read is no longer the one on screen (`stillCurrent`: a week that
-    ///   rolled over while it ran).
+    ///   or when the report's population no longer matches the span the reading on screen
+    ///   resolves to: the recheck (`recheck`, resolved after the read) must be for the key the
+    ///   reading has at this moment, the same key the read was made for, and name the same window
+    ///   (its start, and the end for `Last week`).
     /// - Otherwise handed over, even when another request for the same period came in meanwhile:
     ///   that request then runs, so a steady stream of local updates can never keep a finished
     ///   report off the screen.
     /// - A failure keeps the earlier report only for the same identity
     ///   (`LocalReportRetention`), never another period's, window's or account's numbers.
+    /// - The view is rendered at the hand-over's time, never the read's: a window that expired
+    ///   while the read ran stays gone.
     func finishPeriodRefresh(tool: Tool, period: LocalReportPeriod, reason: String,
-                             span: LocalPeriodSpan, anchor: Date? = nil, stillCurrent: Bool = true,
+                             span: LocalPeriodSpan, key: PeriodSpanKey? = nil,
+                             recheck: ResolvedPeriodSpan? = nil,
                              requested: LocalReportIdentity?,
                              result: Result<DailyLocalReport, Error>?, now: Date,
                              startedUnder: Int?, epoch: Int? = nil) {
@@ -1136,7 +1165,15 @@ final class PollCoordinator {
             refreshPeriodReport(tool, period, reason: "account")
             return
         }
-        guard stillCurrent else {
+        let handedOverAt = clock()
+        let keyNow = currentSpanKey(tool, period)
+        let readKey = key ?? keyNow
+        let recheck = recheck ?? ResolvedPeriodSpan(span: span, key: readKey)
+        guard readKey == keyNow, recheck.key == keyNow,
+              recheck.span.sameWindow(as: span, period: period) else {
+            if recheck.key == keyNow {
+                viewModel.applyPeriodSpan(tool: tool, period: period, recheck, now: handedOverAt)
+            }
             periodRefreshPending.remove(slot)
             refreshPeriodReport(tool, period, reason: "window")
             return
@@ -1144,7 +1181,7 @@ final class PollCoordinator {
         let state: LocalPeriodReportState
         switch (result, requested) {
         case (.success(let report)?, _):
-            // Read before the owner pass began: partial for this account.
+            // Read before the pass began: partial for this account.
             state = holdsLocalRead(tool) ? .read(.loading) : .read(.available(report))
         case (.failure(let error)?, let requested?):
             let retained = LocalReportRetention.retained(
@@ -1158,10 +1195,10 @@ final class PollCoordinator {
         default:
             state = .noSpan(span)
         }
+        viewModel.applyPeriodSpan(tool: tool, period: period, recheck, now: handedOverAt)
         viewModel.applyPeriodReport(tool: tool, period: period,
-                                    PeriodReportEntry(state: state, anchor: anchor,
-                                                      span: span.interval),
-                                    now: now)
+                                    PeriodReportEntry(state: state, key: readKey, span: span),
+                                    now: handedOverAt)
         onPeriodReportAppliedForTesting?(tool, period, state)
         if periodRefreshPending.remove(slot) != nil {
             refreshPeriodReport(tool, period, reason: "coalesced")
