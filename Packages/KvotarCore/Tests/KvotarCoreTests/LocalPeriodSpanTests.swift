@@ -133,16 +133,67 @@ final class LocalPeriodSpanTests: XCTestCase {
         XCTAssertEqual(lastWeek, .noRecord)
     }
 
-    /// A week-wide primary at zero with no reset and no started weekly beside it: the week has not
-    /// started.
-    func testAnUnstartedWeekWidePrimary() async {
+    /// A week-wide primary with no usable reset and no started weekly beside it: no lookup has
+    /// shown either week's bounds, so both are unknown, never "nothing recorded" or "No record".
+    func testAWeekWidePrimaryWithoutAResetHasUnknownBounds() async {
+        let now = d("2026-11-06T12:00:00Z")
+        for used in [0.0, 40.0] {
+            let s = QuotaSnapshot(tool: .codex, primaryUsedPct: used, primaryResetsAt: nil,
+                                  primaryWindowSeconds: 604_800, secondaryUsedPct: nil,
+                                  secondaryResetsAt: nil, rateLimitReached: false)
+            let thisWeek = await span(.thisWeek, s, now: now)
+            XCTAssertEqual(thisWeek, .unknownBounds, "\(used)")
+            let lastWeek = await span(.lastWeek, s, now: now)
+            XCTAssertEqual(lastWeek, .unknownBounds, "\(used)")
+        }
+    }
+
+    /// A reset-less weekly primary beside a started weekly secondary: the secondary supplies the
+    /// bounds.
+    func testAStartedWeeklySecondaryStillBoundsTheWeek() async {
         let now = d("2026-11-06T12:00:00Z")
         let s = QuotaSnapshot(tool: .codex, primaryUsedPct: 0, primaryResetsAt: nil,
-                              primaryWindowSeconds: 604_800, secondaryUsedPct: nil,
-                              secondaryResetsAt: nil, rateLimitReached: false)
+                              primaryWindowSeconds: 604_800, secondaryUsedPct: 20,
+                              secondaryResetsAt: resetA, secondaryWindowSeconds: 604_800,
+                              rateLimitReached: false)
         let thisWeek = await span(.thisWeek, s, now: now)
-        XCTAssertEqual(thisWeek, .notStarted)
-        let lastWeek = await span(.lastWeek, s, now: now)
-        XCTAssertEqual(lastWeek, .noRecord)
+        XCTAssertEqual(thisWeek.interval?.start, resetA.addingTimeInterval(-week))
+    }
+
+    /// A primary with no reported width is not a five-hour window: no five-hour span is read.
+    func testAWidthlessPrimaryHasNoFiveHourSpan() async {
+        let now = d("2026-11-06T13:00:00Z")
+        let s = QuotaSnapshot(tool: .codex, primaryUsedPct: 40,
+                              primaryResetsAt: d("2026-11-06T15:00:00Z"),
+                              secondaryUsedPct: nil, secondaryResetsAt: nil,
+                              rateLimitReached: false)
+        let result = await span(.fiveHour, s, now: now)
+        XCTAssertEqual(result, .unknownBounds)
+    }
+
+    /// Past its reset the window is read as the header reads it: dropped, so no span runs past
+    /// the window's end into the next one.
+    func testAFiveHourWindowPastItsResetIsNotRead() async {
+        let reset = d("2026-11-06T15:00:00Z")
+        let s = claude(alice, reset: resetA, fiveHourReset: reset)
+        let inside = await span(.fiveHour, s, now: reset.addingTimeInterval(-60))
+        XCTAssertNotNil(inside.interval)
+        let after = await span(.fiveHour, s, now: reset.addingTimeInterval(120))
+        XCTAssertNil(after.interval)
+    }
+
+    /// Two resolutions of one period name the same window by their start (and a finished week's
+    /// end); the open end moves with the read.
+    func testSameWindowComparesStartsAndAFinishedWeeksEnd() {
+        let a = LocalPeriodSpan.interval(DateInterval(start: resetA, end: resetB))
+        let laterEnd = LocalPeriodSpan.interval(
+            DateInterval(start: resetA, end: resetB.addingTimeInterval(60)))
+        let nextWeek = LocalPeriodSpan.interval(
+            DateInterval(start: resetB, end: resetB.addingTimeInterval(60)))
+        XCTAssertTrue(a.sameWindow(as: laterEnd, period: .thisWeek))
+        XCTAssertFalse(a.sameWindow(as: laterEnd, period: .lastWeek))
+        XCTAssertFalse(a.sameWindow(as: nextWeek, period: .thisWeek))
+        XCTAssertTrue(LocalPeriodSpan.noRecord.sameWindow(as: .noRecord, period: .lastWeek))
+        XCTAssertFalse(LocalPeriodSpan.noRecord.sameWindow(as: a, period: .lastWeek))
     }
 }
