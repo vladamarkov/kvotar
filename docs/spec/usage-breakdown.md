@@ -63,6 +63,10 @@ steps of [How it lands](#how-it-lands).
     Kvotar stops asking for it and never replaces it. One reply is the whole evidence (Known
     gaps).
 22. **A period the reader chose is remembered per tab for the session,** like the view choice.
+23. **With no adjoining record of the previous window, `Last week` is the seven days before
+    `This week` starts, and its title shows the dates** (maintainer, 2026-12-07). Reason: an
+    empty step for the first week after an update tells the reader nothing, and the local
+    requests are already stored.
 
 ## About this page
 
@@ -116,7 +120,7 @@ the rows of the chosen view.
 | `5-hour` | The reading carries a five-hour window, started or not: a primary that reports a five-hour width. A primary with no reported width is not one (the header names it `Window`) | From the window's start to now. A window that has not started has no start: nothing is queried, and the view shows the nothing-recorded line with no Elsewhere row |
 | `Today` | Always | Local midnight to now ([local usage](local-usage.md#todays-local-report)) |
 | `This week` | The reading carries a weekly window | From the weekly window's start to now |
-| `Last week` | The reading carries a weekly window | The weekly window before it, from its start to its end ([Weeks and their two ends](#weeks-and-their-two-ends)) |
+| `Last week` | The reading carries a weekly window | The weekly window before it, from its start to its end; with no adjoining record of it, the seven days that end where `This week` starts ([Weeks and their two ends](#weeks-and-their-two-ends)) |
 | `This month` | The reading carries a monthly limit ([credits](credits-and-monthly-limits.md#which-account-shows-what)) | From the cycle's start to now |
 
 - **A Team seat with windows and a spend cap has no `This month` step.** Its cap is the
@@ -124,8 +128,11 @@ the rows of the chosen view.
 - **The cycle's start** is the monthly limit's own: the next reset less one calendar month, in
   UTC (`MonthlyLimit.cycleStart`). The rolling 30-day value keeps its own span.
 - **The title names the period** (`USAGE BREAKDOWN · THIS WEEK`), and adds the dates when a
-  weekly window was shorter than seven days (`USAGE BREAKDOWN · LAST WEEK · 3–4 NOV`). The dates
-  are the account's window, so they stay when the local read fails.
+  weekly window was shorter than seven days (`USAGE BREAKDOWN · LAST WEEK · 3–4 NOV`). An
+  assumed `Last week` always shows its dates, in the same format
+  (`USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC`), the last date being the last day inside it:
+  no record says the provider's window ran there. The dates come from the account's windows, so
+  they stay when the local read fails.
 - **The steps follow the windows the header draws**, after a window past its reset is dropped
   ([quota readings](quota-readings.md)): once the five-hour window has reset the `5-hour` step
   goes, on the next render, until a reading brings the new window.
@@ -137,8 +144,8 @@ the rows of the chosen view.
   resolved for another reading is never used, even when the two readings have identical values.
   When one of the reading's windows passes its reset, its spans are resolved again, from that
   reading's own values, never from a poll still on its way to the screen. The outcome stays
-  what the resolver found: a span, not started, no record, bounds nobody can know, or a failed
-  lookup (unavailable figures). A failed lookup is not retried on its own: it is retried at the
+  what the resolver found: a span (an assumed `Last week` included), not started, bounds nobody
+  can know, or a failed lookup (unavailable figures). A failed lookup is not retried on its own: it is retried at the
   next read request (a poll, a pick, a refresh), and the period is read again only once its
   span is known.
 - **A redraw belongs to the reading it was made for.** A redraw from the reading on screen (a
@@ -209,7 +216,9 @@ Rules:
   ends now.
 - **`Last week` runs from the window's start to its end:** the observed end when the window was
   cut short, the scheduled end otherwise. Local work is never carried into the window that
-  replaced it.
+  replaced it. An assumed `Last week` runs from seven days before `This week`'s start (included)
+  to that start (excluded), so a request at `This week`'s start counts in `This week` only. It is
+  drawn like any long period: projects only, the top five, and `N more projects` in place.
 - **Projects are grouped by canonical folder before a name is shortened**
   ([local usage](local-usage.md#todays-local-report)). Sessions with no folder show as
   `(no project)`; the full path stays on hover.
@@ -295,6 +304,9 @@ One line above the project list says so. It never prints zeros.
   `Last week` by product. Any other report, also one that matches an older recorded window,
   opens as a [dated view](#weeks-and-their-two-ends).
 - **A period that has a split shows no such line** when the reader chooses `By project`.
+- **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
+  saved record of that window; a week assumed with no adjoining record
+  ([Weeks and their two ends](#weeks-and-their-two-ends)) shows projects only.
 - **Nothing is backfilled.** Kvotar keeps a Claude split from the day the build that saves it
   first runs; an earlier week has none.
 - **The Codex line states no delay.** How soon after a week OpenAI publishes is not measured
@@ -340,10 +352,17 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
 - **A window's start** is the provider's own start where it sends one, otherwise the scheduled
   reset less the width, with seven days for a secondary window that reports none. A window the
   provider has not started yet is not recorded until it starts.
-- **`Last week` is the newest recorded window before the current one, and only when the two
-  adjoin:** its scheduled end is not earlier than the current window's start, within
-  60 seconds. A Mac that was off for weeks has no `Last week` until it has seen two windows in
-  a row.
+- **`Last week` is the newest recorded window before the current one, when the two adjoin:**
+  its scheduled end is not earlier than the current window's start, within 60 seconds.
+- **With no adjoining record, `Last week` is assumed:** the seven days that end where
+  `This week` starts, `[start − 7 days, start)`, where `start` is the one `This week` uses for
+  that reading (the record's start when there is a record, the live start otherwise). Seven days
+  is 7 × 86,400 seconds, the same arithmetic as a window's width, not calendar days. This covers
+  the first week after an update, a Mac that was off for weeks, and an account that is not
+  identified. Only a lookup that succeeds and finds no record assumes the week; a lookup that
+  fails gives unavailable figures. Once the previous window is recorded, its recorded bounds
+  replace the assumption, and a report read for the assumed week is drawn under the recorded
+  one only when the two name the same window.
 - **Kvotar keeps its own small record of each weekly window,** per account, for both tools: the
   scheduled reset, the start and the width when known, when the window was first and last seen,
   the last weekly meter reading with its time, and the observed end. It is written on every
@@ -357,10 +376,10 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
 - **An account that is not identified gets no saved history.** Several unnamed sign-ins share
   one key ([decision 0006](../decisions/0006-accounts.md)), so nothing is recorded or saved
   under it, and nothing saved is shown for it. It sees `This week` from the live reading only,
-  and no `Last week` split.
-- **An unknown stays unknown.** With no adjoining record of the previous window, `Last week`
-  shows the no-record line and no project list. With a record but no last meter reading, the
-  saved split's card drops that sentence.
+  an assumed `Last week`, and no `Last week` split.
+- **An unknown stays unknown.** A weekly window with no usable reset gives both weeks
+  unavailable figures, and a failed lookup the unavailable line, never an assumed week. With a
+  record but no last meter reading, the saved split's card drops that sentence.
 - **A provider report is matched to a window** by all of: the proven account, the weekly
   allowance, the same width, and a scheduled reset within 60 seconds of exactly one recorded
   window ([quota readings](quota-readings.md#resets) owns the tolerance). The match uses the
@@ -631,6 +650,8 @@ rows are what is not known yet.
 | A poll's stored week shown under the previous reading | If a poll updates the stored week while the previous reading is still on screen, an expiry or lookup retry can briefly show the updated week's projects under the previous reading, until the poll reaches the screen | None planned; the next read corrects it |
 | A recovered weekly lookup keeps the held report | When a weekly lookup recovers, a report already held for the same window can keep its previous totals, loading line or unavailable status | None planned; the next read corrects it |
 | A new reading expiring during the previous reading's lookup | If a new reading expires while the previous reading's span lookup is still running, its selected period can stay on the loading line | None planned; the next read corrects it |
+| An assumed `Last week` after an early end | When the provider ended the previous window early, the real window started less than seven days before `This week`, so the assumed week also takes in the end of the window before it | None planned; from the second recorded window on, the recorded bounds are used |
+| An assumed `Last week` before a window that starts at first use | A window that starts at the first request after a quiet spell leaves a gap after the previous window; the assumed week covers that gap and, by its length, the end of an earlier window | None planned; from the second recorded window on, the recorded bounds are used |
 | The incoming reading drawn before its spans | At launch or just after an account switch, a local activity update can briefly draw the incoming quota reading before its period spans arrive; the selected window shows the loading line until the poll hands its spans over | None planned; the next read corrects it |
 
 ## Code and tests
@@ -695,7 +716,8 @@ Step C:
   in `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalReportPeriod.swift`, pure over the
   starts the caller supplies. `This week` takes the current record's start, or, with no record,
   `QuotaSnapshot.liveWeeklyStart(polledAt:)`; `Last week` takes `previousWeeklyWindow`'s start
-  and end. An end before its start gives an empty span. (tests `LocalReportPeriodTests`)
+  and end (with none, the resolver assumes the seven days before `This week`'s start). An end
+  before its start gives an empty span. (tests `LocalReportPeriodTests`)
 - The live reading's weekly start applies the checks a split can pass on its own: a row naming
   a product, a start at most 60 seconds after that reading's poll and before the reset, and an
   `as_of` not more than 60 seconds before that start. The record's writer applies the same
@@ -723,7 +745,11 @@ Step D:
   and `LocalPeriodSpan` / `LocalPeriodReportState` in
   `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalPeriodSpan.swift`. A live reading finds
   its week by its own reset, a restored one through `weeklyWindowOfLatestPoll`; a failed lookup is
-  `lookupFailed`, never "nothing recorded" and never bounds nobody can know. Expired windows are degraded first, as the header's
+  `lookupFailed`, never "nothing recorded" and never bounds nobody can know. A successful lookup
+  that finds no adjoining record (and an account that is not identified) gives `Last week` as
+  `LocalPeriodSpan.assumed`: the seven days before `This week`'s start, drawn and compared like
+  any span (`sameWindow` compares the bounds), and always dated in the title
+  (`DisplayFormatter.shortWeekDates(period:assumed:span:)`). Expired windows are degraded first, as the header's
   selection degrades them. A week's bound comes from the record's exact values
   (`WeeklyWindowRecord.periodStart`, `periodEnd`: the supplied start, else the latest reported
   reset less the width, each with its fraction), so a week read from the record and one read
@@ -738,7 +764,14 @@ Step D:
   `testASameSecondResetWithoutTheFractionKeepsTheOpenWeeksStart`,
   `testASameSecondResetWithoutTheFractionKeepsTheFinishedWeeksEnd`;
   `SQLiteStoreWeeklyWindowsTests`, the fractional-start cases and
-  `testASameSecondResetKeepsTheLargerExactValue`)
+  `testASameSecondResetKeepsTheLargerExactValue`; for the assumed week
+  `LocalPeriodSpanTests.testLastWeekIsTheAdjoiningRecordAndAssumedWithoutOne`,
+  `testAnIdentifiedAccountWithNoRecordAssumesTheWeekBeforeThisWeek`,
+  `testAnUnidentifiedAccountUsesTheReadingAndAssumesLastWeek`;
+  `DisplayFormatterLocalActivityTests.testAnAssumedLastWeekDrawsProjectsAndAlwaysShowsItsDates`;
+  `PollCoordinatorAccountSwitchTests.testAnAssumedLastWeekReadsTheSevenDaysBeforeThisWeek`,
+  `testAHeldAssumedWeekIsNotDrawnUnderADifferentRecordedWeek`,
+  `testAHeldAssumedWeekStaysDrawnUnderARecordedWeekWithTheSameBounds`)
 - A reading's spans: `ReadingSpans` (the coordinator's number for the reading, every period's
   `LocalPeriodSpan`, and `validUntil`, the first window expiry) from `LocalReportPeriod.spans`
   and `QuotaSnapshot.windowsValidUntil`; resolved by `PollCoordinator.resolveSpans(for:)` after

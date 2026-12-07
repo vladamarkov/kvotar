@@ -753,7 +753,8 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   `testTodayThroughThePeriodPathEqualsTodaysReport`)
 - **This week and last week** come from the record of weekly windows
   ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)): `Last week` from the
-  adjoining previous record, start to end (observed when cut short, scheduled otherwise); `This
+  adjoining previous record, start to end (observed when cut short, scheduled otherwise), or,
+  with no adjoining record, the seven days before `This week`'s start; `This
   week` from the current record's start, or, for an account with no record (the unidentified
   account included), from the live reading (`QuotaSnapshot.liveWeeklyStart(polledAt:)`): the
   provider's start when the reading's split passes the checks one reading can make, judged at

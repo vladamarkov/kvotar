@@ -423,7 +423,7 @@ What the usage breakdown shows, in which period and with which cards, is
 2. The period switch, a small segmented control, always drawn: a reading that offers only
    `Today` shows that one step.
 3. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
-   `Local activity unavailable`, `No record of last week`), or the summary row `On this Mac` with
+   `Local activity unavailable`), or the summary row `On this Mac` with
    `1.2M tokens · 3 sessions` (Codex: `threads`). After a failed refresh the dated line
    `As of 9:47 pm · couldn’t refresh` sits under the kept totals.
 4. On `This month`, the muted `since the limit reset on 1 Nov` line, also when nothing was
