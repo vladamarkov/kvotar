@@ -216,11 +216,12 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
                 goalsPath: directory.appendingPathComponent("goals.sqlite")))
     }
 
-    private func makeCoordinator(viewModel: AppViewModel,
-                                 adapter: CodexAccountAdapter) -> PollCoordinator {
+    private func makeCoordinator(viewModel: AppViewModel, adapter: CodexAccountAdapter,
+                                 store: SQLiteStore? = nil) -> PollCoordinator {
         let sessions = directory.appendingPathComponent("sessions")
         let coordinator = PollCoordinator(
-            viewModel: viewModel, store: store, notificationPresenter: SilentPresenter(),
+            viewModel: viewModel, store: store ?? self.store,
+            notificationPresenter: SilentPresenter(),
             claude: IdleAdapter(), codex: adapter, codexRPC: CodexRPCClient(),
             claudeLocal: ClaudeLocalAdapter(root: sessions),
             codexLocal: CodexLocalAdapter(
@@ -1408,5 +1409,42 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         state = try await attemptState()
         XCTAssertTrue(state.refused, "25 hours later")
         XCTAssertEqual(network.historyRequests, 1, "nothing sent on the refused token")
+    }
+
+    /// An accepted `Retry-After: 300` whose health write is blocked, as if Kvotar quit before
+    /// it: the hold's deadline is already saved by the accepting write. The running coordinator
+    /// holds, and a fresh one, on its own connection to the same database file, restores the
+    /// hold before its first poll.
+    func testAnAcceptedHoldIsSavedWithTheAcceptance() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(429, ["Retry-After": "300"], "{}"))
+        var blocked = false
+        coordinator.onHistoryOutcomeForTesting = { [unowned self] outcome, accepted in
+            if accepted, case .rateLimited = outcome { blocked = true; self.holdWriter(8) }
+        }
+        let started = Date()
+        let cycle = Task { await self.coordinator.codexCycleForTesting(interval: 1) }
+        let reached = await until { blocked }
+        XCTAssertTrue(reached)
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 280)
+        let store = try SQLiteStore(path: directory.appendingPathComponent("kvotar.sqlite").path)
+        let saved = try await store.readSetting(key: "poll_cooldown_until.codex")
+        let epoch = try XCTUnwrap(saved.flatMap(TimeInterval.init),
+                                  "saved before the health write")
+        XCTAssertGreaterThan(epoch - started.timeIntervalSince1970, 280)
+        let rows = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_health_events") ?? 0
+            }
+        }
+        XCTAssertEqual(rows, 0, "the health write is still blocked")
+
+        let relaunched = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter(),
+                                         store: store)
+        await relaunched.restoreForTesting()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8, "checked while still blocked")
+        XCTAssertGreaterThan(relaunched.holdRemainingForTesting(tool: .codex), 280)
+        XCTAssertGreaterThan(relaunched.firstPollDelayForTesting(tool: .codex), 280)
+        _ = await cycle.value
     }
 }

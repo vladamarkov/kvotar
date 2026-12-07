@@ -1289,10 +1289,20 @@ final class PollCoordinator {
         historyChanging.insert(.codex)
         historyAcceptance = (due, ticket.revocation)
         await beforeHistoryAcceptForTesting?()
+        // An advertised hold is saved by the accepting write itself, so it outlives a quit
+        // before the bookkeeping: the same deadline the policy sets below, on a copy.
+        var holdSetting: (key: String, value: String)?
+        if case .rateLimited(let seconds?) = fetch.outcome, seconds > 0 {
+            var trial = backoff[.codex]!
+            _ = trial.rateLimited(retryAfter: seconds, now: arrivedAt)
+            holdSetting = trial.holdUntil.map {
+                (Self.cooldownKey(.codex), String(Int($0.timeIntervalSince1970)))
+            }
+        }
         // The poll's time travels into the transaction, which refuses to commit after it.
         let acceptance = try? await store.acceptHistory(
             ticket: ticket, outcome: fetch.outcome, readAt: answeredAt, deadline: due,
-            stillValid: fetch.stillValid)
+            rateLimitedSetting: holdSetting, stillValid: fetch.stillValid)
         if acceptance?.evidenceChanged == true { historyNumber[.codex, default: 0] += 1 }
         historyChanging.remove(.codex)
         if historyAcceptance?.revocation === ticket.revocation { historyAcceptance = nil }
@@ -1378,7 +1388,8 @@ final class PollCoordinator {
     }
 
     /// An accepted history 429. With a wait in `Retry-After`: the shared policy's own hold from
-    /// the refusal's time, its health row and its persisted deadline. Zero or absent: 120 s plus
+    /// the refusal's time (its deadline already saved by the accepting write) and its health
+    /// row. Zero or absent: 120 s plus
     /// the jitter, with the refused-recently floor and no stored hold. Returns the next poll's
     /// earliest time.
     private func historyRateLimited(retryAfter: Int?, at refusedAt: Date,
@@ -1391,15 +1402,10 @@ final class PollCoordinator {
             // The hold is set here, synchronously, before any bookkeeping is awaited: the
             // ordinary poll's own guard (`waitOutHistoryWait`) reads it.
             let step = backoff[.codex]!.rateLimited(retryAfter: seconds, now: refusedAt)
+            if backoff[.codex]!.holdUntil != nil { cooldownPersisted.insert(.codex) }
             publish(refusedAt.addingTimeInterval(step.waitSeconds))
             await writePollHealthEvent(tool: .codex, retryAfter: seconds, step: step,
                                        details: details)
-            if let holdUntil = backoff[.codex]!.holdUntil {
-                cooldownPersisted.insert(.codex)
-                try? await store?.writeSetting(
-                    key: Self.cooldownKey(.codex),
-                    value: String(Int(holdUntil.timeIntervalSince1970)))
-            }
             return refusedAt.addingTimeInterval(step.waitSeconds)
         }
         let step = backoff[.codex]!.rateLimited(retryAfter: 0, now: refusedAt)

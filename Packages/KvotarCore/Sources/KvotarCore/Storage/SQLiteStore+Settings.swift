@@ -34,36 +34,43 @@ extension SQLiteStore {
     /// can join it to the switch that arrives at the same account. Nothing else is cleared: the
     /// last-open snapshot is kept per account, so the arrived account reads only its own.
     public func writeSetting(key: String, value: String?, claudeReboundTo: AccountKey? = nil) throws {
-        let now = Int(Date().timeIntervalSince1970)
         do {
             try withPool { pool in
                 try pool.write { db in
-                    let existing = try Row.fetchOne(
-                        db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key])
-                    let oldValue: String? = existing?["value"]
-                    if existing != nil, oldValue == value { return }
-                    try db.execute(
-                        sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
-                        arguments: [key, value, now])
-                    // Sensitive-key rule (§17.1): if a key ever holds sensitive material, log the
-                    // change with both value columns null — the fact survives, the content never
-                    // lands. No Pre-Alpha key is sensitive, so no branch exists yet.
-                    try db.execute(sql: """
-                        INSERT INTO settings_changes (changed_at, key, old_value, new_value)
-                        VALUES (?, ?, ?, ?)
-                        """, arguments: [now, key, oldValue, value])
-                    if let reboundTo = claudeReboundTo, key == "claude_app_connection" {
-                        try db.execute(sql: """
-                            INSERT INTO discontinuity_events (tool, event_type, new_value, observed_at)
-                            VALUES ('claude', 'account_rebound', ?, ?)
-                            """, arguments: [reboundTo.rawValue, now])
-                    }
+                    try Self.writeSetting(db, key: key, value: value,
+                                          claudeReboundTo: claudeReboundTo)
                 }
             }
         } catch {
             Logger.error("Setting write failed", component: .sqliteStore,
                          metadata: ["key": key, "error": "\(error)"])
             throw error
+        }
+    }
+
+    /// `writeSetting(key:value:claudeReboundTo:)` inside a transaction the caller holds.
+    static func writeSetting(_ db: Database, key: String, value: String?,
+                             claudeReboundTo: AccountKey? = nil) throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let existing = try Row.fetchOne(
+            db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key])
+        let oldValue: String? = existing?["value"]
+        if existing != nil, oldValue == value { return }
+        try db.execute(
+            sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            arguments: [key, value, now])
+        // Sensitive-key rule (§17.1): if a key ever holds sensitive material, log the
+        // change with both value columns null — the fact survives, the content never
+        // lands. No Pre-Alpha key is sensitive, so no branch exists yet.
+        try db.execute(sql: """
+            INSERT INTO settings_changes (changed_at, key, old_value, new_value)
+            VALUES (?, ?, ?, ?)
+            """, arguments: [now, key, oldValue, value])
+        if let reboundTo = claudeReboundTo, key == "claude_app_connection" {
+            try db.execute(sql: """
+                INSERT INTO discontinuity_events (tool, event_type, new_value, observed_at)
+                VALUES ('claude', 'account_rebound', ?, ?)
+                """, arguments: [reboundTo.rawValue, now])
         }
     }
 }

@@ -153,13 +153,16 @@ extension SQLiteStore {
     /// (the caller's check of the sign-in, run inside the transaction) passes. Then, by outcome:
     /// a reply's periods are saved (whole-period replacement, a complete period never
     /// replaced); a 404 writes "no report" for seven days; a 401 or 403 writes the refusal
-    /// marker; a 429 is accepted and saves nothing. Any other outcome is never accepted.
+    /// marker; a 429 is accepted and saves nothing but `rateLimitedSetting`, the advertised
+    /// hold's deadline, so an accepted hold outlives the process in the same commit. Any other
+    /// outcome is never accepted.
     ///
     /// `deadline` is the absolute time the history step must end by (the next ordinary poll's,
     /// on the wall clock). The transaction refuses to start after it, and rolls back when it
     /// would commit after it, as for a revoked ticket. The attempt reserved earlier stays.
     public func acceptHistory(ticket: CodexHistoryTicket, outcome: CodexHistoryOutcome,
                               readAt: Date, deadline: Date? = nil,
+                              rateLimitedSetting: (key: String, value: String)? = nil,
                               stillValid: @Sendable () -> Bool) -> CodexHistoryAcceptance {
         func inTime() -> Bool { deadline.map { Date() <= $0 } ?? true }
         switch outcome {
@@ -206,6 +209,9 @@ extension SQLiteStore {
                         return CodexHistoryAcceptance(accepted: true, evidenceChanged: false,
                                                       saved: 0, skipped: 0)
                     case .rateLimited:
+                        if let setting = rateLimitedSetting {
+                            try Self.writeSetting(db, key: setting.key, value: setting.value)
+                        }
                         return CodexHistoryAcceptance(accepted: true, evidenceChanged: false,
                                                       saved: 0, skipped: 0)
                     case .failed, .discarded:
