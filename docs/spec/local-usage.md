@@ -804,11 +804,14 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   start. A new day, five-hour window, week or billing cycle has a new start and keeps nothing.
   (`LocalReportRetention`; tests `LocalReportRetentionTests`) The coordinator applies this rule to
   today's report too, on top of its account-switch rules: a failed first read after midnight keeps
-  nothing of yesterday. A read of another period asked for while one is in flight (a week that
-  rolled over meanwhile) replaces it: only the newer read is drawn. (tests
+  nothing of yesterday. A period's finished read is handed over only while its window is still
+  the reading's: a read of a week that rolled over meanwhile is dropped and the new week is read.
+  A request for the same window during a read waits for it, and the finished result is handed
+  over before that request runs. (tests
   `PollCoordinatorAccountSwitchTests.testTodaysFailureRetainsOnlyTheSameDay`,
-  `testAPeriodsFailureRetainsOnlyTheSameWindow`, `testARequestDuringAReadOvertakesIt`,
-  `testAnUnstartedFiveHourIsNotRead`)
+  `testAPeriodsFailureRetainsOnlyTheSameWindow`,
+  `testARequestForTheSameWindowStillPublishesThenReadsAgain`,
+  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`, `testAnUnstartedFiveHourIsNotRead`)
 - **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live
   account,** with the same owner filter as today's report. An identified account leaves out the
   sessions tagged to another account (and its first identified account also reads the sessions
@@ -825,25 +828,32 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   (`DailyLocalReportReader.storeBounds`; tests
   `LocalPeriodReportTests.testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore`,
   `testOnlyTodayKeepsItsBoundsAsTheyAre`, `testTodayThroughThePeriodPathEqualsTodaysReport`)
+  The weekly record keeps a provider's start already rounded up, so a week read from the record
+  and one read from the reading count the same requests. (test
+  `testAFractionalProviderStartCountsFromTheNextWholeSecond`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
   after each session-owner pass, also while it runs (the loading state; see
   [Sessions by account](#sessions-by-account)); at an account switch;
-  2 seconds after local midnight; on wake; when the time zone or clock changes. One read per tool
-  at a time; a request during a read runs once after it. A read is local only and never causes a
-  poll. (`PollCoordinator.refreshDailyReports`, `pollOnce`)
+  2 seconds after local midnight; on wake; when the time zone or clock changes. Today's read and
+  each other period's read are independent: one read at a time per tool for today, and one per
+  tool and period for the others (the period on screen is read with every daily refresh and when
+  it is picked); a request during a read runs once after it. A read is local only and never
+  causes a poll. (`PollCoordinator.refreshDailyReports`, `refreshPeriodReport`, `pollOnce`)
 
 What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 `DisplayFormatterLocalActivityTests`):
 
-- The summary names the collector (`Claude Code` or `Codex`), not "all local apps", and gives the
-  day's tokens and sessions or threads. On a day with nothing it says so instead of printing zeros.
-- Codex lists the day's apps only when there are two or more; Claude never does.
-- For an identified account of either tool the section's hover card ends with
+- The summary row reads `On this Mac` and gives the period's tokens and sessions or threads. A
+  period with nothing says so instead of printing zeros.
+- Codex lists the apps only on `5-hour` and `Today`, and only when there are two or more; Claude
+  never does.
+- For an identified account of either tool the summary's hover card ends with
   `Activity is grouped by Claude account.` or `Activity is grouped by Codex account.`
   ([explanations](explanations.md)).
 - The recent rate shows only while the figures it came from are under 2 minutes old; otherwise `—`.
-- The source tag dates the newest request today: how fresh the evidence is, not whether the read
+- There is no source tag on screen: the summary's card carries the age of the newest request in
+  the period, before the grouping sentence, as how fresh the evidence is, not whether the read
   worked.
 - The value rows are [estimated value](estimated-value.md)'s.
 

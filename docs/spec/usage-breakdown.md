@@ -113,7 +113,7 @@ the rows of the chosen view.
 
 | Step | Exists when | Covers |
 |---|---|---|
-| `5-hour` | The reading carries a five-hour window, started or not | From the window's start to now. A window that has not started has no start: nothing is queried, and the view shows the nothing-recorded line with no Elsewhere row |
+| `5-hour` | The reading carries a five-hour window, started or not: a primary that reports a five-hour width. A primary with no reported width is not one (the header names it `Window`) | From the window's start to now. A window that has not started has no start: nothing is queried, and the view shows the nothing-recorded line with no Elsewhere row |
 | `Today` | Always | Local midnight to now ([local usage](local-usage.md#todays-local-report)) |
 | `This week` | The reading carries a weekly window | From the weekly window's start to now |
 | `Last week` | The reading carries a weekly window | The weekly window before it, from its start to its end ([Weeks and their two ends](#weeks-and-their-two-ends)) |
@@ -124,7 +124,19 @@ the rows of the chosen view.
 - **The cycle's start** is the monthly limit's own: the next reset less one calendar month, in
   UTC (`MonthlyLimit.cycleStart`). The rolling 30-day value keeps its own span.
 - **The title names the period** (`USAGE BREAKDOWN · THIS WEEK`), and adds the dates when a
-  weekly window was shorter than seven days (`USAGE BREAKDOWN · LAST WEEK · 3–4 NOV`).
+  weekly window was shorter than seven days (`USAGE BREAKDOWN · LAST WEEK · 3–4 NOV`). The dates
+  are the account's window, so they stay when the local read fails.
+- **The steps follow the windows the header draws**, after a window past its reset is dropped
+  ([quota readings](quota-readings.md)): once the five-hour window has reset the `5-hour` step
+  goes, on the next render, until a reading brings the new window.
+- **A week-wide primary with no usable reset**, and no started weekly beside it, keeps both week
+  steps; their figures are unavailable, since nothing establishes either week's bounds.
+- **A report is drawn only under the window it was read for.** A held report of a window that
+  has since ended (an earlier week, an earlier five-hour window) is not drawn: the step shows the
+  loading line until the current window's report arrives.
+- **A pick the reading stops offering is dropped,** and the section opens on the opening rule
+  from then on, even when the step comes back. An expanded `N more projects` closes when the
+  period changes.
 
 **Which step opens.** The section reads the limit the header chose
 ([account summary](account-summary.md#which-limit-is-the-hero)) and opens on its period:
@@ -497,7 +509,8 @@ the existing ones. `[agent]` is
   Every other row in the table above is a new element.
 - **The summary line's card** ends with the account-grouping sentence for an identified account
   ([explanations](explanations.md#cards-built-outside-the-table)) and carries the age of the
-  newest local request in the selected period. The section draws no source line of its own.
+  newest local request in the selected period, before that sentence. The section draws no source
+  line of its own.
 - **Three existing cards lose "today"**, since their rows now show on `5-hour` too:
   the local-apps card and the cache-hit card say "in this period". The Codex local-apps card
   would pass 45 words, so it reads "**Local apps.** Which Codex apps on this Mac used the quota
@@ -681,13 +694,19 @@ Step D:
 - The steps and the opening step: `UsageBreakdownPeriods` in
   `Packages/KvotarUI/Sources/KvotarUI/Model/UsageBreakdownPeriods.swift`, pure over the reading
   the header draws and the header's `AccountLimitSelection`. A primary with no reported width is
-  read at the header's five-hour fallback (`QuotaSnapshot.primaryWindowLength`). (tests
-  `UsageBreakdownPeriodsTests`)
+  never given a `5-hour` step: the step, the five-hour span and an estimate against the
+  five-hour limit all need the width in the reading. (tests `UsageBreakdownPeriodsTests`,
+  including the real Team and weekly-only Codex shapes)
 - Which span a period reads for the reading on screen: `LocalReportPeriod.span(snapshot:polledAt:restored:account:store:now:calendar:)`
   and `LocalPeriodSpan` / `LocalPeriodReportState` in
   `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalPeriodSpan.swift`. A live reading finds
   its week by its own reset, a restored one through `weeklyWindowOfLatestPoll`; a failed lookup is
-  unknown bounds, never "nothing recorded". (tests `LocalPeriodSpanTests`)
+  unknown bounds, never "nothing recorded". Expired windows are degraded first, as the header's
+  selection degrades them. The weekly record keeps a supplied start rounded up to the whole
+  second, the same bound a read from the reading itself uses. Each held report is a
+  `PeriodReportEntry`, bound to its window by `LocalReportPeriod.windowAnchor`. (tests
+  `LocalPeriodSpanTests`,
+  `LocalPeriodReportTests.testAFractionalProviderStartCountsFromTheNextWholeSecond`)
 - The section's render data and its copy: `LocalActivitySection`,
   `DisplayFormatter+LocalActivity.swift` (`localActivitySection`, `elsewhereRow`,
   `shortWeekDates`, `monthSinceLine`, `newestRequestLive`); the cards in `ExplanationRegistry`
@@ -700,8 +719,13 @@ Step D:
   `AppViewModelUsageBreakdownTests`, `AppViewModelExplanationSnapshotTests.testALongPeriodRecordsOnlyWhatItDraws`)
 - The reads: `PollCoordinator.refreshPeriodReport` / `finishPeriodRefresh`, run when a period is
   picked and at every daily refresh; a failed read keeps an earlier report only for the same
-  identity, today's included (`LocalReportRetention`). (tests in
-  `PollCoordinatorAccountSwitchTests`)
+  identity, today's included (`LocalReportRetention`). A finished read is handed over only when
+  its window is still the reading's (the span resolved again after the read); one of a window
+  that ended is dropped and read again. A request for the same window during a read does not
+  discard it: the result is handed over, then the coalesced read runs. (tests in
+  `PollCoordinatorAccountSwitchTests`, among them
+  `testARequestForTheSameWindowStillPublishesThenReadsAgain` and
+  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`)
 
 Steps E and F add their own. Where the work will sit:
 - The history read: `Packages/CodexAdapter` (`CodexWhamHTTPClient`, `CodexAccountAdapter`),

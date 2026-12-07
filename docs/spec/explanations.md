@@ -336,10 +336,13 @@ line each, with cells separated by ` | `; a ` | ` inside a cell would break the 
 
 ### Cards built outside the table
 
-**The E-23 card for an identified account**, on either tab, is the table's cell followed by one
-sentence naming the tool: `Activity is grouped by Claude account.` or
-`Activity is grouped by Codex account.` (`ExplanationRegistry.accountGroupingSentence(tool:)`),
-because the figures are then that account's own sessions, and for the first identified account
+**The E-23 card for an identified account**, on either tab, is the table's cell, then the live
+line (the age of the newest request in the period), then one sentence naming the tool, last:
+`Activity is grouped by Claude account.` or `Activity is grouped by Codex account.`
+(`ExplanationRegistry.accountGroupingSentence(tool:)`, composed by
+`ExplanationRegistry.groupedCard`; the live line then sits inside the body and is not drawn again
+after it, `LabeledRow.shownLive`). The whole filled card stays within 45 words. The sentence is
+there because the figures are then that account's own sessions, and for the first identified account
 also the sessions that name no account ([local usage](local-usage.md#sessions-by-account)). Not
 in the "account not identified" mode, not before an account is proven. The fixture row stays the plain cell.
 `DisplayFormatter.localActivitySection` marks the summary row (`LabeledRow.explanationGroupedByAccount`),

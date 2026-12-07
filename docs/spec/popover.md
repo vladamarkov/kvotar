@@ -420,12 +420,14 @@ What the usage breakdown shows, in which period and with which cards, is
 
 1. The title, in the section-title style. It opens its card on `Today`, `5-hour` and
    `This month` and is inert on the two weeks.
-2. The period switch, a small segmented control, when the reading offers more than one step.
+2. The period switch, a small segmented control, always drawn: a reading that offers only
+   `Today` shows that one step.
 3. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
    `Local activity unavailable`, `No record of last week`), or the summary row `On this Mac` with
    `1.2M tokens · 3 sessions` (Codex: `threads`). After a failed refresh the dated line
    `As of 9:47 pm · couldn’t refresh` sits under the kept totals.
-4. On `This month`, the muted `since the limit reset on 1 Nov` line.
+4. On `This month`, the muted `since the limit reset on 1 Nov` line, also when nothing was
+   recorded on this Mac and only the Elsewhere estimate is drawn.
 5. On `5-hour` and `Today`: Codex's app rows (two or more apps), styled like a project's model
    rows, then `Recent local rate` and `Cache hit`.
 6. `PROJECTS · TOKENS` in the small-caps sub-heading style, then up to five projects: name (the
