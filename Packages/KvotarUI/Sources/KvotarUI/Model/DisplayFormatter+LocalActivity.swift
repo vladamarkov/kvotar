@@ -63,14 +63,18 @@ extension DisplayFormatter {
             shown = .read(state ?? .loading)
         } else if period == .fiveHour, snapshot?.primaryWindowIsUnanchored == true {
             shown = .noSpan(.notStarted)
-        } else if let entry = periodReports.drawable(
-                    period, key: period.spanKey(snapshot: snapshot, now: now, calendar: .current)) {
-            shown = entry.state
+        } else if let current = periodReports.currentSpan(period, at: now) {
+            // The reading on screen resolved this period: a period with no span says why, and a
+            // held report is drawn only when it was read for this very span.
+            if current.interval == nil {
+                shown = .noSpan(current)
+            } else {
+                shown = periodReports.drawable(period, at: now)?.state
+            }
         } else {
             shown = nil
         }
-        let heldSpan = period == .today ? nil
-            : shown.flatMap { _ in periodReports.entries[period]?.interval }
+        let heldSpan = period == .today ? nil : periodReports.currentSpan(period, at: now)?.interval
 
         let availability: LocalActivitySection.Availability
         let statusCopy: String?
@@ -97,7 +101,7 @@ extension DisplayFormatter {
         case .noSpan(.noRecord)?:
             availability = .noRecord
             statusCopy = LocalActivitySection.noRecordCopy
-        case .noSpan(.unknownBounds)?, .noSpan(.interval)?:
+        case .noSpan(.unknownBounds)?, .noSpan(.lookupFailed)?, .noSpan(.interval)?:
             availability = .unavailable
             statusCopy = LocalActivitySection.unavailableCopy
         }

@@ -155,6 +155,8 @@ public final class AppViewModel: ObservableObject {
         lastSuccessfulPollAt[.claude] = nil; lastMonthlyAttribution[.claude] = nil
         lastLocalDay[.claude] = nil
         reminderEpisodes[.claude] = nil
+        // The previous reading's spans go with it.
+        periodReports[.claude]?.reading = nil
         applyUnavailable(tool: .claude)
     }
     /// The account each tool's display state belongs to (decision record 0006); absent before the
@@ -274,6 +276,8 @@ public final class AppViewModel: ObservableObject {
     /// The period whose hidden projects are open in place, per tab. Closed whenever the shown
     /// period changes (`renderDisplay`), so a return to that period finds the list closed.
     @Published private var expandedProjects: [Tool: LocalReportPeriod] = [:]
+    /// The expired spans already asked for again, per tab.
+    private var expiryRequested: [Tool: ReadingSpans] = [:]
 
     public init(claudeState: ClaudeDisplayState, codexState: CodexDisplayState, activeTab: Tool = .claude) {
         self.claudeState = claudeState
@@ -310,8 +314,16 @@ public final class AppViewModel: ObservableObject {
                       monthlyAttribution: MonthlyAttribution? = nil,
                       monthlyRatePerHour: Double? = nil,
                       localDay: LocalDayGrain? = nil,
-                      now: Date = Date(), recordsPoll: Bool = true) {
+                      now: Date = Date(), recordsPoll: Bool = true,
+                      readingSpans: ReadingSpans? = nil) {
         lastState[tool] = state
+        // A new reading arrives with its own spans; a new poll without them draws no period
+        // report until they are known, since spans of an earlier reading never stand in.
+        if let readingSpans {
+            periodReports[tool, default: .empty].reading = readingSpans
+        } else if recordsPoll {
+            periodReports[tool]?.reading = nil
+        }
         setUndetected(tool, false)
         if recordsPoll { lastSuccessfulPollAt[tool] = now }
         if let activity = localAttribution?.lastActivityAt { lastLocalActivity[tool] = activity }
@@ -394,31 +406,38 @@ public final class AppViewModel: ObservableObject {
         renderDisplay(tool: tool, now: now)
     }
 
-    /// Hands over the span `period` resolves to for the reading whose key it names. A held
-    /// report is drawn only when it matches the latest of these for the reading on screen
-    /// (`PeriodReports.drawable`). Re-renders when the period is on screen.
-    public func applyPeriodSpan(tool: Tool, period: LocalReportPeriod,
-                                _ resolved: ResolvedPeriodSpan, now: Date = Date()) {
-        guard periodReports[tool]?.spans[period] != resolved else { return }
-        periodReports[tool, default: .empty].spans[period] = resolved
-        if shownPeriod(tool) == period { renderDisplay(tool: tool, now: now) }
+    /// Asks the coordinator to resolve the spans of the reading on screen again: they expired
+    /// (one of its windows passed its reset), so the effective windows changed under them.
+    public var onReadingSpansExpired: ((Tool) -> Void)?
+
+    /// Hands over the spans the reading on screen resolves to (`ReadingSpans`), for a reading
+    /// already applied; spans of an older reading than the one held are ignored. A new reading
+    /// brings its spans with it (`apply`, `applyCached`).
+    public func applyReadingSpans(tool: Tool, _ spans: ReadingSpans, now: Date = Date()) {
+        if let held = periodReports[tool]?.reading, held.reading > spans.reading { return }
+        guard periodReports[tool]?.reading != spans else { return }
+        periodReports[tool, default: .empty].reading = spans
+        renderDisplay(tool: tool, now: now)
     }
 
-    /// A resolved span applies only to the reading it was resolved for: once the reading on screen
-    /// has another key (`PeriodSpanKey`), that resolution is dropped, so a later reading with the
-    /// old key's values never draws against a span resolved before the store changed.
-    private func dropResolutionsOfAnotherReading(_ tool: Tool, render: LastRender, now: Date) {
-        guard var reports = periodReports[tool] else { return }
-        let snapshot: QuotaSnapshot
-        switch render {
-        case .live(let s, _, _, _, _, _, _, _, _, _): snapshot = s
-        case .cached(let s, _, _, _, _): snapshot = s
-        }
-        for (period, resolved) in reports.spans
-        where resolved.key != period.spanKey(snapshot: snapshot, now: now, calendar: .current) {
-            reports.spans[period] = nil
-        }
-        periodReports[tool] = reports
+    /// The spans of the reading on screen, as held (valid or not).
+    public func readingSpans(for tool: Tool) -> ReadingSpans? {
+        periodReports[tool]?.reading
+    }
+
+    /// The span `period` resolves to for the reading on screen at `now`, `nil` while unknown or
+    /// expired: the rule a finished read is handed over under.
+    public func currentSpan(tool: Tool, period: LocalReportPeriod,
+                            now: Date = Date()) -> LocalPeriodSpan? {
+        periodReports[tool]?.currentSpan(period, at: now)
+    }
+
+    /// A reading's spans that expired are asked for again, once per reading.
+    private func requestSpansIfExpired(_ tool: Tool, now: Date) {
+        guard let reading = periodReports[tool]?.reading, !reading.isValid(at: now),
+              expiryRequested[tool] != reading else { return }
+        expiryRequested[tool] = reading
+        onReadingSpansExpired?(tool)
     }
 
     /// Opens the hidden projects in place, on the period shown now; only where the overflow
@@ -454,8 +473,11 @@ public final class AppViewModel: ObservableObject {
     /// "Reconnecting…" rather than the idle "No active session"; nil on a launch restore.
     public func applyCached(tool: Tool, state: AppState, snapshot: QuotaSnapshot, asOf: Date,
                             localAttribution: LocalAttribution? = nil,
-                            freezeReason: AdapterHealth? = nil, now: Date = Date()) {
+                            freezeReason: AdapterHealth? = nil, now: Date = Date(),
+                            readingSpans: ReadingSpans? = nil) {
         lastState[tool] = state
+        // A restored reading arrives with its own spans; a stale re-render keeps its reading's.
+        if let readingSpans { periodReports[tool, default: .empty].reading = readingSpans }
         setUndetected(tool, false)   // restored/cached data means the tool was detected
         if let activity = localAttribution?.lastActivityAt { lastLocalActivity[tool] = activity }
         // Same D-26 withdrawal as `apply` (REV-80 / D-101), keyed on the cached poll time.
@@ -792,7 +814,7 @@ public final class AppViewModel: ObservableObject {
     func renderDisplay(tool: Tool, now: Date) {
         guard let render = lastRender[tool] else { return }
         let shownBefore = shownPeriod(tool)
-        dropResolutionsOfAnotherReading(tool, render: render, now: now)
+        requestSpansIfExpired(tool, now: now)
         defer {
             // A period change closes the in-place list: coming back finds it closed.
             if shownPeriod(tool) != shownBefore { expandedProjects[tool] = nil }

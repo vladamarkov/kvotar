@@ -229,6 +229,11 @@ final class PollCoordinator {
     }
     private var periodRefreshInFlight: Set<PeriodSlot> = []
     private var periodRefreshPending: Set<PeriodSlot> = []
+    /// The coordinator's number for the reading each tool shows, raised with every new reading
+    /// (a poll, a launch restore); spans resolved for another number are never handed over.
+    private var readingSerial: [Tool: Int] = [:]
+    /// A resolution of the reading's spans under way, per tool.
+    private var spansRefreshInFlight: Set<Tool> = []
     /// The next local-midnight refresh, re-armed after each fire and on wake / calendar change.
     private var midnightRefresh: Task<Void, Never>?
 
@@ -566,12 +571,14 @@ final class PollCoordinator {
             let evaluation = await stateEngine.evaluate(inputs)
             await logForecast(tool: tool, snapshot: snapshot, forecast: restoredForecast,
                               evaluation: evaluation, now: now)
+            let readingSpans = await resolveReadingSpans(tool, newReading: true)
             guard !viewModel.hasSucceeded(tool) else { continue }
             // The restore render *is* the stale render — register it so JSONL-delta re-renders
             // route through the stale path instead of stripping the "as of" marker (STEP_32).
             staleShown[tool] = evaluation.state
             viewModel.applyCached(tool: tool, state: evaluation.state, snapshot: snapshot,
-                                  asOf: polledAt, localAttribution: local, now: now)
+                                  asOf: polledAt, localAttribution: local, now: now,
+                                  readingSpans: readingSpans)
             // A switch whose silent baseline was never recorded (the process ended in between):
             // the stored reading is the arrival reading, so the baseline is taken from it now.
             // A later reading is then compared with what the arrival showed.
@@ -1041,25 +1048,58 @@ final class PollCoordinator {
         return (restoredSnapshot[tool], restoredAt[tool], restoredSnapshot[tool] != nil)
     }
 
+    /// The spans the reading `tool` shows now resolves its periods to, with that reading's own
+    /// poll time and the store as it is now. `newReading` raises the reading's number first: a
+    /// poll or a restore has just brought a reading, and nothing resolved before it is used.
+    private func resolveReadingSpans(_ tool: Tool, newReading: Bool) async -> ReadingSpans {
+        if newReading { readingSerial[tool, default: 0] += 1 }
+        let serial = readingSerial[tool, default: 0]
+        let inputs = periodInputs(tool)
+        let now = clock()
+        let spans = await LocalReportPeriod.spans(snapshot: inputs.snapshot,
+                                                  polledAt: inputs.polledAt,
+                                                  restored: inputs.restored, store: store,
+                                                  now: now, calendar: .current)
+        return ReadingSpans(reading: serial, spans: spans,
+                            validUntil: inputs.snapshot?.windowsValidUntil(after: now))
+    }
+
+    /// Resolves the spans of the reading on screen again, for the same reading: its spans expired
+    /// (a window passed its reset) or a lookup failed. When they change, the period on screen is
+    /// read for them.
+    func refreshReadingSpans(_ tool: Tool) {
+        guard !spansRefreshInFlight.contains(tool) else { return }
+        spansRefreshInFlight.insert(tool)
+        let startedUnder = activation[tool]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let spans = await self.resolveReadingSpans(tool, newReading: false)
+            self.spansRefreshInFlight.remove(tool)
+            guard self.activation[tool] == startedUnder,
+                  self.readingSerial[tool, default: 0] == spans.reading else { return }
+            let changed = self.viewModel.readingSpans(for: tool) != spans
+            self.viewModel.applyReadingSpans(tool: tool, spans, now: self.clock())
+            if changed, let shown = self.viewModel.shownPeriod(tool), shown != .today {
+                self.refreshPeriodReport(tool, shown, reason: "spans")
+            }
+        }
+    }
+
     /// One coalesced read of `period`'s local report for `tool`, any period but `Today`, whose
-    /// own read stays `refreshDailyReport`. The span comes from the reading on screen and the
-    /// record of weekly windows; a period with no span is handed over as such, and nothing is
-    /// queried. Same guards as today's read: the account generation, the owner pass, one read at
-    /// a time per tool and period (a request during a read runs once that read is done).
-    ///
-    /// The span is handed to the view as soon as it is resolved (`applyPeriodSpan`), so a report
-    /// held for that same population is drawn at once and any other one is not. Every report is
-    /// handed over with the key of the reading it was read for and the span it read
-    /// (`PeriodReportEntry`).
+    /// own read stays `refreshDailyReport`. It reads the span the reading on screen resolved the
+    /// period to (`AppViewModel.currentSpan`); while that is unknown, the spans are resolved
+    /// first and the read follows them. A period with no span is handed over as such, and nothing
+    /// is queried. Same guards as today's read: the account generation, the owner pass, one read
+    /// at a time per tool and period (a request during a read runs once that read is done).
     func refreshPeriodReport(_ tool: Tool, _ period: LocalReportPeriod, reason: String) {
         guard period != .today, let attribution else { return }
         let slot = PeriodSlot(tool: tool, period: period)
         guard !holdsLocalRead(tool) else {
             // The owner pass is running: anything held is partial for this account.
+            let span = viewModel.currentSpan(tool: tool, period: period, now: clock())
             viewModel.applyPeriodReport(tool: tool, period: period,
                                         PeriodReportEntry(state: .read(.loading),
-                                                          key: currentSpanKey(tool, period),
-                                                          span: .unknownBounds),
+                                                          span: span ?? .unknownBounds),
                                         now: clock())
             return
         }
@@ -1069,25 +1109,21 @@ final class PollCoordinator {
             periodRefreshPending.insert(slot)
             return
         }
+        let now = clock()
+        guard let span = viewModel.currentSpan(tool: tool, period: period, now: now),
+              span != .lookupFailed else {
+            refreshReadingSpans(tool)
+            return
+        }
         periodRefreshInFlight.insert(slot)
         let startedUnder = activation[tool]
         let epoch = localReadEpoch[tool, default: 0]
-        let inputs = periodInputs(tool)
-        let store = self.store
-        let clock = self.clock
         Task(priority: .utility) { [weak self] in
-            let now = clock()
-            let calendar = Calendar.current
-            let key = period.spanKey(snapshot: inputs.snapshot, now: now, calendar: calendar)
-            let span = await period.span(snapshot: inputs.snapshot, polledAt: inputs.polledAt,
-                                         restored: inputs.restored,
-                                         account: inputs.snapshot?.accountKey,
-                                         store: store, now: now, calendar: calendar)
-            await MainActor.run { self?.offerPeriodSpan(tool: tool, period: period, span: span,
-                                                        key: key) }
+            var read = span
             var requested: LocalReportIdentity?
             var result: Result<DailyLocalReport, Error>?
-            if let interval = span.interval {
+            if let interval = period.readInterval(span, now: now) {
+                read = .interval(interval)
                 requested = await attribution.periodIdentity(for: tool, period: period,
                                                              start: interval.start)
                 do {
@@ -1098,62 +1134,21 @@ final class PollCoordinator {
                 }
             }
             await self?.beforePeriodFinishForTesting?()
-            // The span resolved again from the reading as it is now, with that reading's key: the
-            // hand-over compares this key with the reading on screen at that very moment.
-            let latest = await MainActor.run { self?.periodInputs(tool) }
-            var recheck: ResolvedPeriodSpan?
-            if let latest {
-                let checkedAt = clock()
-                let again = await period.span(snapshot: latest.snapshot,
-                                              polledAt: latest.polledAt,
-                                              restored: latest.restored,
-                                              account: latest.snapshot?.accountKey,
-                                              store: store, now: checkedAt, calendar: calendar)
-                recheck = ResolvedPeriodSpan(
-                    span: again, key: period.spanKey(snapshot: latest.snapshot, now: checkedAt,
-                                                     calendar: calendar))
-            }
             await self?.beforePeriodPublishForTesting?()
-            await MainActor.run { [requested, result, recheck] in
-                self?.finishPeriodRefresh(tool: tool, period: period, reason: reason,
-                                          span: span, key: key, recheck: recheck,
-                                          requested: requested, result: result,
-                                          now: now, startedUnder: startedUnder, epoch: epoch)
+            await MainActor.run { [read, requested, result] in
+                self?.finishPeriodRefresh(tool: tool, period: period, reason: reason, span: read,
+                                          requested: requested, result: result, now: now,
+                                          startedUnder: startedUnder, epoch: epoch)
             }
         }
     }
 
-    /// The key of the reading a period's bounds come from, as it is now.
-    private func currentSpanKey(_ tool: Tool, _ period: LocalReportPeriod) -> PeriodSpanKey {
-        period.spanKey(snapshot: periodInputs(tool).snapshot, now: clock(), calendar: .current)
-    }
-
-    /// Hands a resolved span to the view, only while it is still the reading's: a span resolved
-    /// for a reading that has since changed is not offered.
-    private func offerPeriodSpan(tool: Tool, period: LocalReportPeriod, span: LocalPeriodSpan,
-                                 key: PeriodSpanKey) {
-        guard currentSpanKey(tool, period) == key else { return }
-        viewModel.applyPeriodSpan(tool: tool, period: period,
-                                  ResolvedPeriodSpan(span: span, key: key), now: clock())
-    }
-
-    /// Hands a finished period read to the view model.
-    ///
-    /// - Dropped and read again when the account generation or the owner pass changed under it,
-    ///   or when the report's population no longer matches the span the reading on screen
-    ///   resolves to: the recheck (`recheck`, resolved after the read) must be for the key the
-    ///   reading has at this moment, the same key the read was made for, and name the same window
-    ///   (its start, and the end for `Last week`).
-    /// - Otherwise handed over, even when another request for the same period came in meanwhile:
-    ///   that request then runs, so a steady stream of local updates can never keep a finished
-    ///   report off the screen.
-    /// - A failure keeps the earlier report only for the same identity
-    ///   (`LocalReportRetention`), never another period's, window's or account's numbers.
-    /// - The view is rendered at the hand-over's time, never the read's: a window that expired
-    ///   while the read ran stays gone.
+    /// Hands a finished read over, only when the span it was read for names the same window as
+    /// the span the reading on screen resolves to at this moment (`LocalPeriodSpan.sameWindow`):
+    /// one read for another reading's span is dropped and the period is read again; while the
+    /// reading's spans are unknown, they are resolved first.
     func finishPeriodRefresh(tool: Tool, period: LocalReportPeriod, reason: String,
-                             span: LocalPeriodSpan, key: PeriodSpanKey? = nil,
-                             recheck: ResolvedPeriodSpan? = nil,
+                             span: LocalPeriodSpan,
                              requested: LocalReportIdentity?,
                              result: Result<DailyLocalReport, Error>?, now: Date,
                              startedUnder: Int?, epoch: Int? = nil) {
@@ -1166,14 +1161,13 @@ final class PollCoordinator {
             return
         }
         let handedOverAt = clock()
-        let keyNow = currentSpanKey(tool, period)
-        let readKey = key ?? keyNow
-        let recheck = recheck ?? ResolvedPeriodSpan(span: span, key: readKey)
-        guard readKey == keyNow, recheck.key == keyNow,
-              recheck.span.sameWindow(as: span, period: period) else {
-            if recheck.key == keyNow {
-                viewModel.applyPeriodSpan(tool: tool, period: period, recheck, now: handedOverAt)
-            }
+        guard let current = viewModel.currentSpan(tool: tool, period: period, now: handedOverAt)
+        else {
+            periodRefreshPending.remove(slot)
+            refreshReadingSpans(tool)
+            return
+        }
+        guard current.sameWindow(as: span, period: period) else {
             periodRefreshPending.remove(slot)
             refreshPeriodReport(tool, period, reason: "window")
             return
@@ -1202,10 +1196,8 @@ final class PollCoordinator {
         default:
             state = .noSpan(span)
         }
-        viewModel.applyPeriodSpan(tool: tool, period: period, recheck, now: handedOverAt)
         viewModel.applyPeriodReport(tool: tool, period: period,
-                                    PeriodReportEntry(state: state, key: readKey,
-                                                      span: entrySpan),
+                                    PeriodReportEntry(state: state, span: entrySpan),
                                     now: handedOverAt)
         onPeriodReportAppliedForTesting?(tool, period, state)
         if periodRefreshPending.remove(slot) != nil {
@@ -1501,7 +1493,7 @@ final class PollCoordinator {
             // newer activity exists (any would have created an active window), so the open-ended
             // `since:` is uncontaminated. `offMachine.record` below deliberately keeps the original
             // (nil) `windowStart` — its null-window path already returns the last window's share.
-            let now = Date()
+            let now = clock()
             // Rank 6's input (STEP_189): the rise between the last two polls, valid only while
             // they are close together and recent. Computed here rather than beside `shortDelta`
             // above because its recency half is measured against this evaluation's own clock.
@@ -1682,6 +1674,9 @@ final class PollCoordinator {
                 }
             }
             gracePolicy.succeeded(tool: tool)
+            // The reading's own period spans, resolved after this poll's write attempt and handed
+            // over with it.
+            let readingSpans = await resolveReadingSpans(tool, newReading: true)
             viewModel.apply(tool: tool, snapshot: snapshot, forecast: forecastResult,
                             state: state, localAttribution: localInputs,
                             offMachine: windowAttribution,
@@ -1689,7 +1684,8 @@ final class PollCoordinator {
                             moneyGlyph: evaluation.moneyGlyph,
                             lastActiveWindow: lastActiveWindow,
                             monthlyAttribution: monthlyAttributionResult,
-                            monthlyRatePerHour: monthlyRatePerHour, localDay: localDay)
+                            monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                            readingSpans: readingSpans)
 
             // One notification cycle: the Path 1 transition (if any) and the Path 2 poll signal —
             // off-machine idle inputs, Multi-surface bucket count, active model/project/surfaces

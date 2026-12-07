@@ -3,9 +3,9 @@ import KvotarCore
 @testable import KvotarUI
 
 extension PeriodReportEntry {
-    /// A held report read for the reading `snapshot` at `now`, with the key the coordinator
-    /// binds to it. `span` defaults to the report's own interval, else the state's no-span
-    /// reason, else unknown bounds.
+    /// A held report read for `period`. `span` defaults to the report's own interval, else the
+    /// state's no-span reason, else unknown bounds. `snapshot` and `now` name the reading it was
+    /// read for, for the reader of the test; the entry carries only its span.
     static func held(_ state: LocalPeriodReportState, _ period: LocalReportPeriod,
                      for snapshot: QuotaSnapshot?, now: Date,
                      span: DateInterval? = nil) -> PeriodReportEntry {
@@ -20,22 +20,27 @@ extension PeriodReportEntry {
         } else {
             read = .unknownBounds
         }
-        return PeriodReportEntry(state: state,
-                                 key: period.spanKey(snapshot: snapshot, now: now,
-                                                     calendar: .current),
-                                 span: read)
+        return PeriodReportEntry(state: state, span: read)
     }
 }
 
-
 extension AppViewModel {
-    /// What the coordinator hands over at the end of a read: the span resolved for the reading
-    /// the report was read for, then the report.
+    /// What the coordinator does for the reading on screen and one read: the reading's span for
+    /// `period` is the entry's (added to that reading's spans), then the report is handed over.
     @MainActor
     func deliverPeriodReport(tool: Tool, period: LocalReportPeriod, _ entry: PeriodReportEntry,
                              now: Date) {
-        applyPeriodSpan(tool: tool, period: period,
-                        ResolvedPeriodSpan(span: entry.span, key: entry.key), now: now)
+        resolveSpan(tool: tool, period: period, entry.span, now: now)
         applyPeriodReport(tool: tool, period: period, entry, now: now)
+    }
+
+    /// Adds `span` to the spans of the reading on screen, as the coordinator's resolution would.
+    @MainActor
+    func resolveSpan(tool: Tool, period: LocalReportPeriod, _ span: LocalPeriodSpan, now: Date) {
+        let held = readingSpans(for: tool)
+        var spans = held?.spans ?? [:]
+        spans[period] = span
+        applyReadingSpans(tool: tool, ReadingSpans(reading: held?.reading ?? 0, spans: spans,
+                                                   validUntil: held?.validUntil), now: now)
     }
 }

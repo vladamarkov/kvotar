@@ -88,6 +88,10 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         codex = ScriptedAdapter()
         viewModel = AppViewModel()
         coordinator = makeCoordinator(viewModel: viewModel)
+        // As the composition root wires it: expired spans are resolved again.
+        viewModel.onReadingSpansExpired = { [weak coordinator] tool in
+            coordinator?.refreshReadingSpans(tool)
+        }
     }
 
     override func tearDown() async throws {
@@ -1261,6 +1265,16 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                          lastEventAt: nil, value: 0, readAt: Date(), identity: identity)
     }
 
+    /// Makes `span` the span the reading on screen resolved `period` to, as a resolution of that
+    /// same reading would.
+    private func resolve(_ period: LocalReportPeriod, _ span: LocalPeriodSpan) {
+        let held = viewModel.readingSpans(for: .codex)
+        var spans = held?.spans ?? [:]
+        spans[period] = span
+        viewModel.applyReadingSpans(tool: .codex, ReadingSpans(reading: held?.reading ?? 0,
+                                                               spans: spans, validUntil: nil))
+    }
+
     private func identity(_ period: LocalReportPeriod, start: Date) -> LocalReportIdentity {
         LocalReportIdentity(tool: .codex, account: personal, owner: nil, period: period,
                             start: start)
@@ -1299,33 +1313,28 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
                            weekly: 20))
         let start = Date().addingTimeInterval(-2 * 86_400)
+        let week = LocalPeriodSpan.interval(DateInterval(start: start, end: Date()))
+        resolve(.thisWeek, week)
         let held = report(tokens: 900, identity: identity(.thisWeek, start: start))
-        viewModel.applyPeriodReport(tool: .codex, period: .thisWeek,
-                                    PeriodReportEntry(state: .read(.available(held)),
-                                                      key: PeriodSpanKey(anchor: nil,
-                                                                         suppliedStart: nil,
-                                                                         account: personal),
-                                                      span: .interval(DateInterval(
-                                                          start: start, end: Date()))))
-
+        func hold() {
+            viewModel.applyPeriodReport(tool: .codex, period: .thisWeek,
+                                        PeriodReportEntry(state: .read(.available(held)),
+                                                          span: week))
+        }
+        hold()
         coordinator.finishPeriodRefresh(tool: .codex, period: .thisWeek, reason: "test",
-                                        span: .interval(DateInterval(start: start, end: Date())),
-                                        requested: identity(.thisWeek, start: start),
+                                        span: week, requested: identity(.thisWeek, start: start),
                                         result: .failure(ReadFailed()), now: Date(),
                                         startedUnder: coordinator.activation[.codex])
         XCTAssertEqual(
             viewModel.periodReport(for: .codex, period: .thisWeek)?.state.report?.totalTokens, 900)
 
-        viewModel.applyPeriodReport(tool: .codex, period: .thisWeek,
-                                    PeriodReportEntry(state: .read(.available(held)),
-                                                      key: PeriodSpanKey(anchor: nil,
-                                                                         suppliedStart: nil,
-                                                                         account: personal),
-                                                      span: .interval(DateInterval(
-                                                          start: start, end: Date()))))
+        hold()
         let next = start.addingTimeInterval(604_800)
+        let nextWeek = LocalPeriodSpan.interval(DateInterval(start: next, end: next))
+        resolve(.thisWeek, nextWeek)
         coordinator.finishPeriodRefresh(tool: .codex, period: .thisWeek, reason: "test",
-                                        span: .interval(DateInterval(start: next, end: next)),
+                                        span: nextWeek,
                                         requested: identity(.thisWeek, start: next),
                                         result: .failure(ReadFailed()), now: Date(),
                                         startedUnder: coordinator.activation[.codex])
@@ -1420,7 +1429,9 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(names, [["/beta"]], "week A's read is never handed over")
         let shown = viewModel.periodReport(for: .codex, period: .thisWeek)
         XCTAssertEqual(shown?.state.report?.projects.map(\.name), ["/beta"])
-        XCTAssertTrue(LocalReportPeriod.sameAnchor(shown?.key.anchor, weekB), "bound to week B")
+        XCTAssertEqual(shown?.span.interval?.start.timeIntervalSince1970 ?? 0,
+                       weekB.addingTimeInterval(-604_800).timeIntervalSince1970, accuracy: 1,
+                       "read for week B's span")
     }
 
     /// A clock the test moves; the coordinator reads and hands over at its time.
@@ -1595,18 +1606,19 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
             projects: [DailyLocalReport.Project(name: "/morning", tokens: 500, models: [],
                                                 latestEventAt: noon - 3600, value: 0)],
             lastEventAt: noon - 3600, value: 0, readAt: noon, identity: requested)
-        let key = LocalReportPeriod.lastWeek.spanKey(snapshot: snapshot,
-                                                     now: Date(), calendar: .current)
+        _ = snapshot
         let readToNoon = LocalPeriodSpan.interval(DateInterval(start: start, end: noon))
+        let readTo14 = LocalPeriodSpan.interval(DateInterval(start: start, end: corrected))
         func hold() {
             viewModel.applyPeriodReport(tool: .codex, period: .lastWeek,
                                         PeriodReportEntry(state: .read(.available(heldReport)),
-                                                          key: key, span: readToNoon))
+                                                          span: readToNoon))
         }
         hold()
+        resolve(.lastWeek, readTo14)
         coordinator.finishPeriodRefresh(
             tool: .codex, period: .lastWeek, reason: "test",
-            span: .interval(DateInterval(start: start, end: corrected)), requested: requested,
+            span: readTo14, requested: requested,
             result: .failure(ReadFailed()), now: Date(),
             startedUnder: coordinator.activation[.codex])
         let after = viewModel.periodReport(for: .codex, period: .lastWeek)
@@ -1616,6 +1628,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertNil(kept, "the noon totals are not the week that ends at 14:00")
 
         hold()
+        resolve(.lastWeek, readToNoon)
         coordinator.finishPeriodRefresh(
             tool: .codex, period: .lastWeek, reason: "test", span: readToNoon,
             requested: requested, result: .failure(ReadFailed()), now: Date(),

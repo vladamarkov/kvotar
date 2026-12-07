@@ -111,7 +111,9 @@ final class LocalPeriodSpanTests: XCTestCase {
         XCTAssertEqual(live.interval?.start, resetA.addingTimeInterval(3 * 3600 - week))
     }
 
-    func testAFailedLookupIsUnknownBoundsNeverNothingRecorded() async throws {
+    /// A failed lookup is its own outcome (unavailable figures, resolved again on the next read),
+    /// never "nothing recorded" and never confused with bounds nobody can know.
+    func testAFailedLookupIsLookupFailedNeverNothingRecorded() async throws {
         let polled = d("2026-11-06T12:00:00Z")
         try await store.writePoll(snapshot: claude(alice, reset: resetA), now: polled)
         try await store.withPool { pool in
@@ -119,9 +121,9 @@ final class LocalPeriodSpanTests: XCTestCase {
             try pool.write { db in try db.execute(sql: "DROP TABLE weekly_windows") }
         }
         let thisWeek = await span(.thisWeek, claude(alice, reset: resetA), now: polled)
-        XCTAssertEqual(thisWeek, .unknownBounds)
+        XCTAssertEqual(thisWeek, .lookupFailed)
         let lastWeek = await span(.lastWeek, claude(alice, reset: resetA), now: polled)
-        XCTAssertEqual(lastWeek, .unknownBounds)
+        XCTAssertEqual(lastWeek, .lookupFailed)
     }
 
     func testAnUnidentifiedAccountUsesTheReadingAndHasNoLastWeek() async {
