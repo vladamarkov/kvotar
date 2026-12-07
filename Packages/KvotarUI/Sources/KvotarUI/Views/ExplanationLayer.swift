@@ -107,15 +107,18 @@ extension View {
         }
     }
 
+    /// `pinsOnClick: false` makes the card hover-only: the view keeps its own click (a view
+    /// switch segment, whose click only selects).
     @ViewBuilder
     func explainable(_ element: ExplanationElement, site: String = "",
                      body: String?, live: String? = nil, closing: String? = nil,
-                     bridge: String? = nil) -> some View {
+                     bridge: String? = nil, pinsOnClick: Bool = true) -> some View {
         if let body {
             modifier(ExplainableModifier(target: ExplanationTarget(element, site: site),
                                          content: ExplanationCardContent(body: body, live: live,
                                                                          bridge: bridge,
-                                                                         closing: closing)))
+                                                                         closing: closing),
+                                         pinsOnClick: pinsOnClick))
         } else {
             self
         }
@@ -127,6 +130,8 @@ extension View {
 private struct ExplainableModifier: ViewModifier {
     let target: ExplanationTarget
     let content: ExplanationCardContent
+    /// Whether a click pins the card; `false` for a hover-only card.
+    var pinsOnClick: Bool = true
     @EnvironmentObject private var vm: AppViewModel
 
     // The wrapped view is named `wrapped`, not `content`: the stored card content already owns
@@ -136,7 +141,7 @@ private struct ExplainableModifier: ViewModifier {
             .environment(\.explanationHovered, vm.hoveredExplanation == target)
             .contentShape(Rectangle())
             .onHover { vm.explanationHover(target, hovering: $0) }
-            .onTapGesture { vm.togglePinnedCard(target) }
+            .onTapGesture { if pinsOnClick { vm.togglePinnedCard(target) } }
             .anchorPreference(key: ExplanationAnchorKey.self, value: .bounds) {
                 [target: ExplanationAnchor(bounds: $0, content: content)]
             }

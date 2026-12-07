@@ -335,22 +335,36 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         XCTAssertEqual(fresh.claudeState.localActivity?.view, .product, "not persisted")
     }
 
-    /// One click on `By project` selects the project view and pins E-26 at the button's own
-    /// site; the pin is released as any pin is. `By product` selects and pins nothing.
-    func testByProjectSelectsAndPinsItsCardInOneClick() {
+    /// A segment's click has one job, switching the view: `By project` and `By product` select
+    /// and pin nothing. The `By project` card, E-26, still peeks on hover at the button's own
+    /// site, a separate site from the heading.
+    func testAViewSwitchClickSelectsWithoutPinningAndByProjectStillPeeks() async {
         let vm = rendered()
+        let clock = ManualClock()
+        vm.hoverPeekDelay = .milliseconds(20)
+        vm.hoverClock = clock
+        vm.hoverSettle = 0
         vm.resolveProducts(tool: .claude, [.thisWeek: split()], now: now)
         vm.selectPeriod(.thisWeek, tool: .claude, now: now)
         vm.selectView(.project, now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.view, .project)
-        XCTAssertEqual(vm.pinnedCard, ExplanationTarget(.byProject, site: "view switch by project"))
+        XCTAssertNil(vm.pinnedCard, "a click on By project only selects")
+        XCTAssertNil(vm.activeCard)
+        let button = ExplanationTarget(.byProject, site: "view switch by project")
+        XCTAssertEqual(LocalActivitySection.byProjectButtonSite, button.site)
         XCTAssertNotEqual(LocalActivitySection.byProjectButtonSite, LocalActivitySection.projectsSite,
                           "the button and the heading are two sites")
-        vm.releasePinnedCard()
+        XCTAssertEqual(vm.claudeState.localActivity?.byProjectCard,
+                       ExplanationRegistry.card(.byProject, tool: .claude), "the hover content is E-26")
+        XCTAssertNotNil(vm.claudeState.localActivity?.byProjectCard)
+        vm.explanationHover(button, hovering: true)
+        await clock.advance(60)
+        XCTAssertEqual(vm.peekedCard, button, "resting on By project peeks its card")
         XCTAssertNil(vm.pinnedCard)
+        vm.explanationHover(button, hovering: false)
         vm.selectView(.product, now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.view, .product)
-        XCTAssertNil(vm.pinnedCard, "By product has no card")
+        XCTAssertNil(vm.pinnedCard, "a click on By product only selects")
     }
 
     /// A pin lives only while its target is drawn: the product total pinned, then the setting

@@ -22,7 +22,7 @@ struct LocalActivitySectionView: View {
     /// The reader picked another period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
     /// The reader picked a view on the `By product | By project` switch. The view model selects
-    /// it, and for `By project` also pins that button's card, in the same step.
+    /// it; nothing is pinned.
     var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
     /// Pointer feedback on the projects-overflow link (STEP_180). Transient view state.
     @State private var overflowHovered = false
@@ -161,14 +161,15 @@ struct LocalActivitySectionView: View {
 
     /// `By product | By project`, drawn as a segmented control like the period switch. Each
     /// segment is its own target so the `By project` one can carry its card (E-26) at its own
-    /// site: resting on it peeks, and its click selects the project view and pins the card in
-    /// one step (`AppViewModel.selectView`). `By product` has no card; its click only selects.
+    /// site, on hover only: resting on it peeks, and its click only selects the project view
+    /// (`AppViewModel.selectView`). `By product` has no card; its click only selects.
     private var viewSwitch: some View {
         HStack(spacing: 2) {
             viewSegment(.product, label: LocalActivitySection.byProductLabel)
             viewSegment(.project, label: LocalActivitySection.byProjectLabel)
                 .explainable(.byProject, site: LocalActivitySection.byProjectButtonSite,
-                             body: explanation == nil ? nil : section.byProjectCard)
+                             body: explanation == nil ? nil : section.byProjectCard,
+                             pinsOnClick: false)
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sectionFill))
@@ -187,7 +188,7 @@ struct LocalActivitySectionView: View {
             .background(RoundedRectangle(cornerRadius: 4)
                 .fill(selected ? Theme.card : Color.clear))
             .contentShape(Rectangle())
-            // The segment's own tap wins over the card modifier's: one click is one action.
+            // A segment's click has one job, switching the view; its card never pins.
             .onTapGesture { onSelectView(view) }
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { onSelectView(view) }

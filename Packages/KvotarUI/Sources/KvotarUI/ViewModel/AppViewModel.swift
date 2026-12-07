@@ -405,15 +405,12 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// The reader picked a view on the switch. Remembered across periods and tabs for the
-    /// session; both tabs re-render in one step and only the section changes. A click on
-    /// `By project` also pins its card (E-26) at the button's own site, which is still on
-    /// screen after the change; `By product` has no card and only selects.
+    /// session; both tabs re-render in one step and only the section changes. A segment's
+    /// click has one job, switching the view: it pins nothing. The `By project` card (E-26)
+    /// shows on hover only.
     public func selectView(_ view: LocalActivitySection.View, now: Date = Date()) {
         pickedView = view
         for tool in Tool.allCases { renderDisplay(tool: tool, now: now) }
-        if view == .project {
-            pinCard(ExplanationTarget(.byProject, site: LocalActivitySection.byProjectButtonSite))
-        }
     }
 
     /// Hands over the hidden setting's value (`false` after a failed read). Both tabs re-render

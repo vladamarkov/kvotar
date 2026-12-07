@@ -88,18 +88,6 @@ extension AppViewModel {
                      metadata: ["element": target.element.specID, "site": target.site])
     }
 
-    /// Pin `target`'s card, whatever was pinned or peeked before: a click whose action is to
-    /// select and pin in one step (the `By project` button). Released as any pin is.
-    public func pinCard(_ target: ExplanationTarget) {
-        explanationTimer?.cancel()
-        explanationEndTimer?.cancel()
-        peekedCard = nil
-        releasePinnedAnatomy()
-        pinnedCard = target
-        Logger.debug("Hover card pinned", component: .appLifecycle,
-                     metadata: ["element": target.element.specID, "site": target.site])
-    }
-
     /// A pin lives only while its target is drawn. Called after every render of the tab the pin
     /// is on, for the usage breakdown's product targets (the setting turned off, a new reading
     /// without the pinned row or with another product in its place, the project view picked); `pinnedTargetLeftRender` applies the
