@@ -76,6 +76,17 @@ public enum ProductSplit: Sendable, Equatable {
 
     /// Whether the week has a split to draw.
     public var hasSplit: Bool { rows != nil }
+
+    /// Whether this result, found by a later resolution of the same reading, replaces whatever
+    /// that reading's week held, even with equal evidence: a failed lookup or an ambiguous
+    /// reset says nothing about products can be claimed now, so no earlier split or no-split
+    /// line may stay on screen.
+    public var overridesHeld: Bool {
+        switch self {
+        case .unavailable(.readFailed), .unavailable(.ambiguousReset): return true
+        default: return false
+        }
+    }
 }
 
 /// What a week's product result was resolved for: the account, the window and whether the week
@@ -199,6 +210,11 @@ extension ProductSplit {
                 return result(.unavailable(.ambiguousReset), readingWindow, recorded: false)
             case (.lastWeek, .ambiguous), (.lastWeek, .none):
                 return result(.assumedWeek, readingWindow, recorded: false)
+            case (.thisWeek, _) where claude && evidence.readingSplitFailed:
+                // The reading's own split could not be judged: nothing is claimed.
+                return result(.unavailable(.readFailed),
+                              evidence.current.record.map { .record($0.id) } ?? readingWindow,
+                              recorded: evidence.current.record != nil)
             case (.thisWeek, .none):
                 if claude, evidence.readingSplit == .fits, let split = snapshot.weeklySplit {
                     return result(.live(live(split, weekly: weekly, polledAt: polledAt)),
@@ -220,6 +236,8 @@ extension ProductSplit {
                     return result(.saved(Saved(split: saved, closed: false, lastMeterPct: nil,
                                                lastMeterAt: nil)), window, recorded: true)
                 }
+            case (.lastWeek, .found) where evidence.previousLookupFailed:
+                return result(.unavailable(.readFailed), readingWindow, recorded: false)
             case (.lastWeek, .found):
                 guard let previous = evidence.previous else {
                     return result(.assumedWeek, readingWindow, recorded: false)

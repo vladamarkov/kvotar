@@ -18,6 +18,7 @@ final class ProductSplitResolutionTests: XCTestCase {
 
     override func tearDown() {
         SQLiteStore.afterEvidenceRecordsForTesting = nil
+        SQLiteStore.faultForTesting = nil
         store = nil
         for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
     }
@@ -69,6 +70,55 @@ final class ProductSplitResolutionTests: XCTestCase {
 
     private func names(_ result: ProductResult?) -> [String] {
         result?.split.rows?.compactMap(\.displayName) ?? []
+    }
+
+    // MARK: One query failing on its own
+
+    struct InjectedFault: Error {}
+
+    /// Week A saved, then week B's reading with its own split, both through `writePoll`.
+    private func twoRecordedWeeks() async throws -> QuotaSnapshot {
+        try await write(claude(alice, reset: resetA, split: split(["Week A Product"],
+                                                                   asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        let b = claude(alice, reset: resetB, split: split(["Week B Product"],
+                                                          asOf: d("2026-11-12T11:58:00Z")))
+        try await write(b, at: "2026-11-12T12:00:00Z")
+        return b
+    }
+
+    /// The query for the previous record fails and nothing else does: `This week` keeps its
+    /// bounds and its split, only `Last week` is a failed lookup with no products, retried at
+    /// the next request.
+    func testAFailedPreviousRecordQueryLeavesThisWeekStanding() async throws {
+        let b = try await twoRecordedWeeks()
+        SQLiteStore.faultForTesting = { if $0 == .previousRecord { throw InjectedFault() } }
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: b, polledAt: d("2026-11-12T12:00:00Z"), restored: false, store: store,
+            now: d("2026-11-12T12:00:00Z"), calendar: calendar)
+        XCTAssertEqual(resolved.spans[.thisWeek]?.interval?.start, resetA)
+        XCTAssertEqual(names(resolved.products[.thisWeek]), ["Week B Product"])
+        XCTAssertEqual(resolved.spans[.lastWeek], .lookupFailed)
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .unavailable(.readFailed))
+        XCTAssertTrue(ProductSplit.needsRetry(resolved.products[.lastWeek]))
+        SQLiteStore.faultForTesting = nil
+        let again = await resolve(b, polledAt: "2026-11-12T12:00:00Z")
+        XCTAssertEqual(names(again[.lastWeek]), ["Week A Product"], "the next read recovers")
+    }
+
+    /// The query for the account's other recorded starts fails: the reading's own split cannot
+    /// be judged, so `This week` claims no products, while both weeks keep their bounds and
+    /// `Last week` its saved split.
+    func testAFailedOtherStartsQueryClaimsNoLiveSplit() async throws {
+        let b = try await twoRecordedWeeks()
+        SQLiteStore.faultForTesting = { if $0 == .otherStarts { throw InjectedFault() } }
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: b, polledAt: d("2026-11-12T12:00:00Z"), restored: false, store: store,
+            now: d("2026-11-12T12:00:00Z"), calendar: calendar)
+        XCTAssertEqual(resolved.spans[.thisWeek]?.interval?.start, resetA)
+        XCTAssertEqual(resolved.products[.thisWeek]?.split, .unavailable(.readFailed))
+        XCTAssertEqual(resolved.spans[.lastWeek]?.interval?.end, resetA)
+        XCTAssertEqual(names(resolved.products[.lastWeek]), ["Week A Product"])
     }
 
     // MARK: One read

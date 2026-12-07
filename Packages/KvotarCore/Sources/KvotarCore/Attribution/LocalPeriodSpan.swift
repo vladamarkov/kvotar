@@ -206,7 +206,8 @@ extension LocalReportPeriod {
             records = identified ? .noStore : .none
         case .failed: records = .failed
         case .read(let evidence):
-            records = .read(current: evidence?.current.record, previous: evidence?.previous)
+            records = .read(current: evidence?.current.record, previous: evidence?.previous,
+                            previousFailed: evidence?.previousLookupFailed ?? false)
         }
         var products: [LocalReportPeriod: ProductResult] = [:]
         var evidence: [LocalReportPeriod: ProductEvidence] = [:]
@@ -230,9 +231,10 @@ extension LocalReportPeriod {
         /// The lookup failed.
         case failed
         /// The current record (none when there is none or the reset is ambiguous) and the
-        /// adjoining previous one.
+        /// adjoining previous one; `previousFailed` when the query for that one failed, which
+        /// leaves `This week` standing and makes `Last week` a failed lookup.
         case read(current: SQLiteStore.WeeklyWindowRecord?,
-                  previous: SQLiteStore.WeeklyWindowRecord?)
+                  previous: SQLiteStore.WeeklyWindowRecord?, previousFailed: Bool)
     }
 
     /// `This week` or `Last week` from records already read, `snapshot` degraded at `now`. The
@@ -251,7 +253,9 @@ extension LocalReportPeriod {
             if self == .lastWeek { return .unknownBounds }
             record = nil; previous = nil
         case .none: record = nil; previous = nil
-        case .read(let current, let adjoining): record = current; previous = adjoining
+        case .read(let current, let adjoining, let previousFailed):
+            if self == .lastWeek, previousFailed { return .lookupFailed }
+            record = current; previous = adjoining
         }
         let start = record?.periodStart ?? polledAt.flatMap {
             snapshot.liveWeeklyStart(polledAt: $0)

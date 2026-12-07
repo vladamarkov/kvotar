@@ -120,17 +120,27 @@ extension SQLiteStore {
         public let currentSplit: SavedSplitRead
         public let previousSplit: SavedSplitRead
         /// `WeeklySplit.validity` of the reading's own split against what is recorded; `nil`
-        /// when the reading carries no split or its reset is ambiguous.
+        /// when the reading carries no split, its reset is ambiguous, or the read of the other
+        /// recorded starts failed (`readingSplitFailed`).
         public let readingSplit: WeeklySplit.Validity?
+        /// The query for the adjoining previous record failed. The current record still
+        /// stands, so `This week` keeps its bounds; only `Last week` cannot be resolved.
+        public let previousLookupFailed: Bool
+        /// The query for the account's other recorded starts failed, so the reading's own
+        /// split could not be judged. Only `This week`'s products depend on it.
+        public let readingSplitFailed: Bool
 
         public init(current: WeeklyWindowLookup, previous: WeeklyWindowRecord?,
                     currentSplit: SavedSplitRead, previousSplit: SavedSplitRead,
-                    readingSplit: WeeklySplit.Validity?) {
+                    readingSplit: WeeklySplit.Validity?, previousLookupFailed: Bool = false,
+                    readingSplitFailed: Bool = false) {
             self.current = current
             self.previous = previous
             self.currentSplit = currentSplit
             self.previousSplit = previousSplit
             self.readingSplit = readingSplit
+            self.previousLookupFailed = previousLookupFailed
+            self.readingSplitFailed = readingSplitFailed
         }
     }
 
@@ -175,9 +185,21 @@ extension SQLiteStore {
     /// `includeRows: false` no split row is read: a refresh of the spans compares windows only.
     ///
     /// Each week's rows are read on their own: when one week's query throws, the other week's
-    /// result is still returned. A failure of the record reads throws.
+    /// result is still returned. So are the adjoining previous record and the account's other
+    /// recorded starts: a failure of either is recorded in the result, and the current record
+    /// still stands. Only a failure to find the current record throws.
     /// Tests only: runs inside the evidence read, after the records and before their rows.
     nonisolated(unsafe) static var afterEvidenceRecordsForTesting: (() -> Void)?
+
+    /// One query inside the evidence read that a test can make fail on its own.
+    public enum EvidenceQuery: Sendable, Equatable {
+        case previousRecord
+        case otherStarts
+        /// The split rows of one window, by its record's id.
+        case splitRows(Int64)
+    }
+    /// Tests only: called before each query `EvidenceQuery` names; a throw fails that query alone.
+    nonisolated(unsafe) public static var faultForTesting: ((EvidenceQuery) throws -> Void)?
 
     public func weeklyProductEvidence(tool: Tool, account: AccountKey, reading: QuotaSnapshot,
                                       restored: Bool, polledAt: Date?,
@@ -211,41 +233,54 @@ extension SQLiteStore {
         } else {
             current = byReset
         }
-        let previous = try current.record.flatMap {
-            try adjoiningPrevious(db, tool: tool, account: account, before: $0)
+        var previous: WeeklyWindowRecord?
+        var previousLookupFailed = false
+        if let record = current.record {
+            do {
+                try faultForTesting?(.previousRecord)
+                previous = try adjoiningPrevious(db, tool: tool, account: account, before: record)
+            } catch { previousLookupFailed = true }
         }
         afterEvidenceRecordsForTesting?()
         func rows(_ record: WeeklyWindowRecord?) -> SavedSplitRead {
             guard includeRows, let record else { return .notRead }
-            do { return .read(try savedSplit(db, tool: tool, account: account, window: record)) }
-            catch { return .failed }
+            do {
+                try faultForTesting?(.splitRows(record.id))
+                return .read(try savedSplit(db, tool: tool, account: account, window: record))
+            } catch { return .failed }
         }
         var readingSplit: WeeklySplit.Validity?
+        var readingSplitFailed = false
         if let split = reading.weeklySplit, let polledAt {
             let polled = epoch(polledAt)
-            switch current {
-            case .found(let record):
-                readingSplit = splitValidity(
-                    split, window: record,
-                    otherStarts: try otherWindowStarts(db, tool: tool, account: account,
-                                                       excluding: record.id),
-                    polledAt: polled)
-            case .none:
-                // A first sighting: judged against every recorded start of the account.
-                let reset = epoch(weekly.resetsAt)
-                readingSplit = split.validity(
-                    reset: reset, acceptedStart: nil,
-                    fallbackStart: reset - (weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds),
-                    otherStarts: try otherWindowStarts(db, tool: tool, account: account,
-                                                       excluding: nil),
-                    polledAt: polled)
-            case .ambiguous:
-                readingSplit = nil
-            }
+            do {
+                try faultForTesting?(.otherStarts)
+                switch current {
+                case .found(let record):
+                    readingSplit = splitValidity(
+                        split, window: record,
+                        otherStarts: try otherWindowStarts(db, tool: tool, account: account,
+                                                           excluding: record.id),
+                        polledAt: polled)
+                case .none:
+                    // A first sighting: judged against every recorded start of the account.
+                    let reset = epoch(weekly.resetsAt)
+                    readingSplit = split.validity(
+                        reset: reset, acceptedStart: nil,
+                        fallbackStart: reset - (weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds),
+                        otherStarts: try otherWindowStarts(db, tool: tool, account: account,
+                                                           excluding: nil),
+                        polledAt: polled)
+                case .ambiguous:
+                    readingSplit = nil
+                }
+            } catch { readingSplit = nil; readingSplitFailed = true }
         }
         return WeeklyProductEvidence(current: current, previous: previous,
                                      currentSplit: rows(current.record),
-                                     previousSplit: rows(previous), readingSplit: readingSplit)
+                                     previousSplit: rows(previous), readingSplit: readingSplit,
+                                     previousLookupFailed: previousLookupFailed,
+                                     readingSplitFailed: readingSplitFailed)
     }
 
     /// `Last week`: the account's newest record with an earlier scheduled reset than `window`,
