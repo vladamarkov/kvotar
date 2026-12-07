@@ -176,6 +176,9 @@ extension SQLiteStore {
     ///
     /// Each week's rows are read on their own: when one week's query throws, the other week's
     /// result is still returned. A failure of the record reads throws.
+    /// Tests only: runs inside the evidence read, after the records and before their rows.
+    nonisolated(unsafe) static var afterEvidenceRecordsForTesting: (() -> Void)?
+
     public func weeklyProductEvidence(tool: Tool, account: AccountKey, reading: QuotaSnapshot,
                                       restored: Bool, polledAt: Date?,
                                       includeRows: Bool = true) throws -> WeeklyProductEvidence? {
@@ -211,6 +214,7 @@ extension SQLiteStore {
         let previous = try current.record.flatMap {
             try adjoiningPrevious(db, tool: tool, account: account, before: $0)
         }
+        afterEvidenceRecordsForTesting?()
         func rows(_ record: WeeklyWindowRecord?) -> SavedSplitRead {
             guard includeRows, let record else { return .notRead }
             do { return .read(try savedSplit(db, tool: tool, account: account, window: record)) }

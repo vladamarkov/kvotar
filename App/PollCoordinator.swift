@@ -967,10 +967,7 @@ final class PollCoordinator {
     /// "no local activity observed today"). Runs at `.utility` off the poll loop; the calendar is
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
-        // Every read request also reads the hidden setting and retries products that could not
-        // be resolved for the reading on screen.
-        refreshProductsSetting()
-        retryProductsIfNeeded(tool)
+        noteReadRequest(tool, reason: reason)
         // The Usage breakdown period on screen, when it is not today, is read at the same
         // moments as today's report.
         if let shown = viewModel.shownPeriod(tool), shown != .today {
@@ -1169,6 +1166,23 @@ final class PollCoordinator {
         }
     }
 
+    /// The read requests that read the hidden setting: a poll of either tool, the popover
+    /// opening, a pick, a wake, a calendar change and midnight.
+    private static let settingReadReasons: Set<String> = ["poll", "open", "period", "wake",
+                                                          "calendar", "day"]
+    /// The external read requests that retry products the reading on screen could not resolve:
+    /// the popover opening, a pick, a wake and a calendar change. A poll brings products of its
+    /// own, and the app's own triggers (a session file changing, a coalesced read) are not
+    /// requests, so a failed read is never retried on its own.
+    private static let productRetryReasons: Set<String> = ["open", "period", "wake", "calendar"]
+
+    /// One read request of `tool`, for `reason`: the setting is read and products retried as
+    /// the two lists above say.
+    private func noteReadRequest(_ tool: Tool, reason: String) {
+        if Self.settingReadReasons.contains(reason) { refreshProductsSetting() }
+        if Self.productRetryReasons.contains(reason) { retryProductsIfNeeded(tool) }
+    }
+
     /// Reads the hidden `usage_breakdown_products_enabled` setting and hands it to the view
     /// model: at launch, after every poll of either tool and at every read request, the popover
     /// opening included, so a change is picked up with no relaunch. A read that fails (or no
@@ -1261,6 +1275,9 @@ final class PollCoordinator {
     /// is queried. Same guards as today's read: the account generation, the owner pass, one read
     /// at a time per tool and period (a request during a read runs once that read is done).
     func refreshPeriodReport(_ tool: Tool, _ period: LocalReportPeriod, reason: String) {
+        // A pick is a read request of its own; every other caller came through
+        // `refreshDailyReport`, which noted its request already.
+        if reason == "period" { noteReadRequest(tool, reason: reason) }
         guard period != .today else { return }
         let slot = PeriodSlot(tool: tool, period: period)
         guard !holdsLocalRead(tool) else {

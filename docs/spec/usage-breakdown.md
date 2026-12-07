@@ -586,6 +586,31 @@ Off means:
 Reason: the product views rest on undocumented provider fields and one new request. If either
 misbehaves, a user or the maintainer can turn them off without a release.
 
+**How to turn it off and on.** The setting has no menu item, so it is changed with one `sqlite3`
+line in Terminal. This is the one agreed way around the app's own settings write: each line
+writes the setting and its `settings_changes` audit row in one transaction, as the app does, and
+writes nothing when the setting already has that value. Off:
+
+```sh
+sqlite3 ~/Library/Application\ Support/Kvotar/kvotar.db "BEGIN IMMEDIATE; INSERT INTO settings_changes (changed_at, key, old_value, new_value) SELECT strftime('%s','now'), 'usage_breakdown_products_enabled', (SELECT value FROM settings WHERE key = 'usage_breakdown_products_enabled'), 'false' WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'usage_breakdown_products_enabled' AND value IS 'false'); INSERT OR REPLACE INTO settings (key, value, updated_at) SELECT 'usage_breakdown_products_enabled', 'false', strftime('%s','now') WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'usage_breakdown_products_enabled' AND value IS 'false'); COMMIT;"
+```
+
+On again (any value other than `false` is on; the line writes `true`):
+
+```sh
+sqlite3 ~/Library/Application\ Support/Kvotar/kvotar.db "BEGIN IMMEDIATE; INSERT INTO settings_changes (changed_at, key, old_value, new_value) SELECT strftime('%s','now'), 'usage_breakdown_products_enabled', (SELECT value FROM settings WHERE key = 'usage_breakdown_products_enabled'), 'true' WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'usage_breakdown_products_enabled' AND value IS 'true'); INSERT OR REPLACE INTO settings (key, value, updated_at) SELECT 'usage_breakdown_products_enabled', 'true', strftime('%s','now') WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'usage_breakdown_products_enabled' AND value IS 'true'); COMMIT;"
+```
+
+- Off leaves the row `usage_breakdown_products_enabled` = `false` and one audit row, from the old value (none when
+  the row was absent) to `false`. On leaves `true` and one audit row from `false` to `true`.
+- A running app picks the change up at its next poll of either tool, or when the popover is
+  opened; no relaunch is needed. A setting that cannot be read hides the product views until the
+  next read that succeeds.
+- If `sqlite3` answers that the database is locked, the app was writing at that moment and
+  nothing was changed: run the line again.
+- The lines are rehearsed on a synthetic database by
+  `ProductSplitResolutionTests.testTheDocumentedOffAndOnLinesWork`.
+
 ## How it lands
 
 No issue: this is the maintainer's own work, and this page is the agreement. One branch, one

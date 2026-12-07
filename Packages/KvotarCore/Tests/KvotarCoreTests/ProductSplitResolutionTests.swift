@@ -1,0 +1,342 @@
+import XCTest
+import GRDB
+@testable import KvotarCore
+
+/// Which split each week of a published reading resolves to, from the reading and the record of
+/// weekly windows in a real store written through `writePoll` (docs/spec/usage-breakdown.md,
+/// "By product", "Claude's saved split", "When there is no split"). Every figure, date and key
+/// here is invented.
+final class ProductSplitResolutionTests: XCTestCase {
+
+    private var dbPath: String!
+    private var store: SQLiteStore!
+
+    override func setUpWithError() throws {
+        dbPath = NSTemporaryDirectory().appending("kvotar-products-\(UUID().uuidString).db")
+        store = try SQLiteStore(path: dbPath)
+    }
+
+    override func tearDown() {
+        SQLiteStore.afterEvidenceRecordsForTesting = nil
+        store = nil
+        for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
+    }
+
+    // MARK: Fixtures
+
+    private let alice = AccountKey(rawValue: String(repeating: "a1", count: 32))
+    private let week: TimeInterval = 604_800
+    private let calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }()
+
+    private func d(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }
+    /// Week A ends on 10 Nov at 09:00; its fallback start is 3 Nov at 09:00.
+    private var resetA: Date { d("2026-11-10T09:00:00Z") }
+    private var resetB: Date { resetA.addingTimeInterval(week) }
+
+    private func claude(_ account: AccountKey?, reset: Date, used: Double? = 30,
+                        split: WeeklySplit? = nil, tool: Tool = .claude) -> QuotaSnapshot {
+        QuotaSnapshot(tool: tool, primaryUsedPct: 12,
+                      primaryResetsAt: reset.addingTimeInterval(-2 * 86_400),
+                      primaryWindowSeconds: 18_000,
+                      secondaryUsedPct: used, secondaryResetsAt: reset,
+                      secondaryWindowSeconds: tool == .codex ? 604_800 : nil,
+                      rateLimitReached: false, accountKey: account, weeklySplit: split)
+    }
+
+    private func split(_ names: [String] = ["Claude Code", "Chats"], start: Date? = nil,
+                       asOf: Date? = nil) -> WeeklySplit {
+        WeeklySplit(rows: names.enumerated().map { index, name in
+            WeeklySplit.Row(key: nil, displayName: name, percentOfLimit: Double(10 + index),
+                            percentOfUsage: Double(50 - index))!
+        }, windowStartedAt: start, asOf: asOf)
+    }
+
+    private func write(_ snapshot: QuotaSnapshot, at iso: String) async throws {
+        try await store.writePoll(snapshot: snapshot, now: d(iso))
+    }
+
+    private func resolve(_ snapshot: QuotaSnapshot, polledAt iso: String, restored: Bool = false,
+                         store: SQLiteStore? = nil)
+        async -> [LocalReportPeriod: ProductResult] {
+        await LocalReportPeriod.resolveReading(
+            snapshot: snapshot, polledAt: d(iso), restored: restored, store: store ?? self.store,
+            now: d(iso), calendar: calendar).products
+    }
+
+    private func names(_ result: ProductResult?) -> [String] {
+        result?.split.rows?.compactMap(\.displayName) ?? []
+    }
+
+    // MARK: One read
+
+    /// A write between the record read and its rows read cannot be observed: the evidence is
+    /// one read transaction.
+    func testEvidenceIsReadInOneTransaction() async throws {
+        let first = claude(alice, reset: resetA, split: split(asOf: d("2026-11-06T11:58:00Z")))
+        try await write(first, at: "2026-11-06T12:00:00Z")
+        let path = dbPath!
+        var wrote = false
+        SQLiteStore.afterEvidenceRecordsForTesting = {
+            guard !wrote else { return }
+            wrote = true
+            // Another connection empties the saved split between the two reads.
+            let other = try! DatabaseQueue(path: path)
+            try! other.write { db in try db.execute(sql: "DELETE FROM claude_weekly_split_rows") }
+        }
+        let later = claude(alice, reset: resetA, used: 33)
+        let products = await resolve(later, polledAt: "2026-11-06T13:00:00Z")
+        XCTAssertTrue(wrote)
+        XCTAssertEqual(names(products[.thisWeek]), ["Claude Code", "Chats"],
+                       "the rows of the same snapshot as the record")
+        if case .saved = products[.thisWeek]?.split {} else {
+            XCTFail("\(String(describing: products[.thisWeek]))")
+        }
+    }
+
+    // MARK: Display and saving agree
+
+    /// Two records match the reset: the writer refuses it, and the display draws no live split.
+    func testAnAmbiguousResetDrawsNoLiveSplit() async throws {
+        try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
+        try await write(claude(alice, reset: resetA.addingTimeInterval(100)),
+                        at: "2026-11-06T12:10:00Z")
+        let reading = claude(alice, reset: resetA.addingTimeInterval(50),
+                             split: split(asOf: d("2026-11-06T12:19:00Z")))
+        let products = await resolve(reading, polledAt: "2026-11-06T12:20:00Z")
+        XCTAssertEqual(products[.thisWeek]?.split, .unavailable(.ambiguousReset))
+    }
+
+    /// No start supplied, an unidentified account, `as_of` 61 s before the fallback start: the
+    /// split describes an earlier window and is refused; 60 s is still this window.
+    func testAMissingStartWithAStaleAsOfIsRefused() async throws {
+        let fallbackStart = resetA.addingTimeInterval(-week)
+        let stale = claude(.unidentified, reset: resetA,
+                           split: split(asOf: fallbackStart.addingTimeInterval(-61)))
+        let refused = await resolve(stale, polledAt: "2026-11-06T12:00:00Z")
+        XCTAssertEqual(refused[.thisWeek]?.split, ProductSplit.none)
+        let edge = claude(.unidentified, reset: resetA,
+                          split: split(asOf: fallbackStart.addingTimeInterval(-60)))
+        let kept = await resolve(edge, polledAt: "2026-11-06T12:00:00Z")
+        XCTAssertEqual(names(kept[.thisWeek]), ["Claude Code", "Chats"])
+    }
+
+    /// The poll's write failed, so the window has no record yet: the reading's own split still
+    /// shows when it fits.
+    func testAFirstSightingWhosePollWriteFailedStillShowsItsSplit() async throws {
+        let reading = claude(alice, reset: resetA, split: split(asOf: d("2026-11-06T11:58:00Z")))
+        let products = await resolve(reading, polledAt: "2026-11-06T12:00:00Z")
+        guard case .live(let live) = products[.thisWeek]?.split else {
+            return XCTFail("\(String(describing: products[.thisWeek]))")
+        }
+        XCTAssertEqual(live.weeklyUsedPct, 30)
+        XCTAssertEqual(products[.thisWeek]?.evidence.recorded, false)
+    }
+
+    /// Week A is stored; B's write failed; B's split names A's start: refused, as the writer
+    /// refuses it.
+    func testAFailedFirstWriteStillRefusesAStoredWeeksStart() async throws {
+        let startA = resetA.addingTimeInterval(-week + 1800)
+        try await write(claude(alice, reset: resetA,
+                               split: split(start: startA, asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        let b = claude(alice, reset: resetB, split: split(start: startA,
+                                                          asOf: d("2026-11-12T11:58:00Z")))
+        let products = await resolve(b, polledAt: "2026-11-12T12:00:00Z")
+        XCTAssertEqual(products[.thisWeek]?.split, ProductSplit.none)
+    }
+
+    /// The reading's split is refused (stale) while an older valid split is saved for the same
+    /// window: the saved one shows.
+    func testARefusedLiveSplitShowsTheOlderSavedOne() async throws {
+        try await write(claude(alice, reset: resetA, used: 31,
+                               split: split(["Saved Product"], asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        let stale = claude(alice, reset: resetA, used: 40,
+                           split: split(["Stale Product"],
+                                        asOf: resetA.addingTimeInterval(-week - 3600)))
+        let products = await resolve(stale, polledAt: "2026-11-06T13:00:00Z")
+        guard case .saved(let saved) = products[.thisWeek]?.split else {
+            return XCTFail("\(String(describing: products[.thisWeek]))")
+        }
+        XCTAssertEqual(saved.split.rows.compactMap(\.displayName), ["Saved Product"])
+        XCTAssertEqual(saved.split.weeklyUsedPct, 31)
+        XCTAssertFalse(saved.closed)
+    }
+
+    /// An unidentified account with a known week and no split gets the `This week` line, on
+    /// both tools.
+    func testAnUnidentifiedAccountWithNoSplitGetsTheThisWeekLine() async throws {
+        for tool in [Tool.claude, .codex] {
+            let products = await resolve(claude(.unidentified, reset: resetA, tool: tool),
+                                         polledAt: "2026-11-06T12:00:00Z")
+            XCTAssertEqual(products[.thisWeek]?.split, ProductSplit.none, "\(tool)")
+            XCTAssertEqual(products[.lastWeek]?.split, .assumedWeek, "\(tool)")
+        }
+    }
+
+    // MARK: Weeks with no split
+
+    /// A recorded week with no split is `none`, for `This week` and for an adjoining `Last week`.
+    func testARecordedWeekWithNoSplitSaysSo() async throws {
+        try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
+        try await write(claude(alice, reset: resetB), at: "2026-11-11T12:00:00Z")
+        let products = await resolve(claude(alice, reset: resetB),
+                                     polledAt: "2026-11-11T12:00:00Z")
+        XCTAssertEqual(products[.thisWeek]?.split, ProductSplit.none)
+        XCTAssertEqual(products[.lastWeek]?.split, ProductSplit.none)
+        XCTAssertEqual(products[.lastWeek]?.evidence.recorded, true)
+    }
+
+    /// A week with no adjoining record is assumed: no line, no split.
+    func testAnAssumedLastWeekIsTheDatedProjectViewOnBothTabs() async throws {
+        for (tool, account) in [(Tool.claude, alice),
+                                (.codex, AccountKey(rawValue: String(repeating: "c3", count: 32)))] {
+            try await write(claude(account, reset: resetB, tool: tool), at: "2026-11-11T12:00:00Z")
+            let products = await resolve(claude(account, reset: resetB, tool: tool),
+                                         polledAt: "2026-11-11T12:00:00Z")
+            XCTAssertEqual(products[.lastWeek]?.split, .assumedWeek, "\(tool)")
+            XCTAssertEqual(products[.lastWeek]?.evidence.recorded, false, "\(tool)")
+        }
+    }
+
+    /// `Last week` shows the previous record's saved split, closed, with its last meter reading;
+    /// a split never crosses a reset into `This week`.
+    func testLastWeekShowsTheSavedSplitClosedAndNeverCrossesTheReset() async throws {
+        try await write(claude(alice, reset: resetA, used: 31,
+                               split: split(asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        try await write(claude(alice, reset: resetA, used: 48), at: "2026-11-10T08:30:00Z")
+        try await write(claude(alice, reset: resetB, used: 2), at: "2026-11-10T09:30:00Z")
+        let products = await resolve(claude(alice, reset: resetB, used: 2),
+                                     polledAt: "2026-11-10T09:30:00Z")
+        XCTAssertEqual(products[.thisWeek]?.split, ProductSplit.none)
+        guard case .saved(let saved) = products[.lastWeek]?.split else {
+            return XCTFail("\(String(describing: products[.lastWeek]))")
+        }
+        XCTAssertTrue(saved.closed)
+        XCTAssertEqual(saved.split.weeklyUsedPct, 31)
+        XCTAssertEqual(saved.lastMeterPct, 48)
+        XCTAssertEqual(saved.lastMeterAt, d("2026-11-10T08:30:00Z"))
+    }
+
+    /// An assumed week and a recorded one with the same bounds carry different evidence, so a
+    /// refresh never moves products from one to the other.
+    func testAnAssumedWeekAndARecordedOneWithTheSameBoundsDiffer() async throws {
+        let reading = claude(alice, reset: resetB)
+        let before = await LocalReportPeriod.resolveReading(
+            snapshot: reading, polledAt: d("2026-11-11T12:00:00Z"), restored: false, store: store,
+            now: d("2026-11-11T12:00:00Z"), calendar: calendar)
+        try await write(claude(alice, reset: resetA), at: "2026-11-06T12:00:00Z")
+        try await write(reading, at: "2026-11-11T12:00:00Z")
+        let after = await LocalReportPeriod.resolveReading(
+            snapshot: reading, polledAt: d("2026-11-11T12:00:00Z"), restored: false, store: store,
+            now: d("2026-11-11T12:00:00Z"), calendar: calendar, includeRows: false)
+        XCTAssertEqual(before.spans[.lastWeek]?.interval, after.spans[.lastWeek]?.interval,
+                       "the same bounds")
+        XCTAssertNotEqual(before.evidence[.lastWeek], after.evidence[.lastWeek])
+        XCTAssertEqual(before.evidence[.lastWeek]?.recorded, false)
+        XCTAssertEqual(after.evidence[.lastWeek]?.recorded, true)
+        XCTAssertNil(after.products[.lastWeek], "a refresh without rows resolves no recorded week")
+    }
+
+    /// One week's rows read failing leaves its result unavailable with that reason, the only
+    /// one retried; no store and unknown bounds are never retried.
+    func testAFailedRowsReadIsUnavailableAndRetryable() async throws {
+        try await write(claude(alice, reset: resetA, split: split(asOf: d("2026-11-06T11:58:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE claude_weekly_split_rows RENAME TO away")
+            }
+        }
+        let products = await resolve(claude(alice, reset: resetA), polledAt: "2026-11-06T13:00:00Z")
+        XCTAssertEqual(products[.thisWeek]?.split, .unavailable(.readFailed))
+        XCTAssertTrue(ProductSplit.needsRetry(products[.thisWeek]))
+        XCTAssertFalse(ProductSplit.needsRetry(ProductResult(
+            split: .unavailable(.ambiguousReset),
+            evidence: ProductEvidence(account: alice, window: .none, recorded: false))))
+        XCTAssertFalse(ProductSplit.needsRetry(ProductResult(
+            split: .unavailable(.noStore),
+            evidence: ProductEvidence(account: alice, window: .none, recorded: false))))
+    }
+
+    // MARK: The setting
+
+    /// Absent is on, the literal `false` is off, every other value is on.
+    func testTheSettingsValues() {
+        XCTAssertTrue(UsageBreakdownSettings.isEnabled(nil))
+        XCTAssertFalse(UsageBreakdownSettings.isEnabled("false"))
+        for other in ["FALSE", "0", "", "true", "no"] {
+            XCTAssertTrue(UsageBreakdownSettings.isEnabled(other), other)
+        }
+    }
+
+    /// The two `sqlite3` lines exactly as the usage breakdown page prints them, run on a
+    /// synthetic database: off, off again, on, on again. Each leaves the `settings` row and the
+    /// `settings_changes` rows the page promises, and the app's reader gives off, off, on, on.
+    func testTheDocumentedOffAndOnLinesWork() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let page = try String(contentsOf: root.appendingPathComponent(
+            "docs/spec/usage-breakdown.md"), encoding: .utf8)
+        let prefix = "sqlite3 ~/Library/Application\\ Support/Kvotar/kvotar.db \""
+        let lines = page.split(separator: "\n").map(String.init).filter { $0.hasPrefix(prefix) }
+        XCTAssertEqual(lines.count, 2, "the off line and the on line")
+        guard lines.count == 2 else { return }
+        let off = lines.first { $0.contains("'false'") }, on = lines.first { $0.contains("'true'") }
+        let sql = { (line: String) -> String in
+            XCTAssertTrue(line.hasSuffix("\""))
+            return String(line.dropFirst(prefix.count).dropLast())
+        }
+        func run(_ line: String?) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+            process.arguments = [dbPath, sql(try XCTUnwrap(line))]
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+        }
+        func state() async throws -> (String?, [[String?]]) {
+            let value = try await store.readSetting(key: UsageBreakdownSettings.productsEnabledKey)
+            let changes = try await store.withPool { pool in
+                try pool.read { db in
+                    try Row.fetchAll(db, sql: """
+                        SELECT old_value, new_value FROM settings_changes
+                        WHERE key = 'usage_breakdown_products_enabled' ORDER BY id
+                        """).map { [$0["old_value"] as String?, $0["new_value"] as String?] }
+                }
+            }
+            return (value, changes)
+        }
+        try run(off)
+        var (value, changes) = try await state()
+        XCTAssertEqual(value, "false")
+        XCTAssertFalse(UsageBreakdownSettings.isEnabled(value))
+        XCTAssertEqual(changes, [[nil, "false"]])
+        try run(off)
+        (value, changes) = try await state()
+        XCTAssertFalse(UsageBreakdownSettings.isEnabled(value))
+        XCTAssertEqual(changes, [[nil, "false"]], "a repeat writes no audit row, as the app's write")
+        try run(on)
+        (value, changes) = try await state()
+        XCTAssertEqual(value, "true")
+        XCTAssertTrue(UsageBreakdownSettings.isEnabled(value))
+        XCTAssertEqual(changes, [[nil, "false"], ["false", "true"]])
+        try run(on)
+        (value, changes) = try await state()
+        XCTAssertTrue(UsageBreakdownSettings.isEnabled(value))
+        XCTAssertEqual(changes, [[nil, "false"], ["false", "true"]])
+        let updatedAt = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT updated_at FROM settings WHERE key = 'usage_breakdown_products_enabled'
+                    """)
+            }
+        }
+        XCTAssertNotNil(updatedAt)
+    }
+}
