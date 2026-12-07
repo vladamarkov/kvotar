@@ -181,8 +181,9 @@ public final class AppViewModel: ObservableObject {
         lastLocalDay[tool] = nil
         reminderEpisodes[tool] = nil
         // The outgoing account's day report is never shown, nor kept to stand in for a failed
-        // first read, under the incoming one.
+        // first read, under the incoming one; nor is any of its period reports.
         lastDailyReport[tool] = .loading
+        periodReports[tool] = nil
     }
 
     /// A verified switch: the line is shown at the next display of the tab, also when this
@@ -263,6 +264,13 @@ public final class AppViewModel: ObservableObject {
     /// stale or failed poll must keep rendering it, and a refresh of it must not need a poll.
     /// Never cleared — local evidence outlives an idle or undetected account state.
     private var lastDailyReport: [Tool: DailyLocalReportState] = [:]
+    /// The Usage breakdown period the reader picked on each tab (docs/spec/usage-breakdown.md,
+    /// "The section"). Session-scoped like `manualPick`: not persisted, so a relaunch opens on
+    /// the opening rule; a pick the reading no longer offers gives way to it at render time.
+    private var pickedPeriod: [Tool: LocalReportPeriod] = [:]
+    /// The local report of each period other than `Today`, per tool, as the coordinator last
+    /// handed it over. `Today` stays `lastDailyReport`, which alone feeds the value rows.
+    private var periodReports: [Tool: [LocalReportPeriod: LocalPeriodReportState]] = [:]
 
     public init(claudeState: ClaudeDisplayState, codexState: CodexDisplayState, activeTab: Tool = .claude) {
         self.claudeState = claudeState
@@ -349,6 +357,42 @@ public final class AppViewModel: ObservableObject {
     /// The retained daily report for `tool`, for the coordinator's retain-on-failure rule.
     public func dailyReport(for tool: Tool) -> DailyLocalReportState? {
         lastDailyReport[tool]
+    }
+
+    // MARK: The Usage breakdown period (docs/spec/usage-breakdown.md, "The section")
+
+    /// Asks the coordinator for the local report of a period other than `Today`. Injected by the
+    /// composition root, like `onRecheck`.
+    public var onRequestPeriodReport: ((Tool, LocalReportPeriod) -> Void)?
+
+    /// The reader picked `period` on `tool`'s tab. Only the section changes: the header, the
+    /// recommendation, `OTHER LIMITS` and the value rows are rebuilt from the same inputs.
+    public func selectPeriod(_ period: LocalReportPeriod, tool: Tool, now: Date = Date()) {
+        pickedPeriod[tool] = period
+        renderDisplay(tool: tool, now: now)
+        if let shown = shownPeriod(tool), shown != .today {
+            onRequestPeriodReport?(tool, shown)
+        }
+    }
+
+    /// The period the tab's section shows now, `nil` before the tab has a render.
+    public func shownPeriod(_ tool: Tool) -> LocalReportPeriod? {
+        switch tool {
+        case .claude: return claudeState.localActivity?.period
+        case .codex: return codexState.localActivity?.period
+        }
+    }
+
+    /// Hands over one period's local report and re-renders the tool.
+    public func applyPeriodReport(tool: Tool, period: LocalReportPeriod,
+                                  _ state: LocalPeriodReportState, now: Date = Date()) {
+        periodReports[tool, default: [:]][period] = state
+        renderDisplay(tool: tool, now: now)
+    }
+
+    /// The report held for one period, for the coordinator's retain-on-failure rule.
+    public func periodReport(for tool: Tool, period: LocalReportPeriod) -> LocalPeriodReportState? {
+        periodReports[tool]?[period]
     }
 
     /// Applies a *cached* snapshot with a stale marker (STEP_32, §9.3): once poll data ages past
@@ -718,7 +762,9 @@ public final class AppViewModel: ObservableObject {
                     lastActiveWindow: lastActiveWindow,
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
+                    periodReports: shownPeriodReports(.claude),
+                    connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: forecast,
@@ -727,7 +773,8 @@ public final class AppViewModel: ObservableObject {
                     lastActiveWindow: lastActiveWindow,
                     monthlyAttribution: monthlyAttribution,
                     monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: shownDailyReport(.codex), now: now)
+                    dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
+                    periodReports: shownPeriodReports(.codex), now: now)
             }
         case let .cached(snapshot, state, attribution, asOf, freezeReason):
             switch tool {
@@ -739,7 +786,9 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.claude],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.claude],
-                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
+                    periodReports: shownPeriodReports(.claude),
+                    connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: nil,
@@ -748,7 +797,8 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.codex],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.codex],
-                    dailyReport: shownDailyReport(.codex), now: now)
+                    dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
+                    periodReports: shownPeriodReports(.codex), now: now)
             }
         }
     }
@@ -1040,6 +1090,11 @@ public final class AppViewModel: ObservableObject {
     /// account's projects never sit beside another's quota.
     private func shownDailyReport(_ tool: Tool) -> DailyLocalReportState? {
         renderIsCurrentAccount(tool) ? lastDailyReport[tool] : .loading
+    }
+
+    /// The period reports to draw, on the same rule as the day report.
+    private func shownPeriodReports(_ tool: Tool) -> [LocalReportPeriod: LocalPeriodReportState] {
+        renderIsCurrentAccount(tool) ? periodReports[tool] ?? [:] : [:]
     }
 
     private func renderIsCurrentAccount(_ tool: Tool) -> Bool {

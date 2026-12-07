@@ -252,8 +252,6 @@ public struct HeaderSection: Sendable {
     /// `Quota burn` → `[tier] · [rate]` — the primary series' rate, or the monthly
     /// meter's; labelled with its interval when the hero is a different limit. `nil` = hidden.
     public let accountBurn: HeaderFact?
-    /// `Not seen locally · ≈[amount] (est.)` — the existing Elsewhere estimate, same scoping.
-    public let notSeenLocally: HeaderFact?
     /// Fresh model-scoped warnings, rendered below the account summary without changing its
     /// verdict, colour, recommendation, or forecast.
     public let modelWarnings: [ModelLimitWarning]
@@ -287,7 +285,6 @@ public struct HeaderSection: Sendable {
                 selection: AccountLimitSelection = .empty,
                 limitCaption: String? = nil,
                 accountBurn: HeaderFact? = nil,
-                notSeenLocally: HeaderFact? = nil,
                 modelWarnings: [ModelLimitWarning] = [],
                 heroDetails: [DetailLine] = [],
                 sourceTag: SourceTag? = nil,
@@ -310,7 +307,6 @@ public struct HeaderSection: Sendable {
         self.limit = selection.hero
         self.limitCaption = limitCaption
         self.accountBurn = accountBurn
-        self.notSeenLocally = notSeenLocally
         self.modelWarnings = modelWarnings
         self.heroDetails = heroDetails
         self.sourceTag = sourceTag

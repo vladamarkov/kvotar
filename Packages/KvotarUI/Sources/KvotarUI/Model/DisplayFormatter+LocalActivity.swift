@@ -1,106 +1,268 @@
 import Foundation
 import KvotarCore
 
-// STEP_177 — REV-92 / D-114, UI Spec §REV92 "Local activity" + "Estimated value": the daily local
-// section as typed render data. Pure over the retained `DailyLocalReportState`, the current
-// `LocalAttribution` (for the recent rate and the two rolling value horizons), the snapshot's plan
-// (for the value note's grammar) and an injected clock. Nothing here re-aggregates: every token
-// and dollar figure is the report's, and the report reconciles by construction.
+// The Usage breakdown section, by project (docs/spec/usage-breakdown.md, "The section", "By
+// project", "The Elsewhere row"), as typed render data. Pure over the selected period's report
+// state, today's report (the value rows' only source), the current `LocalAttribution` (for the
+// recent rate and the two rolling value horizons), the effective reading and the header's limit
+// selection (for the steps and the opening step), the Elsewhere inputs the header fact used to
+// read, and an injected clock. Nothing here re-aggregates: every token and dollar figure is a
+// report's, and each report reconciles by construction.
 
 extension DisplayFormatter {
 
-    /// Builds the section for one tool's render.
+    /// The projects shown before `N more projects`.
+    static let shownProjectLimit = 5
+
+    /// Builds the section for one tool's render. `period` is the reader's pick for this tab
+    /// (`nil`: none this session); the shown step falls back to the opening step when the
+    /// reading no longer offers it. `snapshot` is the effective reading the header draws.
     static func localActivitySection(tool: Tool, report state: DailyLocalReportState?,
                                      attribution: LocalAttribution?, snapshot: QuotaSnapshot?,
+                                     period picked: LocalReportPeriod? = nil,
+                                     selection: AccountLimitSelection = .empty,
+                                     periodReports: [LocalReportPeriod: LocalPeriodReportState] = [:],
+                                     offMachine: WindowAttribution? = nil,
+                                     monthlyAttribution: MonthlyAttribution? = nil,
+                                     staleAsOf: Date? = nil, retrospective: Bool = false,
                                      now: Date) -> LocalActivitySection {
+        let period = UsageBreakdownPeriods.selectedStep(picked: picked, selection: selection,
+                                                        snapshot: snapshot)
+        let steps = UsageBreakdownPeriods.steps(snapshot: snapshot).map {
+            LocalActivitySection.Step(period: $0, label: LocalActivitySection.label(for: $0),
+                                      isSelected: $0 == period)
+        }
+        // `Today` keeps its own read, which also feeds the value rows. A five-hour window that has
+        // not started is known from the reading itself: nothing is queried for it.
+        let shown: LocalPeriodReportState?
+        if period == .today {
+            shown = .read(state ?? .loading)
+        } else if period == .fiveHour, snapshot?.primaryWindowIsUnanchored == true {
+            shown = .noSpan(.notStarted)
+        } else {
+            shown = periodReports[period]
+        }
+
         let availability: LocalActivitySection.Availability
         let statusCopy: String?
-        let report = state?.report
-        switch state {
-        case nil, .loading?:
+        let emptyCopy = period == .today ? LocalActivitySection.emptyCopy
+                                         : LocalActivitySection.emptyPeriodCopy
+        switch shown {
+        case nil, .read(.loading)?:
             availability = .loading
             statusCopy = LocalActivitySection.loadingCopy
-        case .available(let r)?:
+        case .read(.available(let r))?:
             availability = r.isEmpty ? .empty : .available
-            statusCopy = r.isEmpty ? LocalActivitySection.emptyCopy : nil
-        case .unavailable(let retained, _)?:
+            statusCopy = r.isEmpty ? emptyCopy : nil
+        case .read(.unavailable(let retained, _))?:
             if let retained {
-                availability = .staleRetained(asOf: retained.readUntil)
-                statusCopy = "As of \(asOfStamp(retained.readUntil, now: now)) · couldn’t refresh"
+                availability = .staleRetained(asOf: retained.readAt)
+                statusCopy = "As of \(asOfStamp(retained.readAt, now: now)) · couldn’t refresh"
             } else {
                 availability = .unavailable
                 statusCopy = LocalActivitySection.unavailableCopy
             }
+        case .noSpan(.notStarted)?:
+            availability = .empty
+            statusCopy = LocalActivitySection.emptyPeriodCopy
+        case .noSpan(.noRecord)?:
+            availability = .noRecord
+            statusCopy = LocalActivitySection.noRecordCopy
+        case .noSpan(.unknownBounds)?, .noSpan(.interval)?:
+            availability = .unavailable
+            statusCopy = LocalActivitySection.unavailableCopy
         }
+        let report = shown?.report
+        let detailed = period == .today || period == .fiveHour
 
-        // The summary describes the population; on a fresh-empty day the two lines are nil and
-        // the status line says so, so `0 tokens · 0 sessions` is never printed as an observation.
-        // The same rule that decides whose sessions the report read. Being the first account
-        // only widens an account's read; whether the read is per account does not depend on it.
+        // The summary describes the population; on an empty period the summary is nil and the
+        // status line says so, so `0 tokens · 0 sessions` is never printed as an observation.
+        // The same rule that decides whose sessions the report read.
         let groupedByAccount = AccountKey.localOwner(live: snapshot?.accountKey,
                                                      firstAccount: false,
                                                      ownersAssigned: false) != nil
         var summary: LabeledRow?
         var projects: [LocalActivitySection.ProjectRow] = []
         var moreCount = 0
+        var overflow: LocalActivitySection.Overflow?
         if let report, !report.isEmpty {
             summary = LabeledRow(
-                label: collectorName(tool),
+                label: LocalActivitySection.summaryLabel,
                 value: "\(Fmt.tokens(report.totalTokens)) tokens · "
                     + sessionsPhrase(report.sessionCount, tool: tool),
                 explanation: .localActivity,
+                explanationLive: newestRequestLive(report.lastEventAt, tool: tool, now: now),
                 explanationGroupedByAccount: groupedByAccount)
-            let selection = report.selection()
-            projects = selection.rows.enumerated().map { index, project in
+            let picked = report.periodSelection(limit: shownProjectLimit)
+            func row(_ project: DailyLocalReport.Project, newest: Bool)
+                -> LocalActivitySection.ProjectRow {
                 LocalActivitySection.ProjectRow(
                     name: project.name.map(projectName) ?? LocalActivitySection.noProjectName,
                     fullName: project.name,
                     tokens: Fmt.tokens(project.tokens),
-                    isMostRecent: selection.mostRecentIndex == index,
-                    models: project.models.map {
+                    isMostRecent: newest,
+                    models: detailed ? project.models.map {
                         LocalActivitySection.ModelRow(
                             name: $0.model.map(modelDisplayName)
                                 ?? LocalActivitySection.unknownModelName,
                             tokens: Fmt.tokens($0.tokens))
-                    })
+                    } : [])
             }
-            moreCount = selection.moreCount
+            projects = picked.rows.enumerated().map { index, project in
+                row(project, newest: picked.newestIndexInRows == index)
+            }
+            moreCount = picked.moreCount
+            if moreCount > 0 {
+                let label = "\(moreCount) more project\(moreCount == 1 ? "" : "s")"
+                // The recency marker never moves to a hidden project.
+                overflow = period == .today
+                    ? .opensHistory(label: label)
+                    : .expands(label: label, hidden: report.projects
+                        .dropFirst(picked.rows.count).map { row($0, newest: false) })
+            }
         }
-        let surfaces = surfaceRows(tool: tool, report: report)
+        let surfaces = detailed ? surfaceRows(tool: tool, report: report) : []
 
-        // `Today` is the report's own bounded figure; the two rolling horizons stay the existing
-        // `estValue` ones (Baseline §15.2). A missing input is `—`, never $0.00.
+        // The value rows never follow the period: `Today` is today's own report, the two
+        // rolling horizons the existing `estValue` ones (Baseline §15.2). A missing input is `—`.
+        let today = state?.report
         let valueRows = [
-            LabeledRow(label: "Today", value: report.map { Fmt.dollarValue($0.value) } ?? "—"),
+            LabeledRow(label: "Today", value: today.map { Fmt.dollarValue($0.value) } ?? "—"),
             LabeledRow(label: "7-day",
                        value: attribution.map { Fmt.dollarValue($0.estValue.weekly) } ?? "—"),
             LabeledRow(label: "30-day",
                        value: attribution.map { Fmt.dollarValue($0.estValue.thirtyDay) } ?? "—"),
         ]
 
+        let notStarted = shown == .noSpan(.notStarted)
         return LocalActivitySection(
+            period: period,
+            title: LocalActivitySection.title(for: period,
+                                              dates: shortWeekDates(period: period,
+                                                                    report: report)),
+            titleCard: ExplanationRegistry.breakdownTitleCard(period: period, tool: tool),
+            steps: steps,
             availability: availability,
             statusCopy: statusCopy,
             summary: summary,
+            sinceLine: period == .thisMonth ? monthSinceLine(snapshot?.monthlyLimit) : nil,
+            showsRateRows: detailed,
             recentRate: recentRateValue(attribution, now: now),
             cacheHit: report?.cacheHitRatio.map { Fmt.percent($0 * 100) } ?? "—",
             surfaces: surfaces,
             projects: projects,
+            projectsCard: ExplanationRegistry.card(.byProject, tool: tool),
             moreCount: moreCount,
+            overflow: overflow,
+            elsewhere: notStarted ? nil : elsewhereRow(
+                tool: tool, period: period, snapshot: snapshot, offMachine: offMachine,
+                monthlyAttribution: monthlyAttribution, stale: staleAsOf != nil,
+                retrospective: retrospective),
             valueRows: valueRows,
             valueNote: isOrganizationPlan(snapshot?.planType, tool: tool)
                 ? LocalActivitySection.organizationValueNote : LocalActivitySection.valueNote,
-            overflowLabel: moreCount > 0
-                ? "\(moreCount) more project\(moreCount == 1 ? "" : "s")" : nil,
-            // The collector's own freshness, stamped from the newest event the day observed —
-            // the same clock the retired local card used. An old last event dates the *evidence*,
-            // never the reader: `Availability` above is what says whether the read succeeded
-            // (REV-92 §3).
-            sourceTag: freshnessTag(base: localSourceBase(tool), asOf: report?.lastEventAt,
-                                    now: now),
             lastEventAt: report?.lastEventAt,
-            readAt: report?.readUntil,
+            readAt: report?.readAt,
             groupedByAccount: groupedByAccount)
+    }
+
+    /// E-23's live line: the age of the newest request in the period, in the freshness format.
+    /// Dropped when the period has no request.
+    static func newestRequestLive(_ newest: Date?, tool: Tool, now: Date) -> ExplanationLive {
+        ExplanationRegistry.liveLine(
+            .localActivity, variant: .live, tool: tool,
+            values: ["age": newest.map { Fmt.relativeAge(max(0, now.timeIntervalSince($0))) }],
+            missing: .noAttribution)
+    }
+
+    /// `3–4 Nov` for a week shorter than seven days (a window cut short), from the report's own
+    /// span; `30 Oct–2 Nov` across a month; `nil` for a full week and every other period.
+    static func shortWeekDates(period: LocalReportPeriod, report: DailyLocalReport?) -> String? {
+        guard period == .thisWeek || period == .lastWeek, let report else { return nil }
+        let span = report.readUntil.timeIntervalSince(report.dayStart)
+        guard period == .lastWeek,
+              span < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
+                - QuotaSnapshot.resetJitterTolerance else { return nil }
+        let last = max(report.dayStart, report.readUntil.addingTimeInterval(-1))
+        let calendar = Calendar.current
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX")
+        day.dateFormat = "d MMM"
+        if calendar.isDate(report.dayStart, inSameDayAs: last) { return day.string(from: last) }
+        let sameMonth = calendar.component(.month, from: report.dayStart)
+            == calendar.component(.month, from: last)
+        let first = DateFormatter()
+        first.locale = Locale(identifier: "en_US_POSIX")
+        first.dateFormat = sameMonth ? "d" : "d MMM"
+        return "\(first.string(from: report.dayStart))–\(day.string(from: last))"
+    }
+
+    /// `since the limit reset on 1 Nov`: the monthly limit's cycle start, in UTC like the cycle.
+    static func monthSinceLine(_ monthly: MonthlyLimit?) -> String? {
+        guard let start = monthly?.cycleStart() else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "d MMM"
+        return "since the limit reset on \(f.string(from: start))"
+    }
+
+    // MARK: The Elsewhere row (docs/spec/usage-breakdown.md, "The Elsewhere row")
+
+    /// The estimate drawn in the period of the window it measures: the window estimate measures
+    /// the primary window, so it shows under `5-hour` when that window is five hours wide and
+    /// under `This week` when it is a week wide, never both; the monthly amount shows under
+    /// `This month`. The rules are the retired header fact's: absent at a measured zero or where
+    /// it does not apply (the low-allowance shape, the retrospective grain), `—` when unknown or
+    /// stale, a less-than form when a positive figure rounds to zero.
+    static func elsewhereRow(tool: Tool, period: LocalReportPeriod, snapshot: QuotaSnapshot?,
+                             offMachine: WindowAttribution?,
+                             monthlyAttribution: MonthlyAttribution?, stale: Bool,
+                             retrospective: Bool) -> LocalActivitySection.ElsewhereRow? {
+        guard let snapshot else { return nil }
+        switch period {
+        case .thisMonth:
+            guard let monthly = snapshot.monthlyLimit else { return nil }
+            let card = ExplanationRegistry.card(.monthlyOffMachine, tool: tool) ?? ""
+            guard let split = monthlyAttribution, !stale else {
+                return .init(value: "—", explanation: .monthlyOffMachine, card: card, live: nil)
+            }
+            guard split.offMachineAmount != 0 else { return nil }
+            let amount = split.offMachineAmount > 0 && split.offMachineAmount.rounded() == 0
+                ? boundedMonthlyAmount(unit: monthly.unit)
+                : "≈\(monthlyAmount(split.offMachineAmount, unit: monthly.unit))"
+            return .init(value: "\(amount) (est.)", explanation: .monthlyOffMachine, card: card,
+                         live: nil)
+        case .fiveHour, .thisWeek:
+            let width = period == .fiveHour ? UsageBreakdownPeriods.fiveHourSeconds
+                                            : QuotaSnapshot.weeklyWindowSeconds
+            guard snapshot.primaryWindowSeconds == width, snapshot.primaryUsedPct != nil,
+                  !snapshot.isLowAllowanceShape, !retrospective else { return nil }
+            let unknown = ElsewhereUnknown.row(tool: tool)
+            if stale { return unknown }
+            guard let split = offMachine else { return unknown }
+            guard split.offMachinePct != 0, split.hasUsage else { return nil }
+            let pct = Int(split.offMachinePct.rounded())
+            return .init(value: pct == 0 ? "<1% of limit (est.)" : "≈\(pct)% of limit (est.)",
+                         explanation: .offMachine,
+                         card: ExplanationRegistry.card(.offMachine, tool: tool) ?? "",
+                         live: ExplanationRegistry.liveLine(
+                            .offMachine, variant: .live, tool: tool,
+                            values: ["period": period == .fiveHour ? "5-hour" : "weekly"],
+                            missing: .noWindow).text)
+        case .today, .lastWeek:
+            return nil
+        }
+    }
+
+    /// The `—` row and its whole card.
+    private enum ElsewhereUnknown {
+        static func row(tool: Tool) -> LocalActivitySection.ElsewhereRow {
+            .init(value: "—", explanation: .offMachine,
+                  card: ExplanationRegistry.liveTemplate(.offMachine, variant: .unknown,
+                                                         tool: tool) ?? "",
+                  live: nil)
+        }
     }
 
     /// The day's local apps as rows (STEP_197 — UI Spec §REV92 / D-118).
@@ -137,11 +299,6 @@ extension DisplayFormatter {
             ? LocalActivitySection.unknownSurfaceName : bucket
     }
 
-    /// The local collector's source-tag base, unchanged from the retired local card.
-    static func localSourceBase(_ tool: Tool) -> String {
-        tool == .claude ? "Source: Claude Code JSONL" : "Source: Codex JSONL · originator field"
-    }
-
     /// The recent local rate, current only while the attribution that measured it is younger
     /// than its own 2-minute horizon (`AttributionEngine.rateWindow`). A cached attribution
     /// re-rendered ten minutes later still carries the old number; showing it as current would
@@ -153,16 +310,6 @@ extension DisplayFormatter {
               now.timeIntervalSince(computedAt) <= AttributionEngine.rateWindow
         else { return "—" }
         return "~\(Fmt.tokRate(rate)) tokens/min"
-    }
-
-    /// The collector the summary names — the tool whose session files this Mac's watcher reads.
-    /// Never "all local apps": Claude Desktop chat writes no JSONL (REV-81), and the explanation
-    /// STEP_178 attaches states that scope.
-    static func collectorName(_ tool: Tool) -> String {
-        switch tool {
-        case .claude: return "Claude Code"
-        case .codex: return "Codex"
-        }
     }
 
     /// `3 sessions` / `1 session` (Claude), `3 threads` / `1 thread` (Codex — the word the Codex

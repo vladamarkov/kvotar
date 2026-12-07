@@ -216,8 +216,8 @@ public struct ModelLimitWarning: Equatable, Sendable {
     }
 }
 
-/// One aligned header fact — `Quota burn` → `Low · 0.3% / min` or
-/// `Not seen locally · ≈12% (est.)` — with the interval and unit it belongs to stated, so a
+/// One aligned header fact — `Quota burn` → `Low · 0.3% / min` — with the interval and unit it
+/// belongs to stated, so a
 /// five-hour figure can never be read as a weekly one (Baseline §15.2 "scope of header facts").
 public struct HeaderFact: Hashable, Sendable {
     public enum Availability: Hashable, Sendable {

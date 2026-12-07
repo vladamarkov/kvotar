@@ -205,10 +205,10 @@ private struct ExplanationWalk {
             add(warning.explanation, site: "model warning", label: nil,
                 value: "\(warning.headline) · \(warning.detail)", live: nil)
         }
-        // The two header facts (STEP_176), each carrying the card that followed the quantity when
-        // the burn card was retired (STEP_178): E-05 / E-21 for the burn, E-07 / E-19 for the
-        // estimate. An inapplicable fact is not on screen, so it is not recorded.
-        for fact in [header.accountBurn, header.notSeenLocally].compactMap({ $0 }) {
+        // The burn fact (STEP_176), carrying the card that followed the quantity when the burn
+        // card was retired (STEP_178): E-05, or E-21 on a monthly hero. An inapplicable fact is
+        // not on screen, so it is not recorded.
+        for fact in [header.accountBurn].compactMap({ $0 }) {
             guard fact.isApplicable else { continue }
             add(fact.explanation, site: "header fact", label: fact.label, value: fact.value,
                 live: nil, card: fact.explanationBody)
@@ -232,28 +232,48 @@ private struct ExplanationWalk {
         sourceTag("other limits", section.sourceTag)
     }
 
-    /// The daily local section (STEP_178). **Only the fixed rows are recorded** — the project
-    /// names, their paths and their per-model rows never enter the bundle, which is what keeps
-    /// the §17 never-store list intact now that the section carries an explanation at all. The
-    /// recency marker reports a constant site for the same reason.
+    /// The Usage breakdown section. **Only fixed rows are recorded**, each under a constant
+    /// site: the project names, their paths and their per-model rows never enter the bundle,
+    /// which keeps the §17 never-store list intact. What is recorded is what the view draws for
+    /// the selected period: the title only where it has a card, the rate rows and app rows only
+    /// on `5-hour` and `Today`, the projects heading only over a project list.
     private mutating func localActivity(_ section: LocalActivitySection?) {
         guard let section else { return }
         let site = "local activity"
-        if let summary = section.summary {
-            add(.localActivity, site: site, label: summary.label, value: summary.value, live: nil,
-                card: summary.explanationCard(tool: tool, grain: grain))
+        if let card = section.titleCard {
+            add(.breakdownTitle, site: LocalActivitySection.titleSite, label: nil,
+                value: section.title, live: nil, card: card)
         }
-        add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
-            value: section.cacheHit, live: nil)
+        if let summary = section.summary {
+            add(.localActivity, site: site, label: summary.label, value: summary.value,
+                live: summary.explanationLive, card: summary.explanationCard(tool: tool, grain: grain))
+            if !section.surfaces.isEmpty {
+                add(.localSource, site: LocalActivitySection.surfacesSite, label: nil,
+                    value: section.surfaces.map { "\($0.name) \($0.tokens)" }
+                        .joined(separator: " · "), live: nil)
+            }
+            if section.showsRateRows {
+                add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
+                    value: section.cacheHit, live: nil)
+            }
+        }
+        if !section.projects.isEmpty {
+            add(.byProject, site: LocalActivitySection.projectsSite, label: nil,
+                value: LocalActivitySection.projectsHeading, live: nil, card: section.projectsCard)
+        }
         if section.projects.contains(where: \.isMostRecent) {
             add(.projectRecency, site: LocalActivitySection.recencySite, label: nil,
                 value: LocalActivitySection.recencyMarker, live: nil)
+        }
+        if let elsewhere = section.elsewhere {
+            add(elsewhere.explanation, site: LocalActivitySection.elsewhereSite,
+                label: LocalActivitySection.elsewhereLabel, value: elsewhere.value,
+                live: elsewhere.live.map(ExplanationLive.shown), card: elsewhere.card)
         }
         for (index, row) in section.valueRows.enumerated() {
             add(index == 0 ? .estTokenValue : .rollingHorizons, site: "estimated value",
                 label: row.label, value: row.value, live: nil)
         }
-        sourceTag(site, section.sourceTag)
     }
 
     // MARK: Tabs
