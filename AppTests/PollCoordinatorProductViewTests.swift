@@ -26,6 +26,10 @@ final class PollCoordinatorProductViewTests: XCTestCase {
             CodexHistoryFetch(outcome: .discarded(reason: "unsupported"), stillValid: { false })
         }
         func signInChanges() async -> Int { 0 }
+        func historyBindingProof(for account: AccountKey) async -> CodexHistoryProof? {
+            bound ? CodexHistoryProof(serial: 1, signInChanges: 0) : nil
+        }
+        func historySignInIsPlain() async -> Bool { true }
         func enqueue(_ snapshot: QuotaSnapshot) { script.append(.success(snapshot)) }
         func enqueue(error: Error) { script.append(.failure(error)) }
         func fetchQuotaSnapshot() async throws -> QuotaSnapshot {

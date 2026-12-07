@@ -399,6 +399,11 @@ final class PollCoordinator {
     /// this process (or first noticed after a launch). A higher count, then a proven reading of
     /// that account, lifts the refusal.
     private var historyRefusalBaseline: [AccountKey: Int] = [:]
+    /// The wait an accepted history 429 with a zero or absent `Retry-After` set (one with a
+    /// value sets the hold instead). Read by the ordinary poll's guard.
+    private var historyPollNotBefore: Date?
+    /// A Re-check cut the wait short: the next ordinary poll goes through a hold, as before.
+    private var recheckBypass: Set<Tool> = []
     /// Successful polls in this launch, per tool: the first is busy.
     private var successfulPolls: [Tool: Int] = [:]
     /// Tests only: runs after the delivery checks, just before the accepting write.
@@ -486,6 +491,20 @@ final class PollCoordinator {
                                        due: due) ?? nil
         }
         return settled
+    }
+    /// Runs inside the history step just before the refusal marker is read. Tests only.
+    var beforeHistoryRefusalCheckForTesting: (@MainActor () async -> Void)?
+    /// Replace the waits after successful polls in the real loop, in order; the last repeats.
+    /// Tests only.
+    var successIntervalsForTesting: [TimeInterval] = []
+    /// Runs the real loop for Codex alone, without the rest of `start()`. Tests only.
+    func startCodexLoopForTesting() -> Task<Void, Never> {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runLoop(tool: .codex, adapter: self.codex)
+        }
+        tasks.append(task)
+        return task
     }
     /// What wake, alignment and the tripwire do to the wait: cancel the sleeper alone. Tests only.
     func cancelSleeperForTesting(tool: Tool) { sleepers[tool]?.cancel() }
@@ -812,6 +831,8 @@ final class PollCoordinator {
             await sleepRespectingHold(tool: tool, adapter: adapter, total: delay)
         }
         while !Task.isCancelled {
+            await waitOutHistoryWait(tool: tool, adapter: adapter)
+            guard !Task.isCancelled else { return }
             // Captured before the poll: the §9.2 cold-gap anchor for the null-window expedite is
             // the previous *successful* poll (matching STEP_42's `lastFetchAt` semantics — a
             // stretch of failures widens the gap, and the recovery poll counts as cold), and
@@ -825,6 +846,7 @@ final class PollCoordinator {
             let refusedBefore = backoff[tool]!.isElevated(now: sampledAt)
             let activationBefore = activation[tool]
             let outcome = await pollOnce(tool: tool, adapter: adapter)
+            recheckBypass.remove(tool)
             let pollCompletedAt = Date()
             lastPollAt[tool] = pollCompletedAt
             // `pollOnce` has already classified an undetected tool (`applyUndetected`), so
@@ -932,8 +954,48 @@ final class PollCoordinator {
                 interval = intervalAfterFailure(tool: tool, networkShaped: networkShaped,
                                                 now: pollCompletedAt)
             }
-            await sleepRespectingHold(tool: tool, adapter: adapter, total: interval,
+            var wait = interval
+            if case .success = outcome, let testing = successIntervalsForTesting.first {
+                wait = testing
+                if successIntervalsForTesting.count > 1 { successIntervalsForTesting.removeFirst() }
+            }
+            await sleepRespectingHold(tool: tool, adapter: adapter, total: wait,
                                       from: pollCompletedAt, before: history)
+        }
+    }
+
+    /// The ordinary Codex poll's guard, at its own start, whichever path woke the loop: while a
+    /// hold is pending (an accepted history 429 with a wait sets one, synchronously), while the
+    /// zero-`Retry-After` wait of a history 429 runs, and while a history outcome is being
+    /// written (that write refuses to commit after the poll's time, so this ends soon), the
+    /// poll waits. A Re-check still goes through a hold, as before; wake, alignment and the
+    /// tripwire already respect it.
+    private func waitOutHistoryWait(tool: Tool, adapter: any AccountAdapter) async {
+        guard tool == .codex else { return }
+        while !Task.isCancelled {
+            if recheckBypass.remove(tool) != nil {
+                historyPollNotBefore = nil
+                return
+            }
+            if historyChanging.contains(tool) {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                continue
+            }
+            let now = Date()
+            var until: Date?
+            if backoff[tool]!.isHeld(now: now) { until = backoff[tool]!.holdUntil }
+            if let notBefore = historyPollNotBefore, notBefore > now {
+                until = max(until ?? notBefore, notBefore)
+            }
+            guard let until, until > now else {
+                historyPollNotBefore = nil
+                return
+            }
+            Logger.debug("Ordinary poll waits for a history refusal's wait",
+                         component: .pollEngine,
+                         metadata: ["remaining": "\(Int(until.timeIntervalSince(now)))s"])
+            await sleepRespectingHold(tool: tool, adapter: adapter,
+                                      total: until.timeIntervalSince(now))
         }
     }
 
@@ -1121,10 +1183,13 @@ final class PollCoordinator {
                                 snapshot: QuotaSnapshot, due: Date) async -> Date? {
         guard let codexHistory, let store else { return nil }
         var gate = sampled
-        let serial = gate.identified ? await codexHistory.historyBindingSerial(for: account) : nil
-        gate.bound = serial != nil
-        if gate.bound { await liftHistoryRefusalIfSignInChanged(account: account) }
-        guard gate.open, let serial else {
+        let proof = gate.identified ? await codexHistory.historyBindingProof(for: account) : nil
+        gate.bound = proof != nil
+        if let proof {
+            await liftHistoryRefusalIfSignInChanged(account: account,
+                                                    provenChanges: proof.signInChanges)
+        }
+        guard gate.open, let proof else {
             Logger.debug("Codex history not asked", component: .pollEngine,
                          metadata: ["reason": gate.closedReason ?? "—"])
             return nil
@@ -1133,6 +1198,13 @@ final class PollCoordinator {
             return nil
         }
         await beforeHistoryReserveForTesting?()
+        // The plain-file rule again, right before the attempt is spent: a link installed since
+        // the reading was proven gets no reservation and no request.
+        guard !Task.isCancelled, await codexHistory.historySignInIsPlain() else {
+            Logger.debug("Codex history not asked", component: .pollEngine,
+                         metadata: ["reason": "sign_in_not_plain"])
+            return nil
+        }
         guard !Task.isCancelled,
               let ticket = await store.beginHistoryAttempt(account: account, now: clock())
         else { return nil }
@@ -1141,7 +1213,7 @@ final class PollCoordinator {
         // Cancelling the slot, from any trigger, revokes the ticket, so a reply already delivered
         // and waiting for the store changes nothing.
         return await withTaskCancellationHandler {
-            await requestHistory(ticket: ticket, serial: serial, account: account,
+            await requestHistory(ticket: ticket, proof: proof, account: account,
                                  due: due, reader: codexHistory, store: store)
         } onCancel: {
             ticket.revocation.revoke()
@@ -1149,10 +1221,11 @@ final class PollCoordinator {
     }
 
     /// The request and its accepting write, for a reserved `ticket`.
-    private func requestHistory(ticket: SQLiteStore.CodexHistoryTicket, serial: Int,
+    private func requestHistory(ticket: SQLiteStore.CodexHistoryTicket, proof: CodexHistoryProof,
                                 account: AccountKey, due: Date,
                                 reader codexHistory: any CodexHistoryReading,
                                 store: SQLiteStore) async -> Date? {
+        let serial = proof.serial
         let startedUnder = activation[.codex]
         let remaining = min(due.timeIntervalSinceNow, historyDeadline)
         guard !Task.isCancelled, !ticket.revocation.isRevoked, remaining > 0 else { return nil }
@@ -1181,8 +1254,9 @@ final class PollCoordinator {
 
         historyChanging.insert(.codex)
         await beforeHistoryAcceptForTesting?()
+        // The poll's time travels into the transaction, which refuses to commit after it.
         let acceptance = try? await store.acceptHistory(
-            ticket: ticket, outcome: fetch.outcome, readAt: answeredAt,
+            ticket: ticket, outcome: fetch.outcome, readAt: answeredAt, deadline: due,
             stillValid: fetch.stillValid)
         if acceptance?.evidenceChanged == true { historyNumber[.codex, default: 0] += 1 }
         historyChanging.remove(.codex)
@@ -1196,7 +1270,7 @@ final class PollCoordinator {
         guard accepted else { return nil }
         switch fetch.outcome {
         case .refused:
-            historyRefusalBaseline[account] = await codexHistory.signInChanges()
+            historyRefusalBaseline[account] = proof.signInChanges
             return nil
         case .rateLimited(let retryAfter):
             return await historyRateLimited(retryAfter: retryAfter, at: arrivedAt)
@@ -1247,13 +1321,18 @@ final class PollCoordinator {
     /// from before this launch counts from the launch (the adapter's count starts at zero and its
     /// first read is not a change), so a change made while Kvotar was closed never lifts it, and
     /// one Kvotar saw while running does.
-    private func liftHistoryRefusalIfSignInChanged(account: AccountKey) async {
-        guard let codexHistory, let store,
-              let state = try? await store.codexHistoryState(account: account), state.refused
+    ///
+    /// `provenChanges` is the change count captured with the reading that proved the account
+    /// (`CodexHistoryProof`), never the adapter's count now: a step that waits on the store while
+    /// another sign-in is proven must not lift this account's marker on that sign-in's change.
+    private func liftHistoryRefusalIfSignInChanged(account: AccountKey,
+                                                   provenChanges: Int) async {
+        guard let store else { return }
+        await beforeHistoryRefusalCheckForTesting?()
+        guard let state = try? await store.codexHistoryState(account: account), state.refused
         else { return }
-        let changes = await codexHistory.signInChanges()
         let baseline = historyRefusalBaseline[account] ?? 0
-        guard changes > baseline else { return }
+        guard provenChanges > baseline else { return }
         if (try? await store.clearHistoryRefusal(account: account)) != nil {
             historyRefusalBaseline[account] = nil
             Logger.info("Codex history refusal lifted after a sign-in change",
@@ -1271,6 +1350,8 @@ final class PollCoordinator {
                                               : (retryAfter == nil ? "unknown" : "transient"),
                                           endpoint: .whamPlanLimitHistory)
         if let seconds = retryAfter, seconds > 0 {
+            // The hold is set here, synchronously, before any bookkeeping is awaited: the
+            // ordinary poll's own guard (`waitOutHistoryWait`) reads it.
             let step = backoff[.codex]!.rateLimited(retryAfter: seconds, now: refusedAt)
             await writePollHealthEvent(tool: .codex, retryAfter: seconds, step: step,
                                        details: details)
@@ -1283,8 +1364,11 @@ final class PollCoordinator {
             return refusedAt.addingTimeInterval(step.waitSeconds)
         }
         let step = backoff[.codex]!.rateLimited(retryAfter: 0, now: refusedAt)
+        let notBefore = refusedAt.addingTimeInterval(120 + max(0, min(5, historyJitter())))
+        // Published before any bookkeeping is awaited, so the next ordinary poll sees it.
+        historyPollNotBefore = notBefore
         await writePollHealthEvent(tool: .codex, retryAfter: 0, step: step, details: details)
-        return refusedAt.addingTimeInterval(120 + max(0, min(5, historyJitter())))
+        return notBefore
     }
 
     /// The STEP_168 hold gate for an *automatic* trigger: while a server-advertised cooldown is
@@ -2054,6 +2138,7 @@ final class PollCoordinator {
 
     func recheck(tool: Tool) {
         if tool == .codex { historyRevocation?.revoke() }
+        if sleepers[tool] != nil { recheckBypass.insert(tool) }
         sleepers[tool]?.cancel()
         Logger.info("Manual re-check", component: .pollEngine, metadata: ["tool": tool.rawValue])
     }

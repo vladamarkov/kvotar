@@ -62,7 +62,10 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
 
         init(usage: String) { self.usageBody = usage }
 
+        private var usageAt: [Date] = []
         var historyRequests: Int { lock.withLock { historyCount } }
+        /// When each ordinary usage request was made.
+        var usageTimes: [Date] { lock.withLock { usageAt } }
         /// A held reply is waiting for its release.
         var hasArrived: Bool { lock.withLock { waiting } }
         func script(_ reply: Reply) { lock.withLock { replies.append(reply) } }
@@ -82,6 +85,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
 
         func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
             guard url.path.hasSuffix("/plan_limit_history") else {
+                lock.withLock { usageAt.append(Date()) }
                 return (Data(usage.utf8), Self.response(url, 200, [:]))
             }
             let reply = lock.withLock { () -> Reply in
@@ -148,6 +152,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        loop?.cancel()
         coordinator = nil
         adapter = nil
         store = nil
@@ -721,65 +726,6 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         }
     }
 
-    /// A history 429 sets the next ordinary poll by its own deadline: with an ordinary interval
-    /// of 120 s and `Retry-After: 30`, the next poll is about 30 s away, not 120.
-    func testAHistoryRefusalSetsTheNextPollByItsOwnDeadline() async throws {
-        try await recordPreviousWeek()
-        network.script(.answer(429, ["Retry-After": "30"], "{}"))
-        let start = Date()
-        let settled = await coordinator.codexCycleForTesting(interval: 120)
-        let next = try XCTUnwrap(settled)
-        let wait = next.timeIntervalSince(start)
-        XCTAssertGreaterThanOrEqual(wait, 30)
-        XCTAssertLessThan(wait, 60, "the refusal's own deadline, not the ordinary 120 s")
-    }
-
-    /// A reservation held up by the store past the ordinary poll's time: the next poll keeps
-    /// its time, nothing is sent, and the reservation made late stays.
-    func testADelayedReservationDoesNotHoldTheNextPoll() async throws {
-        try await recordPreviousWeek()
-        let store = self.store!
-        coordinator.beforeHistoryReserveForTesting = {
-            let holding = Pause()
-            Task.detached {
-                try? await store.withPool { pool in
-                    try pool.write { _ in
-                        holding.release()
-                        Thread.sleep(forTimeInterval: 2.5)
-                    }
-                }
-            }
-            await holding.wait()
-        }
-        let start = Date()
-        let settled = await coordinator.codexCycleForTesting(interval: 1)
-        let next = try XCTUnwrap(settled)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 2, "the slot ended at the poll's time")
-        XCTAssertEqual(next.timeIntervalSince(start), 1, accuracy: 0.5)
-        try await Task.sleep(nanoseconds: 3_000_000_000)
-        XCTAssertEqual(network.historyRequests, 0)
-        let state = try await attemptState()
-        XCTAssertNotNil(state.lastAttemptAt, "the reservation made late stays")
-    }
-
-    /// A reply that takes eight seconds is saved, and the next ordinary poll keeps the time
-    /// fixed at the poll's completion.
-    func testAnEightSecondSuccessKeepsTheNextPollTime() async throws {
-        try await recordPreviousWeek()
-        network.script(.hold(200, [:], historyBody()))
-        let start = Date()
-        let cycle = Task { await self.coordinator.codexCycleForTesting(interval: 120) }
-        let arrived = await until { self.network.hasArrived }
-        XCTAssertTrue(arrived)
-        try await Task.sleep(nanoseconds: 8_000_000_000)
-        network.release()
-        let settled = await cycle.value
-        let next = try XCTUnwrap(settled)
-        XCTAssertEqual(next.timeIntervalSince(start), 120, accuracy: 1.5)
-        let saved = try await savedWeeks()
-        XCTAssertEqual(saved.count, 1)
-    }
-
     /// A refusal kept from before a relaunch is lifted by a sign-in change Kvotar sees while
     /// running (A refused, relaunch into B, switch to A); a change made while Kvotar was closed
     /// leaves it.
@@ -1098,5 +1044,191 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let done = await until { resolved }
         XCTAssertTrue(done)
         try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    // MARK: Fix round 2: the real loop
+
+    private var loop: Task<Void, Never>?
+
+    /// Starts the production loop for Codex with short waits after each success.
+    private func startLoop(_ intervals: [TimeInterval]) {
+        coordinator.successIntervalsForTesting = intervals
+        loop = coordinator.startCodexLoopForTesting()
+    }
+
+    private func stopLoop() async {
+        loop?.cancel()
+        await loop?.value
+        loop = nil
+    }
+
+    private func waitForUsage(_ count: Int, within seconds: Double) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if network.usageTimes.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return network.usageTimes.count >= count
+    }
+
+    /// Holds the store's writer from another thread until `seconds` pass; returns once held.
+    private func holdWriter(_ seconds: TimeInterval) {
+        let store = self.store!
+        let held = DispatchSemaphore(value: 0)
+        Task.detached {
+            try? await store.withPool { pool in
+                try pool.write { _ in
+                    held.signal()
+                    Thread.sleep(forTimeInterval: seconds)
+                }
+            }
+        }
+        held.wait()
+    }
+
+    /// The real loop: an accepted history 429 with `Retry-After: 5` sets the next ordinary
+    /// request by its own deadline, about 5 s after the refusal, not the 30 s ordinary wait.
+    func testTheLoopTakesAHistoryRefusalsOwnDeadline() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(429, ["Retry-After": "5"], "{}"))
+        startLoop([1, 30])
+        let third = await waitForUsage(3, within: 20)
+        await stopLoop()
+        XCTAssertTrue(third)
+        XCTAssertEqual(network.historyRequests, 1)
+        let times = network.usageTimes
+        let gap = times[2].timeIntervalSince(times[1])
+        XCTAssertGreaterThanOrEqual(gap, 5)
+        XCTAssertLessThan(gap, 10, "the refusal's own deadline, not the ordinary 30 s")
+    }
+
+    /// The real loop: the attempt's reservation held up by the store; the next ordinary
+    /// request keeps its time, nothing is sent, and the late reservation stays.
+    func testTheLoopIsNotHeldByADelayedReservation() async throws {
+        try await recordPreviousWeek()
+        var once = true
+        coordinator.beforeHistoryReserveForTesting = { [unowned self] in
+            guard once else { return }
+            once = false
+            self.holdWriter(2.5)
+        }
+        startLoop([1, 1])
+        let third = await waitForUsage(3, within: 10)
+        let times = network.usageTimes
+        await stopLoop()
+        XCTAssertTrue(third)
+        XCTAssertLessThan(times[2].timeIntervalSince(times[1]), 2,
+                          "the next ordinary request did not wait for the store")
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(network.historyRequests, 0)
+        let state = try await attemptState()
+        XCTAssertNotNil(state.lastAttemptAt, "the reservation made late stays")
+    }
+
+    /// The real loop: a reply that takes eight seconds is saved, and the next ordinary request
+    /// comes at the time fixed at the poll's completion.
+    func testTheLoopKeepsItsTimeThroughAnEightSecondSuccess() async throws {
+        try await recordPreviousWeek()
+        network.script(.hold(200, [:], historyBody()))
+        startLoop([1, 10])
+        let arrived = await until { self.network.hasArrived }
+        XCTAssertTrue(arrived)
+        try await Task.sleep(nanoseconds: 8_000_000_000)
+        network.release()
+        let third = await waitForUsage(3, within: 10)
+        let times = network.usageTimes
+        await stopLoop()
+        XCTAssertTrue(third)
+        XCTAssertEqual(times[2].timeIntervalSince(times[1]), 10, accuracy: 1)
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+    }
+
+    /// The real loop: an accepted `Retry-After: 300` whose health write is blocked past the
+    /// ordinary poll's time. The hold is published before the write, so the ordinary request
+    /// is not made.
+    func testTheLoopDoesNotPollThroughAHoldWhoseBookkeepingIsBlocked() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(429, ["Retry-After": "300"], "{}"))
+        coordinator.onHistoryOutcomeForTesting = { [unowned self] outcome, accepted in
+            if accepted, case .rateLimited = outcome { self.holdWriter(3) }
+        }
+        startLoop([1, 1])
+        let second = await waitForUsage(2, within: 10)
+        XCTAssertTrue(second)
+        let refused = await until { self.network.historyRequests == 1 }
+        XCTAssertTrue(refused)
+        try await Task.sleep(nanoseconds: 4_000_000_000)
+        XCTAssertEqual(network.usageTimes.count, 2, "no ordinary request during the hold")
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 280)
+        await stopLoop()
+    }
+
+    // MARK: Fix round 2: deadline, proof, plain file
+
+    /// A 404 whose write is queued past the poll's time while the main actor is busy, so the
+    /// timer cannot cancel the slot: the transaction itself refuses to commit. No marker; the
+    /// reservation stays.
+    func testAQueuedWriteAfterThePollsTimeIsRefusedByTheDatabase() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(404, [:], ""))
+        var outcome: Bool?
+        coordinator.onHistoryOutcomeForTesting = { _, accepted in outcome = accepted }
+        coordinator.beforeHistoryAcceptForTesting = { [unowned self] in
+            self.holdWriter(1.5)
+            Task { @MainActor in Thread.sleep(forTimeInterval: 2) }
+        }
+        _ = await coordinator.codexCycleForTesting(interval: 1)
+        let written = await until { outcome != nil }
+        XCTAssertTrue(written)
+        XCTAssertEqual(outcome, false)
+        let state = try await attemptState()
+        XCTAssertNil(state.noReportUntil, "no 404 marker")
+        XCTAssertNotNil(state.lastAttemptAt, "the reservation stays")
+    }
+
+    /// A relaunch on previously refused A; A's step waits on the store while B is proven (its
+    /// change counted). The A step resumes: B's change does not lift A's marker.
+    func testAStepWaitingWhileAnotherSignInIsProvenLiftsNothing() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(401, [:], "{}"))
+        _ = await coordinator.codexCycleForTesting()
+        var state = try await attemptState()
+        XCTAssertTrue(state.refused)
+
+        let relaunched = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter())
+        relaunched.clock = { Date().addingTimeInterval(25 * 3600) }
+        let pause = Pause()
+        var paused = true
+        relaunched.beforeHistoryRefusalCheckForTesting = {
+            if paused { paused = false; await pause.wait() }
+        }
+        let cycle = Task { await relaunched.codexCycleForTesting() }
+        let reached = await until { pause.hasReached }
+        XCTAssertTrue(reached)
+        let workspaceB = "00000000-0000-4000-8000-0000000000b2"
+        try writeAuth(token: "tok-b", workspace: workspaceB)
+        network.usage = usageReply(user: "user-synthetic-0002", workspace: workspaceB)
+        await relaunched.pollOnceForTesting(tool: .codex)
+        pause.release()
+        _ = await cycle.value
+        state = try await attemptState()
+        XCTAssertTrue(state.refused, "B's change is not A's proof")
+        XCTAssertEqual(network.historyRequests, 1)
+    }
+
+    /// A link installed after the ordinary poll and before the history step: no reservation,
+    /// no request.
+    func testALinkInstalledAfterThePollGetsNoReservation() async throws {
+        try await recordPreviousWeek()
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let target = directory.appendingPathComponent("linked-auth.json")
+        try FileManager.default.moveItem(at: authURL, to: target)
+        try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: target)
+        network.script(.answer(200, [:], historyBody()))
+        _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 0)
+        let state = try await attemptState()
+        XCTAssertNil(state.lastAttemptAt, "no reservation")
     }
 }
