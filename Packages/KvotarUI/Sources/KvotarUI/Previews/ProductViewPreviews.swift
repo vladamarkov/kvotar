@@ -3,7 +3,9 @@ import KvotarCore
 
 // The usage breakdown's product view, built through the real formatter from synthetic splits:
 // the cases a real account may never show (a `<1%` row, a missing figure, a closed week with its
-// last meter reading, no weekly total, the no-split line). The names and figures are invented.
+// last meter reading, no weekly total, the no-split line), and Codex's `Last week` matched to a
+// finished week, for the visual check when the live account has no match. The names and figures
+// are invented.
 
 enum ProductViewPreviewFixture {
     static let now = Date(timeIntervalSince1970: 1_794_470_400)
@@ -59,7 +61,55 @@ enum ProductViewPreviewFixture {
             ("product-view-no-split", state(.none, period: .thisWeek)),
         ]
     }
+
+    private static var codexSnapshot: QuotaSnapshot {
+        QuotaSnapshot(tool: .codex, primaryUsedPct: 9,
+                      primaryResetsAt: now.addingTimeInterval(4 * 86_400),
+                      primaryWindowSeconds: 604_800, secondaryUsedPct: nil,
+                      secondaryResetsAt: nil, rateLimitReached: false, planType: "plus")
+    }
+
+    private static func codexState(_ split: ProductSplit,
+                                   view: LocalActivitySection.View? = nil) -> CodexDisplayState {
+        let evidence = ProductEvidence(account: nil, window: .none, recorded: true)
+        let reports = PeriodReports(entries: [:], reading: ReadingSpans(
+            reading: 1, spans: [:], validUntil: nil,
+            products: [.lastWeek: ProductResult(split: split, evidence: evidence)]))
+        return DisplayFormatter.codex(state: .healthy, snapshot: codexSnapshot, forecast: nil,
+                                      period: .lastWeek, periodReports: reports, view: view,
+                                      now: now)
+    }
+
+    /// Codex's `Last week`, matched to a finished week: the products, a `<1%` row and a row
+    /// OpenAI sent no figure for; and the same week by project.
+    static var codex: [(String, CodexDisplayState)] {
+        let end = now.addingTimeInterval(-3 * 86_400 - 9 * 3600)
+        let report = CodexWeekReport(
+            periodId: "period-synthetic-1", plan: "plus",
+            startsAt: end.addingTimeInterval(-604_800), endsAt: end, windowSeconds: 604_800,
+            usedBasisPoints: 2_212.4, hasSurfaceGroup: true,
+            rows: [.init(key: "cli", basisPoints: 1_530.6),
+                   .init(key: "work_web", basisPoints: 641.8),
+                   .init(key: "desktop_app", basisPoints: 40),
+                   .init(key: "exec", basisPoints: nil)],
+            accountingComplete: true, dataAsOf: end.addingTimeInterval(86_400 + 3_600),
+            approximate: true, coverageComplete: true, readAt: now)
+        let week = ProductSplit.codexLastWeek(.matched(report))
+        return [
+            ("product-view-codex-last-week", codexState(week)),
+            ("product-view-codex-last-week-by-project", codexState(week, view: .project)),
+        ]
+    }
 }
+
+@MainActor
+private func codexProductPreview(_ index: Int) -> some View {
+    PopoverView().environmentObject(AppViewModel.previewModel(
+        codex: ProductViewPreviewFixture.codex[index].1, activeTab: .codex))
+}
+
+#Preview("Codex · Last week by product, matched") { codexProductPreview(0) }
+#Preview("Codex · Last week by project, with the switch") { codexProductPreview(1) }
 
 @MainActor
 private func productPreview(_ index: Int) -> some View {

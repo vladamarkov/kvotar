@@ -531,13 +531,20 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         XCTAssertEqual(agents.map(\.explanation), [.productAgent, .productAgent])
     }
 
-    /// No total figure: the rows and the switch stay, with no total and no card.
-    func testACodexWeekWithNoTotalKeepsItsRows() {
-        let s = section(codexWeek(codexRows, used: nil), period: .lastWeek, tool: .codex)
-        XCTAssertEqual(s.viewSwitch, .product)
-        XCTAssertNil(s.productView?.totalLeft)
-        XCTAssertNil(s.productView?.totalCardText)
-        XCTAssertEqual(s.productView?.rows.count, 6)
+    /// No total figure: the resolver gives the line, never rows without a total; rendered,
+    /// `Last week` shows `No breakdown for last week.` with no switch and no product view.
+    func testACodexWeekWithNoTotalRendersTheLine() {
+        let report = CodexWeekReport(
+            periodId: "period-synthetic-1", plan: "plus", startsAt: nil, endsAt: now,
+            windowSeconds: 604_800, usedBasisPoints: nil, hasSurfaceGroup: true, rows: codexRows,
+            accountingComplete: true, dataAsOf: nil, approximate: true, coverageComplete: nil,
+            readAt: now)
+        let resolved = ProductSplit.codexLastWeek(.matched(report))
+        XCTAssertEqual(resolved, ProductSplit.none)
+        let s = section(resolved, period: .lastWeek, tool: .codex)
+        XCTAssertEqual(s.noSplitLine, "No breakdown for last week.")
+        XCTAssertNil(s.viewSwitch)
+        XCTAssertNil(s.productView)
     }
 
     /// The setting off hides Codex's product view too.
