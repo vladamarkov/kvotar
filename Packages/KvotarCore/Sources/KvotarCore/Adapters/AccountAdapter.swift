@@ -1046,6 +1046,53 @@ public struct WeeklySplit: Sendable, Equatable {
     }
 }
 
+// MARK: Whether a split fits the window the same reply reports
+
+// The checks one reading can make on its own (docs/spec/usage-breakdown.md, "Claude's saved
+// split"). The record of weekly windows applies them before it saves a split, and
+// `QuotaSnapshot.liveWeeklyStart(polledAt:)` before it takes a split's start. Both compare whole
+// seconds, as the record stores them. The check against another recorded window's start needs the
+// stored history and stays with the writer.
+extension WeeklySplit {
+    /// The rows that name a product.
+    var namedRows: [Row] { rows.filter { $0.key != nil || $0.displayName != nil } }
+
+    /// A supplied start fits when it is at most 60 s after the poll and strictly before the reset.
+    static func suppliedStartFits(_ start: Int, reset: Int, polledAt: Int) -> Bool {
+        start <= polledAt + Int(QuotaSnapshot.resetJitterTolerance) && start < reset
+    }
+
+    /// An `as_of` more than 60 s before the window's start describes an earlier window.
+    static func isStale(asOf: Int, windowStart: Int) -> Bool {
+        asOf < windowStart - Int(QuotaSnapshot.resetJitterTolerance)
+    }
+}
+
+extension QuotaSnapshot {
+    /// The start of this reading's weekly window, for a report of `This week`. The provider's own
+    /// start when the reading's split names a product, its start is at most 60 s after
+    /// `polledAt` and before the reset, and its `as_of`, when present, is not more than 60 s
+    /// before that start; otherwise the reset less the width, with seven days when the provider
+    /// reports none. `nil` when the reading has no weekly window. `polledAt` is when this reading
+    /// was polled, never the caller's clock: a reading restored or opened later is judged as it
+    /// was read. An account with a stored record prefers the record's start.
+    public func liveWeeklyStart(polledAt: Date) -> Date? {
+        guard let weekly = weeklyWindow else { return nil }
+        let fallback = weekly.resetsAt.addingTimeInterval(
+            -TimeInterval(weekly.windowSeconds ?? Self.weeklyWindowSeconds))
+        guard let split = weeklySplit, !split.namedRows.isEmpty,
+              let supplied = split.windowStartedAt else { return fallback }
+        func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
+        guard WeeklySplit.suppliedStartFits(seconds(supplied), reset: seconds(weekly.resetsAt),
+                                            polledAt: seconds(polledAt)) else { return fallback }
+        if let asOf = split.asOf,
+           WeeklySplit.isStale(asOf: seconds(asOf), windowStart: seconds(supplied)) {
+            return fallback
+        }
+        return supplied
+    }
+}
+
 /// Claude pay-as-you-go `extra_usage` object (Baseline §7.1, §8.0.2).
 ///
 /// When `isEnabled == false` and no credits were used this window, every optional field is

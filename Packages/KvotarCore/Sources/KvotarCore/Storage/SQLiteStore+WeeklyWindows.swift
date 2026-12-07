@@ -280,7 +280,7 @@ extension SQLiteStore {
                         metadata: ["tool": tool, "reason": reason])
             return nil
         }
-        let products = split.rows.filter { $0.key != nil || $0.displayName != nil }
+        let products = split.namedRows
         guard !products.isEmpty else { return skip("no product row") }
 
         let reset = epoch(window.scheduledResetAt)
@@ -293,10 +293,12 @@ extension SQLiteStore {
             let isOwn = ownStart.map { abs(supplied - $0) <= tolerance } ?? false
             let isAnother = others.contains { abs(supplied - epoch($0.record.start)) <= tolerance }
             if isAnother && !isOwn { return skip("start of another window") }
-            if supplied > now + tolerance || supplied >= reset { return skip("start out of range") }
+            if !WeeklySplit.suppliedStartFits(supplied, reset: reset, polledAt: now) {
+                return skip("start out of range")
+            }
             windowStart = supplied
         }
-        if let asOf = split.asOf.map(epoch), asOf < windowStart - tolerance {
+        if let asOf = split.asOf.map(epoch), WeeklySplit.isStale(asOf: asOf, windowStart: windowStart) {
             return skip("stale")
         }
         return products
