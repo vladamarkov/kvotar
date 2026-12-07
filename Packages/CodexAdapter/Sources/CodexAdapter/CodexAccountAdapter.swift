@@ -987,6 +987,8 @@ public protocol CodexHistoryReading: Sendable {
     func historyBindingProof(for account: AccountKey) async -> CodexHistoryProof?
     /// Whether the sign-in file is, right now, a regular file in a Codex home that is not a link.
     func historySignInIsPlain() async -> Bool
+    /// The same check as a closure the store runs inside the reservation transaction.
+    func historySignInCheck() async -> @Sendable () -> Bool
 }
 
 extension CodexAccountAdapter: CodexHistoryReading {
@@ -1012,4 +1014,9 @@ extension CodexAccountAdapter: CodexHistoryReading {
     }
 
     public func historySignInIsPlain() -> Bool { auth.identityNow() != nil }
+
+    public func historySignInCheck() -> @Sendable () -> Bool {
+        let auth = self.auth
+        return { auth.identityNow() != nil }
+    }
 }

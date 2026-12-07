@@ -128,6 +128,22 @@ final class SQLiteStoreCodexWeeksTests: XCTestCase {
 
     // MARK: - The attempt
 
+    /// The sign-in check runs inside the reserving transaction: when it fails, no ticket and no
+    /// attempt is written; when it passes, the attempt is reserved.
+    func testTheReservationChecksTheSignInInsideItsTransaction() async throws {
+        let now = d("2026-11-12T10:00:00Z")
+        let refused = await store.beginHistoryAttempt(account: alice, now: now,
+                                                      signInStillPlain: { false })
+        XCTAssertNil(refused)
+        var state = try await store.codexHistoryState(account: alice)
+        XCTAssertNil(state.lastAttemptAt)
+        let reserved = await store.beginHistoryAttempt(account: alice, now: now,
+                                                       signInStillPlain: { true })
+        XCTAssertNotNil(reserved)
+        state = try await store.codexHistoryState(account: alice)
+        XCTAssertEqual(state.lastAttemptAt, now)
+    }
+
     /// The attempt is written before anything is sent, at most once per 24 hours; a clock set
     /// back counts as within; the setting off, the refusal marker and "no report" each give no
     /// ticket and write nothing.

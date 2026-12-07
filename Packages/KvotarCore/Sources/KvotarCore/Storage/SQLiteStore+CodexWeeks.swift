@@ -72,7 +72,13 @@ extension SQLiteStore {
     /// hours or in the future, not refused, no "no report" still in force), the attempt time is
     /// written and a ticket returned. Otherwise, or when anything fails, nothing is written and
     /// no ticket is returned, so nothing is sent.
-    public func beginHistoryAttempt(account: AccountKey, now: Date) -> CodexHistoryTicket? {
+    ///
+    /// `signInStillPlain` runs inside the transaction, before the attempt is written: the
+    /// sign-in file is still a regular file in a Codex home that is not a link. When it fails,
+    /// nothing is written.
+    public func beginHistoryAttempt(account: AccountKey, now: Date,
+                                    signInStillPlain: @Sendable () -> Bool = { true })
+        -> CodexHistoryTicket? {
         guard !account.isUnidentified else { return nil }
         do {
             return try withPool { pool in
@@ -82,7 +88,9 @@ extension SQLiteStore {
                         arguments: [UsageBreakdownSettings.productsEnabledKey])
                     guard UsageBreakdownSettings.isEnabled(setting) else { return nil }
                     let state = try Self.historyState(db, account: account)
-                    guard Self.attemptAllowed(state, now: now) else { return nil }
+                    guard Self.attemptAllowed(state, now: now), signInStillPlain() else {
+                        return nil
+                    }
                     try db.execute(sql: """
                         INSERT INTO codex_history_accounts (account_key, last_attempt_at)
                         VALUES (?, ?)
