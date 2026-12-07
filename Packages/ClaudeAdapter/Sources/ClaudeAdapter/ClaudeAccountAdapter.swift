@@ -475,7 +475,10 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             email: owner.email,
             planType: planType,
             accountKey: owner.owner,
-            weeklySplit: weeklySplit
+            weeklySplit: weeklySplit,
+            // The weekly reset as reported, for the record of weekly windows only: it groups a
+            // window's jitter itself, and the steadied value above can hide a reported one.
+            reportedSecondaryResetsAt: parsedSecondaryReset
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,

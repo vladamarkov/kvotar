@@ -222,6 +222,11 @@ window, is [usage breakdown](usage-breakdown.md#claudes-saved-split)'s. No new r
   `testBreakdownMapsBothPercentagesAndItsHeader`, `testShareOnlyBreakdownHasNoFigureForTheLimit`)
 - **Dates parse like a reset.** A `window_started_at` or `as_of` that is present but cannot be
   read gives no split, with a log line: a split whose window cannot be checked is not kept.
+- **The weekly reset is carried twice.** The reading's weekly reset is the de-jittered one, for
+  every ordinary consumer ([Reset de-jitter](#reset-de-jitter)); the reset as the provider
+  reported it rides beside it (`QuotaSnapshot.reportedSecondaryResetsAt`) for the record of
+  weekly windows alone, which groups a window's jitter itself. (Test
+  `testWeeklyRecordGroupsTheReportedResetsNotTheSteadiedOnes`)
 - **A bad split never costs the poll write.** (Test `testBadSplitNeverFailsOrRollsBackThePollWrite`)
 
 ## Model-scoped weekly limits

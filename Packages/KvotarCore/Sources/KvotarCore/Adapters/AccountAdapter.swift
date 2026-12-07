@@ -392,6 +392,13 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// `writePoll` beside the weekly window it belongs to (docs/spec/usage-breakdown.md).
     public let weeklySplit: WeeklySplit?
 
+    /// The secondary reset exactly as the provider reported it, where the adapter steadies
+    /// `secondaryResetsAt` against wobble (Claude's de-jitter). Read only by the record of weekly
+    /// windows, which groups a window's jitter itself and needs every reported value; every other
+    /// consumer reads the steadied `secondaryResetsAt`. `nil` means the same as
+    /// `secondaryResetsAt`.
+    public let reportedSecondaryResetsAt: Date?
+
     public init(
         tool: Tool,
         primaryUsedPct: Double?,
@@ -416,7 +423,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         email: String? = nil,
         planType: String? = nil,
         accountKey: AccountKey? = nil,
-        weeklySplit: WeeklySplit? = nil
+        weeklySplit: WeeklySplit? = nil,
+        reportedSecondaryResetsAt: Date? = nil
     ) {
         self.tool = tool
         self.primaryUsedPct = primaryUsedPct
@@ -442,6 +450,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.planType = planType
         self.accountKey = accountKey
         self.weeklySplit = weeklySplit
+        self.reportedSecondaryResetsAt = reportedSecondaryResetsAt
     }
 
     /// True when both quota windows are null — the §13 Null-window state (Codex healthy idle).
@@ -861,7 +870,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             nullWindowSource: nullWindowSource,
             email: email,
             planType: planType,
-            accountKey: accountKey)
+            accountKey: accountKey,
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
         return rebuilt.carryingWeeklySplit(from: self)
     }
 
@@ -925,7 +935,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             nullWindowSource: nullWindowSource,
             email: email,
             planType: planType,
-            accountKey: accountKey)
+            accountKey: accountKey,
+            reportedSecondaryResetsAt: secondaryExpired ? nil : reportedSecondaryResetsAt)
         return rebuilt.carryingWeeklySplit(from: self)
     }
 
@@ -946,7 +957,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             rateLimitResetCreditsCount: rateLimitResetCreditsCount, creditsBalance: creditsBalance,
             additionalRateLimits: additionalRateLimits, monthlyLimit: monthlyLimit, source: source,
             nullWindowSource: nullWindowSource, email: email, planType: planType,
-            accountKey: accountKey, weeklySplit: split)
+            accountKey: accountKey, weeklySplit: split,
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
     }
 
     // MARK: The weekly window (docs/spec/usage-breakdown.md, "Weeks and their two ends")
@@ -959,14 +971,16 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// (Claude's `seven_day`, the shared fallback) and it has a reset; otherwise none. A window
     /// of any other width is not weekly. A weekly window with no reset (not started, or
     /// unreadable) is not returned: the record of weekly windows starts a window only once the
-    /// provider has started it.
+    /// provider has started it. The secondary's reset is the one the provider reported
+    /// (`reportedSecondaryResetsAt`), not the steadied one.
     public var weeklyWindow: WeeklyWindowReading? {
         if primaryWindowSeconds == Self.weeklyWindowSeconds, let reset = primaryResetsAt {
             return WeeklyWindowReading(slot: .primary, usedPct: primaryUsedPct, resetsAt: reset,
                                        windowSeconds: primaryWindowSeconds)
         }
         guard secondaryWindowSeconds == nil || secondaryWindowSeconds == Self.weeklyWindowSeconds,
-              let reset = secondaryResetsAt else { return nil }
+              let reset = secondaryResetsAt.map({ reportedSecondaryResetsAt ?? $0 })
+        else { return nil }
         return WeeklyWindowReading(slot: .secondary, usedPct: secondaryUsedPct, resetsAt: reset,
                                    windowSeconds: secondaryWindowSeconds)
     }
