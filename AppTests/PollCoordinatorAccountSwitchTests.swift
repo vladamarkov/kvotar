@@ -2303,4 +2303,48 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         gate.release = true
         coordinator.beforePeriodFinishForTesting = nil
     }
+
+    // MARK: No reader
+
+    /// The store could not be opened, so there is no reader. An unidentified Codex account with a
+    /// weekly reset still has an assumed Last week: it is handed over as unavailable with its
+    /// span, so the title keeps its dates and the status says the figures are unavailable, never
+    /// a loading line no read will end. Today is unavailable too.
+    func testWithNoStoreAKnownPeriodIsUnavailableNotLoading() async throws {
+        let sessions = directory.appendingPathComponent("sessions")
+        let noStoreModel = AppViewModel()
+        let noStore = PollCoordinator(
+            viewModel: noStoreModel, store: nil, notificationPresenter: presenter,
+            claude: ScriptedAdapter(), codex: codex, codexRPC: CodexRPCClient(),
+            claudeLocal: ClaudeLocalAdapter(root: sessions),
+            codexLocal: CodexLocalAdapter(
+                roots: [sessions],
+                metadataReader: CodexSQLiteMetadataReader(
+                    statePath: directory.appendingPathComponent("state.sqlite"),
+                    goalsPath: directory.appendingPathComponent("goals.sqlite"))))
+        noStoreModel.onReadingSpansExpired = { [weak noStore] tool, reading in
+            noStore?.refreshReadingSpans(tool, reading: reading)
+        }
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let reset = now.addingTimeInterval(3 * 86_400)
+        await codex.enqueue(reading(.unidentified, used: 9, plan: "prolite", email: nil,
+                                    weekly: 20, weeklyResetsAt: reset))
+        _ = await noStore.pollOnceForTesting(tool: .codex)
+        var section: LocalActivitySection? { noStoreModel.codexState.localActivity }
+
+        let today = await until { section?.availability == .unavailable }
+        XCTAssertTrue(today, "\(String(describing: section?.availability))")
+        XCTAssertEqual(section?.statusCopy, "Local activity unavailable")
+
+        noStoreModel.selectPeriod(.lastWeek, tool: .codex)
+        noStore.refreshPeriodReport(.codex, .lastWeek, reason: "test")
+        let lastWeek = await until {
+            section?.period == .lastWeek && section?.availability == .unavailable
+        }
+        XCTAssertTrue(lastWeek, "\(String(describing: section?.availability))")
+        XCTAssertEqual(section?.statusCopy, "Local activity unavailable")
+        XCTAssertEqual(section?.titleName, "USAGE BREAKDOWN · LAST WEEK")
+        XCTAssertNotNil(section?.titleDates, "an assumed week keeps its dates")
+        XCTAssertTrue(section?.projects.isEmpty ?? false)
+    }
 }

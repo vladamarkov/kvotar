@@ -949,11 +949,17 @@ final class PollCoordinator {
     /// "no local activity observed today"). Runs at `.utility` off the poll loop; the calendar is
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
-        guard let attribution else { return }
         // The Usage breakdown period on screen, when it is not today, is read at the same
         // moments as today's report.
         if let shown = viewModel.shownPeriod(tool), shown != .today {
             refreshPeriodReport(tool, shown, reason: reason)
+        }
+        guard let attribution else {
+            // No reader (the store could not be opened): today's figures are unavailable, never
+            // a loading line that no read will ever end.
+            viewModel.applyDailyReport(tool: tool, .unavailable(retained: nil, failedAt: clock()),
+                                       now: clock())
+            return
         }
         guard !holdsLocalRead(tool) else {
             viewModel.applyDailyReport(tool: tool, .loading, now: clock())
@@ -1132,7 +1138,7 @@ final class PollCoordinator {
     /// is queried. Same guards as today's read: the account generation, the owner pass, one read
     /// at a time per tool and period (a request during a read runs once that read is done).
     func refreshPeriodReport(_ tool: Tool, _ period: LocalReportPeriod, reason: String) {
-        guard period != .today, let attribution else { return }
+        guard period != .today else { return }
         let slot = PeriodSlot(tool: tool, period: period)
         guard !holdsLocalRead(tool) else {
             // The owner pass is running: anything held is partial for this account.
@@ -1154,6 +1160,17 @@ final class PollCoordinator {
               span != .lookupFailed else {
             // A read request is the retry of unknown or failed spans.
             refreshReadingSpans(tool, reading: published[tool]?.serial)
+            return
+        }
+        guard let attribution else {
+            // No reader (the store could not be opened): a period with a span has unavailable
+            // figures, handed over with that span so the title keeps its dates; one with no span
+            // says why, as after a read.
+            let state: LocalPeriodReportState = span.interval == nil
+                ? .noSpan(span) : .read(.unavailable(retained: nil, failedAt: now))
+            viewModel.applyPeriodReport(tool: tool, period: period,
+                                        PeriodReportEntry(state: state, span: span), now: now)
+            onPeriodReportAppliedForTesting?(tool, period, state)
             return
         }
         periodRefreshInFlight.insert(slot)
