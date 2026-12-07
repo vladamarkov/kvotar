@@ -286,6 +286,34 @@ final class LocalPeriodReportTests: XCTestCase {
         XCTAssertEqual(r.totalTokens, (1 + 100) + (10 + 100))
     }
 
+    /// The whole path the coordinator takes for an identified account: the provider supplies a
+    /// start with a fraction, the stored record keeps it, `LocalPeriodSpan` resolves `This week`
+    /// from that record, and the reader counts the request in the second after the start and not
+    /// the one in the second it falls in, exactly as a read from the reading's own start does.
+    func testAFractionalProviderStartCountsFromTheNextWholeSecond() async throws {
+        let start = wednesday.addingTimeInterval(0.4)
+        let store = try await makeStore([
+            request("boundary-second", at: wednesday, project: "/u/before", input: 10, output: 0),
+            request("next-second", at: wednesday.addingTimeInterval(1), project: "/u/inside",
+                    input: 90, output: 0)])
+        let reading = claude(alice, reset: liveReset, split: split(start: start))
+        _ = try await store.writePoll(snapshot: reading, now: livePoll)
+        let span = await LocalReportPeriod.thisWeek.span(
+            snapshot: reading, polledAt: livePoll, restored: false, account: alice,
+            store: store, now: liveNow, calendar: utc)
+        let interval = try XCTUnwrap(span.interval)
+        XCTAssertEqual(interval.start, wednesday.addingTimeInterval(1),
+                       "the stored start is the provider's, rounded up to the whole second")
+        // The same reading read without a record (the fallback) counts the same requests.
+        let fallback = try XCTUnwrap(reading.liveWeeklyStart(polledAt: livePoll))
+        let fromReading = try await read(store, period: .thisWeek,
+                                         interval: DateInterval(start: fallback, end: liveNow))
+        let r = try await read(store, period: .thisWeek, interval: interval)
+        XCTAssertEqual(r.projects.map(\.name), ["/u/inside"])
+        XCTAssertEqual(r.totalTokens, 90)
+        XCTAssertEqual(fromReading.projects.map(\.name), ["/u/inside"])
+    }
+
     // MARK: - Projects
 
     func testProjectsGroupByCanonicalFolderAndNoFolderIsOneGroup() async throws {

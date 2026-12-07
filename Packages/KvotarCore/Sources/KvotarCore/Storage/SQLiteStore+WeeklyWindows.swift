@@ -257,7 +257,11 @@ extension SQLiteStore {
                                  product.percentOfLimit, product.percentOfUsage, start,
                                  split.asOf.map(epoch), now, weekly.usedPct])
         }
-        if let start {
+        // The window's start is a period bound: a fraction is rounded up to the whole second, as
+        // every period read rounds it (requests are stored to the second), so the record and a
+        // read from the reading itself count the same requests.
+        if let started = split.windowStartedAt {
+            let start = Int(started.timeIntervalSince1970.rounded(.up))
             try db.execute(sql: "UPDATE weekly_windows SET provider_started_at = ? WHERE id = ?",
                            arguments: [start, windowID])
         }
