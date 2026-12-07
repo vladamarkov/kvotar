@@ -804,9 +804,17 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
   start. A new day, five-hour window, week or billing cycle has a new start and keeps nothing.
   (`LocalReportRetention`; tests `LocalReportRetentionTests`) Today's path in the coordinator
   keeps its own account-switch rules and does not use it yet.
-- **Another account's sessions are never counted** in a report of any period: the engine reads
-  it with the live account's owner filter, as it does today's. (tests
+- **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live
+  account,** with the same owner filter as today's report. An identified account leaves out the
+  sessions tagged to another account (and its first identified account also reads the sessions
+  with no owner once the pass is complete); the "account not identified" mode and a tool with no
+  account proven yet read every session of the tool. (test
   `AttributionEngineTests.testPeriodReportReadsOnlyTheLiveAccountsSessions`)
+- **A bound with a fraction** (a provider's start, a read instant) is rounded up to the whole
+  second before the read, because requests are stored to the second: a request at second `s` is
+  in the period exactly when `s` is at or after the start and before the end. Today's report
+  keeps its own bounds, local midnight and `now` cut to its second, so its figures are
+  unchanged. (test `LocalPeriodReportTests.testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
   after each session-owner pass, also while it runs (the loading state; see
