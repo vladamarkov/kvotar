@@ -396,6 +396,8 @@ final class PollCoordinator {
 
     /// The launch restore, outside `start()`. Tests only.
     func restoreForTesting() async { await restorePersistedSnapshots() }
+    /// Tests only: what the midnight timer does when it fires, without waiting for midnight.
+    func midnightForTesting() { midnightFired() }
 
     /// One local-delta evaluation, as the watcher would deliver it. Tests only.
     func handleLocalDeltaForTesting(_ signal: LocalDeltaSignal) async {
@@ -1109,7 +1111,9 @@ final class PollCoordinator {
     }
 
     /// The spans of `reading` resolved again **without** reading any split row: a poll that has
-    /// written but not yet published can never put its split under this reading. A week keeps
+    /// written but not yet published can never put its split under this reading. A lookup that
+    /// failed or found an ambiguous reset wins over anything held: the week shows projects only,
+    /// with no split and no no-split line (`ProductSplit.overridesHeld`). Otherwise a week keeps
     /// the products `held` gave it only while their evidence still fits (the same account, the
     /// same window, recorded or assumed alike); a week whose products need no row takes the new
     /// result; any other week has none until it is resolved again (`retryProductsIfNeeded`).
@@ -1121,7 +1125,9 @@ final class PollCoordinator {
             store: store, now: now, calendar: .current, includeRows: false)
         var products: [LocalReportPeriod: ProductResult] = [:]
         for period in ProductSplit.weeks {
-            if let old = held[period], old.evidence == resolved.evidence[period] {
+            if let fresh = resolved.products[period], fresh.split.overridesHeld {
+                products[period] = fresh
+            } else if let old = held[period], old.evidence == resolved.evidence[period] {
                 products[period] = old
             } else if let fresh = resolved.products[period] {
                 products[period] = fresh
@@ -1167,14 +1173,16 @@ final class PollCoordinator {
     }
 
     /// The read requests that read the hidden setting: a poll of either tool, the popover
-    /// opening, a pick, a wake, a calendar change and midnight.
-    private static let settingReadReasons: Set<String> = ["poll", "open", "period", "wake",
-                                                          "calendar", "day"]
+    /// opening, a pick, a wake, a calendar change, and the two scheduled reads of a new day (the
+    /// midnight timer, and a read that crossed midnight and starts again). Launch reads it on
+    /// its own, before any restore draws. Each name is the `reason` its caller sends.
+    static let settingReadReasons: Set<String> = ["poll", "open", "period", "wake", "calendar",
+                                                  "midnight", "day"]
     /// The external read requests that retry products the reading on screen could not resolve:
     /// the popover opening, a pick, a wake and a calendar change. A poll brings products of its
     /// own, and the app's own triggers (a session file changing, a coalesced read) are not
     /// requests, so a failed read is never retried on its own.
-    private static let productRetryReasons: Set<String> = ["open", "period", "wake", "calendar"]
+    static let productRetryReasons: Set<String> = ["open", "period", "wake", "calendar"]
 
     /// One read request of `tool`, for `reason`: the setting is read and products retried as
     /// the two lists above say.
@@ -1415,11 +1423,14 @@ final class PollCoordinator {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                self?.refreshDailyReports(reason: "midnight")
+                self?.midnightFired()
                 self?.armMidnightRefresh()
             }
         }
     }
+
+    /// The midnight timer's read of both tools.
+    private func midnightFired() { refreshDailyReports(reason: "midnight") }
 
     /// The §9.2 floor for an *automatic* expedite: the plain 45s minimum, raised to the ladder
     /// delay while the transient 429 ladder is elevated. Shared by `wakeRefresh` and the STEP_77
@@ -1487,10 +1498,13 @@ final class PollCoordinator {
     /// arrived — `.firstProof` for the first account ever proven for the tool, `.switched` for a
     /// change from another account. Throws when the store refused the write; then nothing here
     /// has changed and the previous account is still live in memory and on disk.
-    private func activateAccount(tool: Tool, incoming: AccountKey,
-                                 snapshot: QuotaSnapshot) async throws -> SQLiteStore.PollWrite.Change {
+    /// `writtenAt` is the poll time the reading was written with: the published reading carries
+    /// the same instant, so its products are judged by the time the writer judged them by.
+    private func activateAccount(tool: Tool, incoming: AccountKey, snapshot: QuotaSnapshot)
+        async throws -> (change: SQLiteStore.PollWrite.Change, writtenAt: Date) {
         let previous = liveAccount[tool]
         let now = Date()
+        let writtenAt = clock()
         // Resolve: the incoming account's own last reading and recent samples. A new account has
         // neither. Nothing is changed yet.
         let ownLast = (try? await store?.readLatestPollSnapshot(tool: tool, account: incoming)) ?? nil
@@ -1506,7 +1520,7 @@ final class PollCoordinator {
                 // in memory at this moment is the previous account's.
                 beginPollWrite(tool)
                 let written = try await store.writePoll(snapshot: snapshot,
-                                                        lastLocalActivityAt: nil, now: now)
+                                                        lastLocalActivityAt: nil, now: writtenAt)
                 // The store's own pointer decides whether this was a switch: it wrote the event.
                 if written.change != .none { change = written.change }
             } catch {
@@ -1570,7 +1584,7 @@ final class PollCoordinator {
         Logger.info("Account activated", component: .pollEngine,
                     metadata: ["tool": tool.rawValue, "change": "\(change)",
                                "returning": ownLast == nil ? "no" : "yes"])
-        return change
+        return (change, writtenAt)
     }
 
     /// The incoming account's own stored display state: its last look and its warning episodes.
@@ -1664,9 +1678,13 @@ final class PollCoordinator {
             // A reading for an account other than the live one: activate that account before
             // anything else touches the reading. `arrival` then says how it got here.
             var arrival: SQLiteStore.PollWrite.Change?
+            // The poll time this reading was written with, when an arrival wrote it.
+            var arrivalWrittenAt: Date?
             if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
-                arrival = try await activateAccount(tool: tool, incoming: incoming,
-                                                    snapshot: snapshot)
+                let activated = try await activateAccount(tool: tool, incoming: incoming,
+                                                          snapshot: snapshot)
+                arrival = activated.change
+                arrivalWrittenAt = activated.writtenAt
             } else if let account = snapshot.accountKey, liveIsFirstAccount[tool] == nil {
                 await lookUpFirstAccountAgain(tool: tool, account: account)
             }
@@ -1880,8 +1898,10 @@ final class PollCoordinator {
             }
             gracePolicy.succeeded(tool: tool)
             // The reading's own period spans, resolved after this poll's write attempt and handed
-            // over with it.
-            let reading = newReading(tool, snapshot: snapshot, polledAt: now, restored: false)
+            // over with it. Its poll time is the one the write used (an arrival wrote it earlier,
+            // with its own), so the display judges its split by the instant the writer did.
+            let reading = newReading(tool, snapshot: snapshot, polledAt: arrivalWrittenAt ?? now,
+                                     restored: false)
             let readingSpans = await resolveSpans(for: reading)
             publish(tool, reading)
             viewModel.apply(tool: tool, snapshot: snapshot, forecast: forecastResult,

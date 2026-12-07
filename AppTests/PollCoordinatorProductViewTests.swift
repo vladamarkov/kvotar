@@ -66,6 +66,7 @@ final class PollCoordinatorProductViewTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        SQLiteStore.faultForTesting = nil
         coordinator = nil
         store = nil
         Self.used.append(directory)
@@ -143,6 +144,22 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         try await store.withPool { pool in try pool.write { db in try db.execute(sql: statement) } }
     }
 
+    private struct InjectedFault: Error {}
+
+    /// A fixed clock the test moves by hand.
+    private final class Clock { var now = Date() }
+
+    private func windowIDs() async throws -> [Int64] {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try Int64.fetchAll(db, sql: "SELECT id FROM weekly_windows WHERE tool = 'claude' ORDER BY id")
+            }
+        }
+    }
+
+    /// The week before `weeklyReset`, recorded by an earlier poll.
+    private var previousReset: Date { weeklyReset.addingTimeInterval(-604_800) }
+
     private var section: LocalActivitySection? { viewModel.claudeState.localActivity }
     private var products: [String] { section?.productView?.rows.map(\.name) ?? [] }
     private var total: String? { section?.productView?.totalLeft }
@@ -166,19 +183,31 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         XCTAssertFalse(card.contains("before the week closed"), card)
     }
 
-    /// A relaunch restores the reading and shows the split its latest poll was linked to.
+    /// A relaunch restores the reading and shows the split its latest poll was linked to, also
+    /// when the restored (steadied) reset matches another recorded window: two windows with
+    /// their own saved splits, and the rows say which one was restored.
     func testARestoredReadingShowsThePollLinkedSplit() async throws {
-        await poll(reading(weekly: 46, split: split(["Claude Code", "Chats"])))
-        await poll(reading(weekly: 50))
+        let oneReset = base.addingTimeInterval(2 * 86_400)
+        let twoReset = base.addingTimeInterval(5 * 86_400)
+        await poll(reading(weekly: 30, split: split(["Window One Product"]), weeklyReset: oneReset))
+        await poll(reading(weekly: 46, split: split(["Window Two Product"]), weeklyReset: twoReset))
+        await poll(reading(weekly: 50, weeklyReset: twoReset))
+        let windows = try await windowIDs()
+        XCTAssertEqual(windows.count, 2)
+        // The latest poll stays linked to window two; its stored reset now reads window one's.
+        try await sql("""
+            UPDATE poll_snapshots SET secondary_resets_at = \(Int(oneReset.timeIntervalSince1970))
+            WHERE id = (SELECT MAX(id) FROM poll_snapshots WHERE tool = 'claude')
+            """)
         let relaunched = AppViewModel()
         let restored = makeCoordinator(viewModel: relaunched)
         await restored.restoreForTesting()
         relaunched.selectPeriod(.thisWeek, tool: .claude)
         let shown = await until {
             relaunched.claudeState.localActivity?.productView?.rows.map(\.name)
-                == ["Claude Code", "Chats"]
+                == ["Window Two Product"]
         }
-        XCTAssertTrue(shown)
+        XCTAssertTrue(shown, "\(String(describing: relaunched.claudeState.localActivity?.productView?.rows.map(\.name)))")
         XCTAssertEqual(relaunched.claudeState.localActivity?.productView?.totalLeft?
             .hasPrefix("46% used · split as of "), true)
     }
@@ -214,9 +243,12 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         XCTAssertTrue(ready, "\(String(describing: viewModel.codexState.localActivity?.noSplitLine))")
 
         try await store.writeSetting(key: "usage_breakdown_products_enabled", value: "false")
-        await poll(reading(weekly: 48, split: split(["Written While Off"], limit: 30)))
+        await poll(reading(weekly: 47))
         let hidden = await until { !self.viewModel.productsEnabled }
         XCTAssertTrue(hidden)
+        // The app already knows products are off when this split arrives: it is still saved.
+        await poll(reading(weekly: 48, split: split(["Written While Off"], limit: 30)))
+        await pause()
         XCTAssertEqual(section?.view, .project)
         XCTAssertNil(section?.viewSwitch)
         XCTAssertNil(section?.productView)
@@ -245,6 +277,23 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         XCTAssertNil(total)
         XCTAssertNil(section?.productView?.totalCard)
         XCTAssertEqual(section?.productView?.segments.count, 2)
+    }
+
+    /// The same no-total split once its week has closed: `Last week` keeps the rows, the bar
+    /// and the switch, with no total line and no total card.
+    func testAClosedWeekWithNoWeeklyMeterKeepsItsRows() async throws {
+        await poll(reading(weekly: nil, split: split(["Claude Code", "Chats"]),
+                           weeklyReset: previousReset))
+        await poll(reading(weekly: 12))
+        viewModel.selectPeriod(.lastWeek, tool: .claude)
+        let shown = await until { self.products == ["Claude Code", "Chats"] }
+        XCTAssertTrue(shown, "\(products)")
+        XCTAssertEqual(section?.period, .lastWeek)
+        XCTAssertEqual(section?.viewSwitch, .product)
+        XCTAssertEqual(section?.productView?.segments.count, 2)
+        XCTAssertNil(total)
+        XCTAssertNil(section?.productView?.totalCard)
+        XCTAssertFalse(section?.visibleRows(projectsExpanded: false).contains(.productTotal) ?? true)
     }
 
     // MARK: A failed product lookup
@@ -390,7 +439,162 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         XCTAssertEqual(products, ["Week B Product"])
     }
 
+    /// An identified account whose write for a new week failed shows the reading's own split
+    /// (or its no-split line); when a later refresh's weekly lookup fails, the week shows
+    /// projects only: a failed lookup wins over what the reading held, even with equal evidence.
+    func testAFailedLookupAtARefreshClearsALiveSplit() async throws {
+        try await failedLookupAtARefresh(withSplit: true)
+    }
+
+    func testAFailedLookupAtARefreshClearsANoSplitLine() async throws {
+        try await failedLookupAtARefresh(withSplit: false)
+    }
+
+    private func failedLookupAtARefresh(withSplit: Bool) async throws {
+        let clock = Clock()
+        clock.now = base
+        coordinator.clock = { clock.now }
+        let fiveHourReset = base.addingTimeInterval(600)
+        await poll(reading(weekly: 20, weeklyReset: previousReset))
+        try await sql("ALTER TABLE poll_snapshots RENAME TO poll_snapshots_away")
+        await poll(reading(weekly: 46, split: withSplit ? split(["Live Product"]) : nil,
+                           fiveHourReset: fiveHourReset))
+        viewModel.selectPeriod(.thisWeek, tool: .claude, now: clock.now)
+        let windows = try await windowIDs()
+        XCTAssertEqual(windows.count, 1, "the new week's write failed")
+        let before = await until {
+            withSplit ? self.products == ["Live Product"]
+                : self.section?.noSplitLine == "No product breakdown available for this week."
+        }
+        XCTAssertTrue(before, "\(products) \(String(describing: section?.noSplitLine))")
+
+        try await sql("ALTER TABLE weekly_windows RENAME TO weekly_windows_away")
+        var resolved = 0
+        coordinator.spansResolvedForTesting = { _ in resolved += 1 }
+        clock.now = fiveHourReset.addingTimeInterval(120)
+        viewModel.refreshFreshness(now: clock.now)
+        let refreshed = await until { resolved >= 1 }
+        XCTAssertTrue(refreshed)
+        await pause(100)
+        XCTAssertNil(section?.productView)
+        XCTAssertNil(section?.viewSwitch)
+        XCTAssertNil(section?.noSplitLine)
+    }
+
+    /// The first split after an account arrives is judged by the poll time it was written with,
+    /// not a later one: a supplied start 61 s after the write is refused by the writer, and the
+    /// display refuses it too although the clock moved on during the arrival.
+    func testAnArrivingAccountsSplitIsJudgedByItsWriteTime() async throws {
+        let clock = Clock()
+        clock.now = base
+        coordinator.clock = { clock.now }
+        let later = base.addingTimeInterval(2)
+        coordinator.duringPublishForTesting = { clock.now = later }
+        let start = base.addingTimeInterval(61)
+        let early = WeeklySplit(rows: [WeeklySplit.Row(key: nil, displayName: "Too Early",
+                                                       percentOfLimit: 20, percentOfUsage: 50)!],
+                                windowStartedAt: start, asOf: start)
+        await poll(reading(weekly: 46, split: early))
+        XCTAssertEqual(clock.now, later, "the clock moved during the arrival")
+        viewModel.selectPeriod(.thisWeek, tool: .claude, now: clock.now)
+        let settled = await until {
+            self.section?.period == .thisWeek && (self.section?.noSplitLine != nil || self.drawsProducts)
+        }
+        XCTAssertTrue(settled)
+        XCTAssertNil(section?.productView, "the writer refused it, so the display does too")
+        XCTAssertEqual(section?.noSplitLine, "No product breakdown available for this week.")
+    }
+
+    /// `Last week` shows the previous window's saved split; while the next poll is paused, the
+    /// previous window stops adjoining and the reading on screen is refreshed: its `Last week`
+    /// becomes the assumed week, and the switch and the saved card go with it.
+    func testAPreviousWindowThatStopsAdjoiningTakesItsSplitAway() async throws {
+        let clock = Clock()
+        clock.now = base
+        coordinator.clock = { clock.now }
+        let fiveHourReset = base.addingTimeInterval(600)
+        await poll(reading(weekly: 70, split: split(["Week A Product"]), weeklyReset: previousReset))
+        await poll(reading(weekly: 20, fiveHourReset: fiveHourReset))
+        viewModel.selectPeriod(.lastWeek, tool: .claude, now: clock.now)
+        let a = await until { self.products == ["Week A Product"] }
+        XCTAssertTrue(a, "\(products)")
+        XCTAssertNotNil(section?.productView?.totalCard)
+        let windows = try await windowIDs()
+        let previousID = try XCTUnwrap(windows.first)
+
+        var resolved = 0
+        coordinator.spansResolvedForTesting = { _ in resolved += 1 }
+        var during: (assumed: Bool?, view: LocalActivitySection.ProductView?,
+                     viewSwitch: LocalActivitySection.View?, line: String?)?
+        coordinator.afterPollCachedForTesting = { [weak self] tool in
+            guard let self, tool == .claude, during == nil else { return }
+            try? await self.sql("""
+                UPDATE weekly_windows SET scheduled_reset_at = scheduled_reset_at - 7200
+                WHERE id = \(previousID)
+                """)
+            clock.now = fiveHourReset.addingTimeInterval(120)
+            self.viewModel.refreshFreshness(now: clock.now)
+            _ = await self.until { resolved >= 1 }
+            await self.pause(100)
+            during = (self.viewModel.readingSpans(for: .claude)?.spans[.lastWeek]?.isAssumed,
+                      self.section?.productView, self.section?.viewSwitch, self.section?.noSplitLine)
+        }
+        await poll(reading(weekly: 22, fiveHourReset: clock.now.addingTimeInterval(4 * 3600)))
+        let seen = try XCTUnwrap(during)
+        XCTAssertEqual(seen.assumed, true, "the reading on screen has the assumed dates")
+        XCTAssertNil(seen.view, "no saved card on an assumed week")
+        XCTAssertNil(seen.viewSwitch)
+        XCTAssertNil(seen.line)
+    }
+
+    /// Two saved weeks; only `Last week`'s rows query fails. `This week` keeps its named rows
+    /// before and during the retry that `Last week` needs, and `Last week` recovers once the
+    /// query works.
+    func testOneWeeksFailedRowsLeaveTheOtherWeekDrawn() async throws {
+        await poll(reading(weekly: 70, split: split(["Week A Product"]), weeklyReset: previousReset))
+        await poll(reading(weekly: 40, split: split(["Week B Product"])))
+        let windows = try await windowIDs()
+        let previousID = try XCTUnwrap(windows.first)
+        SQLiteStore.faultForTesting = { query in
+            if query == .splitRows(previousID) { throw InjectedFault() }
+        }
+        await poll(reading(weekly: 42))
+        viewModel.selectPeriod(.thisWeek, tool: .claude)
+        let before = await until { self.products == ["Week B Product"] }
+        XCTAssertTrue(before, "\(products)")
+
+        var duringRetry: [String]?
+        coordinator.beforeProductRetryDeliveryForTesting = { [weak self] _ in
+            duringRetry = self?.products
+        }
+        coordinator.popoverOpened()
+        let retried = await until { self.coordinator.productRetriesForTesting == 1 }
+        XCTAssertTrue(retried)
+        XCTAssertEqual(duringRetry, ["Week B Product"])
+        await pause(100)
+        XCTAssertEqual(products, ["Week B Product"], "after the retry")
+        viewModel.selectPeriod(.lastWeek, tool: .claude)
+        XCTAssertNil(section?.productView, "Last week still cannot be read")
+
+        SQLiteStore.faultForTesting = nil
+        coordinator.popoverOpened()
+        let recovered = await until { self.products == ["Week A Product"] }
+        XCTAssertTrue(recovered, "\(products)")
+    }
+
     // MARK: The setting
+
+    /// The scheduled midnight read reads the setting, with every poll on hold.
+    func testTheMidnightReadReadsTheSetting() async throws {
+        await poll(reading(weekly: 46, split: split(["Claude Code"])))
+        viewModel.selectPeriod(.thisWeek, tool: .claude)
+        _ = await until { self.drawsProducts }
+        try await store.writeSetting(key: "usage_breakdown_products_enabled", value: "false")
+        coordinator.midnightForTesting()
+        let off = await until { !self.viewModel.productsEnabled }
+        XCTAssertTrue(off, "picked up at the midnight read")
+        XCTAssertFalse(drawsProducts)
+    }
 
     /// One app-wide value. In one launch, with no relaunch: turned off and picked up when the
     /// popover opens with every poll failing; a read error hides products although the last
