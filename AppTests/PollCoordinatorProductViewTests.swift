@@ -15,8 +15,17 @@ final class PollCoordinatorProductViewTests: XCTestCase {
 
     // MARK: Doubles
 
-    private actor ScriptedAdapter: AccountAdapter {
+    /// Also a history reader: `bound` stands for the adapter's proof of a live reading, which
+    /// Codex's `Last week` needs before it shows anything of a finished week.
+    private actor ScriptedAdapter: AccountAdapter, CodexHistoryReading {
         private var script: [Result<QuotaSnapshot, Error>] = []
+        private var bound = false
+        func setBound(_ value: Bool) { bound = value }
+        func historyBindingSerial(for account: AccountKey) async -> Int? { bound ? 1 : nil }
+        func fetchWeeklyHistory(serial: Int) async -> CodexHistoryFetch {
+            CodexHistoryFetch(outcome: .discarded(reason: "unsupported"), stillValid: { false })
+        }
+        func signInChanges() async -> Int { 0 }
         func enqueue(_ snapshot: QuotaSnapshot) { script.append(.success(snapshot)) }
         func enqueue(error: Error) { script.append(.failure(error)) }
         func fetchQuotaSnapshot() async throws -> QuotaSnapshot {
@@ -214,8 +223,10 @@ final class PollCoordinatorProductViewTests: XCTestCase {
 
     /// The setting off: no switch, no product view and no no-split line on either tab, picked
     /// up at a Claude poll; a split is still saved while off, and is the one shown once on.
-    /// Codex shows its `Last week` line for a real recorded week; its `This week` never has one.
+    /// Codex shows its `Last week` line for a real recorded week and a proven reading; its
+    /// `This week` never has one.
     func testTheSettingOffHidesProductsOnBothTabsAndStillSaves() async throws {
+        await codex.setBound(true)
         // Codex's previous week, recorded by an earlier poll, so `Last week` is a real week.
         let current = codexReading()
         let previousReset = current.secondaryResetsAt!.addingTimeInterval(-604_800)
@@ -263,6 +274,26 @@ final class PollCoordinatorProductViewTests: XCTestCase {
         XCTAssertEqual(total?.hasPrefix("48% used · split as of "), true)
         XCTAssertEqual(viewModel.codexState.localActivity?.noSplitLine,
                        "No breakdown for last week.")
+    }
+
+    /// An identified Codex reading the adapter did not prove (no binding) shows projects on a
+    /// real recorded `Last week`, with no line and no switch.
+    func testAnUnboundCodexReadingShowsNoLastWeekLine() async throws {
+        let current = codexReading()
+        let previousReset = current.secondaryResetsAt!.addingTimeInterval(-604_800)
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 5, primaryResetsAt: previousReset.addingTimeInterval(-86_400),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 70, secondaryResetsAt: previousReset,
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, source: .appServerRPC,
+            planType: "plus", accountKey: personal), now: previousReset.addingTimeInterval(-86_400))
+        await codex.enqueue(current)
+        await coordinator.pollOnceForTesting(tool: .codex)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        let shown = await until { self.viewModel.codexState.localActivity?.period == .lastWeek }
+        XCTAssertTrue(shown)
+        await pause()
+        XCTAssertNil(viewModel.codexState.localActivity?.noSplitLine)
+        XCTAssertNil(viewModel.codexState.localActivity?.viewSwitch)
     }
 
     /// Rows with no weekly percent keep the rows, the bar and the switch, with no total, from
