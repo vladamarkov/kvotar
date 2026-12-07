@@ -286,10 +286,19 @@ final class LocalPeriodReportTests: XCTestCase {
         XCTAssertEqual(r.totalTokens, (1 + 100) + (10 + 100))
     }
 
+    private func thisWeekThroughTheRecord(_ store: SQLiteStore,
+                                          _ reading: QuotaSnapshot) async throws -> DateInterval {
+        let span = await LocalReportPeriod.thisWeek.span(
+            snapshot: reading, polledAt: livePoll, restored: false, account: alice,
+            store: store, now: liveNow, calendar: utc)
+        return try XCTUnwrap(span.interval)
+    }
+
     /// The whole path the coordinator takes for an identified account: the provider supplies a
-    /// start with a fraction, the stored record keeps it, `LocalPeriodSpan` resolves `This week`
-    /// from that record, and the reader counts the request in the second after the start and not
-    /// the one in the second it falls in, exactly as a read from the reading's own start does.
+    /// start with a fraction, the record keeps it exact beside its whole second, `LocalPeriodSpan`
+    /// resolves `This week` from the exact value, and the reader counts the request in the second
+    /// after the start and not the one in the second it falls in, exactly as a read from the
+    /// reading's own start does.
     func testAFractionalProviderStartCountsFromTheNextWholeSecond() async throws {
         let start = wednesday.addingTimeInterval(0.4)
         let store = try await makeStore([
@@ -298,20 +307,64 @@ final class LocalPeriodReportTests: XCTestCase {
                     input: 90, output: 0)])
         let reading = claude(alice, reset: liveReset, split: split(start: start))
         _ = try await store.writePoll(snapshot: reading, now: livePoll)
-        let span = await LocalReportPeriod.thisWeek.span(
-            snapshot: reading, polledAt: livePoll, restored: false, account: alice,
-            store: store, now: liveNow, calendar: utc)
-        let interval = try XCTUnwrap(span.interval)
-        XCTAssertEqual(interval.start, wednesday.addingTimeInterval(1),
-                       "the stored start is the provider's, rounded up to the whole second")
-        // The same reading read without a record (the fallback) counts the same requests.
+        let interval = try await thisWeekThroughTheRecord(store, reading)
+        XCTAssertEqual(interval.start.timeIntervalSince1970, start.timeIntervalSince1970,
+                       accuracy: 0.001, "the record's exact start")
+        let r = try await read(store, period: .thisWeek, interval: interval)
         let fallback = try XCTUnwrap(reading.liveWeeklyStart(polledAt: livePoll))
         let fromReading = try await read(store, period: .thisWeek,
                                          interval: DateInterval(start: fallback, end: liveNow))
-        let r = try await read(store, period: .thisWeek, interval: interval)
         XCTAssertEqual(r.projects.map(\.name), ["/u/inside"])
         XCTAssertEqual(r.totalTokens, 90)
         XCTAssertEqual(fromReading.projects.map(\.name), ["/u/inside"])
+    }
+
+    /// No supplied start and a provider reset with a fraction: the record's start is the exact
+    /// reset less the week, the same as the live reading's fallback, so the request in the
+    /// boundary second is left out both ways.
+    func testAMissingStartWithAFractionalResetCountsTheSameThroughRecordAndReading() async throws {
+        let reset = liveReset.addingTimeInterval(0.4)
+        let w = liveReset.addingTimeInterval(-week)
+        let store = try await makeStore([
+            request("boundary-second", at: w, project: "/u/before", input: 10, output: 0),
+            request("next-second", at: w.addingTimeInterval(1), project: "/u/inside",
+                    input: 90, output: 0)])
+        let reading = claude(alice, reset: reset)
+        _ = try await store.writePoll(snapshot: reading, now: livePoll)
+        let interval = try await thisWeekThroughTheRecord(store, reading)
+        let fallback = try XCTUnwrap(reading.liveWeeklyStart(polledAt: livePoll))
+        XCTAssertEqual(interval.start.timeIntervalSince1970, fallback.timeIntervalSince1970,
+                       accuracy: 0.001, "record and reading agree to the fraction")
+        let record = try await read(store, period: .thisWeek, interval: interval)
+        let live = try await read(store, period: .thisWeek,
+                                  interval: DateInterval(start: fallback, end: liveNow))
+        XCTAssertEqual(record.projects.map(\.name), ["/u/inside"])
+        XCTAssertEqual(live.projects.map(\.name), ["/u/inside"])
+    }
+
+    /// A row written before the exact values were kept has only the whole second. Its known
+    /// start is kept as it is, not moved: an exact start at second S still counts the request at
+    /// S. (Had the provider's start carried a fraction, that row reads from up to one second
+    /// earlier than the provider's own.)
+    func testAnExactLegacyStartKeepsTheRequestAtItsSecond() async throws {
+        let store = try await makeStore([
+            request("at-start", at: wednesday, project: "/u/at-start", input: 10, output: 0),
+            request("before", at: wednesday.addingTimeInterval(-1), project: "/u/before",
+                    input: 1, output: 0)])
+        let reading = claude(alice, reset: liveReset, split: split(start: wednesday))
+        _ = try await store.writePoll(snapshot: reading, now: livePoll)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    UPDATE weekly_windows
+                    SET provider_started_at_exact = NULL, scheduled_reset_at_exact = NULL
+                    """)
+            }
+        }
+        let interval = try await thisWeekThroughTheRecord(store, reading)
+        XCTAssertEqual(interval.start, wednesday)
+        let r = try await read(store, period: .thisWeek, interval: interval)
+        XCTAssertEqual(r.projects.map(\.name), ["/u/at-start"])
     }
 
     // MARK: - Projects

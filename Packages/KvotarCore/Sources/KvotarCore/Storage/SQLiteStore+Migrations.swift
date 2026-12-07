@@ -1328,7 +1328,9 @@ extension SQLiteStore {
         // reported, when the window was first and last seen, the last weekly meter reading with
         // its time, and the moment Kvotar saw it replaced before its scheduled reset. The start
         // is derived on read when the provider sent none. `last_sighting_seq` orders the
-        // account's sightings when two share a second.
+        // account's sightings when two share a second. Every time is a whole second, the unit
+        // belonging and freshness compare in; the start and the latest reset are also kept exact
+        // (`*_exact`, real seconds) for the bound of a report of that week.
         //
         // `weekly_window_polls` links each `poll_snapshots` row that resolved to a window to that
         // window, so the window of whichever poll the launch restore picks is found again,
@@ -1355,6 +1357,10 @@ extension SQLiteStore {
                 t.column("last_used_pct", .real)
                 t.column("last_used_at", .integer)
                 t.column("observed_end_at", .integer)
+                // The supplied start and the latest reported reset with their fraction, written
+                // beside their whole-second twins; read only for a period's bound.
+                t.column("provider_started_at_exact", .real)
+                t.column("scheduled_reset_at_exact", .real)
             }
             try db.create(
                 index: "weekly_windows_tool_account_reset",

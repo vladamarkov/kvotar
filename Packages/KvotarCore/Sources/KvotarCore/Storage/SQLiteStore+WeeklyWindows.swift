@@ -36,6 +36,11 @@ extension SQLiteStore {
         public let lastUsedAt: Date?
         /// Set only when Kvotar saw the window replaced before its scheduled reset.
         public let observedEndAt: Date?
+        /// `providerStartedAt` with the fraction the provider sent; `nil` on a row written before
+        /// the exact value was kept.
+        public var providerStartedExact: Date? = nil
+        /// `scheduledResetAt` with the fraction the provider sent, likewise.
+        public var scheduledResetExact: Date? = nil
 
         /// The observed end when the window was cut short, the scheduled reset otherwise.
         public var end: Date { observedEndAt ?? scheduledResetAt }
@@ -46,6 +51,20 @@ extension SQLiteStore {
             providerStartedAt ?? scheduledResetAt.addingTimeInterval(
                 -TimeInterval(windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))
         }
+
+        /// The start a report of this week reads from: `start` computed from the exact values the
+        /// provider sent, so it matches a read from the live reading to the fraction (the reader
+        /// then rounds it up, as every period bound). Belonging and freshness keep the
+        /// whole-second `start`. A row with no exact value keeps its whole-second start, which
+        /// can be up to one second earlier than the provider's own when that carried a fraction.
+        public var periodStart: Date {
+            if let providerStartedAt { return providerStartedExact ?? providerStartedAt }
+            return (scheduledResetExact ?? scheduledResetAt).addingTimeInterval(
+                -TimeInterval(windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))
+        }
+
+        /// The end a report of this week reads to: the observed end, else the exact reset.
+        public var periodEnd: Date { observedEndAt ?? scheduledResetExact ?? scheduledResetAt }
     }
 
     /// The saved split of one weekly window.
@@ -170,6 +189,8 @@ extension SQLiteStore {
               let weekly = snapshot.weeklyWindow else { return }
         let tool = snapshot.tool.rawValue
         let reset = epoch(weekly.resetsAt)
+        // Kept beside the whole second, for the period bound only; matching uses `reset`.
+        let exactReset = weekly.resetsAt.timeIntervalSince1970
         let tolerance = weeklyResetTolerance
 
         // The account's previous sighting, before this one changes anything.
@@ -199,23 +220,26 @@ extension SQLiteStore {
                     last_seen_at = ?,
                     last_sighting_seq = ?,
                     earliest_reset_at = MIN(earliest_reset_at, ?),
+                    scheduled_reset_at_exact = CASE WHEN ? >= scheduled_reset_at
+                        THEN ? ELSE scheduled_reset_at_exact END,
                     scheduled_reset_at = MAX(scheduled_reset_at, ?),
                     last_used_pct = COALESCE(?, last_used_pct),
                     last_used_at = COALESCE(?, last_used_at),
                     window_seconds = COALESCE(window_seconds, ?),
                     observed_end_at = NULL
                 WHERE id = ?
-                """, arguments: [now, sighting, reset, reset, weekly.usedPct, usedAt,
-                                 weekly.windowSeconds, match.record.id])
+                """, arguments: [now, sighting, reset, reset, exactReset, reset, weekly.usedPct,
+                                 usedAt, weekly.windowSeconds, match.record.id])
             windowID = match.record.id
         } else {
             try db.execute(sql: """
                 INSERT INTO weekly_windows
                     (tool, account_key, scheduled_reset_at, earliest_reset_at, window_seconds,
-                     first_seen_at, last_seen_at, last_sighting_seq, last_used_pct, last_used_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     first_seen_at, last_seen_at, last_sighting_seq, last_used_pct, last_used_at,
+                     scheduled_reset_at_exact)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [tool, account.rawValue, reset, reset, weekly.windowSeconds,
-                                 now, now, sighting, weekly.usedPct, usedAt])
+                                 now, now, sighting, weekly.usedPct, usedAt, exactReset])
             windowID = db.lastInsertedRowID
         }
         try db.execute(sql: "INSERT INTO weekly_window_polls (poll_id, window_id) VALUES (?, ?)",
@@ -257,13 +281,13 @@ extension SQLiteStore {
                                  product.percentOfLimit, product.percentOfUsage, start,
                                  split.asOf.map(epoch), now, weekly.usedPct])
         }
-        // The window's start is a period bound: a fraction is rounded up to the whole second, as
-        // every period read rounds it (requests are stored to the second), so the record and a
-        // read from the reading itself count the same requests.
-        if let started = split.windowStartedAt {
-            let start = Int(started.timeIntervalSince1970.rounded(.up))
-            try db.execute(sql: "UPDATE weekly_windows SET provider_started_at = ? WHERE id = ?",
-                           arguments: [start, windowID])
+        // The whole-second start serves belonging and freshness; the exact one, beside it, only
+        // the period bound (`WeeklyWindowRecord.periodStart`).
+        if let start {
+            try db.execute(sql: """
+                UPDATE weekly_windows SET provider_started_at = ?, provider_started_at_exact = ?
+                WHERE id = ?
+                """, arguments: [start, split.windowStartedAt?.timeIntervalSince1970, windowID])
         }
     }
 
@@ -350,7 +374,9 @@ extension SQLiteStore {
                 lastSeenAt: requiredDate(row["last_seen_at"]),
                 lastUsedPct: row["last_used_pct"],
                 lastUsedAt: date(row["last_used_at"]),
-                observedEndAt: date(row["observed_end_at"]))
+                observedEndAt: date(row["observed_end_at"]),
+                providerStartedExact: exact(row["provider_started_at_exact"]),
+                scheduledResetExact: exact(row["scheduled_reset_at_exact"]))
             return StoredWindow(record: record, sightingSeq: row["last_sighting_seq"])
         }
     }
@@ -363,5 +389,9 @@ extension SQLiteStore {
 
     private static func date(_ seconds: Int?) -> Date? {
         seconds.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
+
+    private static func exact(_ seconds: Double?) -> Date? {
+        seconds.map { Date(timeIntervalSince1970: $0) }
     }
 }

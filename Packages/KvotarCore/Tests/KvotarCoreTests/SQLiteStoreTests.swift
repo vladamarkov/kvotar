@@ -145,6 +145,14 @@ final class SQLiteStoreTests: XCTestCase {
                             "primary_window_seconds"] {
                     XCTAssertTrue(snapCols.contains(col), "missing poll_snapshots column: \(col)")
                 }
+                // v29 the exact twins of the weekly start and latest reset, for a period's bound.
+                let weekCols = try db.columns(in: "weekly_windows")
+                for col in ["provider_started_at_exact", "scheduled_reset_at_exact"] {
+                    let column = try XCTUnwrap(weekCols.first { $0.name == col },
+                                               "missing weekly_windows column: \(col)")
+                    XCTAssertEqual(column.type, "REAL", col)
+                    XCTAssertFalse(column.isNotNull, col)
+                }
             }
         }
     }

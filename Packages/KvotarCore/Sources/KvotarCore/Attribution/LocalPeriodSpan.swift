@@ -96,7 +96,8 @@ extension LocalReportPeriod {
     /// - `fiveHour`: from the window's start (its reset less its width) to `now`, only for a
     ///   primary that reports a five-hour width. A five-hour window at zero with no reset has not
     ///   started; any other five-hour window with no reset has bounds nobody can know.
-    /// - `thisWeek`: from the current record's start, else
+    /// - `thisWeek`: from the current record's start (`periodStart`, exact where the provider's
+    ///   value was kept), else
     ///   `QuotaSnapshot.liveWeeklyStart(polledAt:)`. A live reading finds its record by its own
     ///   reported weekly reset; a restored reading (`restored`) through the latest poll's link,
     ///   because it carries only the steadied reset. A failed lookup is unknown bounds.
@@ -148,7 +149,7 @@ extension LocalReportPeriod {
                 record = nil
             }
             if self == .thisWeek {
-                let start = record?.start ?? polledAt.flatMap {
+                let start = record?.periodStart ?? polledAt.flatMap {
                     snapshot.liveWeeklyStart(polledAt: $0)
                 }
                 return wrap(interval(now: now, calendar: calendar, currentWeekStart: start))
@@ -158,7 +159,7 @@ extension LocalReportPeriod {
                 guard let previous = try await store.previousWeeklyWindow(
                     tool: snapshot.tool, account: account, before: record) else { return .noRecord }
                 return wrap(interval(now: now, calendar: calendar,
-                                     previousWeek: (previous.start, previous.end)))
+                                     previousWeek: (previous.periodStart, previous.periodEnd)))
             } catch {
                 return .unknownBounds
             }

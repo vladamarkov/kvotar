@@ -677,6 +677,76 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(aAfterThree, splitA)
     }
 
+    // A start with a fraction: belonging and freshness compare the whole second the writer has
+    // always compared (step B's rule); the fraction is kept beside it for a report's bound only.
+
+    /// Week A's start is S + 0.4 s. Week B's first reply carries a start exactly 60 s earlier,
+    /// at S − 60 + 0.4 s, with no start accepted for B yet: within 60 s of A's start, so it is
+    /// A's split, and B saves nothing.
+    func testAForeignSplitSixtySecondsBeforeAFractionalStartIsRejected() async throws {
+        let s = d("2026-11-05T09:00:00Z")
+        try await write(claude(alice, reset: resetA,
+                               split: split(start: s.addingTimeInterval(0.4),
+                                            asOf: d("2026-11-06T11:00:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        let splitA = try await saved(alice, resetA)
+        let recordA = try await window(alice, resetA)
+        XCTAssertEqual(recordA.providerStartedAt, s, "the whole second, as step B keeps it")
+        XCTAssertEqual(try XCTUnwrap(recordA.providerStartedExact).timeIntervalSince1970,
+                       s.timeIntervalSince1970 + 0.4, accuracy: 0.001)
+        XCTAssertEqual(splitA?.windowStartedAt, s, "the saved split keeps its start")
+
+        let foreign = [row("cowork", "Cowork", limit: 2, usage: 100)]
+        try await write(claude(alice, reset: resetB, used: 1,
+                               split: split(foreign, start: s.addingTimeInterval(-60 + 0.4))),
+                        at: "2026-11-11T12:00:00Z")
+        let splitB = try await saved(alice, resetB)
+        let recordB = try await window(alice, resetB)
+        let splitAAfter = try await saved(alice, resetA)
+        XCTAssertNil(splitB, "no product rows saved for B")
+        XCTAssertNil(recordB.providerStartedAt)
+        XCTAssertNil(recordB.providerStartedExact)
+        XCTAssertEqual(splitAAfter, splitA)
+    }
+
+    /// A later reply for week A omits its start and carries new rows with an as-of exactly 60 s
+    /// before the accepted start: not stale, so the new rows replace the old.
+    func testAStartlessUpdateSixtySecondsBeforeAFractionalStartIsSaved() async throws {
+        let s = d("2026-11-05T09:00:00Z")
+        try await write(claude(alice, reset: resetA,
+                               split: split(start: s.addingTimeInterval(0.4),
+                                            asOf: d("2026-11-06T11:00:00Z"))),
+                        at: "2026-11-06T12:00:00Z")
+        let updated = [row("claude_code", "Claude Code", limit: 40, usage: 90),
+                       row("chats", "Chats", limit: 4, usage: 10)]
+        try await write(claude(alice, reset: resetA, used: 44,
+                               split: split(updated, asOf: s.addingTimeInterval(-60 + 0.4))),
+                        at: "2026-11-06T13:00:00Z")
+        let after = try await saved(alice, resetA)
+        XCTAssertEqual(after?.rows, updated)
+        XCTAssertNil(after?.windowStartedAt)
+        let record = try await window(alice, resetA)
+        XCTAssertEqual(record.providerStartedAt, s)
+        XCTAssertEqual(try XCTUnwrap(record.providerStartedExact).timeIntervalSince1970,
+                       s.timeIntervalSince1970 + 0.4, accuracy: 0.001)
+    }
+
+    /// The latest reported reset is kept exact beside its whole second; matching uses the whole
+    /// second, and an earlier jitter never replaces the exact latest.
+    func testTheLatestResetIsKeptExact() async throws {
+        try await write(claude(alice, reset: resetA.addingTimeInterval(0.7)),
+                        at: "2026-11-06T12:00:00Z")
+        try await write(claude(alice, reset: resetA.addingTimeInterval(-20.3)),
+                        at: "2026-11-06T13:00:00Z")
+        let record = try await window(alice, resetA)
+        XCTAssertEqual(record.scheduledResetAt, resetA)
+        XCTAssertEqual(try XCTUnwrap(record.scheduledResetExact).timeIntervalSince1970,
+                       resetA.timeIntervalSince1970 + 0.7, accuracy: 0.001)
+        XCTAssertEqual(record.periodStart.timeIntervalSince1970,
+                       resetA.timeIntervalSince1970 + 0.7 - week, accuracy: 0.001)
+        XCTAssertEqual(record.start, resetA.addingTimeInterval(-week))
+    }
+
     func testSplitWithNoStartIsSaved() async throws {
         try await write(claude(alice, reset: resetA, split: split(asOf: d("2026-11-06T11:00:00Z"))),
                         at: "2026-11-06T12:00:00Z")
