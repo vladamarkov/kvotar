@@ -109,7 +109,12 @@ changes and no request or reply is altered (`AppDelegate`, where `LiveDiagnostic
 
 - Claude `/api/oauth/usage`, `/api/oauth/profile` and the prepaid-credits call (one wrapper on the
   HTTP fetcher);
-- Codex `wham/usage` (the Codex HTTP fetcher);
+- Codex `wham/usage` (the Codex HTTP fetcher); the weekly history request has its own fetcher,
+  which is never wrapped, so its replies are not captured
+  ([usage breakdown](usage-breakdown.md#diagnostics); `CodexAdapterComposition.webClient`; test
+  `CodexHistoryRequestTests.testAHistoryReplyIsNeverCaptured`). Its refusal record holds no
+  headers and no body, the standing-rejection watch does not see it, and its log lines hold a
+  status, a fixed failure category and counts, never a member name;
 - Codex app-server replies to `account/read` and `account/rateLimits/read` (an `onResponse` hook on
   `CodexRPCClient`).
 
@@ -238,8 +243,10 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
 - `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders,
   months of usage, and every account Kvotar has seen (`known_accounts`: the digest, email and plan
   of each, the same digest in every export). It also holds each account's record of weekly
-  windows and Claude's saved splits, product names and percentages included
-  ([usage breakdown](usage-breakdown.md#claudes-saved-split)); the default bundle holds neither. That is why it is behind the consent window. If the copy fails, the manifest
+  windows, Claude's saved splits, product names and percentages included
+  ([usage breakdown](usage-breakdown.md#claudes-saved-split)), and Codex's saved finished weeks
+  with OpenAI's week ids, product keys and figures
+  ([usage breakdown](usage-breakdown.md#what-is-saved)); the default bundle holds none of them. That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.
 
@@ -281,4 +288,3 @@ counts. Bundles from before and after the v27 rollup rebuild import into one ana
 | `kvotar capture --disable` leaves the expiry | It writes `"0"` and deletes the replies but keeps `diagnostics_capture_expires_at`; the app's off switch clears it. Harmless: `"0"` is off whatever the expiry says | Clear the expiry in `Capture.swift` with the next change to it |
 | The starter queries can pick the wrong account | They take the account of the tester's `accounts` row with the newest `updated_at`; two rows with the same time, or a bundle from a restored database whose pointer is older than another bundle's, can pick an account that was not live when the tester looked | Pick the account from the newest bundle by its capture time, with a test, if a real corpus shows the case |
 | Stale code comments | `DiagnosticsBundle.build`'s doc comment says the ordinary bundle has no logs; `LiveDiagnosticsSink.capture` says capture is "beta-gated" | Fix with the next change to either file |
-| Codex's weekly history and capture | No such request; the capturing wrapper labels every Codex web reply `codex_wham_usage` | Ruled 2026-12-07, not built ([usage breakdown](usage-breakdown.md#diagnostics)): the history request goes past the wrapper and is not captured in the first version. Its step F |

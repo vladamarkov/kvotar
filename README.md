@@ -126,7 +126,8 @@ Your usage history stays on your Mac. Kvotar has no analytics, telemetry or cras
 
 Network use is limited to your providers' services, update checks, and links you choose to open.
 Claude quota comes from `api.anthropic.com`; Codex quota comes through the local
-`codex app-server`, with `chatgpt.com` as a fallback. Update checks go to
+`codex app-server`, with `chatgpt.com` as a fallback and, at most once a day, for last week's
+usage by product. Update checks go to
 `updates.kvotar.com`: they include the app version, and the server sees your IP address and the
 request time. Your usage is not uploaded.
 

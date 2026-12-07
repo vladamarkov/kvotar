@@ -1,5 +1,5 @@
 ---
-summary: The agreed rules for the popover's `USAGE BREAKDOWN` section, which replaced `LOCAL ACTIVITY · TODAY` (built through the project view and Claude's product view; the Codex history read and the finished-week view are not built yet) — its period steps and which one opens, the two views (by product, from the provider; by project, from this Mac), where the Elsewhere estimate moves, what Kvotar saves of Claude's weekly split and of Codex's finished weeks, the one new provider request (Codex's weekly history) with its account binding, timing and refusals, the hover cards, and the hidden off switch.
+summary: The agreed rules for the popover's `USAGE BREAKDOWN` section, which replaced `LOCAL ACTIVITY · TODAY` (built: the project view, Claude's product view, Codex's weekly history read and its finished-week view) — its period steps and which one opens, the two views (by product, from the provider; by project, from this Mac), where the Elsewhere estimate moves, what Kvotar saves of Claude's weekly split and of Codex's finished weeks, the one new provider request (Codex's weekly history) with its account binding, timing and refusals, the hover cards, and the hidden off switch.
 read_when: Building or changing the Usage breakdown section, its period switch or its view switch; the period-aware local report by project; where the Elsewhere estimate is shown; decoding or saving Claude's `seven_day_breakdown`; the record of weekly windows and their two ends; the Codex weekly history read, its account binding, its timing, its refusal handling or its diagnostics routing; the section's hover cards; the `usage_breakdown_products_enabled` setting.
 ---
 
@@ -11,9 +11,8 @@ None.
 
 ## Decided
 
-The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Steps A
-to E are built; step F is not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
-steps of [How it lands](#how-it-lands).
+The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **All six
+steps, A to F, are built,** on one branch, in the steps of [How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
    `LOCAL ACTIVITY · TODAY`. A layout in two sub-sections, "On this Mac" and "Other activity",
@@ -93,6 +92,10 @@ steps of [How it lands](#how-it-lands).
     not the Mac's 12/24-hour setting. Reason: `20:43` under a header that says `8:43 pm` read
     as two clocks. Following the Mac's setting everywhere stays the
     [display semantics](display-semantics.md#known-gaps) gap for its Decided 1.
+31. **The dated view and its link are dropped** (maintainer, 2026-12-07). On the Codex tab
+    `This week` shows projects only, and a saved report that matches no recorded window is kept
+    and not shown. Reason: the link served a rare case at the cost of a whole screen; it can come
+    back as its own item. Decided 11 stays true.
 
 Defaults taken while building step E, where the rules above were silent:
 
@@ -103,7 +106,7 @@ Defaults taken while building step E, where the rules above were silent:
 - **While a reading's spans are unknown or expired** the section shows its loading line and no
   view switch.
 - **Codex's `Last week` no-split line lands in step E, with no link,** and Codex's cards for a
-  coding-agent row and a `— not reported` row are written; nothing draws them until step F.
+  coding-agent row and a `— not reported` row are written; step F draws them.
 - **Chip and bar colours follow the row's position** in a fixed palette with none of the status
   colours.
 - **Superseded by Decided 29: the `By project` button kept click-to-pin.** Its click now only
@@ -120,6 +123,26 @@ Defaults taken while building step E, where the rules above were silent:
 - **An ambiguous reset or a failed lookup** draws no product view and no no-split line; only a
   failed read is tried again, at the next read request.
 
+Defaults taken while building step F, where the rules above were silent:
+
+- **Without a binding, Codex products stay hidden,** also when weeks are saved for that account:
+  a reading the adapter did not prove in this launch, and every reading restored at launch,
+  shows `Last week` as projects with no switch and no line, until a proven reading publishes.
+- **A saved week is shown from the next published reading.** A history save never reaches the
+  reading on screen: a product retry is not started, or is dropped, once a history outcome is
+  being written or was written since that reading was published.
+- **A Codex week whose total is missing** keeps its rows and the switch, with no total line and
+  no card, like a Claude split with no weekly total. A week with no `surface` group, or a
+  matched week without figures, reads `No breakdown for last week.`
+- **The Codex total's dates are dates only:** `week ending 11 Nov`, `with data up to 12 Nov`
+  (`d MMM`, the Mac's time zone). Only the shown values carry no time of day, so Decided 30
+  does not apply.
+- **A history 429 with a zero or absent `Retry-After`** waits 120 seconds plus a jitter of up to
+  5 seconds, with the refused-recently floor and no stored hold; a non-zero value takes the
+  shared policy's own wait and hold, from the refusal's time.
+- **The request has a hard deadline:** the earlier of 10 seconds and the ordinary poll's due
+  time. A poll already due sends nothing, and the day's attempt stays spent.
+
 Provisional until the maintainer's look at the running app (coordinator ruling, 2026-12-07):
 
 - **An age under one minute** on the live total's card reads in seconds ("Reported by Anthropic
@@ -129,11 +152,9 @@ Provisional until the maintainer's look at the running app (coordinator ruling, 
 
 ## About this page
 
-This page is the agreed specification for work that is **partly built**: steps A to E are built,
-step F is not. Until a step lands,
-the pages it names describe what the app does; each carries a short pointer here. As each step
-of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
-moves the matching rows out of *Known gaps*.
+This page is the agreed specification for work that is **built**: all six steps of
+[How it lands](#how-it-lands). Each step rewrote the pages named for it, with the code, and
+moved its rows out of *Known gaps*.
 
 Every figure, date and project name in the examples is invented.
 
@@ -164,7 +185,6 @@ What this page does **not** own:
 | **Scheduled end** | The reset time the provider reported for a window |
 | **Observed end** | The moment Kvotar first saw that window replaced, when that was before its scheduled end. A window never seen cut short ended at its scheduled end |
 | **Saved split** | The latest valid split Kvotar kept for one account and one weekly window |
-| **Dated view** | A finished-week split for a week that is not the account's `Last week`, shown under its own date |
 
 ## The section
 
@@ -259,10 +279,6 @@ the rows of the chosen view.
   button's own site. `By product` has no card.
 - **With the off switch off** there is no switch and the project view is drawn in every period
   ([The off switch](#the-off-switch)).
-- **Superseded: the dated product view.** An earlier agreement had a link that opened an older
-  Codex week as a dated view by product. The revised step F plan drops both the link and that
-  view; the other mentions on this page are marked the same way, and step F removes them. The
-  dated title of an assumed `Last week` is not affected: it belongs to the project view.
 - **Whether a period has a split is decided by what was received or saved** for that account and
   window, never by the plan name.
 
@@ -358,23 +374,30 @@ Rules:
   [display semantics](display-semantics.md#one-convention-the-number-says-what-is-left) allows
   where the string itself says so. A product row is a share of consumption, not a gauge, so its
   card carries no `N% left · N% used` bridge line.
-- **`This week` shows the live split, or the saved one for the same window** when the reading
-  carries none.
+- **Claude's `This week` shows the live split, or the saved one for the same window** when the
+  reading carries none. Codex's `This week` has no product view (Decided 28); its `Last week`
+  shows the finished week OpenAI reported for that window, matched by
+  [Weeks and their two ends](#weeks-and-their-two-ends), only for a reading proven in this
+  launch.
 - **A saved split is labelled by when it was reported, never as the week's final figure.** The
   weekly meter can move after the last split arrived. For a closed week, the card gives the last
   meter reading before it closed, and leaves that sentence out when no last reading is known.
-- **Every time is Anthropic's own,** the split's `as_of`: the saved line, the saved card and the
+- **Every Claude time is Anthropic's own,** the split's `as_of`: the saved line, the saved card and the
   age on the live card. With no `as_of`, the saved total reads `46% used · saved split` and the
   cards leave out the sentence that would name the time. The time Kvotar received the reply is
   never shown. The times use the popover's own clock style (Decided 30).
 - **The total is the provider's weekly percent,** from the reading for a live split and from
   the saved split's own reply for a saved one, never a sum of rows. A split that came with no
   weekly percent keeps its rows, its bar and the switch, with no total line and no total card.
+  Codex's total is OpenAI's `used_basis_points` over 100, and its end is OpenAI's own `ends_at`;
+  a Codex week with no total keeps its rows and the switch the same way.
 - **Each row's value comes from its own input:** no figure reads `— not reported`; a figure
   that is not finite or is negative reads `—`, with no card and no bar segment; a figure that
   rounds to zero reads `<1%` when it or the row's usage share is above zero, `0%` otherwise;
   any other figure reads its whole percent, however large. The bar is clamped to its own width.
-- **The name is the provider's display name,** else its key as sent.
+- **The name is the provider's display name,** else its key as sent; Codex's keys take the
+  names in the table above. Codex's row figures are basis points over 100, through the same
+  value rules.
 
 ### When there is no split
 
@@ -414,15 +437,14 @@ One line above the project list says so. It never prints zeros.
   display accepts a split exactly when the writer saved it.
   (`PollCoordinatorProductViewTests.testAnArrivingAccountsSplitIsJudgedByItsWriteTime`)
 - **Codex's `This week` has no line** (Decided 28): projects only, no link, no switch.
-- **Codex's `Last week` line has no link.** No step adds one (see the superseded dated view in
-  [Two views](#two-views)).
+- **Codex's `Last week` line has no link** (Decided 31).
 - **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
   saved record of that window; a week assumed with no adjoining record
   ([Weeks and their two ends](#weeks-and-their-two-ends)) shows projects only.
 - **Nothing is backfilled.** Kvotar keeps a Claude split from the day the build that saves it
   first runs; an earlier week has none.
-- **The Codex line states no delay.** How soon after a week OpenAI publishes is not measured
-  (Known gaps).
+- **Codex's `Last week` without a binding** shows projects, no line and no switch: a reading
+  restored at launch, or one the adapter did not prove.
 
 ## The Elsewhere row
 
@@ -496,9 +518,8 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   allowance, the same width, and a scheduled reset within 60 seconds of exactly one recorded
   window ([quota readings](quota-readings.md#resets) owns the tolerance). The match uses the
   scheduled end; the project list uses the window's end.
-- **Superseded: a report for any week but `Last week` got a dated view** by product, reached
-  from a link. The revised step F plan drops it ([Two views](#two-views)); step F removes this
-  entry.
+- **A report that matches no recorded window, or an older one, is kept and not shown**
+  (Decided 31).
 
 ## Claude's saved split
 
@@ -551,6 +572,12 @@ extent:** a history reply is accepted for an account only when all of these hold
    proved. The fingerprint stays in memory only.
 4. The fingerprint is unchanged when the request is sent and when the reply arrives, and the
    live account's key is still the one the request was built for.
+5. The sign-in file is where it was when its token was read, checked again inside the write
+   that accepts the reply: the Codex home folder and the sign-in path by `lstat` (device,
+   inode, change time), the file by the descriptor its bytes came from (device, inode, size,
+   modification and change time). A switch there and back, by rename, in place, by a link or by
+   the folder, fails this check even when the bytes are the same again; an identity that cannot
+   be read discards the reply. Folders above the Codex home are not checked.
 
 Reason for 3: a second person signing in to the same workspace changes the file, not the
 workspace. A check of the workspace alone would save their history under the first person.
@@ -570,8 +597,14 @@ workspace. A check of the workspace alone would save their history under the fir
 - **Only while something is missing:** the previous weekly window has no saved report, or a
   saved period awaits revision.
 - **Only after a successful ordinary reading,** scheduled by the poll coordinator. The ordinary
-  reading comes first: the attempt is skipped on a busy cycle, while a hold is pending, while
-  polls were refused recently, and after a failed poll ([polling](polling.md#the-hold)).
+  reading comes first: the attempt is skipped on a busy cycle (the first successful poll of a
+  launch, a poll that activated an account, a poll whose wait the reset-boundary check
+  replaced), while a hold is pending, while polls were refused recently, and after a failed
+  poll ([polling](polling.md#the-hold)). The hold and the refused flag are sampled before the
+  poll.
+- **It runs inside the wait after that poll** and never moves the next poll's time, except by a
+  429's own wait. Its deadline is the earlier of 10 seconds and that time. A Re-check, a stop or
+  an account switch abandons it, and a write still queued for it changes nothing.
 - **Opening the popover or changing the period reads what is saved.** Neither sends a request.
 
 ### Refusals
@@ -580,7 +613,7 @@ workspace. A check of the workspace alone would save their history under the fir
 |---|---|
 | 401 or 403 | This optional read stops for that sign-in. No immediate second attempt. The ordinary reading is not marked signed out |
 | 404 | "No report for this account". Remembered for seven days |
-| 429 | The ordinary reading on screen stays. The wait goes to Codex's shared polling policy, `Retry-After` honoured ([polling](polling.md#when-a-poll-is-refused-http-429)) |
+| 429 | The ordinary reading on screen stays. A non-zero `Retry-After` starts Codex's shared wait and hold at the refusal ([polling](polling.md#when-a-poll-is-refused-http-429)); zero or none waits 120 seconds plus up to 5 seconds of jitter, with the refused-recently floor and no stored hold. A health row with endpoint `wham_plan_limit_history` and no headers or body records it |
 | A timeout, a 5xx, a body that does not decode | The last good saved report stays |
 
 A refusal of this read never changes the account's meter: the last ordinary reading keeps its
@@ -745,10 +778,10 @@ command-line tool, and its JSON output does not change.
 | **C** | Built: the local report by project for any period, the period rule, the five-project selection and the rule for keeping a report after a failed read; nothing on screen changes | [Local usage](local-usage.md) |
 | **D** | Built: the section, its period switch and the project view in every period; the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
 | **E** | Built: Claude's product view, the view switch, the no-split lines, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
-| **F** | The Codex history read and the finished-week view | [Codex account](codex-account.md), [polling](polling.md), [credentials](credentials.md), [diagnostics](diagnostics.md), [storage](storage.md), [decision 0006](../decisions/0006-accounts.md), `docs/credentials-and-privacy.md`, `docs/safety-checks.md`, `README.md` |
+| **F** | Built: the Codex history read and the finished-week view | [Codex account](codex-account.md), [polling](polling.md), [credentials](credentials.md), [diagnostics](diagnostics.md), [storage](storage.md), [decision 0006](../decisions/0006-accounts.md), `docs/credentials-and-privacy.md`, `docs/safety-checks.md`, `README.md` |
 
 The user-facing network list in `docs/credentials-and-privacy.md` and `README.md` states what the
-app does today, so it gains the new request only in step F, with the code.
+app does today, so it gained the new request in step F, with the code.
 
 ## Left out, on purpose
 
@@ -783,13 +816,14 @@ app does today, so it gains the new request only in step F, with the code.
 
 ## Known gaps
 
-Everything on this page except steps A to E is unbuilt. The code rows name the step that closes them; the evidence
-rows are what is not known yet.
+Every step is built. The evidence rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| Codex's weekly history is not read | No such request | Step F |
-| The Codex network test pins one address | `NoRefreshNetworkSeamTests` asserts every Codex web request goes to the usage address | Step F keeps that assertion for ordinary polls and adds a separate test for an eligible history request |
+| No real Codex history read yet | Every Codex history test runs on invented fixtures; the reply's period id field (`id`, else `period_id`) and its time format are read leniently | One authorised live read on the maintainer's account |
+| A refusal lifted only by a change seen while running | A 401 or 403 stops the read for that account until Kvotar, while running, sees the sign-in file change and then proves the account; a sign-in changed while Kvotar was closed is not seen | None planned; Codex's own token renewal is such a change |
+| A saved week waits for the next reading | A week saved by the history request shows from the next published reading, not on the reading already on screen | None planned; the next poll publishes it |
+| A history 429 counts on the shared ladder | A refusal of the history request raises Codex's shared refused-recently rung, which also slows the ordinary poll until it decays | None planned; it is the agreed shared wait |
 | How soon OpenAI publishes a finished week | One reply was read 4.9 days after its data date; that is an age, not a delay | Read again on a later day, with the maintainer's go |
 | Claude's split around a weekly reset | Not observed | Read it off the saved splits once step B has run across a reset |
 | Team and Business seats | Not observed on either provider | A tester's capture; until then the section shows what the reading carries |
@@ -1033,6 +1067,37 @@ Step E:
   `testNoProductColourIsAStatusColour`; previews and composition frames in
   `Previews/ProductViewPreviews.swift`)
 
-Step F adds its own. Where the work will sit:
-- The history read: `Packages/CodexAdapter` (`CodexWhamHTTPClient`, `CodexAccountAdapter`),
-  `App/PollCoordinator.swift`.
+Step F:
+
+- The request: `CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)` and `historyURL`, on its own
+  fetcher (`CodexURLSessionFetcher.noRedirects()`, never wrapped by the capturing fetcher),
+  composed for the app by `CodexAdapterComposition.webClient`; the lenient decode
+  `CodexPlanLimitHistory`; one read of the sign-in file for the token, its fingerprint and its
+  identity (`CodexAuthFileReader.signInRead()`, `CodexSignInIdentity`, `identityNow()`). Tests
+  `CodexHistoryRequestTests` (the formed request under the real fetcher, a 302 never followed,
+  the statuses, the decode, the binding, a switch there and back by rename, in place, by a
+  link and by the Codex home folder, nothing captured; fixture
+  `plan_limit_history_personal.json`).
+- The binding: `CodexAccountAdapter` keeps `CodexHistoryBinding` in memory, set by an
+  identified reading of a file that names a workspace (the web path only when
+  `CodexWhamResult.sentFingerprint` equals the adapter's reads), cleared when a poll starts;
+  `CodexHistoryReading` is what the coordinator sees (`historyBindingSerial(for:)`,
+  `fetchWeeklyHistory(serial:)`, `signInChanges()`).
+- What is saved: migration `v30_codex_week_reports`; `SQLiteStore+CodexWeeks.swift`
+  (`beginHistoryAttempt`, `acceptHistory` with its `CodexHistoryTicket` and
+  `CodexHistoryRevocation`, `codexWeekReports`, `clearHistoryRefusal`); `CodexWeekReport`,
+  `CodexHistoryOutcome`. Tests `SQLiteStoreCodexWeeksTests`.
+- Matching and the gate: `CodexWeekMatch.report(for:among:records:)`, `missing(...)`,
+  `CodexHistoryGate`; `ProductSplit.codexWeek`, resolved for a bound reading only
+  (`LocalReportPeriod.resolveReading(…, codexBound:)`). Tests `CodexWeekMatchTests`,
+  `ProductSplitResolutionTests`.
+- The schedule: `PollCoordinator.runHistoryStep` inside the sleeper slot
+  (`sleepRespectingHold(…, before:)`), `historyNumber`, the retry guards in
+  `retryProductsIfNeeded`, `historyRateLimited`. Tests `PollCoordinatorCodexHistoryTests`,
+  `PollCoordinatorProductViewTests.testTheSettingOffHidesProductsOnBothTabsAndStillSaves`,
+  `testAnUnboundCodexReadingShowsNoLastWeekLine`.
+- The render: `DisplayFormatter+ProductView.swift` (`productName(key:tool:)`, the Codex total,
+  `isCodingAgent` for Codex), E-27·codexWeek in `ExplanationRegistry`. Tests
+  `DisplayFormatterProductViewTests` (the Codex cases),
+  `AppViewModelExplanationSnapshotTests.testACodexWeekRecordsItsElementsWithoutNamesOrFigures`,
+  `ExplanationRegistryTests`.

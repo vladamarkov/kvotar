@@ -229,8 +229,8 @@ element each tagged place carries, and its live line.
 | E-24 Most recent | The `◷` marker beside the most recent project | — |
 | E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
 | E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where the card shows on hover only: a click there only selects the project view ([usage breakdown, Decided 29](usage-breakdown.md#decided)) | — |
-| E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, filled from the provider's figures and its own time (`ExplanationRegistry.productCard`) |
-| E-28 Coding agent | A `Claude Code` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
+| E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, and Codex's `·codexWeek`, filled from the provider's figures and its own time or dates (`ExplanationRegistry.productCard`); `·codexWeek` drops "with data up to" with no `data_as_of`, and "OpenAI calls them approximate." unless the reply set its flag |
+| E-28 Coding agent | A `Claude Code`, `Codex CLI`, `Codex desktop` or `Codex exec` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
 | E-29 Less than one | A Claude product row reading `<1%` for a reported 0 % beside a usage share above zero | The whole card `E-29·lessThanOne`, with the name and the share |
 | E-30 Not reported | A product row reading `— not reported` | The whole card `E-30·notReported`, with the name |
 
@@ -355,7 +355,7 @@ keeps every line that starts `| **E-`, and splits each on ` | ` into four cells.
 - there are 24 fixed rows, one per element except E-08, E-25 and E-27 to E-30, whose cards are
   whole-card live rows (`testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch`);
 - every live row matches `liveTemplate`, and every template the registry answers for has a row:
-  no orphan in either direction (`testLiveRowsMatchTheRegistry` — 35 rows,
+  no orphan in either direction (`testLiveRowsMatchTheRegistry` — 36 rows,
   `testNoRegistryTemplateIsMissingFromTheSpec`);
 - a missing or empty fixture **fails**, never skips.
 

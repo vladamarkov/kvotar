@@ -11,6 +11,9 @@ the line of their change.
   the card, as an `Elsewhere` row under the period it measures. On Claude's `This week` and
   `Last week` the card opens on Anthropic's own split of the weekly limit by product, with a
   `By product | By project` switch to go back to this Mac's projects.
+- On Codex's `Last week`, the card can now show OpenAI's own split of that finished week by
+  product (`Codex CLI`, `Codex desktop`, `Work web` and others). Kvotar asks
+  `chatgpt.com` for it at most once a day, after a successful reading.
 
 ## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
 

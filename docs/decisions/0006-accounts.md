@@ -50,6 +50,18 @@ lines are new and undocumented: before about November 2026 almost no file has on
   an old child named the old account; a fresh child followed every switch), not on a promise by
   Codex. A web reply names its own user and workspace, and when the request carried a workspace
   the reply must name that one. A reading without a proven owner is a failed poll: it is not stored and not compared.
+- **The Codex weekly history exception** (2026-12-07). The usage breakdown's history reply
+  (`plan_limit_history`) names no user and no workspace, so it cannot prove its own owner. It is
+  accepted for an account only when all of these hold: the live Codex account is identified; an
+  ordinary reading in this launch proved it, from a sign-in file that names a workspace, the
+  reading's own; the request is built from that reading's account key, its workspace and the
+  fingerprint of the very file read that supplied the token, held in memory only; the
+  fingerprint is unchanged when the request is sent and when the reply arrives, and the live
+  account is still that one; and the file is where it was when the token was read (the Codex
+  home folder and the path by `lstat`, the file by the descriptor its bytes came from), checked
+  again inside the write that accepts the reply. A second sign-in in the same workspace changes
+  the file, not the workspace, so it is never saved under the first person
+  ([usage breakdown](../spec/usage-breakdown.md#whose-history-it-is)).
 - **Proof of owner, Claude.** A Claude reading's owner is the account the profile of the token it
   was read with names. The adapter keeps one pair in memory, the current token and its owner,
   email and plan; nothing about the token is stored. The profile is read once per token, before
@@ -124,6 +136,11 @@ an account; credits for a Business plan; splitting one Claude session between tw
 one workspace, a failed switch write, a crash between the switch and its first reading),
 `SQLiteStoreTokenEventsTests.testTokensCountUnderTheSessionsAccount`,
 `CodexJSONLParserTests.testSessionMetaTagBecomesKey`.
+For the Codex weekly history exception: `CodexHistoryRequestTests` (among them
+`testTheWebReadingIsBoundToTheTokenItSent`, `testASecondSignInInTheSameWorkspaceGetsNoRequest`,
+`testASwitchThereAndBackFailsTheIdentityCheck`), `PollCoordinatorCodexHistoryTests` (among them
+`testASwitchDuringTheRequestSavesNothing`, `testARestoredReadingShowsNoProductsUntilProven`),
+`SQLiteStoreCodexWeeksTests`.
 For Claude: `ClaudeAccountAdapterOwnerTests` (among them `testOwnerComesFromTheProfile`,
 `testSameTokenKeepsItsOwnerWithNoCall`, `testNewTokenOnAColdPollWaitsForTheNextPoll`,
 `testRefusedProfileIsTheUnidentifiedModeAndIsNotAskedAgain`, `testAToBToAEachReadingNamesItsOwnAccount`,
@@ -160,4 +177,5 @@ stored, and session files are only read.
 ## Status
 
 Accepted, 2026-12-04, the maintainer's own work, no issue. Amended 2026-12-06 for Claude
-accounts, the maintainer's own work, no issue.
+accounts, the maintainer's own work, no issue. Amended 2026-12-07 for the Codex weekly history
+exception, the maintainer's own work, no issue.

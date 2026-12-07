@@ -422,7 +422,8 @@ What the usage breakdown shows, in which period and with which cards, is
    `This month` and is inert on the two weeks.
 2. The period switch, a small segmented control, always drawn: a reading that offers only
    `Today` shows that one step.
-3. In a period that has a split (Claude's weeks), the view switch `By product | By project`,
+3. In a period that has a split (Claude's weeks; Codex's `Last week` when OpenAI's finished
+   week matches it, for a reading proven in this launch), the view switch `By product | By project`,
    the same segmented style. Its `By project` segment carries the `By project` card at its own
    place, on hover only: a click selects the project view and pins nothing. It is not drawn without a split
    or with the off switch off.
@@ -430,7 +431,7 @@ What the usage breakdown shows, in which period and with which cards, is
    **The product view** replaces everything below the switches: a bar against the whole weekly
    limit, one segment per product in the row's colour; the total `46% used` with
    `of the weekly limit` on the right (a saved split: `46% used · split as of Tue 10 Nov, 2:03 am`
-   alone); the column heading `Product` and `Weekly limit used` in the sub-heading style; and one
+   alone; a Codex finished week: `22% used` with `week ending 11 Nov` on the right); the column heading `Product` and `Weekly limit used` in the sub-heading style; and one
    row per product: a colour chip, the name and a whole percent. The colours come by row
    position from a fixed palette with none of the status colours. The bar and the total open the
    total's card; a row opens its card only when its value has one.

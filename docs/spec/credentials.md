@@ -99,6 +99,13 @@ what the user sees is [display semantics](display-semantics.md).
   `wham/usage`: when the app-server path fails, or to fill in a missing monthly limit.
   (`CodexWhamHTTPClient.fetchUsage`; `CodexAccountAdapter.fetchViaWham`,
   `supplementMonthlyLimitIfNeeded`) When each leg runs is for the codex-account page.
+- **The same token on the weekly history request.** At most once a day the usage breakdown's
+  history request sends it to `wham/usage/plan_limit_history`, read fresh from the file in the
+  same way, never refreshed, never followed through a redirect
+  ([codex account](codex-account.md#the-weekly-history-request)). That read also records where
+  the file is (`CodexSignInIdentity`: device, inode, size and times of the Codex home folder, the
+  path and the file), held in memory only, never stored or logged, so a switch there and back
+  is seen. (`CodexAuthFileReader.signInRead()`)
 - **The file's state on every poll.** Around every poll, app-server polls included, the adapter
   reads `auth.json` passively to learn whose sign-in it holds ([decision 0006](../decisions/0006-accounts.md)):
   its state (`CodexSignInFile`: absent, unreadable, malformed, or present with `tokens.account_id`
@@ -300,7 +307,6 @@ The rules are in [AGENTS.md](../../AGENTS.md#the-four-safety-rules). In this cod
 | Provider tests miss two paths | No decode-failure test in the Claude provider, and its test does not assert `expiresAt` | Add with the decode fix above |
 | Fixed Codex path | `auth.json` is always read from `~/.codex/`. Codex lets a user move its home folder (`CODEX_HOME`); Kvotar does not follow it. Not checked against a real install | Decide whether to support it; if so, read the variable the way Codex does, with a test |
 | Stale code comments | Inaccessible Keychain read as absent: `ClaudeTokenProvider.credential`, `AdapterHealth.setupRequired`. A re-auth ask that does not exist: `AdapterHealth.reauthRequired`, `headerVerdict`. Sign-in-expired copy described wrongly: `AdapterHealth.credentialExpired`, the `credentialExpired` catch in `PollCoordinator`. "Unparseable" expiry decodes to nil: `KeychainTokenProvider`, `ClaudeCredential.expiresAt`. A fast clock never blocks: `ClaudeAccountAdapter.credentialSkewTolerance`. | Fix with the next change to each file |
-| One more request will carry the Codex token | The web leg sends it to the usage address only | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#codexs-weekly-history)): the weekly history request sends the same token, read fresh and never refreshed. Its step F |
 
 ## Code and tests
 

@@ -241,6 +241,31 @@ pending hold binds the next account's polls too (same test).
 Reason for the hold: around each long lockout, wake and local-activity polls each probed into the
 cooldown and were refused with the same countdown; a relaunch did the same.
 
+### Codex's weekly history request
+
+One optional request, at most once per account per 24 hours
+([usage breakdown](usage-breakdown.md#when-it-is-asked) owns the gate). It runs inside the wait
+after a successful Codex poll, in the same cancellable sleeper slot, so it never overlaps an
+ordinary Codex request and never moves the next poll's time: the next poll stays fixed from the
+poll's completion. Its deadline is the earlier of 10 seconds and that time; a poll already due
+sends nothing. A Re-check, a wake or a stop cancels the slot and abandons it. The hold and the
+refused-recently flag are sampled before the cycle's poll, so a poll made through a hold by
+Re-check gets no history.
+
+A 429 on it, once accepted:
+
+| `Retry-After` | Wait before the next poll | Refused-recently flag | Hold |
+|---|---|---|---|
+| Non-zero | The shared policy's own wait, from the refusal's time (`PollBackoffPolicy.rateLimited`), when it ends later than the fixed time | As for a usage 429 | Set and persisted, as for a usage 429 |
+| `0` or absent | 120 s plus a jitter of 0 to 5 s, from the refusal | Set (`rateLimited(retryAfter: 0)`) | None |
+
+Either way a health row is written with endpoint `wham_plan_limit_history`, no headers and no
+body. A discarded reply installs no wait. (`PollCoordinator.runHistoryStep`,
+`historyRateLimited`, `sleepRespectingHold(…, before:)`; tests
+`PollCoordinatorCodexHistoryTests.testAHistoryRefusalAndTheSharedWait`,
+`testTheRequestStopsAtItsDeadlineAndKeepsThePollTime`, `testRecheckDuringHistoryPollsAtOnce`,
+`testNoRequestThroughAHoldOrAfterARecentRefusal`)
+
 ## Claude's secondary calls
 
 The profile call and the prepaid-balance call share the usage endpoint's account. They are kept
@@ -387,4 +412,3 @@ Rejected after measurement or incidents; don't re-propose without new evidence.
 | Stale code comments | `NullWindowExpeditePolicy` ("base now fixed at 60s"), `TurnBoundaryPolicy` ("60s base"), `PollCoordinator` (`backoff` "starts at 60s", `wakeRefresh` "300s ladder wait", type doc "persisted/decaying base"), `ClaudeAccountAdapter.credentialChanged` ("60 s credential cadence"), `SQLiteStore+PollHealth.swift` ("7-day retention"); `sleepRespectingHold` (says a system sleep ends the wait at the deadline); `TurnBoundaryPolicy` cites a private polling document that is not public | Fix with the next change to each file |
 | `PATTERNS.md` says the poll role includes "proactive slowdown" | That rule was deleted; nothing slows down ahead of a refusal | Remove the words with the next PATTERNS.md edit |
 | Polling word in the "already running" copy | `AlreadyRunningView.Conflict.message` says "Only one app polls at a time" (AgentPilot lock) and "Only one instance polls at a time" (unreachable: a second Kvotar hands off and quits, `SecondInstanceAction.decide`). "polls" breaks the copy rule, and no copy test sweeps this view. The rule has no exceptions | A separate agreed issue: reword the AgentPilot sentence (for example "Only one app can run at a time."), update `AlreadyRunningViewTests` and the private old-name audit pattern, delete the unreachable string, and add the view to a copy sweep |
-| The Codex weekly history read is not built | The poll loop makes only the ordinary readings | Agreed 2026-12-06, not built ([usage breakdown](usage-breakdown.md#when-it-is-asked)): at most one optional request per account per 24 hours, after a successful ordinary reading and never ahead of it; a 429 on it joins Codex's shared wait. Its step F |
