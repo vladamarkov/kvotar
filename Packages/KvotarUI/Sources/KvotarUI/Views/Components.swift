@@ -62,7 +62,7 @@ struct RowView: View {
     var body: some View {
         RowContent(row: row, font: font)
             .explainable(row.explanation ?? .heroPercent, site: row.label,
-                         body: cardBody, live: row.explanationLive?.text,
+                         body: cardBody, live: row.shownLive?.text,
                          bridge: row.explanationBridge?.text)
     }
 

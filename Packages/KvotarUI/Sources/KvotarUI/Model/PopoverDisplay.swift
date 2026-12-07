@@ -76,10 +76,25 @@ public struct LabeledRow: Sendable, Equatable {
     /// snapshot take it from, so the card shown and the card recorded cannot differ. Nil on an
     /// untagged row.
     public func explanationCard(tool: Tool, grain: String?) -> String? {
-        explanation.flatMap {
-            ExplanationRegistry.card($0, tool: tool, grain: grain,
-                                     groupedByAccount: explanationGroupedByAccount)
+        guard let explanation else { return nil }
+        if foldsLiveIntoCard, let live = explanationLive?.text {
+            return ExplanationRegistry.groupedCard(explanation, tool: tool, grain: grain,
+                                                   live: live)
         }
+        return ExplanationRegistry.card(explanation, tool: tool, grain: grain,
+                                        groupedByAccount: explanationGroupedByAccount)
+    }
+
+    /// A grouped card with a live line carries the line inside its body, before the grouping
+    /// sentence, so the grouping sentence stays last.
+    private var foldsLiveIntoCard: Bool {
+        explanationGroupedByAccount && explanationLive?.text != nil
+    }
+
+    /// The live line drawn after the card body: the row's own, unless it is folded into the
+    /// card (`explanationCard`). The popover and the explanation snapshot both read this.
+    public var shownLive: ExplanationLive? {
+        foldsLiveIntoCard ? nil : explanationLive
     }
 }
 

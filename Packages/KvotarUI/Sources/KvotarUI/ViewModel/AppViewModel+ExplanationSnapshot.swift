@@ -246,7 +246,7 @@ private struct ExplanationWalk {
         }
         if let summary = section.summary {
             add(.localActivity, site: site, label: summary.label, value: summary.value,
-                live: summary.explanationLive, card: summary.explanationCard(tool: tool, grain: grain))
+                live: summary.shownLive, card: summary.explanationCard(tool: tool, grain: grain))
             if section.showsRateRows {
                 add(.cacheHit, site: site, label: LocalActivitySection.cacheHitLabel,
                     value: section.cacheHit, live: nil)

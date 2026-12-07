@@ -173,6 +173,17 @@ public enum ExplanationRegistry {
         }
     }
 
+    /// A grouped card that also has a live line, in the order the card reads: the concept, the
+    /// live line, then the grouping sentence last (the summary's E-23 card: the age of the newest
+    /// request comes before "Activity is grouped by … account."). The live line is drawn inside
+    /// the body, so the card shows no separate live line after it.
+    public static func groupedCard(_ element: ExplanationElement, tool: Tool, grain: String? = nil,
+                                   live: String) -> String? {
+        card(element, tool: tool, grain: grain).map {
+            $0 + " " + live + " " + accountGroupingSentence(tool: tool)
+        }
+    }
+
     /// The card for `element` on `tool`, or `nil` where the spec cell reads "—" (inert) and for
     /// E-08, which has no fixed cell (D-90). `grain` is the D-58 window-grain word (`5-hour` /
     /// `Weekly` / `Monthly`) that fills the Codex placeholders — the tab's primary row is
