@@ -1677,4 +1677,232 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertTrue(landed)
         XCTAssertEqual(viewModel.dailyReport(for: .codex)?.report?.dayStart, tomorrow)
     }
+
+    // MARK: Spans resolved per reading
+
+    private func codexSplit(start: Date) -> WeeklySplit {
+        WeeklySplit(rows: [WeeklySplit.Row(key: "codex", displayName: "Codex",
+                                           percentOfLimit: 20, percentOfUsage: 100)!],
+                    windowStartedAt: start, asOf: nil)
+    }
+
+    /// Holds every period read at its finish until `release` is set.
+    private final class Gate { var held = 0; var release = false }
+
+    private var shownWeekProjects: [String?] {
+        viewModel.codexState.localActivity?.projects.map(\.fullName) ?? []
+    }
+
+    /// An account not identified, a weekly reset three days out and a split whose start is two
+    /// minutes after the 12:00 poll: at 12:00 the start is too far ahead (more than 60 s after the
+    /// poll), so This week is the fallback week and counts `/sunday`; at 12:03 the identical reply
+    /// accepts the start. The fallback week's report is not drawn for the 12:03 reading, and a read
+    /// of the fallback week held across the 12:03 poll is never handed over.
+    func testASuppliedStartAcceptedOnlyAtTheLaterPollNeverDrawsTheFallbackWeek() async throws {
+        let clock = TestClock()
+        let noon = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 600).rounded(.down))
+        clock.now = noon
+        coordinator.clock = { clock.now }
+        let start = noon.addingTimeInterval(120)
+        let reset = noon.addingTimeInterval(3 * 86_400)
+        try await todaysSession("sunday", account: nil, tokens: 900, project: "/sunday",
+                                ago: Date().timeIntervalSince(noon) + 2 * 86_400)
+        try await todaysSession("after", account: nil, tokens: 100, project: "/after",
+                                ago: Date().timeIntervalSince(noon) - 150)
+        let reply = reading(.unidentified, used: 9, plan: "plus", email: nil, weekly: 20,
+                            weeklyResetsAt: reset, weeklySplit: codexSplit(start: start))
+        await poll(reply)
+        viewModel.selectPeriod(.thisWeek, tool: .codex, now: clock.now)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let first = await until { self.shownWeekProjects == ["/sunday"] }
+        XCTAssertTrue(first, "the 12:00 reading's fallback week: \(shownWeekProjects)")
+
+        // Cached render: the 12:03 reading arrives while its own read is held.
+        let gate = Gate()
+        coordinator.beforePeriodFinishForTesting = {
+            gate.held += 1
+            while !gate.release { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        clock.now = noon.addingTimeInterval(180)
+        await poll(reply)
+        viewModel.selectPeriod(.thisWeek, tool: .codex, now: clock.now)
+        XCTAssertFalse(shownWeekProjects.contains("/sunday"),
+                       "the fallback week is not drawn for the 12:03 reading")
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .loading)
+        gate.release = true
+        let second = await until { self.shownWeekProjects == ["/after"] }
+        XCTAssertTrue(second, "the accepted start's week: \(shownWeekProjects)")
+
+        // Held completion: a read made for the 12:00 reading, held while the 12:03 one arrives.
+        clock.now = noon
+        coordinator.beforePeriodFinishForTesting = nil
+        await poll(reply)
+        _ = await until { self.shownWeekProjects == ["/sunday"] }
+        var applied: [LocalPeriodReportState] = []
+        coordinator.onPeriodReportAppliedForTesting = { _, period, state in
+            if period == .thisWeek { applied.append(state) }
+        }
+        var arrived = false
+        coordinator.beforePeriodPublishForTesting = { [weak self] in
+            guard let self, !arrived else { return }
+            arrived = true
+            clock.now = noon.addingTimeInterval(180)
+            await self.poll(reply)
+        }
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let landed = await until {
+            applied.contains { $0.report?.projects.map(\.name) == ["/after"] }
+        }
+        XCTAssertTrue(landed, "\(applied)")
+        XCTAssertFalse(applied.contains { $0.report?.projects.contains { $0.name == "/sunday" } == true },
+                       "the 12:00 read is never handed over for the 12:03 reading: \(applied)")
+    }
+
+    /// A five-hour window with no reset: at 0 % it has not started (nothing recorded), and that
+    /// result is held; the next reading reports 10 % and still no reset, so its bounds cannot be
+    /// known. The section says the figures are unavailable, never "nothing recorded".
+    func testAResetlessFiveHourGoingToTenPercentIsUnavailableNotEmpty() async throws {
+        func resetless(_ used: Double) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: used, primaryResetsAt: nil,
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: 20,
+                          secondaryResetsAt: Date().addingTimeInterval(4 * 86_400),
+                          secondaryWindowSeconds: 604_800, rateLimitReached: false,
+                          source: .appServerRPC, email: "name@example.com", planType: "prolite",
+                          accountKey: personal)
+        }
+        var applied: [LocalPeriodReportState] = []
+        coordinator.onPeriodReportAppliedForTesting = { _, period, state in
+            if period == .fiveHour { applied.append(state) }
+        }
+        await poll(resetless(0))
+        viewModel.selectPeriod(.fiveHour, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .fiveHour, reason: "test")
+        let cached = await until { applied.contains(.noSpan(.notStarted)) }
+        XCTAssertTrue(cached, "the unstarted result is held: \(applied)")
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .empty)
+
+        await poll(resetless(10))
+        viewModel.selectPeriod(.fiveHour, tool: .codex)
+        XCTAssertEqual(viewModel.codexState.localActivity?.period, .fiveHour)
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .unavailable,
+                       "10 % with no reset: bounds nobody can know")
+    }
+
+    /// An identified account whose record says the week began Friday. Monday's reply supplies a
+    /// later start, but its poll write fails, so the record still says Friday and the week counts
+    /// `/weekend`. The identical next reply is written, and the record moves to Monday: the
+    /// Friday week's report (with `/weekend`) is not drawn for that reading, and a read of the
+    /// Friday week held across that poll is never handed over.
+    func testAFailedWriteThenASuccessfulRetryNeverDrawsTheWeekendProject() async throws {
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let friday = now.addingTimeInterval(-4 * 86_400)
+        let monday = now.addingTimeInterval(-86_400)
+        let reset = friday.addingTimeInterval(604_800)
+        try await todaysSession("weekend", account: personal, tokens: 900, project: "/weekend",
+                                ago: 2.5 * 86_400)
+        try await todaysSession("recent", account: personal, tokens: 100, project: "/recent",
+                                ago: 3600)
+        func reply(_ start: Date) -> QuotaSnapshot {
+            reading(personal, used: 9, plan: "prolite", email: "name@example.com", weekly: 20,
+                    weeklyResetsAt: reset, weeklySplit: codexSplit(start: start))
+        }
+        func writes(fail: Bool) async throws {
+            try await store.withPool { pool in
+                try pool.write { db in
+                    try db.execute(sql: fail
+                        ? """
+                          CREATE TRIGGER fail_weekly BEFORE UPDATE ON weekly_windows
+                          BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END
+                          """
+                        : "DROP TRIGGER fail_weekly")
+                }
+            }
+        }
+        await poll(reply(friday))
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let fridayWeek = await until { self.shownWeekProjects == ["/weekend", "/recent"] }
+        XCTAssertTrue(fridayWeek, "\(shownWeekProjects)")
+
+        try await writes(fail: true)
+        await poll(reply(monday))
+        let stillFriday = await until { self.shownWeekProjects == ["/weekend", "/recent"] }
+        XCTAssertTrue(stillFriday, "the record still says Friday: \(shownWeekProjects)")
+        try await writes(fail: false)
+
+        // Cached render: the written retry arrives while its own read is held.
+        let gate = Gate()
+        coordinator.beforePeriodFinishForTesting = {
+            gate.held += 1
+            while !gate.release { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        await poll(reply(monday))
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        XCTAssertFalse(shownWeekProjects.contains("/weekend"),
+                       "the record moved to Monday: \(shownWeekProjects)")
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .loading)
+        gate.release = true
+        let mondayWeek = await until { self.shownWeekProjects == ["/recent"] }
+        XCTAssertTrue(mondayWeek, "\(shownWeekProjects)")
+        coordinator.beforePeriodFinishForTesting = nil
+    }
+
+    /// The same failed write and retry, the Friday week's read pending while the retry lands: it
+    /// is never handed over.
+    func testAFridayReadPendingAcrossTheRetryIsNeverHandedOver() async throws {
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let friday = now.addingTimeInterval(-4 * 86_400)
+        let monday = now.addingTimeInterval(-86_400)
+        let reset = friday.addingTimeInterval(604_800)
+        try await todaysSession("weekend", account: personal, tokens: 900, project: "/weekend",
+                                ago: 2.5 * 86_400)
+        try await todaysSession("recent", account: personal, tokens: 100, project: "/recent",
+                                ago: 3600)
+        func reply(_ start: Date) -> QuotaSnapshot {
+            reading(personal, used: 9, plan: "prolite", email: "name@example.com", weekly: 20,
+                    weeklyResetsAt: reset, weeklySplit: codexSplit(start: start))
+        }
+        await poll(reply(friday))
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_weekly BEFORE UPDATE ON weekly_windows
+                    BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END
+                    """)
+            }
+        }
+        await poll(reply(monday))
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DROP TRIGGER fail_weekly") }
+        }
+        await settle()
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        // Only this read is in flight: it reads the Friday week (the record's) and is held at
+        // its hand-over while the written retry reaches the screen.
+        var applied: [LocalPeriodReportState] = []
+        var afterRetry: [LocalPeriodReportState] = []
+        var retried = false, retryOnScreen = false
+        coordinator.onPeriodReportAppliedForTesting = { _, period, state in
+            guard period == .thisWeek else { return }
+            applied.append(state)
+            if retryOnScreen { afterRetry.append(state) }
+        }
+        coordinator.beforePeriodPublishForTesting = { [weak self] in
+            guard let self, !retried else { return }
+            retried = true
+            await self.poll(reply(monday))
+            retryOnScreen = true
+        }
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let landed = await until {
+            applied.contains { $0.report?.projects.map(\.name) == ["/recent"] }
+        }
+        XCTAssertTrue(landed, "\(applied)")
+        XCTAssertTrue(retried)
+        XCTAssertFalse(afterRetry.contains { $0.report?.projects.contains { $0.name == "/weekend" } == true },
+                       "the Friday read is never handed over after the retry: \(applied)")
+        XCTAssertFalse(applied.contains { $0.report?.projects.contains { $0.name == "/weekend" } == true },
+                       "the held Friday read is dropped: \(applied)")
+        XCTAssertEqual(shownWeekProjects, ["/recent"])
+    }
 }
