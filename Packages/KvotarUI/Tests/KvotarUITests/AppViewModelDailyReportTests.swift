@@ -28,7 +28,7 @@ final class AppViewModelDailyReportTests: XCTestCase {
             name: "/u/kvotar", tokens: 500,
             models: [.init(model: "claude-fable-5-1", tokens: 500, value: 0.01)],
             latestEventAt: now, value: 0.01)
-        return DailyLocalReport(tool: tool, dayStart: now.addingTimeInterval(-14 * 3600),
+        return DailyLocalReport(tool: tool, dayStart: Calendar.current.startOfDay(for: now),
                                 readUntil: now, totalTokens: 500, sessionCount: 1,
                                 cacheHitRatio: nil, projects: [p], lastEventAt: now, value: 0.01)
     }

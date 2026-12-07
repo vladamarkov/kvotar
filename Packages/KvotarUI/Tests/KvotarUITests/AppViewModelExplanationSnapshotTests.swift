@@ -66,7 +66,7 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
     /// A day whose one project and one model are the strings the privacy assertion hunts for.
     private func dailyReport() -> DailyLocalReport {
         DailyLocalReport(
-            tool: .claude, dayStart: now.addingTimeInterval(-8 * 3600), readUntil: now,
+            tool: .claude, dayStart: Calendar.current.startOfDay(for: now), readUntil: now,
             totalTokens: 1_200, sessionCount: 1, cacheHitRatio: 0.5,
             projects: [DailyLocalReport.Project(
                 name: "/Users/u/\(project)", tokens: 1_200,

@@ -14,6 +14,20 @@ extension DisplayFormatter {
     /// The projects shown before `N more projects`.
     static let shownProjectLimit = 5
 
+    /// `state` as far as it is the current local day's: a report (or a kept one) of another day
+    /// is not drawn, so yesterday's projects and value never stand under today.
+    static func todayOnly(_ state: DailyLocalReportState, now: Date) -> DailyLocalReportState {
+        let today = LocalDayPolicy.dayStart(now: now, calendar: .current)
+        switch state {
+        case .available(let report) where report.dayStart != today:
+            return .loading
+        case .unavailable(let retained?, let failedAt) where retained.dayStart != today:
+            return .unavailable(retained: nil, failedAt: failedAt)
+        default:
+            return state
+        }
+    }
+
     /// Builds the section for one tool's render. `period` is the reader's pick for this tab
     /// (`nil`: none this session); the shown step falls back to the opening step when the
     /// reading no longer offers it. `snapshot` is the reading the header draws; its expired
@@ -33,6 +47,9 @@ extension DisplayFormatter {
                                      staleAsOf: Date? = nil, retrospective: Bool = false,
                                      now: Date) -> LocalActivitySection {
         let snapshot = rawSnapshot?.degradingExpiredWindows(now: now)
+        // Today's report is drawn only for the local day it is now: after midnight, until the
+        // new day's read arrives, the step is loading and the value row shows no figure.
+        let state = state.map { todayOnly($0, now: now) }
         let period = UsageBreakdownPeriods.selectedStep(picked: picked, selection: selection,
                                                         snapshot: snapshot)
         let steps = UsageBreakdownPeriods.steps(snapshot: snapshot).map {

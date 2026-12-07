@@ -8,7 +8,10 @@ import KvotarCore
 final class DisplayFormatterLocalActivityTests: XCTestCase {
 
     private let now = Date(timeIntervalSince1970: 1_789_048_800)   // 2026-09-10 14:00 UTC
-    private var dayStart: Date { now.addingTimeInterval(-14 * 3600) }
+    /// Today's local midnight: the day the report is of, so it is drawn under `Today`.
+    private var dayStart: Date { Calendar.current.startOfDay(for: now) }
+    /// The origin the fixture's event times are given from.
+    private var eventBase: Date { now.addingTimeInterval(-14 * 3600) }
 
     private func snapshot(plan: String = "pro", tool: Tool = .claude) -> QuotaSnapshot {
         QuotaSnapshot(tool: tool, primaryUsedPct: 38,
@@ -30,7 +33,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         DailyLocalReport.Project(
             name: name, tokens: tokens,
             models: models.map { .init(model: $0.0, tokens: $0.1, value: 0.1) },
-            latestEventAt: dayStart.addingTimeInterval(at), value: 0.5)
+            latestEventAt: eventBase.addingTimeInterval(at), value: 0.5)
     }
 
     private func report(_ projects: [DailyLocalReport.Project], tool: Tool = .claude,
@@ -48,7 +51,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
     private func surface(_ bucket: String, tokens: Int, at: TimeInterval)
         -> DailyLocalReport.Surface {
         DailyLocalReport.Surface(bucket: bucket, tokens: tokens,
-                                 latestEventAt: dayStart.addingTimeInterval(at))
+                                 latestEventAt: eventBase.addingTimeInterval(at))
     }
 
     private func codexSection(_ surfaces: [DailyLocalReport.Surface]) -> LocalActivitySection {
@@ -140,7 +143,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         XCTAssertEqual(s.projects[2].models.map(\.name), ["Unknown model"])
         XCTAssertEqual(s.moreCount, 0)
         XCTAssertEqual(s.valueRows.map(\.value), ["$2.00", "$8.20", "$33.97"])
-        XCTAssertEqual(s.lastEventAt, dayStart.addingTimeInterval(13 * 3600))
+        XCTAssertEqual(s.lastEventAt, eventBase.addingTimeInterval(13 * 3600))
         XCTAssertEqual(s.readAt, now)
     }
 
