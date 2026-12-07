@@ -255,8 +255,10 @@ revokes its ticket, so a write still queued for it changes nothing. The acceptin
 also carries the poll's time and refuses to commit after it, so a write the timer could not
 cancel in time changes nothing either. Right before each ordinary Codex request the loop waits
 out a pending hold, a history 429's zero-`Retry-After` wait, and a history outcome still being
-written, whichever path woke it; the 429's wait is published synchronously, before its health
-row or cooldown is written. A Re-check still goes through a hold. The hold and the
+written while it can still land (a write past the poll's time or revoked holds nothing, as the
+database will refuse it), whichever path woke it. The 429's wait is published synchronously,
+before its health row or cooldown is written, and handed to the running wait at once, so a short
+`Retry-After` is kept even while that bookkeeping is slow. A Re-check still goes through a hold. The hold and the
 refused-recently flag are sampled before the cycle's poll, so a poll made through a hold by
 Re-check gets no history.
 
@@ -276,6 +278,8 @@ body. A discarded reply installs no wait. (`PollCoordinator.runHistoryStep`,
 `testTheLoopIsNotHeldByADelayedReservation`, `testTheLoopKeepsItsTimeThroughAnEightSecondSuccess`,
 `testTheLoopDoesNotPollThroughAHoldWhoseBookkeepingIsBlocked`,
 `testAQueuedWriteAfterThePollsTimeIsRefusedByTheDatabase`,
+`testTheLoopIsNotHeldByAWriteThatCanNoLongerLand`,
+`testAnAcceptedWaitReachesTheSleeperBeforeItsBookkeeping`,
 `testCancellingTheSlotAfterDeliveryChangesNothing`, `testRecheckDuringHistoryPollsAtOnce`,
 `testNoRequestThroughAHoldOrAfterARecentRefusal`)
 

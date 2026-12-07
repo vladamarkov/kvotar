@@ -590,7 +590,9 @@ extent:** a history reply is accepted for an account only when all of these hold
    check even when the bytes are the same again; an identity that cannot be read discards the
    reply. A whole Codex home moved away and back with its files untouched passes: the file is
    the same file, so the data is that account's. The plain-file rule is checked again right
-   before the attempt is reserved, so a link installed after the reading spends nothing.
+   before the attempt is reserved and once more inside the reserving transaction, before the
+   attempt is written, so a link installed after the reading, or while the reservation waits
+   for the database, spends nothing.
    Folders above the Codex home are not checked.
 
 Reason for 3: a second person signing in to the same workspace changes the file, not the
@@ -625,8 +627,9 @@ workspace. A check of the workspace alone would save their history under the fir
   reserved stays, and anything later changes nothing. The accepting transaction carries that
   time and refuses to commit after it. The ordinary Codex poll is guarded at its own start: it
   waits out a hold and a history 429's wait, both published as soon as the 429 is accepted and
-  before any bookkeeping is written, whichever path woke the loop; a Re-check still goes through
-  a hold, as for any hold. A Re-check, a wake, an alignment poll, the
+  before any bookkeeping is written, and handed to the running wait at once, whichever path woke
+  the loop; a history write still in flight holds it only while that write can still land. A
+  Re-check still goes through a hold, as for any hold. A Re-check, a wake, an alignment poll, the
   tripwire, a stop or an account switch cancels it, and cancelling it revokes its ticket, so a
   write still queued for it changes nothing.
 - **Opening the popover or changing the period reads what is saved.** Neither sends a request.
@@ -850,6 +853,7 @@ Every step is built. The evidence rows are what is not known yet.
 | The history refusal record end to end | The coordinator test checks a history 429's health row by its endpoint only; its empty header and body fields, and the refusal in an exported fixture, are not checked through the app | A test over the actual history row and a fixture export |
 | An unfinished saved week through a failed request | The store test of a timeout and a bad body starts from a complete saved week; an unfinished one through a timeout, a 5xx and a bad body is not tested | A store test from an unfinished week |
 | Replacing one period reads every saved week | The accepting write loads all of an account's saved weeks and rows to find the one period it replaces, so its cost grows with the kept history | A lookup by period id |
+| The accepting write crossing its deadline mid-transaction | The store test covers a write that starts late; the rollback for one that starts in time and crosses the deadline while it runs is not exercised | A fixture that blocks inside the transaction |
 | A rename of the very same file back | The rename test writes a fresh copy of A's bytes; moving the original file aside and renaming that same inode back is not exercised (it would keep its identity, and its bytes are A's) | A fixture that renames the same inode back |
 | The loop's busy rule is tested indirectly | Most coordinator tests drive one cycle through a test entry that takes the busy flag from the caller. The real-loop tests pass through the first-success exclusion (the first poll sends no request), but the activation and reset-boundary exclusions are checked only by reading the code | A real-loop test for each |
 | A saved week waits for the next reading | A week saved by the history request shows from the next published reading, not on the reading already on screen | None planned; the next poll publishes it |
@@ -1134,6 +1138,9 @@ Step F:
   `testAQueuedWriteAfterThePollsTimeIsRefusedByTheDatabase`,
   `testAStepWaitingWhileAnotherSignInIsProvenLiftsNothing`,
   `testALinkInstalledAfterThePollGetsNoReservation`,
+  `testALinkInstalledWhileTheReservationWaitsSpendsNothing`,
+  `testTheLoopIsNotHeldByAWriteThatCanNoLongerLand`,
+  `testAnAcceptedWaitReachesTheSleeperBeforeItsBookkeeping`,
   `testARefusalIsLiftedByASwitchSeenAfterARelaunch`,
   `testNothingMissingSendsNothingAndReservesNothing`, `testARefusedHistoryLeavesTheMeterAndItsAge`,
   `testAnEarlyResetWeekIsMatchedOnceAndNotAskedAgain`,
