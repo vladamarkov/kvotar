@@ -188,7 +188,7 @@ extension LocalReportPeriod {
     ///   successful lookup that finds no current record or no adjoining one (and an account that
     ///   is not identified, which never has one) assumes the week: the seven days (7 × 86,400 s,
     ///   a window's width) that end where `This week` starts (`assumed`). A failed lookup is
-    ///   `lookupFailed`, never assumed. A weekly window with no usable reset gives both weeks
+    ///   `lookupFailed`, and an identified account with no store unknown bounds, never assumed. A weekly window with no usable reset gives both weeks
     ///   unknown bounds.
     /// - `thisMonth`: from the monthly limit's cycle start to `now`.
     ///
@@ -231,6 +231,10 @@ extension LocalReportPeriod {
                 } catch {
                     return .lookupFailed
                 }
+            } else if self == .lastWeek, store == nil, let account, !account.isUnidentified {
+                // An identified account whose store is unavailable: an adjoining record may
+                // exist where it cannot be read, so the week is not assumed.
+                return .unknownBounds
             } else {
                 record = nil
             }

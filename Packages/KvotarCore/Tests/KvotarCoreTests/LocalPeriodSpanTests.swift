@@ -146,6 +146,25 @@ final class LocalPeriodSpanTests: XCTestCase {
         XCTAssertEqual(lastWeek, .lookupFailed)
     }
 
+    /// An identified account whose store is unavailable: an adjoining record may exist where it
+    /// cannot be read, so Last week has unknown bounds (unavailable figures), never an assumed
+    /// week. That differs from a successful lookup in an empty store (assumed) and from the
+    /// account that is not identified, which never has a record (assumed with or without a store).
+    func testAnUnavailableStoreNeverAssumesTheWeekOfAnIdentifiedAccount() async {
+        let now = d("2026-11-06T12:00:00Z")
+        func noStore(_ account: AccountKey) async -> LocalPeriodSpan {
+            await LocalReportPeriod.lastWeek.span(
+                snapshot: claude(account, reset: resetA), polledAt: now, restored: false,
+                account: account, store: nil, now: now, calendar: calendar)
+        }
+        let unavailable = await noStore(alice)
+        XCTAssertEqual(unavailable, .unknownBounds)
+        let emptyStore = await span(.lastWeek, claude(alice, reset: resetA), now: now)
+        XCTAssertEqual(emptyStore, assumedWeek(endingAt: resetA.addingTimeInterval(-week)))
+        let unidentified = await noStore(.unidentified)
+        XCTAssertEqual(unidentified, assumedWeek(endingAt: resetA.addingTimeInterval(-week)))
+    }
+
     func testAnUnidentifiedAccountUsesTheReadingAndAssumesLastWeek() async {
         let now = d("2026-11-06T12:00:00Z")
         let s = claude(.unidentified, reset: resetA)
