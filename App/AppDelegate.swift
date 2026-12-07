@@ -566,6 +566,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.coordinator = coordinator
         // First-run "Re-check" button → force an immediate re-poll of that tool (STEP_30).
         viewModel.onRecheck = { [weak coordinator] tool in coordinator?.recheck(tool: tool) }
+        // A Usage breakdown period other than today was picked → read its local report.
+        viewModel.onRequestPeriodReport = { [weak coordinator] tool, period in
+            coordinator?.refreshPeriodReport(tool, period, reason: "period")
+        }
         viewModel.onConnectClaudeApp = { [weak coordinator] in
             Task { await coordinator?.connectClaudeApp() }
         }
