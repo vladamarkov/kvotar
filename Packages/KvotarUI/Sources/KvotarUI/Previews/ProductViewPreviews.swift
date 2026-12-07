@@ -102,10 +102,66 @@ enum ProductViewPreviewFixture {
     }
 }
 
+extension ProductViewPreviewFixture {
+    /// A live model for Codex's matched `Last week`: the synthetic reading, its spans, its
+    /// finished week and a project report, so a click on `By project` or `By product` re-renders
+    /// through the real formatter, and the pick carries to Claude's tab. Times are relative to
+    /// the moment the preview opens, so the reading never looks expired.
+    @MainActor
+    static func codexModel(view: LocalActivitySection.View? = nil) -> AppViewModel {
+        let now = Date()
+        let weekEnd = now.addingTimeInterval(-3 * 86_400 - 9 * 3600)
+        let weekStart = weekEnd.addingTimeInterval(-604_800)
+        let snapshot = QuotaSnapshot(tool: .codex, primaryUsedPct: 9,
+                                     primaryResetsAt: weekEnd.addingTimeInterval(604_800),
+                                     primaryWindowSeconds: 604_800, secondaryUsedPct: nil,
+                                     secondaryResetsAt: nil, rateLimitReached: false,
+                                     planType: "plus")
+        let report = CodexWeekReport(
+            periodId: "period-synthetic-1", plan: "plus", startsAt: weekStart, endsAt: weekEnd,
+            windowSeconds: 604_800, usedBasisPoints: 2_212.4, hasSurfaceGroup: true,
+            rows: [.init(key: "cli", basisPoints: 1_530.6),
+                   .init(key: "work_web", basisPoints: 641.8),
+                   .init(key: "desktop_app", basisPoints: 40),
+                   .init(key: "exec", basisPoints: nil)],
+            accountingComplete: true, dataAsOf: weekEnd.addingTimeInterval(86_400 + 3_600),
+            approximate: true, coverageComplete: true, readAt: now)
+        let lastWeek = DateInterval(start: weekStart, end: weekEnd)
+        let evidence = ProductEvidence(account: nil, window: .none, recorded: true)
+        let spans = ReadingSpans(
+            reading: 1, spans: [.lastWeek: .interval(lastWeek)], validUntil: nil,
+            products: [.lastWeek: ProductResult(split: ProductSplit.codexLastWeek(.matched(report)),
+                                                evidence: evidence)])
+        let model = AppViewModel(claudeState: .atRisk, codexState: .healthy, activeTab: .codex)
+        model.apply(tool: .codex, snapshot: snapshot,
+                    forecast: Forecast(tool: .codex, tier: .fullRunway, runwayMinutes: nil,
+                                       burnRatePerMin: nil, isEstimate: false, pollCount: 5),
+                    state: .healthy, now: now, readingSpans: spans)
+        model.selectPeriod(.lastWeek, tool: .codex, now: now)
+        let projects = DailyLocalReport(
+            tool: .codex, dayStart: weekStart, readUntil: weekEnd, totalTokens: 1_840_000,
+            sessionCount: 6, cacheHitRatio: 0.6,
+            projects: [
+                DailyLocalReport.Project(name: "/Users/u/synthetic-app", tokens: 1_200_000,
+                                         models: [], latestEventAt: weekEnd.addingTimeInterval(-3_600),
+                                         value: 1.2),
+                DailyLocalReport.Project(name: "/Users/u/synthetic-site", tokens: 640_000,
+                                         models: [], latestEventAt: weekEnd.addingTimeInterval(-86_400),
+                                         value: 0.6)],
+            lastEventAt: weekEnd.addingTimeInterval(-3_600), value: 1.8)
+        model.applyPeriodReport(tool: .codex, period: .lastWeek,
+                                PeriodReportEntry(state: .read(.available(projects)),
+                                                  span: .interval(lastWeek)),
+                                now: now)
+        if let view { model.selectView(view, now: now) }
+        return model
+    }
+}
+
 @MainActor
 private func codexProductPreview(_ index: Int) -> some View {
-    PopoverView().environmentObject(AppViewModel.previewModel(
-        codex: ProductViewPreviewFixture.codex[index].1, activeTab: .codex))
+    PopoverView().environmentObject(
+        ProductViewPreviewFixture.codexModel(view: index == 1 ? .project : nil))
 }
 
 #Preview("Codex · Last week by product, matched") { codexProductPreview(0) }

@@ -561,4 +561,18 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         XCTAssertEqual(s.view, .project)
         XCTAssertEqual(s.viewSwitch, .project)
     }
+
+    /// The matched Codex preview is a live model: a pick on the switch re-renders it, both ways.
+    @MainActor
+    func testTheCodexPreviewModelSwitchesOnAPick() {
+        let model = ProductViewPreviewFixture.codexModel()
+        XCTAssertEqual(model.codexState.localActivity?.view, .product)
+        XCTAssertNotNil(model.codexState.localActivity?.productView)
+        model.selectView(.project)
+        XCTAssertEqual(model.codexState.localActivity?.view, .project)
+        XCTAssertEqual(model.codexState.localActivity?.projects.map(\.name),
+                       ["synthetic-app", "synthetic-site"])
+        model.selectView(.product)
+        XCTAssertEqual(model.codexState.localActivity?.view, .product)
+    }
 }
