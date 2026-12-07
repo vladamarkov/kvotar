@@ -84,7 +84,7 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         vm.applyDailyReport(tool: .claude, .available(report(.claude)), now: now)
         let before = vm.claudeState
         vm.selectPeriod(.thisWeek, tool: .claude, now: now)
-        vm.applyPeriodReport(tool: .claude, period: .thisWeek,
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
                              .held(.read(.available(report(.claude))), .thisWeek,
                                    for: snapshot(.claude), now: now), now: now)
         let after = vm.claudeState
@@ -109,7 +109,7 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         vm.apply(tool: .codex, snapshot: snapshot(.codex, account: a), forecast: forecast(.codex),
                  state: .healthy, now: now)
         vm.selectPeriod(.thisWeek, tool: .codex, now: now)
-        vm.applyPeriodReport(tool: .codex, period: .thisWeek,
+        vm.deliverPeriodReport(tool: .codex, period: .thisWeek,
                              .held(.read(.available(report(.codex))), .thisWeek,
                                    for: snapshot(.codex, account: a), now: now), now: now)
         XCTAssertNotNil(vm.periodReport(for: .codex, period: .thisWeek))
@@ -144,7 +144,7 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         vm.apply(tool: .claude, snapshot: weekA, forecast: forecast(.claude), state: .healthy,
                  now: now)
         vm.selectPeriod(.thisWeek, tool: .claude, now: now)
-        vm.applyPeriodReport(tool: .claude, period: .thisWeek,
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
                              .held(.read(.available(weekReport(.claude, project: "alpha"))),
                                    .thisWeek, for: weekA, now: now), now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), ["alpha"])
@@ -157,7 +157,7 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         XCTAssertEqual(vm.claudeState.localActivity?.availability, .loading, "before")
         XCTAssertTrue(vm.claudeState.localActivity?.projects.isEmpty ?? false)
 
-        vm.applyPeriodReport(tool: .claude, period: .thisWeek,
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
                              .held(.read(.available(weekReport(.claude, project: "beta"))),
                                    .thisWeek, for: weekB, now: now), now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), ["beta"], "after")
@@ -198,5 +198,69 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         vm.apply(tool: .claude, snapshot: snapshot(.claude), forecast: forecast(.claude),
                  state: .healthy, now: now)
         XCTAssertEqual(vm.shownPeriod(.claude), .fiveHour)
+    }
+
+    /// An unidentified Claude account reads `This week` before the provider supplies a start
+    /// (the fallback week, with a project from its first day), then a reply keeps the reset and
+    /// supplies a start two days later. Back on `This week`, the old project is not drawn: the
+    /// step shows loading until the span for the new reading is known, still loading when that
+    /// span is another population, and draws only the new report.
+    func testTheSameResetWithALaterStartNeverDrawsTheFallbackWeek() {
+        let reset = now.addingTimeInterval(3 * 86_400)
+        let fallbackStart = reset.addingTimeInterval(-604_800)
+        let laterStart = fallbackStart.addingTimeInterval(2 * 86_400)
+        func reading(start: Date?) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .claude, primaryUsedPct: 38,
+                          primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: 14,
+                          secondaryResetsAt: reset, rateLimitReached: false,
+                          extraUsage: .disabled, planType: "pro", accountKey: .unidentified,
+                          weeklySplit: start.map {
+                              WeeklySplit(rows: [WeeklySplit.Row(
+                                  key: "claude_code", displayName: "Claude Code",
+                                  percentOfLimit: 10, percentOfUsage: 100)!],
+                                          windowStartedAt: $0, asOf: nil)
+                          })
+        }
+        func report(_ project: String, from start: Date) -> DailyLocalReport {
+            DailyLocalReport(
+                tool: .claude, dayStart: start, readUntil: now, totalTokens: 500,
+                sessionCount: 1, cacheHitRatio: nil,
+                projects: [DailyLocalReport.Project(name: "/u/\(project)", tokens: 500,
+                                                    models: [], latestEventAt: now, value: 0)],
+                lastEventAt: now, value: 0)
+        }
+        let vm = AppViewModel()
+        vm.setAccount(tool: .claude, account: .unidentified)
+        let first = reading(start: nil)
+        vm.apply(tool: .claude, snapshot: first, forecast: forecast(.claude), state: .healthy,
+                 now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
+                               .held(.read(.available(report("first-day", from: fallbackStart))),
+                                     .thisWeek, for: first, now: now), now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), ["first-day"])
+        vm.selectPeriod(.today, tool: .claude, now: now)
+
+        let second = reading(start: laterStart)
+        vm.apply(tool: .claude, snapshot: second, forecast: forecast(.claude), state: .healthy,
+                 now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.availability, .loading, "span not known yet")
+        XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), [])
+
+        let key = LocalReportPeriod.thisWeek.spanKey(snapshot: second, now: now, calendar: .current)
+        vm.applyPeriodSpan(tool: .claude, period: .thisWeek,
+                           ResolvedPeriodSpan(span: .interval(DateInterval(start: laterStart,
+                                                                           end: now)),
+                                              key: key), now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.availability, .loading,
+                       "the span is known and the held report is another population")
+        XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), [])
+
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
+                               .held(.read(.available(report("later", from: laterStart))),
+                                     .thisWeek, for: second, now: now), now: now)
+        XCTAssertEqual(vm.claudeState.localActivity?.projects.map(\.name), ["later"])
     }
 }

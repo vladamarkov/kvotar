@@ -46,20 +46,90 @@ public enum LocalPeriodReportState: Sendable, Equatable {
     }
 }
 
-/// One period's report as the display holds it, bound to the window it was read for: the
-/// reading's window anchor at the read (`LocalReportPeriod.windowAnchor`) and the span read. A
-/// display draws it only while the reading on screen has the same anchor, so a report of a window
-/// that has ended never appears under the next window's title.
+/// What a period's span is resolved from in the reading, known without the store: the anchoring
+/// reset (`LocalReportPeriod.windowAnchor`), the start the reading's split supplies (weeks only)
+/// and the account. Two readings with equal keys resolve the period to the same span; a reading
+/// with another key needs its span resolved again before anything read for the old one is drawn.
+public struct PeriodSpanKey: Sendable, Equatable {
+    public let anchor: Date?
+    public let suppliedStart: Date?
+    public let account: AccountKey?
+
+    public init(anchor: Date?, suppliedStart: Date?, account: AccountKey?) {
+        self.anchor = anchor
+        self.suppliedStart = suppliedStart
+        self.account = account
+    }
+
+    /// Anchors within the reset jitter are one window; the supplied start and the account must
+    /// be equal.
+    public static func == (a: PeriodSpanKey, b: PeriodSpanKey) -> Bool {
+        LocalReportPeriod.sameAnchor(a.anchor, b.anchor) && a.suppliedStart == b.suppliedStart
+            && a.account == b.account
+    }
+}
+
+/// The span a period resolved to, and the key of the reading it was resolved for.
+public struct ResolvedPeriodSpan: Sendable, Equatable {
+    public let span: LocalPeriodSpan
+    public let key: PeriodSpanKey
+
+    public init(span: LocalPeriodSpan, key: PeriodSpanKey) {
+        self.span = span
+        self.key = key
+    }
+}
+
+/// One period's report as the display holds it: the state, the key of the reading it was read
+/// for and the span it read (its population: the start, and the end for `Last week`).
 public struct PeriodReportEntry: Sendable, Equatable {
     public let state: LocalPeriodReportState
-    public let anchor: Date?
-    /// The interval read, when there was one: it dates a short week even when the read failed.
-    public let span: DateInterval?
+    public let key: PeriodSpanKey
+    public let span: LocalPeriodSpan
 
-    public init(state: LocalPeriodReportState, anchor: Date?, span: DateInterval?) {
+    public init(state: LocalPeriodReportState, key: PeriodSpanKey, span: LocalPeriodSpan) {
         self.state = state
-        self.anchor = anchor
+        self.key = key
         self.span = span
+    }
+
+    /// The interval read, when there was one: it dates a short week even when the read failed.
+    public var interval: DateInterval? { span.interval }
+}
+
+/// The period reports a display holds, with the span each period last resolved to.
+///
+/// A report is drawn only when its population matches the span the reading on screen resolves
+/// to (`drawable`): the latest resolution must be for the reading's own key, and the report's
+/// span must name the same window as it (`LocalPeriodSpan.sameWindow`). Until that span is known,
+/// nothing held is drawn and the step shows loading; so a report of an ended window, or of the
+/// same reset with another start, never stands in for the current one.
+public struct PeriodReports: Sendable, Equatable, ExpressibleByDictionaryLiteral {
+    public var entries: [LocalReportPeriod: PeriodReportEntry]
+    public var spans: [LocalReportPeriod: ResolvedPeriodSpan]
+
+    public init(entries: [LocalReportPeriod: PeriodReportEntry] = [:],
+                spans: [LocalReportPeriod: ResolvedPeriodSpan] = [:]) {
+        self.entries = entries
+        self.spans = spans
+    }
+
+    /// Entries whose spans are taken as resolved for their own keys: a display handed reports
+    /// that were read for the reading it draws.
+    public init(dictionaryLiteral elements: (LocalReportPeriod, PeriodReportEntry)...) {
+        let entries = Dictionary(elements, uniquingKeysWith: { _, last in last })
+        self.init(entries: entries,
+                  spans: entries.mapValues { ResolvedPeriodSpan(span: $0.span, key: $0.key) })
+    }
+
+    public static let empty = PeriodReports(entries: [:], spans: [:])
+
+    /// The entry to draw for `period` under a reading whose key is `key`, or `nil`.
+    public func drawable(_ period: LocalReportPeriod, key: PeriodSpanKey) -> PeriodReportEntry? {
+        guard let entry = entries[period], let resolved = spans[period],
+              resolved.key == key, entry.key == key,
+              entry.span.sameWindow(as: resolved.span, period: period) else { return nil }
+        return entry
     }
 }
 
@@ -78,6 +148,16 @@ extension LocalReportPeriod {
         case .thisWeek, .lastWeek: return snapshot?.weeklyWindow?.resetsAt
         case .thisMonth: return snapshot?.monthlyLimit?.resetsAt
         }
+    }
+
+    /// The key of `snapshot` for this period (`PeriodSpanKey`), after expired windows are
+    /// degraded, as `span` and the header read them.
+    public func spanKey(snapshot: QuotaSnapshot?, now: Date, calendar: Calendar) -> PeriodSpanKey {
+        let effective = snapshot?.degradingExpiredWindows(now: now)
+        let weekly = self == .thisWeek || self == .lastWeek
+        return PeriodSpanKey(anchor: windowAnchor(snapshot: snapshot, now: now, calendar: calendar),
+                             suppliedStart: weekly ? effective?.weeklySplit?.windowStartedAt : nil,
+                             account: effective?.accountKey)
     }
 
     /// Whether two anchors name one window: both absent, or within the reset jitter.

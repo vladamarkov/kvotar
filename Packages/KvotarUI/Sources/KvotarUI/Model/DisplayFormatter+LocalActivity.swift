@@ -20,14 +20,14 @@ extension DisplayFormatter {
     /// windows are degraded here exactly as the header's selection degrades them, so the steps,
     /// the Elsewhere row and the spans read the same windows the header names.
     ///
-    /// A held period report is drawn only while its window anchor is the reading's
-    /// (`PeriodReportEntry`): a report of a window that has ended reads as loading until the
-    /// current window's report arrives.
+    /// A held period report is drawn only when its population matches the span the reading on
+    /// screen resolves to (`PeriodReports.drawable`); until that span is known, and for a report of
+    /// another window, the step reads as loading.
     static func localActivitySection(tool: Tool, report state: DailyLocalReportState?,
                                      attribution: LocalAttribution?, snapshot rawSnapshot: QuotaSnapshot?,
                                      period picked: LocalReportPeriod? = nil,
                                      selection: AccountLimitSelection = .empty,
-                                     periodReports: [LocalReportPeriod: PeriodReportEntry] = [:],
+                                     periodReports: PeriodReports = .empty,
                                      offMachine: WindowAttribution? = nil,
                                      monthlyAttribution: MonthlyAttribution? = nil,
                                      staleAsOf: Date? = nil, retrospective: Bool = false,
@@ -46,15 +46,14 @@ extension DisplayFormatter {
             shown = .read(state ?? .loading)
         } else if period == .fiveHour, snapshot?.primaryWindowIsUnanchored == true {
             shown = .noSpan(.notStarted)
-        } else if let entry = periodReports[period],
-                  LocalReportPeriod.sameAnchor(entry.anchor,
-                                               period.windowAnchor(snapshot: snapshot, now: now,
-                                                                   calendar: .current)) {
+        } else if let entry = periodReports.drawable(
+                    period, key: period.spanKey(snapshot: snapshot, now: now, calendar: .current)) {
             shown = entry.state
         } else {
             shown = nil
         }
-        let heldSpan = period == .today ? nil : shown.flatMap { _ in periodReports[period]?.span }
+        let heldSpan = period == .today ? nil
+            : shown.flatMap { _ in periodReports.entries[period]?.interval }
 
         let availability: LocalActivitySection.Availability
         let statusCopy: String?

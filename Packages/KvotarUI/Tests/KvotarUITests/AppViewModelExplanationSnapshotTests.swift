@@ -206,7 +206,7 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
                 latestEventAt: now.addingTimeInterval(-600), value: 0.2)],
             lastEventAt: now.addingTimeInterval(-600), value: 0.2)
         vm.selectPeriod(.thisWeek, tool: .claude, now: now)
-        vm.applyPeriodReport(tool: .claude, period: .thisWeek,
+        vm.deliverPeriodReport(tool: .claude, period: .thisWeek,
                              .held(.read(.available(week)), .thisWeek, for: snapshot(), now: now),
                              now: now)
         XCTAssertEqual(vm.claudeState.localActivity?.period, .thisWeek)

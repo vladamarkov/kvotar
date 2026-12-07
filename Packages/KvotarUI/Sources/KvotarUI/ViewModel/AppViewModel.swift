@@ -270,7 +270,7 @@ public final class AppViewModel: ObservableObject {
     private var pickedPeriod: [Tool: LocalReportPeriod] = [:]
     /// The local report of each period other than `Today`, per tool, as the coordinator last
     /// handed it over. `Today` stays `lastDailyReport`, which alone feeds the value rows.
-    private var periodReports: [Tool: [LocalReportPeriod: PeriodReportEntry]] = [:]
+    private var periodReports: [Tool: PeriodReports] = [:]
 
     public init(claudeState: ClaudeDisplayState, codexState: CodexDisplayState, activeTab: Tool = .claude) {
         self.claudeState = claudeState
@@ -387,13 +387,23 @@ public final class AppViewModel: ObservableObject {
     /// re-renders the tool.
     public func applyPeriodReport(tool: Tool, period: LocalReportPeriod,
                                   _ entry: PeriodReportEntry, now: Date = Date()) {
-        periodReports[tool, default: [:]][period] = entry
+        periodReports[tool, default: .empty].entries[period] = entry
         renderDisplay(tool: tool, now: now)
+    }
+
+    /// Hands over the span `period` resolves to for the reading whose key it names. A held
+    /// report is drawn only when it matches the latest of these for the reading on screen
+    /// (`PeriodReports.drawable`). Re-renders when the period is on screen.
+    public func applyPeriodSpan(tool: Tool, period: LocalReportPeriod,
+                                _ resolved: ResolvedPeriodSpan, now: Date = Date()) {
+        guard periodReports[tool]?.spans[period] != resolved else { return }
+        periodReports[tool, default: .empty].spans[period] = resolved
+        if shownPeriod(tool) == period { renderDisplay(tool: tool, now: now) }
     }
 
     /// The report held for one period, for the coordinator's retain-on-failure rule.
     public func periodReport(for tool: Tool, period: LocalReportPeriod) -> PeriodReportEntry? {
-        periodReports[tool]?[period]
+        periodReports[tool]?.entries[period]
     }
 
     /// Applies a *cached* snapshot with a stale marker (STEP_32, §9.3): once poll data ages past
@@ -1099,8 +1109,8 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// The period reports to draw, on the same rule as the day report.
-    private func shownPeriodReports(_ tool: Tool) -> [LocalReportPeriod: PeriodReportEntry] {
-        renderIsCurrentAccount(tool) ? periodReports[tool] ?? [:] : [:]
+    private func shownPeriodReports(_ tool: Tool) -> PeriodReports {
+        renderIsCurrentAccount(tool) ? periodReports[tool] ?? .empty : .empty
     }
 
     private func renderIsCurrentAccount(_ tool: Tool) -> Bool {
