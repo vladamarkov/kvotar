@@ -561,10 +561,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     }
 
     /// The weekly split by product from `seven_day_breakdown` (docs/spec/usage-breakdown.md).
-    /// `nil` when the reply has none, when no row names a product (a row with neither a key nor a
-    /// display name is dropped), and when a supplied start or as-of cannot be read: a split whose
-    /// window cannot be checked is not kept. Whether it belongs to the reply's weekly window is
-    /// decided where it is saved.
+    /// `nil` when the reply has none or no row names a product (a row with neither a key nor a
+    /// display name is dropped). Each header date is read on its own: one that cannot be parsed
+    /// becomes `nil`, with a log line, and the split keeps its rows and the other date. Whether
+    /// it belongs to the reply's weekly window is decided where it is saved, on the dates that
+    /// survived.
     static func weeklySplit(from usage: ClaudeUsageResponse) -> WeeklySplit? {
         guard let breakdown = usage.sevenDayBreakdown else { return nil }
         let rows = breakdown.rows.compactMap {
@@ -572,14 +573,17 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                             percentOfLimit: $0.percentOfLimit, percentOfUsage: $0.percent)
         }
         guard !rows.isEmpty else { return nil }
-        let start = breakdown.windowStartedAt.map(Self.parseTimestamp)
-        let asOf = breakdown.asOf.map(Self.parseTimestamp)
-        if start == .some(nil) || asOf == .some(nil) {
-            Logger.info("Claude weekly split with an unreadable date — not used",
-                        component: .claudeAccountAdapter)
-            return nil
+        let start = breakdown.windowStartedAt.flatMap(Self.parseTimestamp)
+        let asOf = breakdown.asOf.flatMap(Self.parseTimestamp)
+        var unreadable: [String] = []
+        if breakdown.windowStartedAt != nil, start == nil { unreadable.append("window_started_at") }
+        if breakdown.asOf != nil, asOf == nil { unreadable.append("as_of") }
+        if !unreadable.isEmpty {
+            Logger.info("Claude weekly split date unparseable — read as missing",
+                        component: .claudeAccountAdapter,
+                        metadata: ["fields": unreadable.joined(separator: ",")])
         }
-        return WeeklySplit(rows: rows, windowStartedAt: start ?? nil, asOf: asOf ?? nil)
+        return WeeklySplit(rows: rows, windowStartedAt: start, asOf: asOf)
     }
 
     /// Per-window `resets_at` parsing: nil window or null `resets_at` is the null-window shape

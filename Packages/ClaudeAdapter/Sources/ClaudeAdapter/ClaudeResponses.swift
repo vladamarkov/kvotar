@@ -59,9 +59,9 @@ struct ClaudeUsageResponse: Decodable {
     }
 
     /// `seven_day_breakdown`: the provider's own split of the weekly limit's use by product, with
-    /// the window start and the time it was computed. Every field is optional. Rows decode one by
-    /// one, so a row of an unexpected shape is dropped and its siblings are kept; a `rows` value
-    /// that is not a list reads as no rows.
+    /// the window start and the time it was computed. Every field is optional and decodes on its
+    /// own: a header date of the wrong type reads as missing, and a row of an unexpected shape is
+    /// dropped while its siblings are kept; a `rows` value that is not a list reads as no rows.
     struct SevenDayBreakdown: Decodable {
         /// ISO-8601 strings, parsed by the adapter's `parseTimestamp`.
         let asOf: String?
@@ -76,8 +76,9 @@ struct ClaudeUsageResponse: Decodable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            asOf = try container.decodeIfPresent(String.self, forKey: .asOf)
-            windowStartedAt = try container.decodeIfPresent(String.self, forKey: .windowStartedAt)
+            asOf = (try? container.decodeIfPresent(String.self, forKey: .asOf)) ?? nil
+            windowStartedAt =
+                (try? container.decodeIfPresent(String.self, forKey: .windowStartedAt)) ?? nil
             rows = ((try? container.decodeIfPresent([Lossy<Row>].self, forKey: .rows)) ?? nil)?
                 .compactMap(\.value) ?? []
         }

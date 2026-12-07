@@ -1228,6 +1228,78 @@ final class ClaudeAccountAdapterTests: XCTestCase {
         XCTAssertEqual(kept, saved)
     }
 
+    /// Each header date decodes on its own: a malformed one (wrong type or unparseable) reads as
+    /// missing, and the split is saved on the dates that survived.
+    func testMalformedHeaderDateWithAValidOtherDateIsSaved() async throws {
+        let h = try harness()
+        let reset = iso("2026-11-10T09:00:00Z")
+        let first = try await poll(h, try splitBody(meter: 40, breakdown: breakdown(
+            start: "2026-11-03T09:00:00Z", asOf: "2026-11-06T11:58:00Z",
+            product: "claude_code", limit: 30)), at: "2026-11-06T12:00:00Z")
+        let owner = try XCTUnwrap(first.accountKey)
+
+        let cases: [(start: Any?, asOf: Any?, product: String, meter: Double, time: String,
+                     savedStart: Date?, savedAsOf: Date?)] = [
+            ("2026-11-03T09:00:00Z", "unknown", "chats", 41, "2026-11-06T13:00:00Z",
+             iso("2026-11-03T09:00:00Z"), nil),
+            (12_345, "2026-11-06T13:58:00Z", "cowork", 42, "2026-11-06T14:00:00Z",
+             nil, iso("2026-11-06T13:58:00Z")),
+            ("soon", "2026-11-06T14:58:00Z", "code", 43, "2026-11-06T15:00:00Z",
+             nil, iso("2026-11-06T14:58:00Z")),
+            ("2026-11-03T09:00:00Z", 42, "other", 44, "2026-11-06T16:00:00Z",
+             iso("2026-11-03T09:00:00Z"), nil),
+        ]
+        for c in cases {
+            let snap = try await poll(h, try splitBody(meter: c.meter, breakdown: breakdown(
+                start: c.start, asOf: c.asOf, product: c.product, limit: 5)), at: c.time)
+            XCTAssertEqual(snap.weeklySplit?.rows.map(\.key), [c.product], c.product)
+            let latest = try await h.store.readLatestPollSnapshot(tool: .claude, account: owner)
+            XCTAssertEqual(latest?.polledAt, iso(c.time), c.product)
+            let saved = try await savedSplit(h, owner, reset: reset)
+            XCTAssertEqual(saved?.rows.map(\.key), [c.product], c.product)
+            XCTAssertEqual(saved?.windowStartedAt, c.savedStart, c.product)
+            XCTAssertEqual(saved?.asOf, c.savedAsOf, c.product)
+            let found = try await h.store.weeklyWindow(tool: .claude, account: owner,
+                                                       resetNear: reset)
+            XCTAssertEqual(found?.lastUsedPct, c.meter, c.product)
+            XCTAssertEqual(found?.providerStartedAt, iso("2026-11-03T09:00:00Z"), c.product)
+        }
+    }
+
+    /// A malformed date does not excuse the other one: a readable foreign start or a readable
+    /// stale as-of still refuses the split, and the ordinary poll and meter still commit.
+    func testMalformedHeaderDateWithAForeignStartOrStaleAsOfIsRefused() async throws {
+        let h = try harness()
+        let reset = iso("2026-11-10T09:00:00Z")
+        // Last week's window, recorded with no split: its start falls back to 27 Oct, 09:00.
+        let older = try await poll(h, try splitBody(weeklyReset: "2026-11-03T09:00:00Z", meter: 90,
+                                                    breakdown: nil), at: "2026-10-30T12:00:00Z")
+        let owner = try XCTUnwrap(older.accountKey)
+        _ = try await poll(h, try splitBody(meter: 40, breakdown: breakdown(
+            start: "2026-11-03T09:00:00Z", asOf: "2026-11-06T11:58:00Z",
+            product: "claude_code", limit: 30)), at: "2026-11-06T12:00:00Z")
+        let saved = try await savedSplit(h, owner, reset: reset)
+        XCTAssertNotNil(saved)
+
+        let refused: [(start: Any?, asOf: Any?, meter: Double, time: String)] = [
+            ("2026-10-27T09:00:00Z", "unknown", 41, "2026-11-06T13:00:00Z"),
+            ("soon", "2026-11-01T09:00:00Z", 42, "2026-11-06T14:00:00Z"),
+            (7, "2026-11-01T09:00:00Z", 43, "2026-11-06T15:00:00Z"),
+        ]
+        for c in refused {
+            _ = try await poll(h, try splitBody(meter: c.meter, breakdown: breakdown(
+                start: c.start, asOf: c.asOf, product: "cowork", limit: 5)), at: c.time)
+            let latest = try await h.store.readLatestPollSnapshot(tool: .claude, account: owner)
+            XCTAssertEqual(latest?.polledAt, iso(c.time), c.time)
+            let kept = try await savedSplit(h, owner, reset: reset)
+            XCTAssertEqual(kept, saved, c.time)
+            let found = try await h.store.weeklyWindow(tool: .claude, account: owner,
+                                                       resetNear: reset)
+            XCTAssertEqual(found?.lastUsedPct, c.meter, c.time)
+            XCTAssertEqual(found?.providerStartedAt, iso("2026-11-03T09:00:00Z"), c.time)
+        }
+    }
+
     /// A malformed and a wrong-window split, through decoding and `writePoll`: the poll and its
     /// weekly meter are committed and the saved split survives, also when the account switches.
     func testBadSplitNeverFailsOrRollsBackThePollWrite() async throws {

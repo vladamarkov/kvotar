@@ -220,8 +220,14 @@ window, is [usage breakdown](usage-breakdown.md#claudes-saved-split)'s. No new r
 - **Both percentages are kept as sent.** The older shape carried `percent` alone; such a row has
   no figure for the limit, and none is invented. (Tests
   `testBreakdownMapsBothPercentagesAndItsHeader`, `testShareOnlyBreakdownHasNoFigureForTheLimit`)
-- **Dates parse like a reset.** A `window_started_at` or `as_of` that is present but cannot be
-  read gives no split, with a log line: a split whose window cannot be checked is not kept.
+- **Each date decodes on its own and parses like a reset.** A `window_started_at` or `as_of`
+  of the wrong JSON type reads as missing, with no log line. A string that cannot be parsed
+  reads as missing, with one log line naming the field (never its value). Either way the split
+  keeps its rows and the other date, and whether it belongs to the window is judged on the dates
+  that survived ([usage breakdown](usage-breakdown.md#claudes-saved-split)): a readable start of
+  another window or a readable stale `as_of` still refuses it. (Tests
+  `testMalformedHeaderDateWithAValidOtherDateIsSaved`,
+  `testMalformedHeaderDateWithAForeignStartOrStaleAsOfIsRefused`)
 - **The weekly reset is carried twice.** The reading's weekly reset is the de-jittered one, for
   every ordinary consumer ([Reset de-jitter](#reset-de-jitter)); the reset as the provider
   reported it rides beside it (`QuotaSnapshot.reportedSecondaryResetsAt`) for the record of
