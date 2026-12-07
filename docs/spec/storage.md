@@ -233,8 +233,9 @@ it at launch ([notifications](notifications.md)).
 - *Exact owner*: a reader's `owner:` or `account:` parameter returns rows whose `account_key` is
   that key and nothing else (nil inside means the rows with no account). Launch restore, the
   forecast seed, the first comparison, plan damping, notification caps, the Elsewhere estimate,
-  shadow training, window outcomes and the record of weekly windows use only this. A reader called without it reads every row of
-  the tool, as before.
+  shadow training, window outcomes and the record of weekly windows use only this. An older
+  reader whose owner parameter may be left out reads every row of the tool when it is, as
+  before; the weekly-window readers take a required account and have no such form.
 - *Legacy presentation*: a reader's `history:` entry point, with the `HistoryOwner` that
   `historyOwner(tool:)` decides: the live account's rows, plus the tool's rows with no account
   when the live account carries the adoption mark, or when the tool has no live account yet (so
