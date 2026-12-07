@@ -18,22 +18,42 @@ public struct DailyLocalReportReader: Sendable {
 
     /// Today's report: the `today` period, read at `now`. `owner`: whose sessions the day holds,
     /// as `AccountKey.localOwner` decides it; left out, every session of the tool. `account`
-    /// names the live account in the report's identity.
+    /// names the live account in the report's identity. Today's bounds go to the store as they
+    /// always have (local midnight is a whole second; `now` is cut to its second), so today's
+    /// figures are unchanged.
     public func report(tool: Tool, now: Date, calendar: Calendar, account: AccountKey? = nil,
                        owner: LocalOwner? = nil) async throws -> DailyLocalReport {
-        try await report(tool: tool, period: .today,
-                         interval: LocalDayPolicy.population(now: now, calendar: calendar),
-                         readAt: now, account: account, owner: owner)
+        let population = LocalDayPolicy.population(now: now, calendar: calendar)
+        return try await read(tool: tool, period: .today, interval: population,
+                              since: population.start, until: population.end, readAt: now,
+                              account: account, owner: owner)
     }
 
     /// The report of `period` over `interval`, start included, end excluded
-    /// (`LocalReportPeriod.interval`), read at `readAt`. The same read and fold for every period,
-    /// so today is one period of the same report and its figures cannot drift.
+    /// (`LocalReportPeriod.interval`), read at `readAt`. The same read and fold as today's report.
+    ///
+    /// Requests are stored to the whole second, and the store compares whole seconds, so each
+    /// bound goes to it rounded up: a request at second `s` is in `[start, end)` exactly when
+    /// `s >= ceil(start)` and `s < ceil(end)`. A bound with a fraction (a provider's start, a
+    /// read instant) then never counts the second before it or drops the second inside it.
     public func report(tool: Tool, period: LocalReportPeriod, interval: DateInterval,
                        readAt: Date, account: AccountKey?,
                        owner: LocalOwner?) async throws -> DailyLocalReport {
-        let read = try await store.dailyLocalRead(tool: tool, since: interval.start,
-                                                  until: interval.end, owner: owner)
+        func ceiling(_ date: Date) -> Date {
+            Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.up))
+        }
+        return try await read(tool: tool, period: period, interval: interval,
+                              since: ceiling(interval.start), until: ceiling(interval.end),
+                              readAt: readAt, account: account, owner: owner)
+    }
+
+    /// One read of `[since, until)` in the store's whole seconds, folded into the report of
+    /// `period` over `interval`.
+    private func read(tool: Tool, period: LocalReportPeriod, interval: DateInterval,
+                      since: Date, until: Date, readAt: Date, account: AccountKey?,
+                      owner: LocalOwner?) async throws -> DailyLocalReport {
+        let read = try await store.dailyLocalRead(tool: tool, since: since, until: until,
+                                                  owner: owner)
         let identity = LocalReportIdentity(tool: tool, account: account, owner: owner,
                                            period: period, start: interval.start)
         return await Self.fold(tool: tool, read: read, population: interval,

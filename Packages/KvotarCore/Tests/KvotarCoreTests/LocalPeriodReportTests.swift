@@ -132,6 +132,23 @@ final class LocalPeriodReportTests: XCTestCase {
         XCTAssertEqual(r.readUntil, end)
     }
 
+    /// Requests are stored to the whole second. A period whose bounds carry a fraction,
+    /// `[T + 0.5, T + 1.5)`, holds the request at second T + 1 and not the one at T.
+    func testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore() async throws {
+        let t = d("2026-11-04T07:30:00Z")
+        let store = try await makeStore([
+            request("at-t", at: t, project: "/u/before", input: 10, output: 0),
+            request("at-t-plus-1", at: t.addingTimeInterval(1), project: "/u/inside",
+                    input: 90, output: 0)])
+        let r = try await read(store, period: .thisWeek,
+                               interval: DateInterval(start: t.addingTimeInterval(0.5),
+                                                      end: t.addingTimeInterval(1.5)))
+        XCTAssertEqual(r.projects.map(\.name), ["/u/inside"])
+        XCTAssertEqual(r.totalTokens, 90)
+        XCTAssertEqual(r.sessionCount, 1)
+        XCTAssertEqual(r.dayStart, t.addingTimeInterval(0.5), "the report keeps the bounds asked for")
+    }
+
     // MARK: - Last week
 
     func testLastWeekEndsAtScheduledEndOtherwise() async throws {
