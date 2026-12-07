@@ -312,23 +312,16 @@ final class CodexHistoryRequestTests: XCTestCase {
 
     /// Pause the GET, switch A → B → A, release: the bytes are A's again, so the reply arrives,
     /// but the identity check that runs at the accepting write fails. Run for a restore by
-    /// rename, an in-place rewrite of A's bytes, a link switched and restored, and the Codex home
-    /// folder switched and restored. Controls: an untouched file and a second read of it pass.
+    /// rename and an in-place rewrite of A's bytes. Controls: an untouched file, a second read of
+    /// it, and an unrelated new file in the Codex home folder (whose timestamps are not compared)
+    /// all pass.
     func testASwitchThereAndBackFailsTheIdentityCheck() async throws {
-        enum Change: CaseIterable { case rename, inPlace, link, home, untouched, readOnly }
+        enum Change: CaseIterable { case rename, inPlace, otherFileInHome, untouched, readOnly }
         for change in Change.allCases {
             try? FileManager.default.removeItem(at: scratch)
             try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
             HistoryWireProtocol.reset()
-            let targetA = scratch.appendingPathComponent("a.json")
-            let targetB = scratch.appendingPathComponent("b.json")
-            if change == .link {
-                try writeAuth(token: "tok-a", to: targetA)
-                try writeAuth(token: "tok-b", to: targetB)
-                try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: targetA)
-            } else {
-                try writeAuth(token: "tok-a")
-            }
+            try writeAuth(token: "tok-a")
             let gate = HistoryWireProtocol.pauseHistory()
             let adapter = try adapter(rpcAnswers: true, wham: client())
             let serial = try await provenReading(adapter)
@@ -346,17 +339,8 @@ final class CodexHistoryRequestTests: XCTestCase {
                 try handle.truncate(atOffset: 0)
                 try handle.write(contentsOf: aBytes)
                 try handle.close()
-            case .link:
-                try FileManager.default.removeItem(at: authURL)
-                try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: targetB)
-                try FileManager.default.removeItem(at: authURL)
-                try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: targetA)
-            case .home:
-                let aside = scratch.appendingPathComponent("codex-home-aside", isDirectory: true)
-                try FileManager.default.moveItem(at: codexHome, to: aside)
-                try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
-                try FileManager.default.removeItem(at: codexHome)
-                try FileManager.default.moveItem(at: aside, to: codexHome)
+            case .otherFileInHome:
+                try Data("{}".utf8).write(to: codexHome.appendingPathComponent("state.json"))
             case .untouched:
                 break
             case .readOnly:
@@ -370,12 +354,44 @@ final class CodexHistoryRequestTests: XCTestCase {
                 continue
             }
             switch change {
-            case .untouched, .readOnly:
+            case .untouched, .readOnly, .otherFileInHome:
                 XCTAssertTrue(fetch.stillValid(), "\(change)")
-            default:
+            case .rename, .inPlace:
                 XCTAssertFalse(fetch.stillValid(), "\(change)")
             }
             XCTAssertEqual(historyRequests.count, 1, "\(change)")
+        }
+    }
+
+    /// A sign-in reached through a link, the file or the Codex home folder, gets no binding:
+    /// the reading stands, and no history request can be made.
+    func testALinkedSignInGetsNoBinding() async throws {
+        enum Link: CaseIterable { case file, home }
+        HistoryWireProtocol.handler = { _ in .respond(200, [:], try! fixtureData("wham_personal")) }
+        for link in Link.allCases {
+            try? FileManager.default.removeItem(at: scratch)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            HistoryWireProtocol.reset()
+            HistoryWireProtocol.handler = { _ in .respond(200, [:], try! fixtureData("wham_personal")) }
+            switch link {
+            case .file:
+                try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+                let target = scratch.appendingPathComponent("a.json")
+                try writeAuth(token: "tok-a", to: target)
+                try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: target)
+            case .home:
+                let real = scratch.appendingPathComponent("real-home", isDirectory: true)
+                try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+                try writeAuth(token: "tok-a", to: real.appendingPathComponent("auth.json"))
+                try FileManager.default.createSymbolicLink(at: codexHome, withDestinationURL: real)
+            }
+            XCTAssertNil(CodexAuthFileReader(path: authURL).signInRead().identity, "\(link)")
+            let adapter = try adapter(rpcAnswers: true, wham: client())
+            let snapshot = try await adapter.fetchQuotaSnapshot()
+            XCTAssertEqual(snapshot.accountKey, SyntheticAccount.personalKey, "\(link)")
+            let serial = await adapter.historyBindingSerial(for: SyntheticAccount.personalKey)
+            XCTAssertNil(serial, "\(link)")
+            XCTAssertTrue(historyRequests.isEmpty, "\(link)")
         }
     }
 

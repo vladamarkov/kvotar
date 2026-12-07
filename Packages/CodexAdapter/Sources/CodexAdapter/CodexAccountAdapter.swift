@@ -315,6 +315,13 @@ public actor CodexAccountAdapter: AccountAdapter {
     private func bind(_ owner: AccountKey, workspace: String,
                       fingerprint: CodexSignInFile.Fingerprint) {
         guard !owner.isUnidentified, case .contents = fingerprint else { return }
+        // A sign-in reached through a link (the file or the Codex home) gets no binding, so no
+        // history request: its continuity cannot be established by `stat`.
+        guard auth.identityNow() != nil else {
+            Logger.debug("Codex history not bound — sign-in is not a plain file",
+                         component: .codexAccountAdapter)
+            return
+        }
         bindingSerial += 1
         historyBinding = CodexHistoryBinding(account: owner, workspaceId: workspace,
                                              fingerprint: fingerprint, serial: bindingSerial)

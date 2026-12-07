@@ -52,13 +52,17 @@ public struct CodexSignInFile: Sendable, Equatable {
     public static let unreadable = CodexSignInFile(status: .unreadable, fingerprint: .unreadable)
 }
 
-/// Where the sign-in file is on disk, as `stat` sees it: the Codex home folder and the sign-in
-/// path by `lstat` (a link or folder swapped and restored gets a new inode or a moved `ctime`),
-/// and the file itself by `fstat` of the descriptor its bytes were read from. Taken from the read
-/// that supplies the history request's token, compared again just before a reply is accepted;
-/// any difference, or an identity that cannot be read at either end, discards the reply. `ctime`
-/// is set by the system on every change and cannot be set back by user tools, so a restore in
-/// place is seen as well. Memory only: never stored, never logged.
+/// Where the sign-in file is on disk, as `stat` sees it. There is one only when the sign-in path
+/// is a regular file (`lstat`: not a link) inside a Codex home folder that is not a link either;
+/// otherwise there is no identity, so the reading gets no binding and no history request is
+/// made. The identity is the file's device, inode, size, `mtime` and `ctime` (by `fstat` of the
+/// descriptor its bytes were read from, and by `lstat` of the path, which must agree), plus the
+/// home folder's device and inode only. The home folder's timestamps are not compared: Codex
+/// writes other files there all the time. Taken from the read that supplies the history
+/// request's token, compared again inside the write that accepts a reply; any difference, or an
+/// identity that cannot be read at either end, discards the reply. `ctime` is set by the system
+/// on every change and cannot be set back by user tools, so a rewrite in place, or a rename away
+/// and back, is seen. Memory only: never stored, never logged.
 public struct CodexSignInIdentity: Sendable, Equatable {
     public struct Node: Sendable, Equatable {
         let device: UInt64
@@ -82,12 +86,23 @@ public struct CodexSignInIdentity: Sendable, Equatable {
         }
     }
 
-    /// The Codex home folder (`lstat`).
-    let home: Node
-    /// The sign-in path itself (`lstat`): the link when it is one.
-    let path: Node
-    /// The file whose bytes were read (`fstat` at the read, `stat` at the check).
+    /// The Codex home folder's device and inode (`lstat`).
+    let homeDevice: UInt64
+    let homeInode: UInt64
+    /// The sign-in file (`fstat` at the read, `lstat` of the path at the check).
     let file: Node
+
+    /// The identity from the home folder's and the path's `lstat`, and the file's own `stat`
+    /// (the descriptor's at a read, the path's at a check); `nil` unless the home folder is a
+    /// folder, the path a regular file, and the path the very file described.
+    static func make(home: stat, path: stat, file: stat) -> CodexSignInIdentity? {
+        guard home.st_mode & S_IFMT == S_IFDIR, path.st_mode & S_IFMT == S_IFREG,
+              file.st_mode & S_IFMT == S_IFREG else { return nil }
+        let pathNode = Node(path), fileNode = Node(file)
+        guard pathNode == fileNode else { return nil }
+        return CodexSignInIdentity(homeDevice: UInt64(bitPattern: Int64(home.st_dev)),
+                                   homeInode: UInt64(home.st_ino), file: fileNode)
+    }
 }
 
 /// One read of the sign-in file: its state, the credential it holds and where it was on disk,
@@ -126,8 +141,8 @@ public protocol CodexTokenProvider: Sendable {
     /// The state, the credential and the identity from one read. Never throws.
     func signInRead() -> CodexSignInRead
 
-    /// The identity as it is now, by `stat` alone, with no read of the file; `nil` when it cannot
-    /// be read (an absent file included).
+    /// The identity as it is now, by `lstat` alone, with no read of the file; `nil` when it
+    /// cannot be read (an absent file included) or the path or the home folder is a link.
     func identityNow() -> CodexSignInIdentity?
 }
 
@@ -199,11 +214,10 @@ public struct CodexAuthFileReader: CodexTokenProvider {
     }
 
     public func identityNow() -> CodexSignInIdentity? {
-        var home = stat(), link = stat(), file = stat()
+        var home = stat(), link = stat()
         guard lstat(path.deletingLastPathComponent().path, &home) == 0,
-              lstat(path.path, &link) == 0,
-              stat(path.path, &file) == 0 else { return nil }
-        return CodexSignInIdentity(home: .init(home), path: .init(link), file: .init(file))
+              lstat(path.path, &link) == 0 else { return nil }
+        return CodexSignInIdentity.make(home: home, path: link, file: link)
     }
 
     /// One read of the file gives every answer, so the state, the credential and the identity
@@ -234,7 +248,7 @@ public struct CodexAuthFileReader: CodexTokenProvider {
         let identity: CodexSignInIdentity? =
             described && lstat(path.deletingLastPathComponent().path, &home) == 0
                 && lstat(path.path, &link) == 0
-            ? CodexSignInIdentity(home: .init(home), path: .init(link), file: .init(opened))
+            ? CodexSignInIdentity.make(home: home, path: link, file: opened)
             : nil
         let (file, credential) = Self.parse(data)
         return (file, credential, identity)
