@@ -180,6 +180,43 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         XCTAssertTrue(drawn.contains("120 *C_F*"), drawn)
     }
 
+    /// A name that spells a fill token is still just the name. One equal to the first token
+    /// (E-30) returns at once instead of replacing itself forever; one that ends with the next
+    /// token (E-29, beside a 12% share) keeps its own text and leaves the share where it is. Both
+    /// in the plain card and in the card as drawn, styling kept.
+    func testANameThatSpellsAFillTokenIsJustTheName() {
+        let selfToken = "\u{E000}0\u{E001}"
+        let nextToken = "Atlas\u{E000}1\u{E001}"
+        let done = expectation(description: "the cards are filled and drawn")
+        var results: [(name: String, card: String?, drawn: AttributedString?)] = []
+        DispatchQueue.global().async {
+            var out: [(String, String?, AttributedString?)] = []
+            for (name, split) in [(selfToken, [self.row(selfToken, limit: nil)]),
+                                  (nextToken, [self.row(nextToken, limit: 0, share: 12)])] {
+                let row = self.rows(self.section(self.live(split)))[0]
+                out.append((name, row.card, row.cardContent?.bodyText?.rendered()))
+            }
+            results = out
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(results.count, 2, "filling or drawing did not return")
+        // The same cards for an ordinary name, to compare the rest of each card with.
+        let plainNotReported = try! XCTUnwrap(rows(section(live([row("Plain", limit: nil)])))[0].card)
+        let plainShare = try! XCTUnwrap(rows(section(live([row("Plain", limit: 0, share: 12)])))[0].card)
+        for (result, plain) in zip(results, [plainNotReported, plainShare]) {
+            let tail = plain.dropFirst("**Plain.**".count)
+            XCTAssertEqual(result.card, "**" + result.name + ".**" + tail)
+            let drawn = try! XCTUnwrap(result.drawn)
+            XCTAssertEqual(String(drawn.characters), result.name + "." + tail)
+            let nameRange = try! XCTUnwrap(drawn.range(of: result.name))
+            for run in drawn[nameRange].runs {
+                XCTAssertEqual(run.inlinePresentationIntent, .stronglyEmphasized)
+            }
+        }
+        XCTAssertTrue(results[1].card?.contains("12%") == true, "the share stays in its place")
+    }
+
     /// A saved split is labelled with its own report time, never the time Kvotar read it.
     func testASavedSplitIsLabelledWithItsReportTime() {
         let s = section(saved([row("Claude Code", key: "claude_code", limit: 31)], weekly: 46,

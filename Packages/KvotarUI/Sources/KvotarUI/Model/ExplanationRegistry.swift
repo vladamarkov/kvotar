@@ -532,33 +532,38 @@ public enum ExplanationRegistry {
     public struct CardText: Sendable, Equatable {
         public let markup: String
         public let literals: [String]
+        /// The card as plain text, every value filled in as sent, built in the same single pass
+        /// over the template that built `markup`: no value is ever searched.
+        public let text: String
 
         /// The token that stands for `literals[index]` in `markup`: private-use characters
-        /// around a number, which no Markdown construct reads.
+        /// around a number, which no Markdown construct reads. Templates never contain them.
         static func token(_ index: Int) -> String { "\u{E000}\(index)\u{E001}" }
 
-        /// The card as plain text, every value filled in as sent.
-        public var text: String {
-            var out = markup
-            for (index, value) in literals.enumerated() {
-                out = out.replacingOccurrences(of: Self.token(index), with: value)
-            }
-            return out
-        }
-
-        /// The card as drawn: the markup parsed as inline Markdown, then each token replaced by
-        /// its value, unparsed, with the attributes of the token it replaces.
+        /// The card as drawn: the markup alone parsed as inline Markdown; every token's place is
+        /// found in that parse **before** any value goes in, and the card is then assembled once,
+        /// left to right, from slices of the parse and the values, each value unparsed with the
+        /// attributes of the token it stands in for. Nothing is searched after a value is in, so
+        /// a value can never be read as a token, loop, or change another value.
         public func rendered() -> AttributedString {
-            var drawn = (try? AttributedString(
+            let parsed = (try? AttributedString(
                 markdown: markup,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
                 ?? AttributedString(markup)
+            var places: [(range: Range<AttributedString.Index>, value: String)] = []
             for (index, value) in literals.enumerated() {
-                while let range = drawn.range(of: Self.token(index)) {
-                    let attributes = drawn[range].runs.first?.attributes ?? AttributeContainer()
-                    drawn.replaceSubrange(range, with: AttributedString(value, attributes: attributes))
-                }
+                if let range = parsed.range(of: Self.token(index)) { places.append((range, value)) }
             }
+            places.sort { $0.range.lowerBound < $1.range.lowerBound }
+            var drawn = AttributedString()
+            var cursor = parsed.startIndex
+            for place in places where place.range.lowerBound >= cursor {
+                drawn += parsed[cursor..<place.range.lowerBound]
+                let attributes = parsed[place.range].runs.first?.attributes ?? AttributeContainer()
+                drawn += AttributedString(place.value, attributes: attributes)
+                cursor = place.range.upperBound
+            }
+            drawn += parsed[cursor...]
             return drawn
         }
     }
@@ -573,25 +578,34 @@ public enum ExplanationRegistry {
         }
         // One pass over the template, so a value that happens to contain a bracketed word (a
         // product named by the provider) is never read as a placeholder.
+        // Each placeholder of the template is resolved exactly once, here: the markup gets its
+        // token and the plain text gets the value, side by side.
+        assert(!template.contains("\u{E000}") && !template.contains("\u{E001}"),
+               "a template must not contain the token characters")
         var markup = ""
+        var text = ""
         var literals: [String] = []
         var rest = Substring(template)
         while let open = rest.firstIndex(of: "[") {
             markup += rest[..<open]
+            text += rest[..<open]
             guard let close = rest[open...].firstIndex(of: "]") else { break }
             let name = String(rest[rest.index(after: open)..<close])
             guard name.allSatisfy(\.isLetter), !name.isEmpty else {
                 markup += rest[open...close]
+                text += rest[open...close]
                 rest = rest[rest.index(after: close)...]
                 continue
             }
             guard let value = values[name] ?? nil else { return nil }
             markup += CardText.token(literals.count)
+            text += value
             literals.append(value)
             rest = rest[rest.index(after: close)...]
         }
         markup += rest
-        return CardText(markup: markup, literals: literals)
+        text += rest
+        return CardText(markup: markup, literals: literals, text: text)
     }
 
     /// A live-line value as literal text (a currency code inside a money amount): the characters
