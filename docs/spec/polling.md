@@ -248,7 +248,10 @@ One optional request, at most once per account per 24 hours
 after a successful Codex poll, in the same cancellable sleeper slot, so it never overlaps an
 ordinary Codex request and never moves the next poll's time: the next poll stays fixed from the
 poll's completion. Its deadline is the earlier of 10 seconds and that time; a poll already due
-sends nothing. A Re-check, a wake or a stop cancels the slot and abandons it. The hold and the
+sends nothing, and that time ends the slot even while the step waits on the store (an attempt
+already reserved stays; later work changes nothing). A Re-check, a wake, an alignment poll, the
+tripwire, a stop or an account switch cancels the slot and abandons it; cancelling the slot
+revokes its ticket, so a write still queued for it changes nothing. The hold and the
 refused-recently flag are sampled before the cycle's poll, so a poll made through a hold by
 Re-check gets no history.
 
@@ -256,14 +259,17 @@ A 429 on it, once accepted:
 
 | `Retry-After` | Wait before the next poll | Refused-recently flag | Hold |
 |---|---|---|---|
-| Non-zero | The shared policy's own wait, from the refusal's time (`PollBackoffPolicy.rateLimited`), when it ends later than the fixed time | As for a usage 429 | Set and persisted, as for a usage 429 |
+| Non-zero | The shared policy's own wait, from the refusal's time (`PollBackoffPolicy.rateLimited`); it replaces the fixed time, also when it ends sooner | As for a usage 429 | Set and persisted, as for a usage 429 |
 | `0` or absent | 120 s plus a jitter of 0 to 5 s, from the refusal | Set (`rateLimited(retryAfter: 0)`) | None |
 
 Either way a health row is written with endpoint `wham_plan_limit_history`, no headers and no
 body. A discarded reply installs no wait. (`PollCoordinator.runHistoryStep`,
 `historyRateLimited`, `sleepRespectingHold(…, before:)`; tests
 `PollCoordinatorCodexHistoryTests.testAHistoryRefusalAndTheSharedWait`,
-`testTheRequestStopsAtItsDeadlineAndKeepsThePollTime`, `testRecheckDuringHistoryPollsAtOnce`,
+`testAHistoryRefusalSetsTheNextPollByItsOwnDeadline`,
+`testTheRequestStopsAtItsDeadlineAndKeepsThePollTime`,
+`testADelayedReservationDoesNotHoldTheNextPoll`, `testAnEightSecondSuccessKeepsTheNextPollTime`,
+`testCancellingTheSlotAfterDeliveryChangesNothing`, `testRecheckDuringHistoryPollsAtOnce`,
 `testNoRequestThroughAHoldOrAfterARecentRefusal`)
 
 ## Claude's secondary calls

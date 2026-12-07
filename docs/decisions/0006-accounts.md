@@ -57,9 +57,12 @@ lines are new and undocumented: before about November 2026 almost no file has on
   reading's own; the request is built from that reading's account key, its workspace and the
   fingerprint of the very file read that supplied the token, held in memory only; the
   fingerprint is unchanged when the request is sent and when the reply arrives, and the live
-  account is still that one; and the file is where it was when the token was read (the Codex
-  home folder and the path by `lstat`, the file by the descriptor its bytes came from), checked
-  again inside the write that accepts the reply. A second sign-in in the same workspace changes
+  account is still that one; and the file is where it was when the token was read (its device,
+  inode, size, modification and change time, by the descriptor its bytes came from and by
+  `lstat` of the path; the Codex home folder's device and inode, not its timestamps, which
+  Codex changes all the time), checked again inside the write that accepts the reply. A sign-in
+  file or Codex home folder that is a link gets no history at all: its continuity cannot be
+  established by `stat`. A second sign-in in the same workspace changes
   the file, not the workspace, so it is never saved under the first person
   ([usage breakdown](../spec/usage-breakdown.md#whose-history-it-is)).
 - **Proof of owner, Claude.** A Claude reading's owner is the account the profile of the token it
@@ -138,7 +141,8 @@ one workspace, a failed switch write, a crash between the switch and its first r
 `CodexJSONLParserTests.testSessionMetaTagBecomesKey`.
 For the Codex weekly history exception: `CodexHistoryRequestTests` (among them
 `testTheWebReadingIsBoundToTheTokenItSent`, `testASecondSignInInTheSameWorkspaceGetsNoRequest`,
-`testASwitchThereAndBackFailsTheIdentityCheck`), `PollCoordinatorCodexHistoryTests` (among them
+`testASwitchThereAndBackFailsTheIdentityCheck`, `testALinkedSignInGetsNoBinding`),
+`PollCoordinatorCodexHistoryTests` (among them `testTheSignInFileDecidesThroughTheAcceptingWrite`,
 `testASwitchDuringTheRequestSavesNothing`, `testARestoredReadingShowsNoProductsUntilProven`),
 `SQLiteStoreCodexWeeksTests`.
 For Claude: `ClaudeAccountAdapterOwnerTests` (among them `testOwnerComesFromTheProfile`,

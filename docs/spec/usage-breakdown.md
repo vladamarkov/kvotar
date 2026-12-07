@@ -131,15 +131,19 @@ Defaults taken while building step F, where the rules above were silent:
 - **A saved week is shown from the next published reading.** A history save never reaches the
   reading on screen: a product retry is not started, or is dropped, once a history outcome is
   being written or was written since that reading was published.
-- **A Codex week whose total is missing** keeps its rows and the switch, with no total line and
-  no card, like a Claude split with no weekly total. A week with no `surface` group, or a
-  matched week without figures, reads `No breakdown for last week.`
+- **A Codex week whose total is missing, or with no `surface` group,** reads
+  `No breakdown for last week.`, with no rows and no switch (`ProductSplit.codexLastWeek`).
 - **The Codex total's dates are dates only:** `week ending 11 Nov`, `with data up to 12 Nov`
   (`d MMM`, the Mac's time zone). Only the shown values carry no time of day, so Decided 30
   does not apply.
 - **A history 429 with a zero or absent `Retry-After`** waits 120 seconds plus a jitter of up to
   5 seconds, with the refused-recently floor and no stored hold; a non-zero value takes the
-  shared policy's own wait and hold, from the refusal's time.
+  shared policy's own wait and hold, from the refusal's time. Either wait replaces the ordinary
+  poll's time, also when it ends sooner.
+- **A refusal kept from before a relaunch** counts sign-in changes from the launch: a change
+  Kvotar sees while running lifts it, one made while Kvotar was closed does not.
+- **The stored attempt time and the "no report" expiry are rounded up** to the next whole
+  second, so neither limit ends early.
 - **The request has a hard deadline:** the earlier of 10 seconds and the ordinary poll's due
   time. A poll already due sends nothing, and the day's attempt stays spent.
 
@@ -572,12 +576,16 @@ extent:** a history reply is accepted for an account only when all of these hold
    proved. The fingerprint stays in memory only.
 4. The fingerprint is unchanged when the request is sent and when the reply arrives, and the
    live account's key is still the one the request was built for.
-5. The sign-in file is where it was when its token was read, checked again inside the write
-   that accepts the reply: the Codex home folder and the sign-in path by `lstat` (device,
-   inode, change time), the file by the descriptor its bytes came from (device, inode, size,
-   modification and change time). A switch there and back, by rename, in place, by a link or by
-   the folder, fails this check even when the bytes are the same again; an identity that cannot
-   be read discards the reply. Folders above the Codex home are not checked.
+5. The sign-in file is a regular file, not a link, in a Codex home folder that is not a link
+   either; a sign-in reached through a link gets no binding, so no history request at all, and
+   no user copy says so. The file is where it was when its token was read, checked again inside
+   the write that accepts the reply: its device, inode, size, modification and change time (by
+   the descriptor its bytes came from, and by `lstat` of the path, which must agree), and the
+   Codex home folder's device and inode. The home folder's timestamps are not compared: Codex
+   writes other files there all the time, and a new file there must not discard a valid reply
+   after the day's attempt is spent. A switch there and back, by rename or in place, fails this
+   check even when the bytes are the same again; an identity that cannot be read discards the
+   reply. Folders above the Codex home are not checked.
 
 Reason for 3: a second person signing in to the same workspace changes the file, not the
 workspace. A check of the workspace alone would save their history under the first person.
@@ -595,7 +603,10 @@ workspace. A check of the workspace alone would save their history under the fir
 - **At most one attempt per eligible account per 24 hours.** The attempt is recorded, with the
   account's key, before the request is sent, so a relaunch after a failure cannot repeat it.
 - **Only while something is missing:** the previous weekly window has no saved report, or a
-  saved period awaits revision.
+  saved period awaits revision. An ambiguous match closes the gate first, also for a recent
+  unfinished period. With no adjoining previous record, a saved week closes it when its reported
+  end is within 60 seconds of this week's start as the screen takes it: the recorded start
+  first, the live reading's only without a record.
 - **Only after a successful ordinary reading,** scheduled by the poll coordinator. The ordinary
   reading comes first: the attempt is skipped on a busy cycle (the first successful poll of a
   launch, a poll that activated an account, a poll whose wait the reset-boundary check
@@ -603,8 +614,11 @@ workspace. A check of the workspace alone would save their history under the fir
   poll ([polling](polling.md#the-hold)). The hold and the refused flag are sampled before the
   poll.
 - **It runs inside the wait after that poll** and never moves the next poll's time, except by a
-  429's own wait. Its deadline is the earlier of 10 seconds and that time. A Re-check, a stop or
-  an account switch abandons it, and a write still queued for it changes nothing.
+  429's own wait, which then replaces it. Its deadline is the earlier of 10 seconds and that
+  time, and the poll's time ends the step even while it waits on the store: an attempt already
+  reserved stays, and anything later changes nothing. A Re-check, a wake, an alignment poll, the
+  tripwire, a stop or an account switch cancels it, and cancelling it revokes its ticket, so a
+  write still queued for it changes nothing.
 - **Opening the popover or changing the period reads what is saved.** Neither sends a request.
 
 ### Refusals
@@ -821,7 +835,12 @@ Every step is built. The evidence rows are what is not known yet.
 | Gap | Today | Proposed fix |
 |---|---|---|
 | No real Codex history read yet | Every Codex history test runs on invented fixtures; the reply's period id field (`id`, else `period_id`) and its time format are read leniently | One authorised live read on the maintainer's account |
-| A refusal lifted only by a change seen while running | A 401 or 403 stops the read for that account until Kvotar, while running, sees the sign-in file change and then proves the account; a sign-in changed while Kvotar was closed is not seen | None planned; Codex's own token renewal is such a change |
+| A refusal lifted only by a change seen while running | A 401 or 403 stops the read for that account until Kvotar, while running, sees the sign-in file change and then proves the account, also when the refusal was kept from before a relaunch; a sign-in changed while Kvotar was closed is not seen | None planned; Codex's own token renewal is such a change |
+| A linked sign-in gets no history | When `~/.codex/auth.json` or the Codex home folder is a link, its continuity cannot be checked by `stat`, so that account's finished weeks are never read | None planned; Codex writes a plain file |
+| The history refusal record end to end | The coordinator test checks a history 429's health row by its endpoint only; its empty header and body fields, and the refusal in an exported fixture, are not checked through the app | A test over the actual history row and a fixture export |
+| An unfinished saved week through a failed request | The store test of a timeout and a bad body starts from a complete saved week; an unfinished one through a timeout, a 5xx and a bad body is not tested | A store test from an unfinished week |
+| Replacing one period reads every saved week | The accepting write loads all of an account's saved weeks and rows to find the one period it replaces, so its cost grows with the kept history | A lookup by period id |
+| The loop's busy rule is tested indirectly | The coordinator tests drive one cycle through a test entry that takes the busy flag from the caller; the real loop's first success, activation and reset-boundary exclusions are checked only by reading the code | A test through the real loop |
 | A saved week waits for the next reading | A week saved by the history request shows from the next published reading, not on the reading already on screen | None planned; the next poll publishes it |
 | A history 429 counts on the shared ladder | A refusal of the history request raises Codex's shared refused-recently rung, which also slows the ordinary poll until it decays | None planned; it is the agreed shared wait |
 | How soon OpenAI publishes a finished week | One reply was read 4.9 days after its data date; that is an age, not a delay | Read again on a later day, with the maintainer's go |
@@ -1075,8 +1094,9 @@ Step F:
   `CodexPlanLimitHistory`; one read of the sign-in file for the token, its fingerprint and its
   identity (`CodexAuthFileReader.signInRead()`, `CodexSignInIdentity`, `identityNow()`). Tests
   `CodexHistoryRequestTests` (the formed request under the real fetcher, a 302 never followed,
-  the statuses, the decode, the binding, a switch there and back by rename, in place, by a
-  link and by the Codex home folder, nothing captured; fixture
+  the statuses, the decode, the binding, a switch there and back by rename and in place, an
+  unrelated file in the Codex home that changes nothing, a linked file or home that gets no
+  binding (`testALinkedSignInGetsNoBinding`), nothing captured; fixture
   `plan_limit_history_personal.json`).
 - The binding: `CodexAccountAdapter` keeps `CodexHistoryBinding` in memory, set by an
   identified reading of a file that names a workspace (the web path only when
@@ -1088,16 +1108,28 @@ Step F:
   `CodexHistoryRevocation`, `codexWeekReports`, `clearHistoryRefusal`); `CodexWeekReport`,
   `CodexHistoryOutcome`. Tests `SQLiteStoreCodexWeeksTests`.
 - Matching and the gate: `CodexWeekMatch.report(for:among:records:)`, `missing(...)`,
-  `CodexHistoryGate`; `ProductSplit.codexWeek`, resolved for a bound reading only
-  (`LocalReportPeriod.resolveReading(…, codexBound:)`). Tests `CodexWeekMatchTests`,
-  `ProductSplitResolutionTests`.
+  `CodexHistoryGate`; `ProductSplit.codexWeek` and `ProductSplit.codexLastWeek`, resolved for a
+  bound reading only (`LocalReportPeriod.resolveReading(…, codexBound:)`). Tests
+  `CodexWeekMatchTests` (among them `testAnAmbiguousMatchAsksForNothingEvenWhenUnfinished`),
+  `ProductSplitResolutionTests`, `SQLiteStoreCodexWeeksTests.testFractionalTimesNeverShortenALimit`.
 - The schedule: `PollCoordinator.runHistoryStep` inside the sleeper slot
-  (`sleepRespectingHold(…, before:)`), `historyNumber`, the retry guards in
-  `retryProductsIfNeeded`, `historyRateLimited`. Tests `PollCoordinatorCodexHistoryTests`,
+  (`sleepRespectingHold(…, before:)`, bounded by the poll's time in `runBounded`; the ticket
+  revoked on cancellation), `historyNumber`, the retry guards in `retryProductsIfNeeded`,
+  `historyRateLimited`. Tests `PollCoordinatorCodexHistoryTests` (among them
+  `testCancellingTheSlotAfterDeliveryChangesNothing`,
+  `testAHistoryRefusalSetsTheNextPollByItsOwnDeadline`,
+  `testADelayedReservationDoesNotHoldTheNextPoll`, `testAnEightSecondSuccessKeepsTheNextPollTime`,
+  `testARefusalIsLiftedByASwitchSeenAfterARelaunch`,
+  `testNothingMissingSendsNothingAndReservesNothing`, `testARefusedHistoryLeavesTheMeterAndItsAge`,
+  `testAnEarlyResetWeekIsMatchedOnceAndNotAskedAgain`,
+  `testARetryPausedAcrossAHistoryCommitIsDropped`,
+  `testAnAcceptedRefusalLetsTheRepairedReadRecover`,
+  `testAFiveHourExpiryAfterAHistoryCommitKeepsWhatTheReadingHeld`),
   `PollCoordinatorProductViewTests.testTheSettingOffHidesProductsOnBothTabsAndStillSaves`,
   `testAnUnboundCodexReadingShowsNoLastWeekLine`.
 - The render: `DisplayFormatter+ProductView.swift` (`productName(key:tool:)`, the Codex total,
   `isCodingAgent` for Codex), E-27·codexWeek in `ExplanationRegistry`. Tests
-  `DisplayFormatterProductViewTests` (the Codex cases),
+  `DisplayFormatterProductViewTests` (the Codex cases), the matched Codex `Last week` preview
+  (`ProductViewPreviewFixture.codex`, also in the composition snapshots),
   `AppViewModelExplanationSnapshotTests.testACodexWeekRecordsItsElementsWithoutNamesOrFigures`,
   `ExplanationRegistryTests`.

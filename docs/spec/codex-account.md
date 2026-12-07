@@ -189,8 +189,10 @@ wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `hi
   `testANewPollClearsTheBinding`)
 - **One read of the sign-in file supplies the token.** Its fingerprint and workspace must be the
   binding's, or nothing is sent; the same read records the file's identity
-  (`CodexSignInIdentity`: the Codex home folder and the path by `lstat`, the file by `fstat` of
-  the descriptor its bytes came from). After the reply the file is read again: a changed
+  (`CodexSignInIdentity`: the file's device, inode, size, modification and change time by
+  `fstat` of the descriptor its bytes came from, which `lstat` of the path must match, and the
+  Codex home folder's device and inode; never its timestamps). A sign-in path or Codex home
+  that is a link has no identity, so the reading gets no binding and no request is made. After the reply the file is read again: a changed
   fingerprint discards it. The identity is compared again inside the store's accepting write
   (`CodexHistoryFetch.stillValid`). (`CodexAuthFileReader.signInRead()`, `identityNow()`; tests
   `testASecondSignInInTheSameWorkspaceGetsNoRequest`,
