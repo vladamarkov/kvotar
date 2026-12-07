@@ -124,7 +124,7 @@ bare row value).
 | Credits | `1,250` | Whole credits, grouped | `Fmt.credits` |
 | Token counts | `900k`, `1.2M`, `2.50B` | Compact | `Fmt.tokens` |
 | A product row of the usage breakdown | `31%`; `0%`; `<1%`; `— not reported`; `—` | The provider's figure as a whole percent, however large; `<1%` when it rounds to zero and it or the row's usage share is above zero, `0%` for any other zero; `— not reported` when the provider sent no figure; `—` for a figure that is not finite or is negative. Rows are rounded on their own and may not add up to the provider's total, which is kept | `DisplayFormatter.productRow`, `wholeNumber` (cannot trap) |
-| The product total and its card's dates | `46% used`; `Tue 10 Nov, 2:03 am`; "2 minutes ago" spelled out on the live card | The provider's own weekly percent and its own `as_of`; times follow the Mac's 12/24-hour setting (Decided 1), the first strings to do so | `DisplayFormatter.productView`, `Fmt.dayAndClock`, `Fmt.spelledAge` |
+| The product total and its card's dates | `46% used`; `Tue 10 Nov, 2:03 am`; "2 minutes ago" spelled out on the live card | The provider's own weekly percent and its own `as_of`; times in the popover's one clock style, `Fmt.clock`, like the header (usage breakdown, Decided 30); they move to the Mac's setting with the rest under Decided 1 | `DisplayFormatter.productView`, `Fmt.dayAndClock`, `Fmt.spelledAge` |
 
 **One rounding for one figure.** A row and the card that explains it, and a notification and the
 popover, must print the same figure the same way, so they all call `Fmt.percent` /

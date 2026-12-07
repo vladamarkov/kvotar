@@ -87,6 +87,12 @@ steps of [How it lands](#how-it-lands).
     nothing; the `By project` card shows on hover only. Pinning on rows, the total, the bar and
     the heading is unchanged. Reason: in the real popover a click that also opened a card read
     as two actions for one click.
+30. **One clock style per screen** (maintainer, 2026-12-07). The product view's times, the
+    total line (`split as of Mon 7 Dec, 8:43 pm`) and every time in the cards E-27 to E-30
+    (`Tue 10 Nov, 2:03 am`, `1:58 pm on Wed 11 Nov`), use the popover's clock (`Fmt.clock`),
+    not the Mac's 12/24-hour setting. Reason: `20:43` under a header that says `8:43 pm` read
+    as two clocks. Following the Mac's setting everywhere stays the
+    [display semantics](display-semantics.md#known-gaps) gap for its Decided 1.
 
 Defaults taken while building step E, where the rules above were silent:
 
@@ -120,9 +126,6 @@ Provisional until the maintainer's look at the running app (coordinator ruling, 
   30 seconds ago."), as the summary card's age line does.
 - **A usage share above zero that rounds to zero** reads `<1%` in the `<1%` card.
 - **The view switch's VoiceOver label** is `View`, like the period switch's `Period`.
-- **On a 24-hour Mac the new times are zero-padded** (`02:03`, `Wed 11 Nov, 13:58`). The rest
-  of the popover still shows a fixed 12-hour clock; that mix stays under the existing
-  [display semantics](display-semantics.md#known-gaps) gap for Decided 1.
 
 ## About this page
 
@@ -363,7 +366,7 @@ Rules:
 - **Every time is Anthropic's own,** the split's `as_of`: the saved line, the saved card and the
   age on the live card. With no `as_of`, the saved total reads `46% used · saved split` and the
   cards leave out the sentence that would name the time. The time Kvotar received the reply is
-  never shown. The new dates and times follow the Mac's 12/24-hour setting.
+  never shown. The times use the popover's own clock style (Decided 30).
 - **The total is the provider's weekly percent,** from the reading for a live split and from
   the saved split's own reply for a saved one, never a sum of rows. A split that came with no
   weekly percent keeps its rows, its bar and the switch, with no total line and no total card.
