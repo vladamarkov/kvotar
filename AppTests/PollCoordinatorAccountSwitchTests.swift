@@ -2161,4 +2161,146 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(section.projects.map(\.name), [])
         XCTAssertEqual(section.valueRows.first?.value, "—", "no yesterday figure")
     }
+
+    // MARK: An assumed Last week
+
+    /// Stores one event of a session `account` started, at `at`.
+    private func session(_ name: String, project: String, tokens: Int, at: Date) async throws {
+        var event = TokenEvent(
+            tool: .codex, sessionId: name, project: project, model: "gpt-synthetic",
+            surfaceBucket: "CLI", slug: nil, startedAt: at, inputTokens: tokens, outputTokens: 0,
+            cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at, dedupKey: "\(name)_1",
+            legacyDedupKey: nil, originator: "codex_cli_rs")
+        event.accountKey = personal
+        try await store.writeTokenEvents([event])
+    }
+
+    private var shownTitle: String? { viewModel.codexState.localActivity?.title }
+
+    /// The account's first weekly window, with no record before it: `Last week` is the seven
+    /// days that end where `This week` starts, read through the real store. A request just before
+    /// the assumed start is out, one at it is in, one just before This week's start is in, and
+    /// one at This week's start belongs to This week. The title carries the dates.
+    func testAnAssumedLastWeekReadsTheSevenDaysBeforeThisWeek() async throws {
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let reset = now.addingTimeInterval(3 * 86_400)
+        let thisWeekStart = reset.addingTimeInterval(-604_800)
+        let assumedStart = thisWeekStart.addingTimeInterval(-604_800)
+        try await session("before", project: "/before", tokens: 400,
+                          at: assumedStart.addingTimeInterval(-1))
+        try await session("at-start", project: "/at-start", tokens: 300, at: assumedStart)
+        try await session("last-second", project: "/last-second", tokens: 200,
+                          at: thisWeekStart.addingTimeInterval(-1))
+        try await session("this-week", project: "/this-week", tokens: 100, at: thisWeekStart)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                           weekly: 20, weeklyResetsAt: reset))
+
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .lastWeek, reason: "test")
+        let lastWeek = await until { self.shownWeekProjects == ["/at-start", "/last-second"] }
+        XCTAssertTrue(lastWeek, "\(shownWeekProjects)")
+        // The last day inside the span is the day before This week's start instant.
+        func day(_ date: Date, month: Bool) -> String {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = month ? "d MMM" : "d"
+            return f.string(from: date)
+        }
+        let last = thisWeekStart.addingTimeInterval(-1)
+        let sameMonth = Calendar.current.component(.month, from: assumedStart)
+            == Calendar.current.component(.month, from: last)
+        let dates = "\(day(assumedStart, month: !sameMonth))–\(day(last, month: true))"
+        XCTAssertEqual(shownTitle, "USAGE BREAKDOWN · LAST WEEK · \(dates.uppercased())")
+
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let thisWeek = await until { self.shownWeekProjects == ["/this-week"] }
+        XCTAssertTrue(thisWeek, "\(shownWeekProjects)")
+    }
+
+    /// The assumed week is read and held; the next window's poll then records the previous
+    /// window, which ran elsewhere. The held assumed-week report is never drawn under the
+    /// recorded week: loading until the recorded week's own read lands, and the title drops the
+    /// dates of a full recorded week.
+    func testAHeldAssumedWeekIsNotDrawnUnderADifferentRecordedWeek() async throws {
+        let clock = TestClock()
+        coordinator.clock = { clock.now }
+        let base = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        clock.now = base
+        let resetA = base.addingTimeInterval(2 * 86_400)
+        // Assumed under A: [resetA − 14 d, resetA − 7 d). Recorded under B: [resetA − 7 d, resetA).
+        try await session("assumed", project: "/assumed", tokens: 500,
+                          at: resetA.addingTimeInterval(-10 * 86_400))
+        try await session("recorded", project: "/recorded", tokens: 300,
+                          at: resetA.addingTimeInterval(-3 * 86_400))
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                           weekly: 20, resetsAt: base.addingTimeInterval(3 * 3600),
+                           weeklyResetsAt: resetA))
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .lastWeek, reason: "test")
+        let assumed = await until { self.shownWeekProjects == ["/assumed"] }
+        XCTAssertTrue(assumed, "\(shownWeekProjects)")
+
+        let gate = Gate()
+        coordinator.beforePeriodFinishForTesting = {
+            gate.held += 1
+            while !gate.release { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        clock.now = resetA.addingTimeInterval(3600)
+        await poll(reading(personal, used: 4, plan: "prolite", email: "name@example.com",
+                           weekly: 2, resetsAt: clock.now.addingTimeInterval(3 * 3600),
+                           weeklyResetsAt: resetA.addingTimeInterval(604_800)))
+        coordinator.refreshPeriodReport(.codex, .lastWeek, reason: "test")
+        let pending = await until { gate.held >= 1 }
+        XCTAssertTrue(pending, "the recorded week's read is pending")
+        XCTAssertFalse(shownWeekProjects.contains("/assumed"), "\(shownWeekProjects)")
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .loading)
+        XCTAssertEqual(shownTitle, "USAGE BREAKDOWN · LAST WEEK", "a full recorded week")
+        gate.release = true
+        let recorded = await until { self.shownWeekProjects == ["/recorded"] }
+        XCTAssertTrue(recorded, "\(shownWeekProjects)")
+        coordinator.beforePeriodFinishForTesting = nil
+    }
+
+    /// The previous window's record appears with exactly the assumed bounds: both spans name the
+    /// same window, so the held report stays drawn while the next read is still pending, and the
+    /// title drops the dates of a full recorded week.
+    func testAHeldAssumedWeekStaysDrawnUnderARecordedWeekWithTheSameBounds() async throws {
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let reset = now.addingTimeInterval(3 * 86_400)
+        let thisWeekStart = reset.addingTimeInterval(-604_800)
+        try await session("assumed", project: "/assumed", tokens: 500,
+                          at: thisWeekStart.addingTimeInterval(-2 * 86_400))
+        let reading = reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                              weekly: 20, weeklyResetsAt: reset)
+        await poll(reading)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .lastWeek, reason: "test")
+        let assumed = await until { self.shownWeekProjects == ["/assumed"] }
+        XCTAssertTrue(assumed, "\(shownWeekProjects)")
+        XCTAssertNotEqual(shownTitle, "USAGE BREAKDOWN · LAST WEEK", "an assumed week's dates")
+
+        // The previous window, polled in its own week, adjoins the current one.
+        let previous = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 5, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: 10, secondaryResetsAt: thisWeekStart,
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, source: .appServerRPC,
+            email: "name@example.com", planType: "prolite", accountKey: personal)
+        _ = try await store.writePoll(snapshot: previous,
+                                      now: thisWeekStart.addingTimeInterval(-3 * 86_400))
+        let gate = Gate()
+        coordinator.beforePeriodFinishForTesting = {
+            gate.held += 1
+            while !gate.release { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        await poll(reading)
+        coordinator.refreshPeriodReport(.codex, .lastWeek, reason: "test")
+        let pending = await until { gate.held >= 1 }
+        XCTAssertTrue(pending, "the next read is pending")
+        let recordedTitle = await until { self.shownTitle == "USAGE BREAKDOWN · LAST WEEK" }
+        XCTAssertTrue(recordedTitle, "\(shownTitle ?? "nil")")
+        XCTAssertEqual(shownWeekProjects, ["/assumed"], "the same window: still drawn")
+        gate.release = true
+        coordinator.beforePeriodFinishForTesting = nil
+    }
 }
