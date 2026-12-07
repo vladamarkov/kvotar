@@ -3,15 +3,16 @@ import Foundation
 /// What a period of the Usage breakdown section reads, once the reading on screen and the record
 /// of weekly windows have been consulted (docs/spec/usage-breakdown.md, "The section", "By
 /// project" and "Weeks and their two ends"). Either a span to query, or the reason there is none,
-/// so the section can say which: a window that has not started recorded nothing, a missing
-/// previous week has no record, and bounds that cannot be known are unavailable figures, never
-/// "nothing recorded".
+/// so the section can say which: a window that has not started recorded nothing, and bounds that
+/// cannot be known are unavailable figures, never "nothing recorded".
 public enum LocalPeriodSpan: Sendable, Equatable {
     case interval(DateInterval)
+    /// `Last week` with no adjoining record of the previous window: the seven days that end where
+    /// `This week` starts. Read like any span; the title always shows its dates, because nothing
+    /// recorded says the provider's window ran exactly there.
+    case assumed(DateInterval)
     /// The period's window has not started: nothing is queried and nothing was recorded.
     case notStarted
-    /// `Last week` with no adjoining record of the previous window.
-    case noRecord
     /// The bounds cannot be known: no usable reset or no monthly cycle.
     case unknownBounds
     /// The record lookup the bounds depend on failed; figures are unavailable, and the span is
@@ -19,19 +20,30 @@ public enum LocalPeriodSpan: Sendable, Equatable {
     case lookupFailed
 
     public var interval: DateInterval? {
-        if case .interval(let span) = self { return span }
-        return nil
+        switch self {
+        case .interval(let span), .assumed(let span): return span
+        default: return nil
+        }
+    }
+
+    /// Whether this is an assumed `Last week` (`assumed`), not a recorded window.
+    public var isAssumed: Bool {
+        if case .assumed = self { return true }
+        return false
     }
 
     /// Whether two resolutions of one period name the same window: the same start (and, for a
     /// finished week, the same end), or the same reason for having none. The end of an open
-    /// period is the read instant, so it is not compared.
+    /// period is the read instant, so it is not compared. An assumed week and a recorded one
+    /// with the same bounds read the same requests, so they name the same window.
     public func sameWindow(as other: LocalPeriodSpan, period: LocalReportPeriod) -> Bool {
-        switch (self, other) {
-        case let (.interval(a), .interval(b)):
+        switch (interval, other.interval) {
+        case let (a?, b?):
             return a.start == b.start && (period != .lastWeek || a.end == b.end)
-        default:
+        case (nil, nil):
             return self == other
+        default:
+            return false
         }
     }
 }
@@ -172,9 +184,12 @@ extension LocalReportPeriod {
     ///   `QuotaSnapshot.liveWeeklyStart(polledAt:)`. A live reading finds its record by its own
     ///   reported weekly reset; a restored reading (`restored`) through the latest poll's link,
     ///   because it carries only the steadied reset. A failed lookup is unknown bounds.
-    /// - `lastWeek`: the record adjoining the current one, from its start to its end; no current
-    ///   record or no adjoining one is `noRecord`, a failed lookup unknown bounds. A weekly
-    ///   window with no usable reset gives both weeks unknown bounds.
+    /// - `lastWeek`: the record adjoining the current one, from its start to its end. A
+    ///   successful lookup that finds no current record or no adjoining one (and an account that
+    ///   is not identified, which never has one) assumes the week: the seven days (7 × 86,400 s,
+    ///   a window's width) that end where `This week` starts (`assumed`). A failed lookup is
+    ///   `lookupFailed`, never assumed. A weekly window with no usable reset gives both weeks
+    ///   unknown bounds.
     /// - `thisMonth`: from the monthly limit's cycle start to `now`.
     ///
     /// `account` is the reading's own owner; an account that is not identified has no record.
@@ -219,16 +234,23 @@ extension LocalReportPeriod {
             } else {
                 record = nil
             }
+            let start = record?.periodStart ?? polledAt.flatMap {
+                snapshot.liveWeeklyStart(polledAt: $0)
+            }
             if self == .thisWeek {
-                let start = record?.periodStart ?? polledAt.flatMap {
-                    snapshot.liveWeeklyStart(polledAt: $0)
-                }
                 return wrap(interval(now: now, calendar: calendar, currentWeekStart: start))
             }
-            guard let record, let store, let account else { return .noRecord }
+            // No adjoining record: the seven days before `This week` starts.
+            var assumed: LocalPeriodSpan {
+                guard let start else { return .unknownBounds }
+                return .assumed(DateInterval(
+                    start: start.addingTimeInterval(-TimeInterval(QuotaSnapshot.weeklyWindowSeconds)),
+                    end: start))
+            }
+            guard let record, let store, let account else { return assumed }
             do {
                 guard let previous = try await store.previousWeeklyWindow(
-                    tool: snapshot.tool, account: account, before: record) else { return .noRecord }
+                    tool: snapshot.tool, account: account, before: record) else { return assumed }
                 return wrap(interval(now: now, calendar: calendar,
                                      previousWeek: (previous.periodStart, previous.periodEnd)))
             } catch {

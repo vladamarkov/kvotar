@@ -84,17 +84,36 @@ final class LocalPeriodSpanTests: XCTestCase {
         XCTAssertEqual(result.interval?.end, polled)
     }
 
-    func testLastWeekIsTheAdjoiningRecordAndNoRecordWithoutOne() async throws {
+    /// The seven days that end where `This week` starts: 7 × 86,400 s before it.
+    private func assumedWeek(endingAt start: Date) -> LocalPeriodSpan {
+        .assumed(DateInterval(start: start.addingTimeInterval(-7 * 86_400), end: start))
+    }
+
+    func testLastWeekIsTheAdjoiningRecordAndAssumedWithoutOne() async throws {
         let first = d("2026-11-06T12:00:00Z")
         try await store.writePoll(snapshot: claude(alice, reset: resetA), now: first)
         let alone = await span(.lastWeek, claude(alice, reset: resetA), now: first)
-        XCTAssertEqual(alone, .noRecord)
+        XCTAssertEqual(alone, assumedWeek(endingAt: resetA.addingTimeInterval(-week)),
+                       "the record has no predecessor: the seven days before This week")
 
         let second = d("2026-11-12T12:00:00Z")
         try await store.writePoll(snapshot: claude(alice, reset: resetB), now: second)
         let result = await span(.lastWeek, claude(alice, reset: resetB), now: second)
-        XCTAssertEqual(result.interval?.start, resetA.addingTimeInterval(-week))
-        XCTAssertEqual(result.interval?.end, resetA)
+        XCTAssertEqual(result, .interval(DateInterval(start: resetA.addingTimeInterval(-week),
+                                                      end: resetA)),
+                       "a recorded week keeps its recorded bounds and is not assumed")
+    }
+
+    /// An identified account whose lookup succeeds and finds no record at all: This week starts
+    /// at the reading's own start, and Last week is the seven days before it.
+    func testAnIdentifiedAccountWithNoRecordAssumesTheWeekBeforeThisWeek() async {
+        let now = d("2026-11-06T12:00:00Z")
+        let s = claude(alice, reset: resetA)
+        let thisWeek = await span(.thisWeek, s, now: now)
+        XCTAssertEqual(thisWeek.interval?.start, resetA.addingTimeInterval(-week))
+        let lastWeek = await span(.lastWeek, s, now: now)
+        XCTAssertEqual(lastWeek, assumedWeek(endingAt: resetA.addingTimeInterval(-week)))
+        XCTAssertTrue(lastWeek.isAssumed)
     }
 
     /// A restored reading carries only the steadied reset, so it follows the latest poll's link;
@@ -104,7 +123,8 @@ final class LocalPeriodSpanTests: XCTestCase {
         try await store.writePoll(snapshot: claude(alice, reset: resetA), now: polled)
         let steadied = claude(alice, reset: resetA.addingTimeInterval(3 * 3600))
         let restored = await span(.lastWeek, steadied, now: polled, restored: true)
-        XCTAssertEqual(restored, .noRecord, "the record is found, and it has no predecessor")
+        XCTAssertEqual(restored, assumedWeek(endingAt: resetA.addingTimeInterval(-week)),
+                       "the record is found, and it has no predecessor")
         let restoredWeek = await span(.thisWeek, steadied, now: polled, restored: true)
         XCTAssertEqual(restoredWeek.interval?.start, resetA.addingTimeInterval(-week))
         let live = await span(.thisWeek, steadied, now: polled)
@@ -126,17 +146,18 @@ final class LocalPeriodSpanTests: XCTestCase {
         XCTAssertEqual(lastWeek, .lookupFailed)
     }
 
-    func testAnUnidentifiedAccountUsesTheReadingAndHasNoLastWeek() async {
+    func testAnUnidentifiedAccountUsesTheReadingAndAssumesLastWeek() async {
         let now = d("2026-11-06T12:00:00Z")
         let s = claude(.unidentified, reset: resetA)
         let thisWeek = await span(.thisWeek, s, now: now)
         XCTAssertEqual(thisWeek.interval?.start, resetA.addingTimeInterval(-week))
         let lastWeek = await span(.lastWeek, s, now: now)
-        XCTAssertEqual(lastWeek, .noRecord)
+        XCTAssertEqual(lastWeek, assumedWeek(endingAt: resetA.addingTimeInterval(-week)),
+                       "never a record for it: always the seven days before This week")
     }
 
     /// A week-wide primary with no usable reset and no started weekly beside it: no lookup has
-    /// shown either week's bounds, so both are unknown, never "nothing recorded" or "No record".
+    /// shown either week's bounds, so both are unknown, never "nothing recorded" or an assumed week.
     func testAWeekWidePrimaryWithoutAResetHasUnknownBounds() async {
         let now = d("2026-11-06T12:00:00Z")
         for used in [0.0, 40.0] {
@@ -195,7 +216,11 @@ final class LocalPeriodSpanTests: XCTestCase {
         XCTAssertTrue(a.sameWindow(as: laterEnd, period: .thisWeek))
         XCTAssertFalse(a.sameWindow(as: laterEnd, period: .lastWeek))
         XCTAssertFalse(a.sameWindow(as: nextWeek, period: .thisWeek))
-        XCTAssertTrue(LocalPeriodSpan.noRecord.sameWindow(as: .noRecord, period: .lastWeek))
-        XCTAssertFalse(LocalPeriodSpan.noRecord.sameWindow(as: a, period: .lastWeek))
+        // An assumed week reads the same requests as a recorded one with the same bounds.
+        let assumed = LocalPeriodSpan.assumed(DateInterval(start: resetA, end: resetB))
+        XCTAssertTrue(assumed.sameWindow(as: a, period: .lastWeek))
+        XCTAssertFalse(assumed.sameWindow(as: laterEnd, period: .lastWeek))
+        XCTAssertFalse(assumed.sameWindow(as: .unknownBounds, period: .lastWeek))
+        XCTAssertTrue(LocalPeriodSpan.lookupFailed.sameWindow(as: .lookupFailed, period: .lastWeek))
     }
 }

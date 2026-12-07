@@ -21,8 +21,6 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// started.
     public static let emptyPeriodCopy = "No local activity observed in this period"
     public static let unavailableCopy = "Local activity unavailable"
-    /// `Last week` with no adjoining record of the previous window. Promises no backfill.
-    public static let noRecordCopy = "No record of last week"
     public static let valueNote = "Based on published API rates in USD. Not your spend or bill."
     public static let organizationValueNote =
         "Based on published API rates in USD. Not your organization’s spend or bill."
@@ -56,8 +54,6 @@ public struct LocalActivitySection: Sendable, Equatable {
         /// The read failed; the numbers shown are the last successful read's of the same period,
         /// dated `asOf`.
         case staleRetained(asOf: Date)
-        /// `Last week` with no adjoining record: one line and no project list.
-        case noRecord
     }
 
     /// One step of the period switch.

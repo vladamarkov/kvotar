@@ -79,7 +79,8 @@ extension DisplayFormatter {
         } else {
             shown = nil
         }
-        let heldSpan = period == .today ? nil : periodReports.currentSpan(period, at: now)?.interval
+        let currentSpan = period == .today ? nil : periodReports.currentSpan(period, at: now)
+        let heldSpan = currentSpan?.interval
 
         let availability: LocalActivitySection.Availability
         let statusCopy: String?
@@ -103,10 +104,8 @@ extension DisplayFormatter {
         case .noSpan(.notStarted)?:
             availability = .empty
             statusCopy = LocalActivitySection.emptyPeriodCopy
-        case .noSpan(.noRecord)?:
-            availability = .noRecord
-            statusCopy = LocalActivitySection.noRecordCopy
-        case .noSpan(.unknownBounds)?, .noSpan(.lookupFailed)?, .noSpan(.interval)?:
+        case .noSpan(.unknownBounds)?, .noSpan(.lookupFailed)?, .noSpan(.interval)?,
+             .noSpan(.assumed)?:
             availability = .unavailable
             statusCopy = LocalActivitySection.unavailableCopy
         }
@@ -177,6 +176,7 @@ extension DisplayFormatter {
             period: period,
             title: LocalActivitySection.title(for: period,
                                               dates: shortWeekDates(period: period,
+                                                                    assumed: currentSpan?.isAssumed == true,
                                                                     span: heldSpan ?? report.map {
                                                                         DateInterval(start: $0.dayStart,
                                                                                      end: max($0.dayStart, $0.readUntil))
@@ -218,10 +218,13 @@ extension DisplayFormatter {
 
     /// `3–4 Nov` for a finished week shorter than seven days (a window cut short), from the span
     /// read, which is known from the account's windows even when the local read failed;
-    /// `30 Oct–2 Nov` across a month; `nil` for a full week and every other period.
-    static func shortWeekDates(period: LocalReportPeriod, span interval: DateInterval?) -> String? {
+    /// `30 Oct–2 Nov` across a month; `nil` for a full recorded week and every other period. An
+    /// assumed week (no adjoining record, `LocalPeriodSpan.assumed`) always shows its dates: no
+    /// record says the provider's window ran there.
+    static func shortWeekDates(period: LocalReportPeriod, assumed: Bool = false,
+                               span interval: DateInterval?) -> String? {
         guard period == .lastWeek, let interval else { return nil }
-        guard interval.duration < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
+        guard assumed || interval.duration < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
                 - QuotaSnapshot.resetJitterTolerance else { return nil }
         let start = interval.start
         let last = max(start, interval.end.addingTimeInterval(-1))

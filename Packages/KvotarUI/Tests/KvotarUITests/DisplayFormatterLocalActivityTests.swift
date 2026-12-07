@@ -449,10 +449,6 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
     func testPeriodStatesStayDistinct() {
         let loading = section(.thisWeek, nil)
         XCTAssertEqual(loading.availability, .loading)
-        let noRecord = section(.lastWeek, .noSpan(.noRecord))
-        XCTAssertEqual(noRecord.availability, .noRecord)
-        XCTAssertEqual(noRecord.statusCopy, "No record of last week")
-        XCTAssertTrue(noRecord.projects.isEmpty)
         let unknown = section(.thisWeek, .noSpan(.unknownBounds))
         XCTAssertEqual(unknown.availability, .unavailable)
         XCTAssertEqual(unknown.statusCopy, "Local activity unavailable")
@@ -504,6 +500,84 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
                              span: span)
         XCTAssertEqual(failed.availability, .unavailable)
         XCTAssertEqual(failed.title, "USAGE BREAKDOWN · LAST WEEK · 3–4 NOV")
+    }
+
+    /// With no adjoining record, `Last week` is the seven days before `This week` starts: drawn
+    /// like any long period (projects only, top five, no model, rate or app rows, no Elsewhere
+    /// row), and its title always carries its dates, even though it is a full seven days. The
+    /// coordinator holds the read under the plain interval it queried.
+    func testAnAssumedLastWeekDrawsProjectsAndAlwaysShowsItsDates() {
+        let calendar = Calendar.current
+        let thisWeekStart = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4,
+                                                               hour: 9))!
+        let assumedStart = thisWeekStart.addingTimeInterval(-7 * 86_400)
+        let interval = DateInterval(start: assumedStart, end: thisWeekStart)
+        let week = DailyLocalReport(
+            tool: .claude, dayStart: assumedStart, readUntil: thisWeekStart,
+            totalTokens: 21_000, sessionCount: 4, cacheHitRatio: 0.4,
+            projects: (1...6).map { n in
+                DailyLocalReport.Project(name: "/Users/u/p\(n)", tokens: 1_000 * (7 - n),
+                                         models: [.init(model: "claude-fable-5-1",
+                                                        tokens: 1_000 * (7 - n), value: 0.1)],
+                                         latestEventAt: thisWeekStart.addingTimeInterval(
+                                            -Double(n) * 3600),
+                                         value: 0.1)
+            },
+            lastEventAt: thisWeekStart.addingTimeInterval(-3600), value: 0.6)
+        func drawn(_ state: LocalPeriodReportState?, span: LocalPeriodSpan = .assumed(interval))
+            -> LocalActivitySection {
+            var reports = PeriodReports(
+                entries: [:], reading: ReadingSpans(reading: 1, spans: [.lastWeek: span],
+                                                    validUntil: nil))
+            if let state {
+                reports.entries[.lastWeek] = PeriodReportEntry(state: state,
+                                                               span: .interval(interval))
+            }
+            return DisplayFormatter.localActivitySection(
+                tool: .claude, report: .available(populated),
+                attribution: attribution(computedAt: now), snapshot: snapshot(tool: .claude),
+                period: .lastWeek, periodReports: reports, now: now)
+        }
+
+        let s = drawn(.read(.available(week)))
+        XCTAssertEqual(s.period, .lastWeek)
+        XCTAssertEqual(s.title, "USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC")
+        XCTAssertEqual(s.availability, .available)
+        XCTAssertEqual(s.projects.count, 5)
+        XCTAssertTrue(s.projects.allSatisfy { $0.models.isEmpty }, "no model rows")
+        XCTAssertFalse(s.showsRateRows, "no rate rows")
+        XCTAssertTrue(s.surfaces.isEmpty, "no app rows")
+        XCTAssertNil(s.elsewhere, "no Elsewhere row on Last week")
+        guard case .expands(let label, _)? = s.overflow else {
+            return XCTFail("expected an in-place overflow")
+        }
+        XCTAssertEqual(label, "1 more project")
+
+        // A recorded seven-day week with the same bounds shows no dates.
+        let recorded = drawn(.read(.available(week)), span: .interval(interval))
+        XCTAssertEqual(recorded.title, "USAGE BREAKDOWN · LAST WEEK")
+        XCTAssertEqual(recorded.projects.count, 5, "the same window: the held read is drawn")
+
+        // Every state of an assumed week keeps its dates and never says there is no record.
+        let states: [LocalPeriodReportState?] = [
+            nil, .read(.loading), .read(.available(week)),
+            .read(.available(report([], sessions: 0, cache: nil))),
+            .read(.unavailable(retained: nil, failedAt: now)),
+            .read(.unavailable(retained: week, failedAt: now)),
+        ]
+        for state in states {
+            let shown = drawn(state)
+            XCTAssertEqual(shown.title, "USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC",
+                           "\(String(describing: state))")
+            XCTAssertFalse((shown.statusCopy ?? "").localizedCaseInsensitiveContains("record"),
+                           "\(String(describing: state))")
+        }
+        for reason in [LocalPeriodSpan.unknownBounds, .lookupFailed] {
+            let shown = drawn(nil, span: reason)
+            XCTAssertEqual(shown.availability, .unavailable, "\(reason)")
+            XCTAssertEqual(shown.statusCopy, "Local activity unavailable", "\(reason)")
+            XCTAssertEqual(shown.title, "USAGE BREAKDOWN · LAST WEEK", "\(reason)")
+        }
     }
 
     /// On `This month` the cycle line is the account's: it stays when nothing was recorded here

@@ -21,7 +21,8 @@ public enum LocalReportPeriod: Sendable, Hashable, CaseIterable {
     ///   `QuotaSnapshot.liveWeeklyStart(polledAt:)`.
     /// - `lastWeek`: `previousWeek`, from its start to its end (observed when cut short,
     ///   scheduled otherwise); `nil` without an adjoining record
-    ///   (`SQLiteStore.previousWeeklyWindow`).
+    ///   (`SQLiteStore.previousWeeklyWindow`), where the resolver assumes the seven days before
+    ///   `This week` instead (`LocalPeriodSpan.assumed`).
     /// - `thisMonth`: `monthStart` to `now`; `nil` without a monthly limit.
     ///
     /// An end before its start (an open period whose start is slightly ahead of `now`, or a
