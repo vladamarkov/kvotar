@@ -1066,6 +1066,52 @@ extension WeeklySplit {
     static func isStale(asOf: Int, windowStart: Int) -> Bool {
         asOf < windowStart - Int(QuotaSnapshot.resetJitterTolerance)
     }
+
+    /// Whether a split fits the weekly window it arrived with, and if not, why.
+    public enum Validity: String, Sendable, Equatable {
+        case fits
+        case noProductRow = "no product row"
+        case anotherWindowsStart = "start of another window"
+        case startOutOfRange = "start out of range"
+        case stale
+    }
+
+    /// The one rule that decides whether this split belongs to its window, shared by the writer
+    /// (which saves only a split that fits) and the display (which draws a live split only when
+    /// it fits), so saving and drawing cannot differ. All values are whole seconds.
+    ///
+    /// - `reset`: the window's scheduled reset.
+    /// - `acceptedStart`: the start already accepted for the window, when it has one.
+    /// - `fallbackStart`: the reset less the width; the start used when neither the split nor the
+    ///   window supplies one, never a bound on a supplied start.
+    /// - `otherStarts`: the starts of the account's other recorded windows (empty for an account
+    ///   with no history).
+    /// - `polledAt`: when the reply carrying the split was read.
+    ///
+    /// It refuses a split with no row naming a product; a supplied start within 60 s of another
+    /// window's start (and not of this window's accepted start); a supplied start more than 60 s
+    /// after the poll or not before the reset; and an `as_of` more than 60 s before the effective
+    /// start (supplied, else accepted, else the fallback), also when no start is supplied.
+    public func validity(reset: Int, acceptedStart: Int?, fallbackStart: Int,
+                         otherStarts: [Int], polledAt: Int) -> Validity {
+        guard !namedRows.isEmpty else { return .noProductRow }
+        let tolerance = Int(QuotaSnapshot.resetJitterTolerance)
+        var windowStart = acceptedStart ?? fallbackStart
+        if let supplied = windowStartedAt.map({ Int($0.timeIntervalSince1970) }) {
+            let isOwn = acceptedStart.map { abs(supplied - $0) <= tolerance } ?? false
+            let isAnother = otherStarts.contains { abs(supplied - $0) <= tolerance }
+            if isAnother && !isOwn { return .anotherWindowsStart }
+            if !Self.suppliedStartFits(supplied, reset: reset, polledAt: polledAt) {
+                return .startOutOfRange
+            }
+            windowStart = supplied
+        }
+        if let asOf = asOf.map({ Int($0.timeIntervalSince1970) }),
+           Self.isStale(asOf: asOf, windowStart: windowStart) {
+            return .stale
+        }
+        return .fits
+    }
 }
 
 extension QuotaSnapshot {

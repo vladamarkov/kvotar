@@ -79,6 +79,52 @@ extension SQLiteStore {
         public let weeklyUsedPct: Double?
     }
 
+    /// What a lookup of the window a reset belongs to found: one record, none, or more than one
+    /// (the case the writer refuses to record).
+    public enum WeeklyWindowLookup: Sendable, Equatable {
+        case found(WeeklyWindowRecord)
+        case none
+        case ambiguous
+
+        public var record: WeeklyWindowRecord? {
+            if case .found(let record) = self { return record }
+            return nil
+        }
+    }
+
+    /// A week's saved split as one read found it: not read, the rows query failed, or read
+    /// (`nil` when nothing is saved).
+    public enum SavedSplitRead: Sendable, Equatable {
+        case notRead
+        case failed
+        case read(SavedWeeklySplit?)
+    }
+
+    /// Everything the product view of one reading rests on, from one read transaction
+    /// (`weeklyProductEvidence`): the current window, the adjoining previous one, each one's
+    /// saved split (each read on its own, so one failing leaves the other), the account's other
+    /// recorded starts, and whether the reading's own split fits its window.
+    public struct WeeklyProductEvidence: Sendable, Equatable {
+        public let current: WeeklyWindowLookup
+        /// The record adjoining the current one (`Last week`), only when the current one was found.
+        public let previous: WeeklyWindowRecord?
+        public let currentSplit: SavedSplitRead
+        public let previousSplit: SavedSplitRead
+        /// `WeeklySplit.validity` of the reading's own split against what is recorded; `nil`
+        /// when the reading carries no split or its reset is ambiguous.
+        public let readingSplit: WeeklySplit.Validity?
+
+        public init(current: WeeklyWindowLookup, previous: WeeklyWindowRecord?,
+                    currentSplit: SavedSplitRead, previousSplit: SavedSplitRead,
+                    readingSplit: WeeklySplit.Validity?) {
+            self.current = current
+            self.previous = previous
+            self.currentSplit = currentSplit
+            self.previousSplit = previousSplit
+            self.readingSplit = readingSplit
+        }
+    }
+
     /// Two resets of one window may differ by this much, the reset tolerance on quota readings.
     static let weeklyResetTolerance = Int(QuotaSnapshot.resetJitterTolerance)
 
@@ -99,6 +145,96 @@ extension SQLiteStore {
         }
     }
 
+    /// The account's record of the window whose reset is `resetNear`, with the lookup the writer
+    /// uses, telling an ambiguous reset (two records match) from none. `none` for the
+    /// unidentified account.
+    public func weeklyWindowLookup(tool: Tool, account: AccountKey,
+                                   resetNear reset: Date) throws -> WeeklyWindowLookup {
+        guard !account.isUnidentified else { return .none }
+        return try withPool { pool in
+            try pool.read { db in
+                Self.lookup(try Self.weeklyWindowMatches(db, tool: tool, account: account,
+                                                         reset: Self.epoch(reset)))
+            }
+        }
+    }
+
+    /// The evidence for one reading's product view, in **one** read transaction, so a write that
+    /// lands between the record and its rows cannot be observed. `reading` is the reading on
+    /// screen; `restored` finds its window through the latest poll's link (as the spans do), a
+    /// live reading by its own reset. `polledAt` is when the reading was polled. With
+    /// `includeRows: false` no split row is read: a refresh of the spans compares windows only.
+    ///
+    /// Each week's rows are read on their own: when one week's query throws, the other week's
+    /// result is still returned. A failure of the record reads throws.
+    public func weeklyProductEvidence(tool: Tool, account: AccountKey, reading: QuotaSnapshot,
+                                      restored: Bool, polledAt: Date?,
+                                      includeRows: Bool = true) throws -> WeeklyProductEvidence? {
+        guard !account.isUnidentified, let weekly = reading.weeklyWindow else { return nil }
+        return try withPool { pool in
+            try pool.read { db in
+                try Self.productEvidence(db, tool: tool, account: account, reading: reading,
+                                         weekly: weekly, restored: restored, polledAt: polledAt,
+                                         includeRows: includeRows)
+            }
+        }
+    }
+
+    private static func productEvidence(_ db: Database, tool: Tool, account: AccountKey,
+                                        reading: QuotaSnapshot, weekly: WeeklyWindowReading,
+                                        restored: Bool, polledAt: Date?,
+                                        includeRows: Bool) throws -> WeeklyProductEvidence {
+        let byReset = lookup(try weeklyWindowMatches(db, tool: tool, account: account,
+                                                     reset: epoch(weekly.resetsAt)))
+        let current: WeeklyWindowLookup
+        if restored {
+            // The restored reading carries only the steadied reset: its window is the one the
+            // latest poll was linked to. With no link, a reset that matches two records is still
+            // ambiguous.
+            if let linked = try latestPollWindow(db, tool: tool, account: account) {
+                current = .found(linked)
+            } else {
+                current = byReset == .ambiguous ? .ambiguous : .none
+            }
+        } else {
+            current = byReset
+        }
+        let previous = try current.record.flatMap {
+            try adjoiningPrevious(db, tool: tool, account: account, before: $0)
+        }
+        func rows(_ record: WeeklyWindowRecord?) -> SavedSplitRead {
+            guard includeRows, let record else { return .notRead }
+            do { return .read(try savedSplit(db, tool: tool, account: account, window: record)) }
+            catch { return .failed }
+        }
+        var readingSplit: WeeklySplit.Validity?
+        if let split = reading.weeklySplit, let polledAt {
+            let polled = epoch(polledAt)
+            switch current {
+            case .found(let record):
+                readingSplit = splitValidity(
+                    split, window: record,
+                    otherStarts: try otherWindowStarts(db, tool: tool, account: account,
+                                                       excluding: record.id),
+                    polledAt: polled)
+            case .none:
+                // A first sighting: judged against every recorded start of the account.
+                let reset = epoch(weekly.resetsAt)
+                readingSplit = split.validity(
+                    reset: reset, acceptedStart: nil,
+                    fallbackStart: reset - (weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds),
+                    otherStarts: try otherWindowStarts(db, tool: tool, account: account,
+                                                       excluding: nil),
+                    polledAt: polled)
+            case .ambiguous:
+                readingSplit = nil
+            }
+        }
+        return WeeklyProductEvidence(current: current, previous: previous,
+                                     currentSplit: rows(current.record),
+                                     previousSplit: rows(previous), readingSplit: readingSplit)
+    }
+
     /// `Last week`: the account's newest record with an earlier scheduled reset than `window`,
     /// only when the two adjoin, meaning its scheduled reset is not earlier than `window`'s start
     /// by more than 60 s. `nil` otherwise, for the unidentified account, and when `window` is not
@@ -110,15 +246,7 @@ extension SQLiteStore {
         }
         return try withPool { pool in
             try pool.read { db in
-                guard let previous = try Self.fetchWeeklyWindows(db, sql: """
-                    SELECT * FROM weekly_windows
-                    WHERE tool = ? AND account_key = ? AND scheduled_reset_at < ? AND id != ?
-                    ORDER BY scheduled_reset_at DESC, id DESC LIMIT 1
-                    """, arguments: [tool.rawValue, account.rawValue,
-                                     Self.epoch(window.scheduledResetAt), window.id]).first
-                else { return nil }
-                let gap = window.start.timeIntervalSince(previous.record.scheduledResetAt)
-                return gap <= TimeInterval(Self.weeklyResetTolerance) ? previous.record : nil
+                try Self.adjoiningPrevious(db, tool: tool, account: account, before: window)
             }
         }
     }
@@ -133,17 +261,7 @@ extension SQLiteStore {
                                          account: AccountKey) throws -> WeeklyWindowRecord? {
         guard !account.isUnidentified else { return nil }
         return try withPool { pool in
-            try pool.read { db in
-                guard let pollID = try Int64.fetchOne(db, sql: """
-                    SELECT id FROM poll_snapshots WHERE tool = ? AND account_key = ?
-                    ORDER BY polled_at DESC, id DESC LIMIT 1
-                    """, arguments: [tool.rawValue, account.rawValue]) else { return nil }
-                return try Self.fetchWeeklyWindows(db, sql: """
-                    SELECT w.* FROM weekly_windows w
-                    JOIN weekly_window_polls l ON l.window_id = w.id
-                    WHERE w.tool = ? AND w.account_key = ? AND l.poll_id = ?
-                    """, arguments: [tool.rawValue, account.rawValue, pollID]).first?.record
-            }
+            try pool.read { db in try Self.latestPollWindow(db, tool: tool, account: account) }
         }
     }
 
@@ -154,24 +272,7 @@ extension SQLiteStore {
         guard !account.isUnidentified else { return nil }
         return try withPool { pool in
             try pool.read { db in
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT s.* FROM claude_weekly_split_rows s
-                    JOIN weekly_windows w ON w.id = s.window_id
-                    WHERE s.window_id = ? AND w.tool = ? AND w.account_key = ?
-                    ORDER BY s.position
-                    """, arguments: [window.id, tool.rawValue, account.rawValue])
-                guard let first = rows.first else { return nil }
-                let products = rows.compactMap { row in
-                    WeeklySplit.Row(key: row["product_key"], displayName: row["display_name"],
-                                    percentOfLimit: row["percent_of_limit"],
-                                    percentOfUsage: row["percent_of_usage"])
-                }
-                return SavedWeeklySplit(
-                    rows: products,
-                    windowStartedAt: Self.date(first["window_started_at"]),
-                    asOf: Self.date(first["as_of"]),
-                    readAt: Self.requiredDate(first["read_at"]),
-                    weeklyUsedPct: first["weekly_used_pct"])
+                try Self.savedSplit(db, tool: tool, account: account, window: window)
             }
         }
     }
@@ -298,45 +399,101 @@ extension SQLiteStore {
     /// The split's rows when the split is valid for `window`, otherwise `nil` with a log line.
     ///
     /// The split arrives in the same reply as the weekly window, under the same proven account,
-    /// so it belongs to that window unless the reply itself shows otherwise: no row naming a
-    /// product; a supplied start that is another recorded window's start; a supplied start in
-    /// the future or not before the reset; an `as_of` more than 60 s before the window's start.
-    /// The reset less the width is a fallback for a missing start, never a bound on a supplied one.
+    /// so it belongs to that window unless the reply itself shows otherwise. The rule is
+    /// `WeeklySplit.validity`, the one the display applies to a live split, so what is saved and
+    /// what is drawn cannot differ.
     private static func validSplitRows(_ db: Database, split: WeeklySplit,
                                        window: WeeklyWindowRecord, now: Int) throws
         -> [WeeklySplit.Row]? {
-        let tolerance = weeklyResetTolerance
-        let tool = window.tool.rawValue
-        func skip(_ reason: String) -> [WeeklySplit.Row]? {
+        let others = try otherWindowStarts(db, tool: window.tool, account: window.account,
+                                           excluding: window.id)
+        let validity = splitValidity(split, window: window, otherStarts: others, polledAt: now)
+        guard validity == .fits else {
             Logger.info("Weekly split not saved", component: .sqliteStore,
-                        metadata: ["tool": tool, "reason": reason])
+                        metadata: ["tool": window.tool.rawValue, "reason": validity.rawValue])
             return nil
         }
-        let products = split.namedRows
-        guard !products.isEmpty else { return skip("no product row") }
+        return split.namedRows
+    }
 
-        let reset = epoch(window.scheduledResetAt)
-        let ownStart = window.providerStartedAt.map(epoch)
-        var windowStart = ownStart ?? epoch(window.start)
-        if let supplied = split.windowStartedAt.map(epoch) {
-            let others = try fetchWeeklyWindows(db, sql: """
-                SELECT * FROM weekly_windows WHERE tool = ? AND account_key = ? AND id != ?
-                """, arguments: [tool, window.account.rawValue, window.id])
-            let isOwn = ownStart.map { abs(supplied - $0) <= tolerance } ?? false
-            let isAnother = others.contains { abs(supplied - epoch($0.record.start)) <= tolerance }
-            if isAnother && !isOwn { return skip("start of another window") }
-            if !WeeklySplit.suppliedStartFits(supplied, reset: reset, polledAt: now) {
-                return skip("start out of range")
-            }
-            windowStart = supplied
-        }
-        if let asOf = split.asOf.map(epoch), WeeklySplit.isStale(asOf: asOf, windowStart: windowStart) {
-            return skip("stale")
-        }
-        return products
+    /// `split` judged against the recorded `window`: its accepted start, its reset less the
+    /// width as the fallback, and the account's other recorded starts.
+    static func splitValidity(_ split: WeeklySplit, window: WeeklyWindowRecord,
+                              otherStarts: [Int], polledAt: Int) -> WeeklySplit.Validity {
+        split.validity(reset: epoch(window.scheduledResetAt),
+                       acceptedStart: window.providerStartedAt.map(epoch),
+                       fallbackStart: epoch(window.scheduledResetAt.addingTimeInterval(
+                           -TimeInterval(window.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))),
+                       otherStarts: otherStarts, polledAt: polledAt)
+    }
+
+    /// The whole-second starts of the account's recorded windows, all but `excluded`.
+    private static func otherWindowStarts(_ db: Database, tool: Tool, account: AccountKey,
+                                          excluding excluded: Int64?) throws -> [Int] {
+        try fetchWeeklyWindows(db, sql: """
+            SELECT * FROM weekly_windows WHERE tool = ? AND account_key = ? AND id != ?
+            """, arguments: [tool.rawValue, account.rawValue, excluded ?? -1])
+            .map { epoch($0.record.start) }
     }
 
     // MARK: - Shared lookups
+
+    private static func lookup(_ matches: [StoredWindow]) -> WeeklyWindowLookup {
+        switch matches.count {
+        case 0: return .none
+        case 1: return .found(matches[0].record)
+        default: return .ambiguous
+        }
+    }
+
+    private static func adjoiningPrevious(_ db: Database, tool: Tool, account: AccountKey,
+                                          before window: WeeklyWindowRecord) throws
+        -> WeeklyWindowRecord? {
+        guard let previous = try fetchWeeklyWindows(db, sql: """
+            SELECT * FROM weekly_windows
+            WHERE tool = ? AND account_key = ? AND scheduled_reset_at < ? AND id != ?
+            ORDER BY scheduled_reset_at DESC, id DESC LIMIT 1
+            """, arguments: [tool.rawValue, account.rawValue,
+                             epoch(window.scheduledResetAt), window.id]).first
+        else { return nil }
+        let gap = window.start.timeIntervalSince(previous.record.scheduledResetAt)
+        return gap <= TimeInterval(weeklyResetTolerance) ? previous.record : nil
+    }
+
+    private static func latestPollWindow(_ db: Database, tool: Tool,
+                                         account: AccountKey) throws -> WeeklyWindowRecord? {
+        guard let pollID = try Int64.fetchOne(db, sql: """
+            SELECT id FROM poll_snapshots WHERE tool = ? AND account_key = ?
+            ORDER BY polled_at DESC, id DESC LIMIT 1
+            """, arguments: [tool.rawValue, account.rawValue]) else { return nil }
+        return try fetchWeeklyWindows(db, sql: """
+            SELECT w.* FROM weekly_windows w
+            JOIN weekly_window_polls l ON l.window_id = w.id
+            WHERE w.tool = ? AND w.account_key = ? AND l.poll_id = ?
+            """, arguments: [tool.rawValue, account.rawValue, pollID]).first?.record
+    }
+
+    private static func savedSplit(_ db: Database, tool: Tool, account: AccountKey,
+                                   window: WeeklyWindowRecord) throws -> SavedWeeklySplit? {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT s.* FROM claude_weekly_split_rows s
+            JOIN weekly_windows w ON w.id = s.window_id
+            WHERE s.window_id = ? AND w.tool = ? AND w.account_key = ?
+            ORDER BY s.position
+            """, arguments: [window.id, tool.rawValue, account.rawValue])
+        guard let first = rows.first else { return nil }
+        let products = rows.compactMap { row in
+            WeeklySplit.Row(key: row["product_key"], displayName: row["display_name"],
+                            percentOfLimit: row["percent_of_limit"],
+                            percentOfUsage: row["percent_of_usage"])
+        }
+        return SavedWeeklySplit(
+            rows: products,
+            windowStartedAt: date(first["window_started_at"]),
+            asOf: date(first["as_of"]),
+            readAt: requiredDate(first["read_at"]),
+            weeklyUsedPct: first["weekly_used_pct"])
+    }
 
     private struct StoredWindow {
         let record: WeeklyWindowRecord

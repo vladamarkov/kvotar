@@ -1,0 +1,256 @@
+import Foundation
+
+/// Which split a week of the Usage breakdown section has, resolved once for the reading being
+/// published, from one consistent store read (docs/spec/usage-breakdown.md, "Two views", "By
+/// product", "When there is no split"). It stays with that reading until the next one; nothing
+/// about products is looked up at render time.
+public enum ProductSplit: Sendable, Equatable {
+    /// The reading's own split, which fits its window.
+    case live(Live)
+    /// The split saved for the week's window: `This week` when the reading carries none that
+    /// fits, `Last week` always.
+    case saved(Saved)
+    /// The week is known and has no split: nothing in the reading and nothing saved.
+    case none
+    /// `Last week` assumed with no adjoining record: projects only, nothing about products.
+    case assumedWeek
+    /// Nothing can be said about products; the project view is drawn as it is.
+    case unavailable(Reason)
+
+    public enum Reason: Sendable, Equatable {
+        /// The store read failed. The only reason that is retried, at the next read request.
+        case readFailed
+        /// The reading's reset matches two recorded windows.
+        case ambiguousReset
+        /// No weekly window with a usable reset.
+        case unknownBounds
+        /// An identified account whose store is unavailable.
+        case noStore
+    }
+
+    public struct Live: Sendable, Equatable {
+        /// In the provider's order.
+        public let rows: [WeeklySplit.Row]
+        /// The reading's weekly used percent, when it has one.
+        public let weeklyUsedPct: Double?
+        /// When the reading was polled.
+        public let polledAt: Date?
+        /// The provider's own time for the split.
+        public let asOf: Date?
+
+        public init(rows: [WeeklySplit.Row], weeklyUsedPct: Double?, polledAt: Date?,
+                    asOf: Date?) {
+            self.rows = rows
+            self.weeklyUsedPct = weeklyUsedPct
+            self.polledAt = polledAt
+            self.asOf = asOf
+        }
+    }
+
+    public struct Saved: Sendable, Equatable {
+        public let split: SQLiteStore.SavedWeeklySplit
+        /// The week has closed (`Last week`).
+        public let closed: Bool
+        /// For a closed week: the record's last weekly meter reading and its time, `nil` when
+        /// none is known.
+        public let lastMeterPct: Double?
+        public let lastMeterAt: Date?
+
+        public init(split: SQLiteStore.SavedWeeklySplit, closed: Bool, lastMeterPct: Double?,
+                    lastMeterAt: Date?) {
+            self.split = split
+            self.closed = closed
+            self.lastMeterPct = lastMeterPct
+            self.lastMeterAt = lastMeterAt
+        }
+    }
+
+    /// The rows a product view draws, `nil` when the week has no split to draw.
+    public var rows: [WeeklySplit.Row]? {
+        switch self {
+        case .live(let live): return live.rows
+        case .saved(let saved): return saved.split.rows
+        default: return nil
+        }
+    }
+
+    /// Whether the week has a split to draw.
+    public var hasSplit: Bool { rows != nil }
+}
+
+/// What a week's product result was resolved for: the account, the window and whether the week
+/// is recorded or assumed. A refresh of the spans keeps a week's products only while this still
+/// fits; equal bounds alone are not enough.
+public struct ProductEvidence: Sendable, Equatable {
+    public enum Window: Sendable, Equatable {
+        /// A recorded window, by its record's id.
+        case record(Int64)
+        /// No record: the reading's own weekly reset.
+        case reading(Date)
+        /// No weekly window at all.
+        case none
+    }
+
+    public let account: AccountKey?
+    public let window: Window
+    public let recorded: Bool
+
+    public init(account: AccountKey?, window: Window, recorded: Bool) {
+        self.account = account
+        self.window = window
+        self.recorded = recorded
+    }
+}
+
+/// One week's product split with the evidence it was resolved for.
+public struct ProductResult: Sendable, Equatable {
+    public let split: ProductSplit
+    public let evidence: ProductEvidence
+
+    public init(split: ProductSplit, evidence: ProductEvidence) {
+        self.split = split
+        self.evidence = evidence
+    }
+}
+
+/// How the store read behind one reading's weeks went.
+public enum WeeklyEvidenceRead: Sendable, Equatable {
+    /// An account that is not identified: it has no record, so nothing was read.
+    case unidentified
+    /// No store to read; with no account either, nothing to read.
+    case noStore
+    /// The read failed.
+    case failed
+    /// The read succeeded; `nil` when the reading has no weekly window with a reset.
+    case read(SQLiteStore.WeeklyProductEvidence?)
+}
+
+extension ProductSplit {
+    /// The two weeks that can have a split.
+    public static let weeks: [LocalReportPeriod] = [.thisWeek, .lastWeek]
+
+    /// Reads the evidence for `snapshot` (the reading on screen, its expired windows already
+    /// degraded) in one read. `includeRows: false` reads the windows only.
+    public static func readEvidence(snapshot: QuotaSnapshot?, polledAt: Date?, restored: Bool,
+                                    store: SQLiteStore?,
+                                    includeRows: Bool = true) async -> WeeklyEvidenceRead {
+        guard let snapshot, let account = snapshot.accountKey else { return .noStore }
+        if account.isUnidentified { return .unidentified }
+        guard let store else { return .noStore }
+        do {
+            return .read(try await store.weeklyProductEvidence(
+                tool: snapshot.tool, account: account, reading: snapshot, restored: restored,
+                polledAt: polledAt, includeRows: includeRows))
+        } catch {
+            return .failed
+        }
+    }
+
+    /// The products of `period` (`This week` or `Last week`) for `snapshot`, the reading on screen
+    /// with its expired windows degraded, from `read`. `nil` for any other period, and when
+    /// `read` was made without rows and the week needs them.
+    ///
+    /// Rules. `This week`: the reading's own split when it fits its window; else the saved split
+    /// of the found record; else `none`. A first sighting with no record is judged by the same
+    /// validity rule against the account's other recorded starts; an unidentified account's
+    /// split against no history. An ambiguous reset is unavailable, never a live split.
+    /// `Last week`: the saved split of the adjoining record, closed; `none` when it has none;
+    /// `assumedWeek` for an assumed week. Codex has no split in this version: its recorded
+    /// weeks are `none`, so it gets its line.
+    public static func resolve(_ period: LocalReportPeriod, snapshot: QuotaSnapshot?,
+                               polledAt: Date?, read: WeeklyEvidenceRead) -> ProductResult? {
+        guard weeks.contains(period) else { return nil }
+        let account = snapshot?.accountKey
+        func result(_ split: ProductSplit, _ window: ProductEvidence.Window,
+                    recorded: Bool) -> ProductResult {
+            ProductResult(split: split, evidence: ProductEvidence(account: account, window: window,
+                                                                  recorded: recorded))
+        }
+        guard let snapshot, let weekly = snapshot.weeklyWindow else {
+            return result(.unavailable(.unknownBounds), .none, recorded: false)
+        }
+        let readingWindow = ProductEvidence.Window.reading(weekly.resetsAt)
+        let claude = snapshot.tool == .claude
+        switch read {
+        case .unidentified:
+            guard period == .thisWeek else { return result(.assumedWeek, readingWindow, recorded: false) }
+            // No history to judge against: the reading's own split, by the same rule.
+            if claude, let polledAt, let split = snapshot.weeklySplit {
+                let reset = Int(weekly.resetsAt.timeIntervalSince1970)
+                let validity = split.validity(
+                    reset: reset, acceptedStart: nil,
+                    fallbackStart: reset - (weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds),
+                    otherStarts: [], polledAt: Int(polledAt.timeIntervalSince1970))
+                if validity == .fits {
+                    return result(.live(live(split, weekly: weekly, polledAt: polledAt)),
+                                  readingWindow, recorded: false)
+                }
+            }
+            return result(.none, readingWindow, recorded: false)
+        case .noStore:
+            return result(.unavailable(.noStore), readingWindow, recorded: false)
+        case .failed:
+            return result(.unavailable(.readFailed), readingWindow, recorded: false)
+        case .read(nil):
+            return result(.unavailable(.unknownBounds), .none, recorded: false)
+        case .read(let evidence?):
+            switch (period, evidence.current) {
+            case (.thisWeek, .ambiguous):
+                return result(.unavailable(.ambiguousReset), readingWindow, recorded: false)
+            case (.lastWeek, .ambiguous), (.lastWeek, .none):
+                return result(.assumedWeek, readingWindow, recorded: false)
+            case (.thisWeek, .none):
+                if claude, evidence.readingSplit == .fits, let split = snapshot.weeklySplit {
+                    return result(.live(live(split, weekly: weekly, polledAt: polledAt)),
+                                  readingWindow, recorded: false)
+                }
+                return result(.none, readingWindow, recorded: false)
+            case (.thisWeek, .found(let record)):
+                let window = ProductEvidence.Window.record(record.id)
+                guard claude else { return result(.none, window, recorded: true) }
+                if evidence.readingSplit == .fits, let split = snapshot.weeklySplit {
+                    return result(.live(live(split, weekly: weekly, polledAt: polledAt)),
+                                  window, recorded: true)
+                }
+                switch evidence.currentSplit {
+                case .notRead: return nil
+                case .failed: return result(.unavailable(.readFailed), window, recorded: true)
+                case .read(nil): return result(.none, window, recorded: true)
+                case .read(let saved?):
+                    return result(.saved(Saved(split: saved, closed: false, lastMeterPct: nil,
+                                               lastMeterAt: nil)), window, recorded: true)
+                }
+            case (.lastWeek, .found):
+                guard let previous = evidence.previous else {
+                    return result(.assumedWeek, readingWindow, recorded: false)
+                }
+                let window = ProductEvidence.Window.record(previous.id)
+                guard claude else { return result(.none, window, recorded: true) }
+                switch evidence.previousSplit {
+                case .notRead: return nil
+                case .failed: return result(.unavailable(.readFailed), window, recorded: true)
+                case .read(nil): return result(.none, window, recorded: true)
+                case .read(let saved?):
+                    return result(.saved(Saved(split: saved, closed: true,
+                                               lastMeterPct: previous.lastUsedPct,
+                                               lastMeterAt: previous.lastUsedAt)),
+                                  window, recorded: true)
+                }
+            default:
+                return nil
+            }
+        }
+    }
+
+    private static func live(_ split: WeeklySplit, weekly: WeeklyWindowReading,
+                             polledAt: Date?) -> Live {
+        Live(rows: split.namedRows, weeklyUsedPct: weekly.usedPct, polledAt: polledAt,
+             asOf: split.asOf)
+    }
+
+    /// Whether a later resolution needs this week resolved again: a failed read, or no result.
+    public static func needsRetry(_ result: ProductResult?) -> Bool {
+        guard let result else { return true }
+        return result.split == .unavailable(.readFailed)
+    }
+}

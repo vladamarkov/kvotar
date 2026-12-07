@@ -86,11 +86,17 @@ public struct ReadingSpans: Sendable, Equatable {
     public let reading: Int
     public let spans: [LocalReportPeriod: LocalPeriodSpan]
     public let validUntil: Date?
+    /// Which split each week (`thisWeek`, `lastWeek`) has, resolved for this same reading from
+    /// the same store read as its week spans (`ProductSplit.resolve`). A week with no entry has
+    /// no products until it is resolved again: the project view, with no switch and no line.
+    public var products: [LocalReportPeriod: ProductResult]
 
-    public init(reading: Int, spans: [LocalReportPeriod: LocalPeriodSpan], validUntil: Date?) {
+    public init(reading: Int, spans: [LocalReportPeriod: LocalPeriodSpan], validUntil: Date?,
+                products: [LocalReportPeriod: ProductResult] = [:]) {
         self.reading = reading
         self.spans = spans
         self.validUntil = validUntil
+        self.products = products
     }
 
     /// Whether these spans still describe the reading's effective windows at `now`.
@@ -134,6 +140,13 @@ public struct PeriodReports: Sendable, Equatable, ExpressibleByDictionaryLiteral
         reading?.span(period, at: now)
     }
 
+    /// The split `period` has for the reading on screen, `nil` while the spans are unknown or
+    /// expired, for a period that cannot have one, and for a week not resolved yet.
+    public func currentProducts(_ period: LocalReportPeriod, at now: Date) -> ProductSplit? {
+        guard let reading, reading.isValid(at: now) else { return nil }
+        return reading.products[period]?.split
+    }
+
     /// The entry to draw for `period` at `now`, or `nil`.
     public func drawable(_ period: LocalReportPeriod, at now: Date) -> PeriodReportEntry? {
         guard let current = currentSpan(period, at: now), let entry = entries[period],
@@ -162,6 +175,94 @@ extension LocalReportPeriod {
                                               now: now, calendar: calendar)
         }
         return spans
+    }
+
+    /// One reading's spans and the products of its two weeks, from **one** store read for both
+    /// weeks (`SQLiteStore.weeklyProductEvidence`): the week spans and the products rest on the
+    /// same record results. With `includeRows: false` no split row is read, and a week whose
+    /// products need its rows has no entry (`ProductSplit.resolve`).
+    public static func resolveReading(snapshot rawSnapshot: QuotaSnapshot?, polledAt: Date?,
+                                      restored: Bool, store: SQLiteStore?, now: Date,
+                                      calendar: Calendar, includeRows: Bool = true) async
+        -> (spans: [LocalReportPeriod: LocalPeriodSpan],
+            products: [LocalReportPeriod: ProductResult]) {
+        let snapshot = rawSnapshot?.degradingExpiredWindows(now: now)
+        var spans: [LocalReportPeriod: LocalPeriodSpan] = [:]
+        for period in resolvedPeriods where period != .thisWeek && period != .lastWeek {
+            spans[period] = await period.span(snapshot: snapshot, polledAt: polledAt,
+                                              restored: restored, account: snapshot?.accountKey,
+                                              store: store, now: now, calendar: calendar)
+        }
+        let read = await ProductSplit.readEvidence(snapshot: snapshot, polledAt: polledAt,
+                                                   restored: restored, store: store,
+                                                   includeRows: includeRows)
+        let records: WeekRecords
+        switch read {
+        case .unidentified: records = .none
+        case .noStore:
+            let identified = snapshot?.accountKey.map { !$0.isUnidentified } ?? false
+            records = identified ? .noStore : .none
+        case .failed: records = .failed
+        case .read(let evidence):
+            records = .read(current: evidence?.current.record, previous: evidence?.previous)
+        }
+        var products: [LocalReportPeriod: ProductResult] = [:]
+        for period in [LocalReportPeriod.thisWeek, .lastWeek] {
+            spans[period] = period.weekSpan(snapshot: snapshot, polledAt: polledAt,
+                                            records: records, now: now, calendar: calendar)
+            products[period] = ProductSplit.resolve(period, snapshot: snapshot,
+                                                    polledAt: polledAt, read: read)
+        }
+        return (spans, products)
+    }
+
+    /// What a week's span rests on: the records one lookup found.
+    enum WeekRecords {
+        /// No lookup was made: an account that is not identified, or no account.
+        case none
+        /// An identified account with no store: an adjoining record may exist where it cannot
+        /// be read.
+        case noStore
+        /// The lookup failed.
+        case failed
+        /// The current record (none when there is none or the reset is ambiguous) and the
+        /// adjoining previous one.
+        case read(current: SQLiteStore.WeeklyWindowRecord?,
+                  previous: SQLiteStore.WeeklyWindowRecord?)
+    }
+
+    /// `This week` or `Last week` from records already read, `snapshot` degraded at `now`. The
+    /// rule of `span(snapshot:…)`, which reads its records one lookup at a time.
+    func weekSpan(snapshot: QuotaSnapshot?, polledAt: Date?, records: WeekRecords, now: Date,
+                  calendar: Calendar) -> LocalPeriodSpan {
+        func wrap(_ interval: DateInterval?) -> LocalPeriodSpan {
+            interval.map(LocalPeriodSpan.interval) ?? .unknownBounds
+        }
+        guard let snapshot, snapshot.weeklyWindow != nil else { return .unknownBounds }
+        let record: SQLiteStore.WeeklyWindowRecord?
+        let previous: SQLiteStore.WeeklyWindowRecord?
+        switch records {
+        case .failed: return .lookupFailed
+        case .noStore:
+            if self == .lastWeek { return .unknownBounds }
+            record = nil; previous = nil
+        case .none: record = nil; previous = nil
+        case .read(let current, let adjoining): record = current; previous = adjoining
+        }
+        let start = record?.periodStart ?? polledAt.flatMap {
+            snapshot.liveWeeklyStart(polledAt: $0)
+        }
+        if self == .thisWeek {
+            return wrap(interval(now: now, calendar: calendar, currentWeekStart: start))
+        }
+        guard let previous else {
+            guard let start else { return .unknownBounds }
+            return .assumed(DateInterval(
+                start: start.addingTimeInterval(-TimeInterval(QuotaSnapshot.weeklyWindowSeconds)),
+                end: start))
+        }
+        return wrap(interval(now: now, calendar: calendar,
+                             previousWeek: (previous.periodStart, previous.periodEnd)))
     }
 
     /// The interval a read of `span` covers at `now`: an open period runs to `now`, a finished
