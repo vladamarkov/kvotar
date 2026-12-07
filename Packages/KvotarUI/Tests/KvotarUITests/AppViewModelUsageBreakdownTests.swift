@@ -385,6 +385,34 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         XCTAssertNil(vm.pinnedCard)
     }
 
+    /// A pin belongs to the product that was pinned. The not-reported card of the first row,
+    /// Atlas, is pinned; a new reading with Atlas still first keeps it; a new reading where Birch,
+    /// also without a figure, takes the first place releases it, though the element and the
+    /// place are the same. Diagnostics keep the place, never the name.
+    func testAPinnedRowIsReleasedWhenAnotherProductTakesItsPlace() {
+        func notReported(_ names: [String], key: String? = nil) -> ProductSplit {
+            .live(.init(rows: names.map {
+                WeeklySplit.Row(key: key, displayName: $0, percentOfLimit: nil, percentOfUsage: nil)!
+            }, weeklyUsedPct: 14, polledAt: now, asOf: now.addingTimeInterval(-60)))
+        }
+        let vm = rendered()
+        vm.selectTab(.claude, now: now)
+        vm.resolveProducts(tool: .claude, [.thisWeek: notReported(["Atlas", "Chats"])], now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        let first = ExplanationTarget(.productNotReported, site: LocalActivitySection.productRowSite(0))
+        vm.togglePinnedCard(first)
+        XCTAssertEqual(vm.pinnedCard, first)
+        vm.resolveProducts(tool: .claude, [.thisWeek: notReported(["Atlas", "Birch"])], now: now)
+        XCTAssertEqual(vm.pinnedCard, first, "the same product in its place: kept")
+        vm.resolveProducts(tool: .claude, [.thisWeek: notReported(["Birch", "Chats"])], now: now)
+        XCTAssertNil(vm.pinnedCard, "Birch took Atlas's place")
+        let snapshot = vm.explanationSnapshot(now: now)
+        let sites = snapshot?.tools.flatMap { $0.entries.map(\.site) } ?? []
+        XCTAssertTrue(sites.contains("product row 1"), "\(sites)")
+        let json = String(decoding: try! JSONEncoder().encode(snapshot), as: UTF8.self)
+        XCTAssertFalse(json.contains("Birch") || json.contains("Atlas"), "no name in diagnostics")
+    }
+
     /// One switch for both tabs: turning the setting off hides Claude's products and Codex's
     /// `Last week` no-split line in the same step, and turning it on brings both back with no
     /// new reading. Codex's `This week` has no line either way.

@@ -533,13 +533,16 @@ final class ExplanationRegistryTests: XCTestCase {
             .productTotal, variant: .live, tool: .claude, values: ["used": nil, "age": "1 minute ago"]))
         XCTAssertNil(ExplanationRegistry.productCard(
             .productTotal, variant: .live, tool: .codex, values: ["used": "46", "age": nil]))
-        // A bracketed word in a value is never read as a placeholder, and it is escaped so the
-        // card draws it as sent.
-        let odd = ExplanationRegistry.productCard(
+        // A bracketed word in a value is never read as a placeholder, and the card draws it as
+        // sent: the value is kept out of the Markdown parse.
+        XCTAssertEqual(ExplanationRegistry.productCard(
+            .productNotReported, variant: .notReported, tool: .claude,
+            values: ["product": "Odd [share] name"]),
+            "**Odd [share] name.** Anthropic sent no figure for this product.")
+        let odd = ExplanationRegistry.productCardText(
             .productNotReported, variant: .notReported, tool: .claude,
             values: ["product": "Odd [share] name"])
-        XCTAssertEqual(odd, "**Odd \\[share\\] name.** Anthropic sent no figure for this product.")
-        XCTAssertEqual(String(ExplanationCardView.rendered(odd ?? "").characters),
+        XCTAssertEqual(odd.map { String($0.rendered().characters) },
                        "Odd [share] name. Anthropic sent no figure for this product.")
     }
 

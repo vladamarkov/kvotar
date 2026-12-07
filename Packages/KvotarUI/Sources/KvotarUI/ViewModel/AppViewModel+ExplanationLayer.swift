@@ -102,14 +102,19 @@ extension AppViewModel {
 
     /// A pin lives only while its target is drawn. Called after every render of the tab the pin
     /// is on, for the usage breakdown's product targets (the setting turned off, a new reading
-    /// without the pinned row, the project view picked); `pinnedTargetLeftRender` applies the
+    /// without the pinned row or with another product in its place, the project view picked); `pinnedTargetLeftRender` applies the
     /// same rule to every other target from what the overlay actually laid out. A pin left on a
     /// target with no card on screen would keep the click-catching scrim and swallow the next
     /// click.
     func releasePinIfNotDrawn(_ tool: Tool) {
         guard let pinned = pinnedCard, LocalActivitySection.ownsProductTarget(pinned) else { return }
         let section = tool == .claude ? claudeState.localActivity : codexState.localActivity
-        if section?.drawsProductTarget(pinned) != true { releasePinnedCard() }
+        if section?.drawsProductTarget(pinned, product: pinnedProduct) != true { releasePinnedCard() }
+    }
+
+    /// The section of the tab a pin is made on.
+    var pinnedSection: LocalActivitySection? {
+        activeTab == .claude ? claudeState.localActivity : codexState.localActivity
     }
 
     /// The overlay laid out `drawn` (every target with an anchor on screen): a pinned target

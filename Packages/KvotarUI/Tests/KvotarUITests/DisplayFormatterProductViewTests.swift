@@ -148,15 +148,30 @@ final class DisplayFormatterProductViewTests: XCTestCase {
     /// A name the provider sent with Markdown punctuation shows exactly as sent, in the row
     /// and in the card as the card draws it; the template's own emphasis still renders.
     func testAProviderNameIsLiteralTextInItsCard() {
-        let name = "Studio *Beta* [x] _y_ `z` <https://e.x> ~w~"
-        let s = section(live([row(name, limit: nil), row("Claude Code", key: "claude_code", limit: 30),
-                              row(name, limit: 0, share: 3)]))
-        XCTAssertEqual(rows(s)[0].name, name)
-        for index in [0, 2] {
-            let card = try! XCTUnwrap(rows(s)[index].card)
-            let drawn = String(ExplanationCardView.rendered(card).characters)
-            XCTAssertTrue(drawn.contains(name), drawn)
-            XCTAssertFalse(drawn.contains("**"), drawn)
+        // Character references, a digit-led email autolink, a URL autolink, an inline link,
+        // emphasis, code, strikethrough, a backslash escape and an HTML tag: none is parsed.
+        let names = ["Studio &amp; Co", "Studio <1@a.test>", "Studio &#65; &copy;",
+                     "Studio *Beta* [x] _y_ `z` <https://e.x> ~w~", "[Link](https://e.x)",
+                     "a\\*b\\_c", "~~Old~~ **Bold**", "<b>Tag</b>", "  two  spaces  "]
+        for name in names {
+            let s = section(live([row(name, limit: nil), row(name, limit: 0, share: 3)]))
+            XCTAssertEqual(rows(s)[0].name, name)
+            for index in [0, 1] {
+                let content = try! XCTUnwrap(rows(s)[index].cardContent, name)
+                let drawn = try! XCTUnwrap(content.bodyText).rendered()
+                let characters = String(drawn.characters)
+                XCTAssertTrue(characters.hasPrefix(name + "."), "\(name) → \(characters)")
+                // Exactly the plain card with only the template's own `**…**` taken away.
+                let card = try! XCTUnwrap(rows(s)[index].card)
+                XCTAssertEqual(characters, name + "." + card.dropFirst(("**" + name + ".**").count))
+                // The name takes the style of the place it fills: the card's bold lead.
+                let nameRange = try! XCTUnwrap(drawn.range(of: name), name)
+                for run in drawn[nameRange].runs {
+                    XCTAssertEqual(run.inlinePresentationIntent, .stronglyEmphasized, name)
+                    XCTAssertNil(run.link, name)
+                }
+                XCTAssertEqual(rows(s)[index].card?.hasPrefix("**" + name + ".**"), true)
+            }
         }
         let line = ExplanationRegistry.liveLine(.verdictDetail, variant: .monthlyOnPace, tool: .claude,
                                                 values: ["pace": "$4.00", "limit": "120 *C_F*"],

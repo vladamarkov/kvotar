@@ -521,6 +521,51 @@ public enum ExplanationRegistry {
     /// it; any other missing value, or a template the tool has none of, gives `nil`.
     public static func productCard(_ element: ExplanationElement, variant: LiveVariant,
                                    tool: Tool, values: [String: String?]) -> String? {
+        productCardText(element, variant: variant, tool: tool, values: values)?.text
+    }
+
+    /// A card whose values are kept apart from its markup: the template's own Markdown is parsed,
+    /// a value never is. `markup` holds the template with each value replaced by a token that
+    /// Markdown leaves alone; `rendered` parses that markup and only then puts each value in as
+    /// literal text, in the style of the place it fills. So a provider's name shows exactly as
+    /// sent whatever it contains, with no list of characters to escape.
+    public struct CardText: Sendable, Equatable {
+        public let markup: String
+        public let literals: [String]
+
+        /// The token that stands for `literals[index]` in `markup`: private-use characters
+        /// around a number, which no Markdown construct reads.
+        static func token(_ index: Int) -> String { "\u{E000}\(index)\u{E001}" }
+
+        /// The card as plain text, every value filled in as sent.
+        public var text: String {
+            var out = markup
+            for (index, value) in literals.enumerated() {
+                out = out.replacingOccurrences(of: Self.token(index), with: value)
+            }
+            return out
+        }
+
+        /// The card as drawn: the markup parsed as inline Markdown, then each token replaced by
+        /// its value, unparsed, with the attributes of the token it replaces.
+        public func rendered() -> AttributedString {
+            var drawn = (try? AttributedString(
+                markdown: markup,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                ?? AttributedString(markup)
+            for (index, value) in literals.enumerated() {
+                while let range = drawn.range(of: Self.token(index)) {
+                    let attributes = drawn[range].runs.first?.attributes ?? AttributeContainer()
+                    drawn.replaceSubrange(range, with: AttributedString(value, attributes: attributes))
+                }
+            }
+            return drawn
+        }
+    }
+
+    /// `productCard`'s fill with its values kept apart (`CardText`).
+    public static func productCardText(_ element: ExplanationElement, variant: LiveVariant,
+                                       tool: Tool, values: [String: String?]) -> CardText? {
         guard var template = liveTemplate(element, variant: variant, tool: tool) else { return nil }
         for (name, sentence) in [("age", productAgeSentence), ("asOf", productAsOfSentence)]
         where template.contains("[\(name)]") && (values[name] ?? nil) == nil {
@@ -528,29 +573,31 @@ public enum ExplanationRegistry {
         }
         // One pass over the template, so a value that happens to contain a bracketed word (a
         // product named by the provider) is never read as a placeholder.
-        var filled = ""
+        var markup = ""
+        var literals: [String] = []
         var rest = Substring(template)
         while let open = rest.firstIndex(of: "[") {
-            filled += rest[..<open]
+            markup += rest[..<open]
             guard let close = rest[open...].firstIndex(of: "]") else { break }
             let name = String(rest[rest.index(after: open)..<close])
             guard name.allSatisfy(\.isLetter), !name.isEmpty else {
-                filled += rest[open...close]
+                markup += rest[open...close]
                 rest = rest[rest.index(after: close)...]
                 continue
             }
             guard let value = values[name] ?? nil else { return nil }
-            filled += literal(value)
+            markup += CardText.token(literals.count)
+            literals.append(value)
             rest = rest[rest.index(after: close)...]
         }
-        filled += rest
-        return filled
+        markup += rest
+        return CardText(markup: markup, literals: literals)
     }
 
-    /// A value as literal text inside a card, which the card view reads as inline Markdown: every
-    /// character Markdown would act on is escaped, so a name the provider sent (`Studio *Beta*`,
-    /// a currency code) shows exactly as sent. Every fill of a card goes through it. `<` is
-    /// escaped only where it could open a link (`<` then a letter), so `<1` stays as it is.
+    /// A live-line value as literal text (a currency code inside a money amount): the characters
+    /// that open emphasis, code or a link are escaped. The product view's cards do not use it:
+    /// their values are kept out of the parse entirely (`CardText`). `<` is escaped only where it
+    /// could open a link (`<` then a letter), so `<1` stays as it is.
     static func literal(_ value: String) -> String {
         var out = ""
         var chars = value.makeIterator()

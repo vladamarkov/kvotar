@@ -82,7 +82,7 @@ extension DisplayFormatter {
 
         var totalLeft: String?
         var totalRight: String?
-        var card: String?
+        var card: ExplanationRegistry.CardText?
         var cardVariant: LiveVariant?
         switch split {
         case .live(let live):
@@ -91,7 +91,7 @@ extension DisplayFormatter {
                 totalLeft = "\(used)% used"
                 totalRight = LocalActivitySection.productTotalTrailing
                 cardVariant = .live
-                card = ExplanationRegistry.productCard(
+                card = ExplanationRegistry.productCardText(
                     .productTotal, variant: .live, tool: tool,
                     values: ["used": used,
                              "age": live.asOf.map { Fmt.spelledAge(now.timeIntervalSince($0)) }])
@@ -112,7 +112,7 @@ extension DisplayFormatter {
                     variant = .savedClosedNoMeter
                 }
                 cardVariant = variant
-                card = ExplanationRegistry.productCard(
+                card = ExplanationRegistry.productCardText(
                     .productTotal, variant: variant, tool: tool,
                     values: ["used": used, "asOf": asOf,
                              "meter": meter.map(wholeNumber),
@@ -122,7 +122,7 @@ extension DisplayFormatter {
             break
         }
         return LocalActivitySection.ProductView(segments: segments, totalLeft: totalLeft,
-                                                totalRight: totalRight, totalCard: card,
+                                                totalRight: totalRight, totalCardText: card,
                                                 totalVariant: cardVariant, rows: rows)
     }
 
@@ -141,13 +141,13 @@ extension DisplayFormatter {
                   _ values: [String: String?] = [:]) -> LocalActivitySection.ProductRow {
             let card = element.flatMap { element in
                 variant.flatMap {
-                    ExplanationRegistry.productCard(element, variant: $0, tool: tool,
+                    ExplanationRegistry.productCardText(element, variant: $0, tool: tool,
                                                     values: values.merging(["product": name],
                                                                            uniquingKeysWith: { a, _ in a }))
                 }
             }
-            return .init(palette: index, name: name, value: value,
-                         explanation: card == nil ? nil : element, card: card, site: site)
+            return .init(palette: index, name: name, product: row.key ?? name, value: value,
+                         explanation: card == nil ? nil : element, cardText: card, site: site)
         }
         guard let raw = row.percentOfLimit else {
             return make(LocalActivitySection.notReportedValue, .productNotReported, .notReported)

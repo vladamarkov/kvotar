@@ -58,6 +58,9 @@ extension EnvironmentValues {
 /// [used]% used`* — drawn **above** the concept text on a percentage element; same nil rule.
 struct ExplanationCardContent: Equatable {
     let body: String
+    /// The body with its values kept apart from its markup (the product view's cards): drawn
+    /// with `CardText.rendered`, so a value is never parsed. `nil` for every other card.
+    var bodyText: ExplanationRegistry.CardText? = nil
     var live: String? = nil
     var bridge: String? = nil
     /// A plain line after the live line, in the concept text's style: the account-grouping
@@ -210,7 +213,7 @@ struct ExplanationCardView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(Self.rendered(content.body))
+            Text(content.bodyText?.rendered() ?? Self.rendered(content.body))
                 .font(.caption)
                 .foregroundStyle(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)

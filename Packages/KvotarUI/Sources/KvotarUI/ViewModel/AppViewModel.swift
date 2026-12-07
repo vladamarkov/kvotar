@@ -86,7 +86,13 @@ public final class AppViewModel: ObservableObject {
     /// The card **pinned** by a click. Owned here for the same reason as `pinnedAnatomy`: AppKit
     /// releases it on close, and the exclusivity rules need one owner — pinning a card releases a
     /// pinned anatomy and vice versa; one card at a time.
-    @Published public internal(set) var pinnedCard: ExplanationTarget?
+    @Published public internal(set) var pinnedCard: ExplanationTarget? {
+        didSet { pinnedProduct = pinnedCard.flatMap { pinnedSection?.product(at: $0) } }
+    }
+    /// The product a pinned product row belongs to, taken when it was pinned. Transient: never
+    /// stored, never in diagnostics. Another product moving into that row's place releases the
+    /// pin (`releasePinIfNotDrawn`).
+    var pinnedProduct: String?
     /// The pending peek-**in** timer — one element waiting out `hoverPeekDelay`.
     var explanationTimer: Task<Void, Never>?
     /// The pending peek-**out** timer — the showing card waiting out `hoverGraceLeave`. Separate
