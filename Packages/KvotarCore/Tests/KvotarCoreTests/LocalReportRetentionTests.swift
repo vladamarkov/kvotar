@@ -189,6 +189,50 @@ final class LocalReportRetentionTests: XCTestCase {
         await engine.stop()
     }
 
+    /// An engine with no account proven for either tool and a successful Claude report of
+    /// `This week`: both owner filters are nil, so only the field under test differs.
+    private func unprovenEngineWithReport() async throws
+        -> (AttributionEngine, SQLiteStore, DailyLocalReport) {
+        let store = try SQLiteStore(path: dbPath)
+        let engine = AttributionEngine(store: store, claude: NoopLocal(), codex: NoopLocal(),
+                                       bundle: try pricingBundle())
+        await engine.start()
+        let report = try await engine.periodReport(
+            for: .claude, period: .thisWeek,
+            interval: DateInterval(start: weekStart, end: firstRead), now: firstRead)
+        XCTAssertNil(report.identity?.account)
+        XCTAssertNil(report.identity?.owner)
+        return (engine, store, report)
+    }
+
+    func testOnlyTheLiveAccountContextChangedKeepsNothing() async throws {
+        let (engine, store, unproven) = try await unprovenEngineWithReport()
+        try await breakReads(store)
+        await engine.setLiveAccount(tool: .claude, account: .unidentified, firstAccount: false)
+        let unidentified = await engine.periodIdentity(for: .claude, period: .thisWeek,
+                                                       start: weekStart)
+        XCTAssertNil(unidentified.owner, "the unidentified mode reads every session too")
+        XCTAssertEqual(unidentified.account, .unidentified)
+        XCTAssertEqual(unidentified.tool, unproven.identity?.tool)
+        XCTAssertEqual(unidentified.period, unproven.identity?.period)
+        XCTAssertEqual(unidentified.start, unproven.identity?.start)
+        XCTAssertNil(LocalReportRetention.retained(unproven, for: unidentified))
+        await engine.stop()
+    }
+
+    func testOnlyTheToolChangedKeepsNothing() async throws {
+        let (engine, store, claude) = try await unprovenEngineWithReport()
+        try await breakReads(store)
+        let codex = await engine.periodIdentity(for: .codex, period: .thisWeek, start: weekStart)
+        XCTAssertEqual(codex, LocalReportIdentity(tool: .codex, account: nil, owner: nil,
+                                                  period: .thisWeek, start: weekStart))
+        XCTAssertNil(LocalReportRetention.retained(claude, for: codex))
+        let sameTool = await engine.periodIdentity(for: .claude, period: .thisWeek,
+                                                   start: weekStart)
+        XCTAssertEqual(LocalReportRetention.retained(claude, for: sameTool), claude)
+        await engine.stop()
+    }
+
     func testAReportWithNoIdentityIsNeverKept() {
         let bare = DailyLocalReport(tool: .claude, dayStart: weekStart, readUntil: firstRead,
                                     totalTokens: 1, sessionCount: 1, cacheHitRatio: nil,
