@@ -92,7 +92,7 @@ public final class AppViewModel: ObservableObject {
     /// The product a pinned product row belongs to, taken when it was pinned. Transient: never
     /// stored, never in diagnostics. Another product moving into that row's place releases the
     /// pin (`releasePinIfNotDrawn`).
-    var pinnedProduct: String?
+    var pinnedProduct: LocalActivitySection.ProductIdentity?
     /// The pending peek-**in** timer — one element waiting out `hoverPeekDelay`.
     var explanationTimer: Task<Void, Never>?
     /// The pending peek-**out** timer — the showing card waiting out `hoverGraceLeave`. Separate

@@ -413,6 +413,36 @@ final class AppViewModelUsageBreakdownTests: XCTestCase {
         XCTAssertFalse(json.contains("Birch") || json.contains("Atlas"), "no name in diagnostics")
     }
 
+    /// A provider key and a shown name are different identities even when they are the same
+    /// text: Atlas (key `Studio`) and Studio (no key) swap places, and the pin on the first row,
+    /// Atlas, is released. Diagnostics keep the place only.
+    func testAKeyAndANameWithTheSameTextAreDifferentProducts() {
+        let atlas = WeeklySplit.Row(key: "Studio", displayName: "Atlas", percentOfLimit: nil,
+                                    percentOfUsage: nil)!
+        let studio = WeeklySplit.Row(key: nil, displayName: "Studio", percentOfLimit: nil,
+                                     percentOfUsage: nil)!
+        func split(_ rows: [WeeklySplit.Row]) -> ProductSplit {
+            .live(.init(rows: rows, weeklyUsedPct: 14, polledAt: now,
+                        asOf: now.addingTimeInterval(-60)))
+        }
+        let vm = rendered()
+        vm.selectTab(.claude, now: now)
+        vm.resolveProducts(tool: .claude, [.thisWeek: split([atlas, studio])], now: now)
+        vm.selectPeriod(.thisWeek, tool: .claude, now: now)
+        let first = ExplanationTarget(.productNotReported, site: LocalActivitySection.productRowSite(0))
+        vm.togglePinnedCard(first)
+        XCTAssertEqual(vm.pinnedCard, first)
+        vm.resolveProducts(tool: .claude, [.thisWeek: split([atlas, studio])], now: now)
+        XCTAssertEqual(vm.pinnedCard, first, "the same order: kept")
+        vm.resolveProducts(tool: .claude, [.thisWeek: split([studio, atlas])], now: now)
+        XCTAssertNil(vm.pinnedCard, "Studio took Atlas's place")
+        let snapshot = vm.explanationSnapshot(now: now)
+        let sites = snapshot?.tools.flatMap { $0.entries.map(\.site) } ?? []
+        XCTAssertTrue(sites.contains("product row 1"), "\(sites)")
+        let json = String(decoding: try! JSONEncoder().encode(snapshot), as: UTF8.self)
+        XCTAssertFalse(json.contains("Atlas") || json.contains("Studio"), "no name in diagnostics")
+    }
+
     /// One switch for both tabs: turning the setting off hides Claude's products and Codex's
     /// `Last week` no-split line in the same step, and turning it on brings both back with no
     /// new reading. Codex's `This week` has no line either way.

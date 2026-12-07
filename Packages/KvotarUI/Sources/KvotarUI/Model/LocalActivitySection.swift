@@ -179,6 +179,13 @@ public struct LocalActivitySection: Sendable, Equatable {
     }
 
     /// One product row: a colour chip, the name, a whole percent.
+    /// A product row's identity: the provider's key when it sent one, else the name it shows. A
+    /// key and a name are different identities even when they are the same text.
+    public enum ProductIdentity: Sendable, Hashable {
+        case key(String)
+        case name(String)
+    }
+
     public struct ProductRow: Sendable, Equatable {
         /// The card exactly as the row hands it to its hover target: the whole card as its
         /// body, never a "left · used" bridge line (a product's share is not a gauge).
@@ -191,10 +198,10 @@ public struct LocalActivitySection: Sendable, Equatable {
         public let palette: Int
         /// The provider's display name, else its key as sent.
         public let name: String
-        /// Which product the row is: the provider's key, else its name. A pin on the row belongs
-        /// to this product, so another product moving into the same place releases it. Kept in
-        /// memory only; diagnostics record the row by its position.
-        public let product: String
+        /// Which product the row is: the provider's key, else its name, never confused with each
+        /// other. A pin on the row belongs to this product, so another product moving into the
+        /// same place releases it. Kept in memory only; diagnostics record the row by its position.
+        public let product: ProductIdentity
         /// `12%`, `0%`, `<1%`, `— not reported`, or `—` for a figure that cannot be used.
         public let value: String
         /// E-28, E-29 or E-30; `nil` when the row is inert.
@@ -208,12 +215,12 @@ public struct LocalActivitySection: Sendable, Equatable {
         /// The card as plain text, the name filled in as sent.
         public var card: String? { cardText?.text }
 
-        public init(palette: Int, name: String, product: String? = nil, value: String,
+        public init(palette: Int, name: String, product: ProductIdentity? = nil, value: String,
                     explanation: ExplanationElement?, cardText: ExplanationRegistry.CardText?,
                     site: String) {
             self.palette = palette
             self.name = name
-            self.product = product ?? name
+            self.product = product ?? .name(name)
             self.value = value
             self.explanation = explanation
             self.cardText = cardText
@@ -420,7 +427,7 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// expansion of the hidden projects (`AppViewModel.projectsExpanded`); the hidden rows are
     /// drawn only when the overflow opens in place. The single place the order is decided.
     /// The product drawn at a product row's `target`, `nil` for any other target.
-    public func product(at target: ExplanationTarget) -> String? {
+    public func product(at target: ExplanationTarget) -> ProductIdentity? {
         productView?.rows.first { $0.site == target.site && $0.explanation == target.element }?
             .product
     }
@@ -436,7 +443,8 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// and go with the product view: the `By project` button and the product view's bar, total
     /// and rows. `nil` for any other target. A pin on a target the section no longer draws is
     /// released (`AppViewModel.releasePinIfNotDrawn`).
-    public func drawsProductTarget(_ target: ExplanationTarget, product: String? = nil) -> Bool? {
+    public func drawsProductTarget(_ target: ExplanationTarget,
+                                   product: ProductIdentity? = nil) -> Bool? {
         guard Self.ownsProductTarget(target) else { return nil }
         let element = target.element
         if element == .byProject, target.site == Self.byProjectButtonSite {

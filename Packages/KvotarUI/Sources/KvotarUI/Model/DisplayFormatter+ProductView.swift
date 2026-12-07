@@ -146,7 +146,7 @@ extension DisplayFormatter {
                                                                            uniquingKeysWith: { a, _ in a }))
                 }
             }
-            return .init(palette: index, name: name, product: row.key ?? name, value: value,
+            return .init(palette: index, name: name, product: row.key.map { .key($0) } ?? .name(name), value: value,
                          explanation: card == nil ? nil : element, cardText: card, site: site)
         }
         guard let raw = row.percentOfLimit else {
