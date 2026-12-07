@@ -220,15 +220,19 @@ extension SQLiteStore {
                     last_seen_at = ?,
                     last_sighting_seq = ?,
                     earliest_reset_at = MIN(earliest_reset_at, ?),
-                    scheduled_reset_at_exact = CASE WHEN ? >= scheduled_reset_at
-                        THEN ? ELSE scheduled_reset_at_exact END,
+                    scheduled_reset_at_exact = CASE
+                        WHEN ? > scheduled_reset_at THEN ?
+                        WHEN ? = scheduled_reset_at
+                            THEN MAX(COALESCE(scheduled_reset_at_exact, ?), ?)
+                        ELSE scheduled_reset_at_exact END,
                     scheduled_reset_at = MAX(scheduled_reset_at, ?),
                     last_used_pct = COALESCE(?, last_used_pct),
                     last_used_at = COALESCE(?, last_used_at),
                     window_seconds = COALESCE(window_seconds, ?),
                     observed_end_at = NULL
                 WHERE id = ?
-                """, arguments: [now, sighting, reset, reset, exactReset, reset, weekly.usedPct,
+                """, arguments: [now, sighting, reset, reset, exactReset, reset, exactReset,
+                                 exactReset, reset, weekly.usedPct,
                                  usedAt, weekly.windowSeconds, match.record.id])
             windowID = match.record.id
         } else {

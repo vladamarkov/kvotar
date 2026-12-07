@@ -747,6 +747,23 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
         XCTAssertEqual(record.start, resetA.addingTimeInterval(-week))
     }
 
+    /// A later reading of the same whole second with a smaller fraction never moves the exact
+    /// reset back; a larger one moves it forward.
+    func testASameSecondResetKeepsTheLargerExactValue() async throws {
+        try await write(claude(alice, reset: resetA.addingTimeInterval(0.7)),
+                        at: "2026-11-06T12:00:00Z")
+        try await write(claude(alice, reset: resetA), at: "2026-11-06T13:00:00Z")
+        var record = try await window(alice, resetA)
+        XCTAssertEqual(try XCTUnwrap(record.scheduledResetExact).timeIntervalSince1970,
+                       resetA.timeIntervalSince1970 + 0.7, accuracy: 0.001)
+        try await write(claude(alice, reset: resetA.addingTimeInterval(0.9)),
+                        at: "2026-11-06T14:00:00Z")
+        record = try await window(alice, resetA)
+        XCTAssertEqual(try XCTUnwrap(record.scheduledResetExact).timeIntervalSince1970,
+                       resetA.timeIntervalSince1970 + 0.9, accuracy: 0.001)
+        XCTAssertEqual(record.scheduledResetAt, resetA)
+    }
+
     func testSplitWithNoStartIsSaved() async throws {
         try await write(claude(alice, reset: resetA, split: split(asOf: d("2026-11-06T11:00:00Z"))),
                         at: "2026-11-06T12:00:00Z")

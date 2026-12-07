@@ -342,6 +342,49 @@ final class LocalPeriodReportTests: XCTestCase {
         XCTAssertEqual(live.projects.map(\.name), ["/u/inside"])
     }
 
+    /// Two readings of one reset in the same whole second, the later one without the fraction:
+    /// the record keeps the larger exact reset, so the open week still starts at the fraction
+    /// and leaves out the request in the boundary second.
+    func testASameSecondResetWithoutTheFractionKeepsTheOpenWeeksStart() async throws {
+        let w = liveReset.addingTimeInterval(-week)
+        let store = try await makeStore([
+            request("boundary-second", at: w, project: "/u/before", input: 10, output: 0),
+            request("next-second", at: w.addingTimeInterval(1), project: "/u/inside",
+                    input: 90, output: 0)])
+        _ = try await store.writePoll(snapshot: claude(alice, reset: liveReset.addingTimeInterval(0.7)),
+                                      now: livePoll.addingTimeInterval(-3600))
+        let later = claude(alice, reset: liveReset)
+        _ = try await store.writePoll(snapshot: later, now: livePoll)
+        let interval = try await thisWeekThroughTheRecord(store, later)
+        XCTAssertEqual(interval.start.timeIntervalSince1970,
+                       w.timeIntervalSince1970 + 0.7, accuracy: 0.001)
+        let r = try await read(store, period: .thisWeek, interval: interval)
+        XCTAssertEqual(r.projects.map(\.name), ["/u/inside"])
+    }
+
+    /// The same two readings, then the next week: the finished week ends at the larger exact
+    /// reset, so the request in its last second is still counted.
+    func testASameSecondResetWithoutTheFractionKeepsTheFinishedWeeksEnd() async throws {
+        let store = try await makeStore([
+            request("last-second", at: liveReset, project: "/u/last", input: 10, output: 0),
+            request("after", at: liveReset.addingTimeInterval(1), project: "/u/next",
+                    input: 90, output: 0)])
+        _ = try await store.writePoll(snapshot: claude(alice, reset: liveReset.addingTimeInterval(0.7)),
+                                      now: livePoll.addingTimeInterval(-3600))
+        _ = try await store.writePoll(snapshot: claude(alice, reset: liveReset), now: livePoll)
+        let next = claude(alice, reset: liveReset.addingTimeInterval(week))
+        let nextPoll = liveReset.addingTimeInterval(3600)
+        _ = try await store.writePoll(snapshot: next, now: nextPoll)
+        let span = await LocalReportPeriod.lastWeek.span(
+            snapshot: next, polledAt: nextPoll, restored: false, account: alice, store: store,
+            now: nextPoll.addingTimeInterval(60), calendar: utc)
+        let interval = try XCTUnwrap(span.interval)
+        XCTAssertEqual(interval.end.timeIntervalSince1970,
+                       liveReset.timeIntervalSince1970 + 0.7, accuracy: 0.001)
+        let r = try await read(store, period: .lastWeek, interval: interval)
+        XCTAssertEqual(r.projects.map(\.name), ["/u/last"])
+    }
+
     /// A row written before the exact values were kept has only the whole second. Its known
     /// start is kept as it is, not moved: an exact start at second S still counts the request at
     /// S. (Had the provider's start carried a fraction, that row reads from up to one second
