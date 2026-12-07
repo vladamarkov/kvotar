@@ -133,9 +133,10 @@ the rows of the chosen view.
   steps; their figures are unavailable, since nothing establishes either week's bounds.
 - **A report is drawn only for the population the reading on screen resolves to:** its start,
   and its end for `Last week`, must be those of the span the current reading resolves to. A held
-  report of a window that has ended, or of the same reset with another start (a start the
-  provider supplied later), is not drawn; until the current span is known the step shows the
-  loading line.
+  report of a window that has ended, of the same reset with another start (a start the
+  provider supplied later, or one the split's `as_of` now lets count), or of a reset that moved
+  even within the reset jitter, is not drawn; until the current span is known the step shows
+  the loading line. `Today`'s report is drawn only on its own local day.
 - **A pick the reading stops offering is dropped,** and the section opens on the opening rule
   from then on, even when the step comes back. An expanded `N more projects` closes when the
   period changes, and is closed when the reader comes back to it.
@@ -203,7 +204,7 @@ Rules:
   when that project is among the five shown. It never moves to another project.
 - **The value section does not follow the period.** Its `Today`, `7-day` and `30-day` rows keep
   their own spans whatever step is selected. Today's value comes from the same report as
-  today's projects; a report for another period must never feed it.
+  today's projects; a report for another period, or of another day, must never feed it.
 - **Local report states stay distinct,** on the summary line:
 
   | Situation | Line |
@@ -709,17 +710,31 @@ Step D:
   reset less the width, each with its fraction), so a week read from the record and one read
   from the live reading count the same requests; the reader then rounds the bound up, as every
   period bound. Belonging, freshness, reset matching and the adjoining-week check keep the
-  whole-second values. A row with no exact value keeps its whole-second start, which can be up
+  whole-second values. Two readings of one reset in the same whole second keep the larger exact
+  value, so the exact reset never moves back. A row with no exact value keeps its whole-second start, which can be up
   to one second earlier than the provider's own when that carried a fraction. (tests
   `LocalPeriodSpanTests`, `LocalPeriodReportTests.testAFractionalProviderStartCountsFromTheNextWholeSecond`,
   `testAMissingStartWithAFractionalResetCountsTheSameThroughRecordAndReading`,
-  `testAnExactLegacyStartKeepsTheRequestAtItsSecond`; `SQLiteStoreWeeklyWindowsTests`, the
-  fractional-start cases)
+  `testAnExactLegacyStartKeepsTheRequestAtItsSecond`,
+  `testASameSecondResetWithoutTheFractionKeepsTheOpenWeeksStart`,
+  `testASameSecondResetWithoutTheFractionKeepsTheFinishedWeeksEnd`;
+  `SQLiteStoreWeeklyWindowsTests`, the fractional-start cases and
+  `testASameSecondResetKeepsTheLargerExactValue`)
 - Which held report is drawn: `PeriodReports` (the entries and the span each period last resolved
   to), `PeriodReportEntry` (state, the `PeriodSpanKey` of the reading it was read for, the span
-  read) and `PeriodReports.drawable`; `LocalReportPeriod.spanKey`. (tests
+  read) and `PeriodReports.drawable`; `LocalReportPeriod.spanKey`. The key compares exactly the
+  reading's inputs to the span: the anchoring reset and width, for the weeks the supplied start
+  and whether the reading's own checks accept it, and the account. The reset jitter tolerance
+  groups windows (`sameAnchor`, retention) and never makes two keys equal. A resolution is
+  dropped as soon as the reading on screen has another key
+  (`AppViewModel.dropResolutionsOfAnotherReading`), so it is never reused for a later reading.
+  The check a supplied start gets against the poll time (at most 60 s after it) is not in the
+  key: a start rejected that way and accepted on a later poll with the same values is corrected
+  by the next resolution, which every poll's read brings. (tests
   `AppViewModelUsageBreakdownTests.testTheSameResetWithALaterStartNeverDrawsTheFallbackWeek`,
-  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`)
+  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`,
+  `testAResetMovedWithinTheJitterNeverDrawsTheOldWindowsReport`,
+  `testAnAsOfThatMakesTheSuppliedStartCountNeverDrawsTheFallbackWeek`)
 - The section's render data and its copy: `LocalActivitySection`,
   `DisplayFormatter+LocalActivity.swift` (`localActivitySection`, `elsewhereRow`,
   `shortWeekDates`, `monthSinceLine`, `newestRequestLive`); the cards in `ExplanationRegistry`
@@ -734,7 +749,8 @@ Step D:
   `AppViewModelUsageBreakdownTests`, `AppViewModelExplanationSnapshotTests.testALongPeriodRecordsOnlyWhatItDraws`)
 - The reads: `PollCoordinator.refreshPeriodReport` / `finishPeriodRefresh`, run when a period is
   picked and at every daily refresh; a failed read keeps an earlier report only for the same
-  identity, today's included (`LocalReportRetention`). The span is handed to the view as soon as
+  identity, today's included (`LocalReportRetention`), and a period's only when the span it was
+  read for names the window asked for (for `Last week`, the same end), keeping that span. The span is handed to the view as soon as
   it is resolved (`AppViewModel.applyPeriodSpan`). A finished read is handed over only when the
   span resolved again after the read is for the key the reading has at the moment of the
   hand-over, the same key the read was made for, and names the same population; otherwise it is

@@ -802,13 +802,19 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   `testReportStateExposesRetainedReportOnFailure`) For a period, an earlier report is kept only
   when its identity is the one asked for: the same tool, live account, owner filter, period and
   start. A new day, five-hour window, week or billing cycle has a new start and keeps nothing.
-  (`LocalReportRetention`; tests `LocalReportRetentionTests`) The coordinator applies this rule to
+  (`LocalReportRetention`; tests `LocalReportRetentionTests`) A period's earlier report is also
+  kept only when the span it was read for names the window asked for, the end of a finished
+  week included, and it keeps that span: a `Last week` whose end has since moved keeps none of
+  the old totals. The coordinator applies this rule to
   today's report too, on top of its account-switch rules: a failed first read after midnight keeps
   nothing of yesterday, and a today read that started before midnight and finishes after it is
-  neither shown nor allowed to keep yesterday's report: today is read again. A period's finished
+  neither shown nor allowed to keep yesterday's report: today is read again. Until that read
+  lands, a report of another day is not drawn: `Today` shows loading and its value row no
+  figure. A period's finished
   read is handed over only while its population is still the one the reading resolves to: a read
-  of a week that rolled over meanwhile, or of the same reset with a start supplied since, is
-  dropped and the new population is read. Every hand-over renders at its own time.
+  of a week that rolled over meanwhile, of the same reset with a start supplied since, or of a
+  window whose reset moved even within the reset jitter, is dropped and the new population is
+  read. Every hand-over renders at its own time.
   A request for the same window during a read waits for it, and the finished result is handed
   over before that request runs. (tests
   `PollCoordinatorAccountSwitchTests.testTodaysFailureRetainsOnlyTheSameDay`,
@@ -816,7 +822,10 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   `testARequestForTheSameWindowStillPublishesThenReadsAgain`,
   `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`,
   `testTheHandOverDecidesOnTheReadingAsItIsAfterTheRecheck`,
-  `testATodayReadHeldAcrossMidnightIsNotHandedOver`, `testAnUnstartedFiveHourIsNotRead`)
+  `testATodayReadHeldAcrossMidnightIsNotHandedOver`,
+  `testAResetMovedWithinTheJitterAfterTheRecheckIsNeverHandedOver`,
+  `testAFailedLastWeekReadNeverKeepsTotalsOfAnotherEnd`,
+  `testTodaysCachedReportIsNotDrawnAfterMidnight`, `testAnUnstartedFiveHourIsNotRead`)
 - **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live
   account,** with the same owner filter as today's report. An identified account leaves out the
   sessions tagged to another account (and its first identified account also reads the sessions
@@ -954,7 +963,6 @@ From the private records; reopening any needs the maintainer's approval.
 | No app-level test for the watermark and repair order | `runBackfill`, the repair order and their keys in `PollCoordinator` are untested; the parts below them are tested | A test with an injected store and adapters |
 | `session_summaries` has no reader | Written by the retention job, read nowhere in the app | Keep (permanent, small); give it a reader or retire the writer in an agreed issue |
 | Stale code comments | Both local adapters: "a future consumer persists the stream"; `CodexLocalAdapter`: "Codex has no subagent concept"; `CodexJSONLParser`: refers to a `parseTokenLine` that does not exist | Fix with the next change to each file |
-| Only today's report is shown | The report reads any period and selects five projects, but the popover draws today's report only, and the Elsewhere estimate is shown as a header fact | Agreed 2026-12-06 ([usage breakdown](usage-breakdown.md#by-project)): the section with its period switch, and the estimate shown as a row in it. Its step D |
 
 ## Code and tests
 
