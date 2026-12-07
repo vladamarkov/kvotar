@@ -12,7 +12,7 @@ None.
 ## Decided
 
 The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **Steps A
-and B are built; steps C to F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
+to C are built; steps D to F are not.** The code changes are the rows of *Known gaps*; they land on one branch, in the
 steps of [How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
@@ -66,8 +66,8 @@ steps of [How it lands](#how-it-lands).
 
 ## About this page
 
-This page is the agreed specification for work that is **mostly not built yet**: steps A and
-B are built, steps C to F are not. Until a step lands,
+This page is the agreed specification for work that is **mostly not built yet**: steps A to C
+are built, steps D to F are not. Until a step lands,
 the pages it names describe what the app does; each carries a short pointer here. As each step
 of [How it lands](#how-it-lands) is built, it rewrites the pages named for it, with the code, and
 moves the matching rows out of *Known gaps*.
@@ -541,7 +541,7 @@ command-line tool, and its JSON output does not change.
 |---|---|---|
 | **A** | The unused `scope.surface` field of a scoped limit is no longer decoded, so an object there no longer drops Claude's whole limits list | [Claude account](claude-account.md) |
 | **B** | Built: Claude's split decoded on its own; the record of weekly windows for both tools; the saved split; one additive migration, `v29_weekly_windows_and_claude_split` | [Claude account](claude-account.md), [storage](storage.md), [quota readings](quota-readings.md) |
-| **C** | The local report by project for any period | [Local usage](local-usage.md) |
+| **C** | Built: the local report by project for any period, the period rule, the five-project selection and the rule for keeping a report after a failed read; nothing on screen changes | [Local usage](local-usage.md) |
 | **D** | The section: period switch, project view, the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
 | **E** | Claude's product view, the view switch, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
 | **F** | The Codex history read and the finished-week view | [Codex account](codex-account.md), [polling](polling.md), [credentials](credentials.md), [diagnostics](diagnostics.md), [storage](storage.md), [decision 0006](../decisions/0006-accounts.md), `docs/credentials-and-privacy.md`, `docs/safety-checks.md`, `README.md` |
@@ -582,14 +582,13 @@ app does today, so it gains the new request only in step F, with the code.
 
 ## Known gaps
 
-Everything on this page except steps A and B is unbuilt. The code rows name the step that closes them; the evidence
+Everything on this page except steps A to C is unbuilt. The code rows name the step that closes them; the evidence
 rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| The section does not exist | `LOCAL ACTIVITY · TODAY` shows today only; the Elsewhere estimate is the `Not seen locally` header fact | Steps C and D |
+| The section does not exist | `LOCAL ACTIVITY · TODAY` shows today only, though the local report reads any period; the Elsewhere estimate is the `Not seen locally` header fact | Step D |
 | Claude's split is saved, not shown | `seven_day_breakdown` is decoded and saved per account and weekly window; nothing draws it | Step E |
-| The local report covers one day | `DailyLocalReport` reads local midnight to now | Step C |
 | Codex's weekly history is not read | No such request | Step F |
 | The Codex network test pins one address | `NoRefreshNetworkSeamTests` asserts every Codex web request goes to the usage address | Step F keeps that assertion for ordinary polls and adds a separate test for an eligible history request |
 | How soon OpenAI publishes a finished week | One reply was read 4.9 days after its data date; that is an age, not a delay | Read again on a later day, with the maintainer's go |
@@ -617,8 +616,8 @@ Step B:
   `testBadSplitNeverFailsOrRollsBackThePollWrite`), fixtures `usage_seven_day_breakdown*.json`;
   `QuotaSnapshotWeeklySplitTests`.
 - The record of weekly windows and the saved split: migration
-  `v29_weekly_windows_and_claude_split`, tables `weekly_windows` and `claude_weekly_split_rows`
-  ([storage](storage.md#tables-by-purpose)); written inside `writePoll`'s transaction and read by
+  `v29_weekly_windows_and_claude_split`, tables `weekly_windows`, `claude_weekly_split_rows` and
+  `weekly_window_polls` ([storage](storage.md#tables-by-purpose)); written inside `writePoll`'s transaction and read by
   `weeklyWindow(tool:account:resetNear:)`, `weeklyWindowOfLatestPoll(tool:account:)`,
   `previousWeeklyWindow(tool:account:before:)` and `savedWeeklySplit(tool:account:window:)` in
   `Packages/KvotarCore/Sources/KvotarCore/Storage/SQLiteStore+WeeklyWindows.swift`. Tests in
@@ -656,7 +655,28 @@ Step B:
   sighting. The resolved window's latest reset counts, not this reading's: a reading can rejoin
   a window below its maximum.
 
-Steps C to F add their own. Where the work will sit:
+Step C:
+
+- The period rule: `LocalReportPeriod.interval(now:calendar:fiveHourStart:currentWeekStart:previousWeek:monthStart:)`
+  in `Packages/KvotarCore/Sources/KvotarCore/Attribution/LocalReportPeriod.swift`, pure over the
+  starts the caller supplies. `This week` takes the current record's start, or, with no record,
+  `QuotaSnapshot.liveWeeklyStart(polledAt:)`; `Last week` takes `previousWeeklyWindow`'s start
+  and end. An end before its start gives an empty span. (tests `LocalReportPeriodTests`)
+- The live reading's weekly start applies the checks a split can pass on its own: a row naming
+  a product, a start at most 60 seconds after that reading's poll and before the reset, and an
+  `as_of` not more than 60 seconds before that start. The record's writer applies the same
+  whole-second checks (`WeeklySplit.suppliedStartFits`, `WeeklySplit.isStale`); the check
+  against another recorded window stays with the writer.
+- The report for a period: `DailyLocalReportReader.report(tool:period:interval:readAt:account:owner:)`
+  and `AttributionEngine.periodReport(for:period:interval:now:)`, the same read and fold as
+  today's report; `DailyLocalReport.identity` and `readAt`; the five project rows,
+  `DailyLocalReport.periodSelection(limit:)`. (tests `LocalPeriodReportTests`,
+  `AttributionEngineTests.testPeriodReportReadsOnlyTheLiveAccountsSessions`)
+- Keeping a report after a failed read: `LocalReportRetention.retained(_:for:)` with
+  `AttributionEngine.periodIdentity(for:period:start:)`. Step D wires it into the coordinator.
+  (tests `LocalReportRetentionTests`)
+
+Steps D to F add their own. Where the work will sit:
 
 - The period-aware report: `Packages/KvotarCore/Sources/KvotarCore/Attribution`
   (`DailyLocalReport`, `DailyLocalReportReader`), `SQLiteStore+DailyLocal.swift`.
