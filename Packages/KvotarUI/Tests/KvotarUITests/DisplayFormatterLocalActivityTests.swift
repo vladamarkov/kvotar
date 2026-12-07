@@ -340,10 +340,11 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         }
     }
 
-    /// The card the popover shows on the summary row is the row's own, the text the explanation
-    /// snapshot records: with its tool's grouping sentence for an identified account, without
-    /// it in the "account not identified" mode and before any account is proven. Before this, the row drew the plain
-    /// registry cell and only the snapshot carried the sentence.
+    /// The summary row's card as drawn, on both tabs and every account mode: the concept text,
+    /// then the age of the newest request as the styled live line, then, for an identified
+    /// account only, the grouping sentence last. The explanation snapshot records the same card
+    /// text (concept and grouping sentence) and the same live line. The whole filled card is
+    /// within 45 words.
     func testSummaryRowShowsTheCardTheSnapshotRecords() throws {
         func identified(_ tool: Tool) -> AccountKey {
             .identified(tool: tool, userId: "user-synthetic-0001",
@@ -364,23 +365,18 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             let section = DisplayFormatter.localActivitySection(
                 tool: tool, report: .available(r), attribution: nil, snapshot: snap, now: now)
             let summary = try XCTUnwrap(section.summary)
-            let shown = try XCTUnwrap(
-                RowView.cardBody(row: summary, context: ExplanationContext(tool: tool)))
+            let card = try XCTUnwrap(
+                RowView.card(row: summary, context: ExplanationContext(tool: tool)))
             let label = "\(tool) \(String(describing: account))"
             let age = "*Newest request here: 13h ago.*"
-            XCTAssertEqual(summary.explanationLive?.text, age, label)
-            XCTAssertEqual(shown, summary.explanationCard(tool: tool, grain: nil), label)
             let concept = try XCTUnwrap(ExplanationRegistry.card(.localActivity, tool: tool))
-            if grouped {
-                // The age sits inside the card, before the grouping sentence, which is last.
-                XCTAssertEqual(shown, concept + " " + age + " " + sentence, label)
-                XCTAssertNil(summary.shownLive, "no second live line after the body")
-            } else {
-                XCTAssertEqual(shown, concept, label)
-                XCTAssertEqual(summary.shownLive?.text, age, "the age follows the card")
-            }
-            // The whole card as drawn, filled and in order, is within 45 words.
-            let drawn = [shown, summary.shownLive?.text].compactMap { $0 }.joined(separator: " ")
+            XCTAssertEqual(card.body, concept, label)
+            XCTAssertEqual(card.live, age, "\(label): the age is the styled live line")
+            XCTAssertEqual(card.closing, grouped ? sentence : nil, "\(label): the sentence is last")
+            XCTAssertEqual(summary.explanationCard(tool: tool, grain: nil),
+                           grouped ? concept + " " + sentence : concept, label)
+            let drawn = [card.body, card.live, card.closing].compactMap { $0 }
+                .joined(separator: " ")
             let words = drawn.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
             XCTAssertLessThanOrEqual(words, 45, "\(label): \(words) words")
         }

@@ -60,6 +60,9 @@ struct ExplanationCardContent: Equatable {
     let body: String
     var live: String? = nil
     var bridge: String? = nil
+    /// A plain line after the live line, in the concept text's style: the account-grouping
+    /// sentence that ends an identified account's local-activity card (E-23).
+    var closing: String? = nil
 }
 
 /// One element's frame (as an anchor, resolved by the overlay) and its card content — the content
@@ -90,11 +93,13 @@ extension View {
     /// the anchor the card hangs under.
     @ViewBuilder
     func explainable(_ element: ExplanationElement, site: String = "",
-                     body: String?, live: String? = nil, bridge: String? = nil) -> some View {
+                     body: String?, live: String? = nil, closing: String? = nil,
+                     bridge: String? = nil) -> some View {
         if let body {
             modifier(ExplainableModifier(target: ExplanationTarget(element, site: site),
                                          content: ExplanationCardContent(body: body, live: live,
-                                                                         bridge: bridge)))
+                                                                         bridge: bridge,
+                                                                         closing: closing)))
         } else {
             self
         }
@@ -200,6 +205,12 @@ struct ExplanationCardView: View {
                 Text(Self.rendered(live))
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let closing = content.closing {
+                Text(Self.rendered(closing))
+                    .font(.caption)
+                    .foregroundStyle(Theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

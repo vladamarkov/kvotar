@@ -220,6 +220,37 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
         XCTAssertFalse(json.contains(model))
     }
 
+    /// An identified account's summary records its card with the grouping sentence and keeps
+    /// the filled age as the entry's live line, in the encoded file too.
+    func testTheIdentifiedSummaryKeepsItsAgeAsTheLiveLine() throws {
+        let account = AccountKey.identified(tool: .claude, userId: "user-synthetic-0001",
+                                            workspaceId: "workspace-synthetic-a")
+        let vm = AppViewModel()
+        vm.setAccount(tool: .claude, account: account)
+        vm.selectPeriod(.today, tool: .claude, now: now)
+        vm.applyDailyReport(tool: .claude, .available(dailyReport()), now: now)
+        var reading = snapshot()
+        reading = QuotaSnapshot(tool: .claude, primaryUsedPct: reading.primaryUsedPct,
+                                primaryResetsAt: reading.primaryResetsAt,
+                                primaryWindowSeconds: 18_000,
+                                secondaryUsedPct: reading.secondaryUsedPct,
+                                secondaryResetsAt: reading.secondaryResetsAt,
+                                rateLimitReached: false, extraUsage: .disabled,
+                                email: email, planType: "Pro", accountKey: account)
+        vm.apply(tool: .claude, snapshot: reading, forecast: forecast(), state: .healthy,
+                 localAttribution: attribution(), now: now)
+        let claude = try XCTUnwrap(vm.explanationSnapshot(now: now)?.tools.first { $0.tool == "claude" })
+        let entry = try XCTUnwrap(claude.entries.first {
+            $0.element == ExplanationElement.localActivity.specID
+        })
+        let live = try XCTUnwrap(entry.liveLine, "the filled age is recorded")
+        XCTAssertTrue(live.contains("Newest request here"), live)
+        XCTAssertNil(entry.liveDropReason)
+        XCTAssertTrue(entry.cardText?.hasSuffix("Activity is grouped by Claude account.") ?? false)
+        let json = String(decoding: try JSONEncoder().encode(claude), as: UTF8.self)
+        XCTAssertTrue(json.contains("Newest request here"))
+    }
+
     /// The file does not cross the `DiagnosticsPayloadSanitizer` boundary — that seam is for raw
     /// provider bodies. Its key names avoid the sanitizer's fragments anyway, so a later decision
     /// to route it through would not silently redact half of it.

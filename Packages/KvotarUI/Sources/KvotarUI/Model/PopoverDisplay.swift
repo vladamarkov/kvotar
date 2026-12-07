@@ -72,29 +72,27 @@ public struct LabeledRow: Sendable, Equatable {
         self.explanationGroupedByAccount = explanationGroupedByAccount
     }
 
-    /// The row's card text: the one place both the popover (`RowView`) and the explanation
-    /// snapshot take it from, so the card shown and the card recorded cannot differ. Nil on an
-    /// untagged row.
+    /// The row's card as it is drawn, top to bottom: the concept text, then the live line
+    /// (`explanationLive`, in its own secondary style, drawn by the card view between the two),
+    /// then the closing line: the account-grouping sentence on an identified account's summary
+    /// (E-23), last. The one place both the popover (`RowView`) and the explanation snapshot take
+    /// the card from. Nil on an untagged row.
+    public func explanationCardParts(tool: Tool, grain: String?)
+        -> (body: String, closing: String?)? {
+        guard let explanation,
+              let body = ExplanationRegistry.card(explanation, tool: tool, grain: grain)
+        else { return nil }
+        let closing = explanationGroupedByAccount
+            ? ExplanationRegistry.accountGroupingSentence(tool: tool) : nil
+        return (body, closing)
+    }
+
+    /// The card's text as the explanation snapshot records it: the concept and the closing line
+    /// (`explanationCardParts`); the live line is recorded beside it, as it is drawn beside it.
     public func explanationCard(tool: Tool, grain: String?) -> String? {
-        guard let explanation else { return nil }
-        if foldsLiveIntoCard, let live = explanationLive?.text {
-            return ExplanationRegistry.groupedCard(explanation, tool: tool, grain: grain,
-                                                   live: live)
+        explanationCardParts(tool: tool, grain: grain).map { parts in
+            parts.closing.map { parts.body + " " + $0 } ?? parts.body
         }
-        return ExplanationRegistry.card(explanation, tool: tool, grain: grain,
-                                        groupedByAccount: explanationGroupedByAccount)
-    }
-
-    /// A grouped card with a live line carries the line inside its body, before the grouping
-    /// sentence, so the grouping sentence stays last.
-    private var foldsLiveIntoCard: Bool {
-        explanationGroupedByAccount && explanationLive?.text != nil
-    }
-
-    /// The live line drawn after the card body: the row's own, unless it is folded into the
-    /// card (`explanationCard`). The popover and the explanation snapshot both read this.
-    public var shownLive: ExplanationLive? {
-        foldsLiveIntoCard ? nil : explanationLive
     }
 }
 
