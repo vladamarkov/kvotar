@@ -89,8 +89,8 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         viewModel = AppViewModel()
         coordinator = makeCoordinator(viewModel: viewModel)
         // As the composition root wires it: expired spans are resolved again.
-        viewModel.onReadingSpansExpired = { [weak coordinator] tool in
-            coordinator?.refreshReadingSpans(tool)
+        viewModel.onReadingSpansExpired = { [weak coordinator] tool, reading in
+            coordinator?.refreshReadingSpans(tool, reading: reading)
         }
     }
 
@@ -1904,5 +1904,261 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertFalse(applied.contains { $0.report?.projects.contains { $0.name == "/weekend" } == true },
                        "the held Friday read is dropped: \(applied)")
         XCTAssertEqual(shownWeekProjects, ["/recent"])
+    }
+
+    // MARK: Redraws bound to the reading on screen
+
+    private var shownHero: String? { viewModel.codexState.header?.heroText }
+
+    /// Reading A's record says the week began Friday (`/weekend` and `/recent` count); reading B
+    /// is written next and moves it to Monday (`/recent` alone), with other figures.
+    private func fridayThenMonday() async throws
+        -> (a: QuotaSnapshot, b: QuotaSnapshot) {
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let friday = now.addingTimeInterval(-4 * 86_400)
+        let monday = now.addingTimeInterval(-86_400)
+        let reset = friday.addingTimeInterval(604_800)
+        try await todaysSession("weekend", account: personal, tokens: 900, project: "/weekend",
+                                ago: 2.5 * 86_400)
+        try await todaysSession("recent", account: personal, tokens: 100, project: "/recent",
+                                ago: 3600)
+        let a = reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                        weekly: 20, weeklyResetsAt: reset, weeklySplit: codexSplit(start: friday))
+        let b = reading(personal, used: 31, plan: "prolite", email: "name@example.com",
+                        weekly: 40, weeklyResetsAt: reset, weeklySplit: codexSplit(start: monday))
+        return (a, b)
+    }
+
+    private func localDelta() async {
+        await coordinator.handleLocalDeltaForTesting(
+            LocalDeltaSignal(tool: .codex, subagentCountChanged: false, surfaceBucketChanged: true))
+    }
+
+    /// A local delta's redraw captured reading A and is held after its reads while reading B is
+    /// published and B's week report lands. Released, it is dropped: A's figures never come back
+    /// over B, and B's report stays drawn under B.
+    func testALocalRedrawHeldAcrossTheNextReadingWithItsReportHeldIsDropped() async throws {
+        let (a, b) = try await fridayThenMonday()
+        await poll(a)
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let fridayWeek = await until { self.shownWeekProjects == ["/weekend", "/recent"] }
+        XCTAssertTrue(fridayWeek, "\(shownWeekProjects)")
+        let heroA = shownHero
+        var heroB: String?
+        var redraws = 0
+        coordinator.onCachedRedrawForTesting = { _, _ in redraws += 1 }
+        coordinator.beforeCachedRedrawForTesting = { [weak self] _ in
+            guard let self, heroB == nil else { return }
+            await self.poll(b)
+            _ = await self.until { self.shownWeekProjects == ["/recent"] }
+            heroB = self.shownHero
+        }
+        await localDelta()
+        XCTAssertNotNil(heroB, "B was published while the redraw was held")
+        XCTAssertNotEqual(heroA, heroB)
+        XCTAssertEqual(shownHero, heroB, "A's figures do not come back over B")
+        XCTAssertEqual(shownWeekProjects, ["/recent"])
+        XCTAssertEqual(redraws, 0, "the redraw of A is dropped")
+    }
+
+    /// The same held redraw of A, released while B's week read is still pending: it is dropped,
+    /// so B's report is handed over under B alone, and the weekend project is never drawn.
+    func testALocalRedrawHeldAcrossTheNextReadingWithItsReportPendingIsDropped() async throws {
+        let (a, b) = try await fridayThenMonday()
+        await poll(a)
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let fridayWeek = await until { self.shownWeekProjects == ["/weekend", "/recent"] }
+        XCTAssertTrue(fridayWeek, "\(shownWeekProjects)")
+        let gate = Gate()
+        coordinator.beforePeriodFinishForTesting = {
+            gate.held += 1
+            while !gate.release { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        var heroB: String?
+        var redraws = 0
+        coordinator.onCachedRedrawForTesting = { _, _ in redraws += 1 }
+        coordinator.beforeCachedRedrawForTesting = { [weak self] _ in
+            guard let self, heroB == nil else { return }
+            await self.poll(b)
+            heroB = self.shownHero
+            _ = await self.until { gate.held >= 1 }
+        }
+        await localDelta()
+        XCTAssertGreaterThanOrEqual(gate.held, 1, "B's week read is pending")
+        XCTAssertEqual(shownHero, heroB, "A's figures do not come back over B")
+        XCTAssertFalse(shownWeekProjects.contains("/weekend"), "\(shownWeekProjects)")
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .loading)
+        XCTAssertEqual(redraws, 0, "the redraw of A is dropped")
+        gate.release = true
+        let mondayWeek = await until { self.shownWeekProjects == ["/recent"] }
+        XCTAssertTrue(mondayWeek, "\(shownWeekProjects)")
+        XCTAssertEqual(shownHero, heroB)
+        coordinator.beforePeriodFinishForTesting = nil
+    }
+
+    /// Poll B has cached its snapshot (a week that began yesterday, under another reset) and is
+    /// paused before its hand-over; reading A (its week began four days ago) is still on screen
+    /// when its five-hour window expires. A's real expiry callback re-resolves A's own spans,
+    /// never B's: A keeps drawing its own week until B is published.
+    func testAnExpiryWhileTheNextPollIsInProgressResolvesTheReadingOnScreen() async throws {
+        let clock = TestClock()
+        coordinator.clock = { clock.now }
+        let base = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        clock.now = base
+        try await todaysSession("weekend", account: personal, tokens: 900, project: "/weekend",
+                                ago: 2.5 * 86_400)
+        try await todaysSession("recent", account: personal, tokens: 100, project: "/recent",
+                                ago: 3600)
+        let fiveHourReset = base.addingTimeInterval(600)
+        let a = reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                        weekly: 20, resetsAt: fiveHourReset,
+                        weeklyResetsAt: base.addingTimeInterval(3 * 86_400))
+        let b = reading(personal, used: 31, plan: "prolite", email: "name@example.com",
+                        weekly: 40, resetsAt: base.addingTimeInterval(4 * 3600),
+                        weeklyResetsAt: base.addingTimeInterval(6 * 86_400))
+        let aStart = base.addingTimeInterval(3 * 86_400 - 604_800)
+        await poll(a)
+        viewModel.selectPeriod(.thisWeek, tool: .codex, now: clock.now)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let aWeek = await until { self.shownWeekProjects == ["/weekend", "/recent"] }
+        XCTAssertTrue(aWeek, "\(shownWeekProjects)")
+        var resolved = 0
+        coordinator.spansResolvedForTesting = { _ in resolved += 1 }
+        var duringB: (start: Date?, projects: [String?])?
+        coordinator.afterPollCachedForTesting = { [weak self] _ in
+            guard let self, duringB == nil else { return }
+            clock.now = fiveHourReset.addingTimeInterval(120)
+            self.viewModel.refreshFreshness(now: clock.now)
+            _ = await self.until { resolved >= 1 }
+            await self.settle()
+            duringB = (self.viewModel.readingSpans(for: .codex)?.spans[.thisWeek]?.interval?.start,
+                       self.shownWeekProjects)
+        }
+        await poll(b)
+        XCTAssertEqual(resolved, 1, "A's expiry was resolved while B was in progress")
+        let seen = try XCTUnwrap(duringB)
+        XCTAssertEqual(seen.start, aStart, "A's own week, never B's")
+        XCTAssertEqual(seen.projects, ["/weekend", "/recent"], "A keeps drawing its own week")
+        let bWeek = await until { self.shownWeekProjects == ["/recent"] }
+        XCTAssertTrue(bWeek, "B's week once B is published: \(shownWeekProjects)")
+    }
+
+    /// The weekly record cannot be read (its table is gone) while This week is selected and the
+    /// five-hour window is anchored, the clock advancing at every reading of it: the section stays
+    /// unavailable and the lookup is not retried on its own. Once the record is back, one later
+    /// read request recovers the week.
+    func testAFailingLookupIsRetriedOnlyOnTheNextReadRequest() async throws {
+        let clock = TestClock()
+        coordinator.clock = { clock.now = clock.now.addingTimeInterval(1); return clock.now }
+        try await todaysSession("recent", account: personal, tokens: 100, project: "/recent",
+                                ago: 3600)
+        func table(_ sql: String) async throws {
+            try await store.withPool { pool in try pool.write { db in try db.execute(sql: sql) } }
+        }
+        let reply = reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                            weekly: 20, weeklyResetsAt: Date().addingTimeInterval(3 * 86_400))
+        await poll(reply)
+        try await table("ALTER TABLE weekly_windows RENAME TO weekly_windows_away")
+        var resolved = 0
+        coordinator.spansResolvedForTesting = { _ in resolved += 1 }
+        await poll(reply)
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.spans[.thisWeek], .lookupFailed)
+        XCTAssertEqual(resolved, 0)
+        // The pick's read request (the composition root sends it on selection).
+        viewModel.selectPeriod(.thisWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let first = await until { resolved >= 1 }
+        XCTAssertTrue(first, "the read request retried the lookup")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let settled = resolved
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(resolved, settled, "no retry without a request")
+        XCTAssertEqual(settled, 1)
+        XCTAssertEqual(viewModel.codexState.localActivity?.availability, .unavailable)
+
+        try await table("ALTER TABLE weekly_windows_away RENAME TO weekly_windows")
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let recovered = await until { self.shownWeekProjects == ["/recent"] }
+        XCTAssertTrue(recovered, "\(shownWeekProjects)")
+        XCTAssertEqual(resolved, settled + 1, "one request, one retry")
+    }
+
+    /// Today is selected and today's report (`/yesterday`, read before midnight) is held. A
+    /// failed poll's stale redraw is evaluated at 23:59:59 and held after its reads while the
+    /// midnight tick shows loading; released at 00:00:01, it renders at its own hand-over time:
+    /// yesterday's projects and value are not drawn again.
+    func testAFailedPollsStaleRedrawHeldAcrossMidnightDrawsNoYesterday() async throws {
+        let clock = TestClock()
+        coordinator.clock = { clock.now }
+        let tomorrow = Calendar.current.date(
+            byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
+        clock.now = tomorrow.addingTimeInterval(-3600)
+        try await todaysSession("late", account: personal, tokens: 700, project: "/yesterday",
+                                ago: Date().timeIntervalSince(tomorrow.addingTimeInterval(-7200)))
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                           resetsAt: tomorrow.addingTimeInterval(3 * 3600)))
+        let first = await until { self.shownTokens == 700 }
+        XCTAssertTrue(first)
+        viewModel.selectPeriod(.today, tool: .codex, now: clock.now)
+        XCTAssertEqual(viewModel.codexState.localActivity?.projects.map(\.name), ["yesterday"])
+        await codex.enqueue(error: URLError(.notConnectedToInternet))
+        clock.now = tomorrow.addingTimeInterval(-1)
+        var atTick: LocalActivitySection?
+        coordinator.beforeCachedRedrawForTesting = { [weak self] _ in
+            guard let self, atTick == nil else { return }
+            clock.now = tomorrow.addingTimeInterval(1)
+            self.viewModel.refreshFreshness(now: clock.now)
+            atTick = self.viewModel.codexState.localActivity
+        }
+        _ = await coordinator.pollThenFailureStepForTesting(tool: .codex)
+        XCTAssertEqual(atTick?.availability, .loading, "the midnight tick shows loading")
+        let section = try XCTUnwrap(viewModel.codexState.localActivity)
+        XCTAssertEqual(section.period, .today)
+        XCTAssertEqual(section.availability, .loading)
+        XCTAssertEqual(section.projects.map(\.name), [])
+        XCTAssertEqual(section.valueRows.first?.value, "—", "no yesterday figure")
+    }
+
+    /// The same across midnight on the local-delta path: the stale card is on screen, a delta's
+    /// redraw evaluated at 23:59:58 is held while the midnight tick shows loading, and is drawn at
+    /// 00:00:01 without yesterday's projects or value.
+    func testALocalDeltasStaleRedrawHeldAcrossMidnightDrawsNoYesterday() async throws {
+        let clock = TestClock()
+        coordinator.clock = { clock.now }
+        let tomorrow = Calendar.current.date(
+            byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
+        clock.now = tomorrow.addingTimeInterval(-3600)
+        try await todaysSession("late", account: personal, tokens: 700, project: "/yesterday",
+                                ago: Date().timeIntervalSince(tomorrow.addingTimeInterval(-7200)))
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                           resetsAt: tomorrow.addingTimeInterval(3 * 3600)))
+        let first = await until { self.shownTokens == 700 }
+        XCTAssertTrue(first)
+        viewModel.selectPeriod(.today, tool: .codex, now: clock.now)
+        // The stale card, drawn before midnight.
+        await codex.enqueue(error: URLError(.notConnectedToInternet))
+        clock.now = tomorrow.addingTimeInterval(-2)
+        _ = await coordinator.pollThenFailureStepForTesting(tool: .codex)
+        XCTAssertEqual(viewModel.codexState.localActivity?.projects.map(\.name), ["yesterday"])
+        var atTick: LocalActivitySection?
+        var drawn: LocalActivitySection?
+        coordinator.beforeCachedRedrawForTesting = { [weak self] _ in
+            guard let self, atTick == nil else { return }
+            clock.now = tomorrow.addingTimeInterval(1)
+            self.viewModel.refreshFreshness(now: clock.now)
+            atTick = self.viewModel.codexState.localActivity
+        }
+        coordinator.onCachedRedrawForTesting = { [weak self] _, _ in
+            drawn = self?.viewModel.codexState.localActivity
+        }
+        await localDelta()
+        XCTAssertEqual(atTick?.availability, .loading, "the midnight tick shows loading")
+        let section = try XCTUnwrap(drawn, "the stale redraw was drawn")
+        XCTAssertEqual(section.period, .today)
+        XCTAssertEqual(section.availability, .loading)
+        XCTAssertEqual(section.projects.map(\.name), [])
+        XCTAssertEqual(section.valueRows.first?.value, "—", "no yesterday figure")
     }
 }
