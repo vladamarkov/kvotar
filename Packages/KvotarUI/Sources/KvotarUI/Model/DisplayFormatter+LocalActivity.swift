@@ -15,11 +15,16 @@ extension DisplayFormatter {
     static let shownProjectLimit = 5
 
     /// `state` as far as it is the current local day's: a report (or a kept one) of another day
-    /// is not drawn, so yesterday's projects and value never stand under today.
+    /// is not drawn, so yesterday's projects and value never stand under today, and a failure
+    /// observed on another day reads as loading until today's first read lands.
     static func todayOnly(_ state: DailyLocalReportState, now: Date) -> DailyLocalReportState {
         let today = LocalDayPolicy.dayStart(now: now, calendar: .current)
         switch state {
         case .available(let report) where report.dayStart != today:
+            return .loading
+        case .unavailable(_, let failedAt)
+            where LocalDayPolicy.dayStart(now: failedAt, calendar: .current) != today:
+            // Yesterday's failed read: today's first read is still to come.
             return .loading
         case .unavailable(let retained?, let failedAt) where retained.dayStart != today:
             return .unavailable(retained: nil, failedAt: failedAt)

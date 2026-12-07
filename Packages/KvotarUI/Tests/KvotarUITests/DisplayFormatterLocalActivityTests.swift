@@ -508,6 +508,23 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
 
     /// On `This month` the cycle line is the account's: it stays when nothing was recorded here
     /// and only the estimate is drawn.
+    /// Just after midnight, yesterday's last read had failed: today's first read is still to
+    /// come, so `Today` reads as loading, not unavailable, and the value row has no figure. A
+    /// failure observed today stays unavailable.
+    func testYesterdaysFailureReadsAsLoadingAfterMidnight() {
+        let midnight = Calendar.current.startOfDay(for: now)
+        func today(_ state: DailyLocalReportState) -> LocalActivitySection {
+            DisplayFormatter.localActivitySection(
+                tool: .claude, report: state, attribution: nil, snapshot: snapshot(tool: .claude),
+                period: .today, now: now)
+        }
+        let yesterday = today(.unavailable(retained: nil, failedAt: midnight.addingTimeInterval(-60)))
+        XCTAssertEqual(yesterday.availability, .loading)
+        XCTAssertEqual(yesterday.valueRows.first?.value, "—")
+        let thisMorning = today(.unavailable(retained: nil, failedAt: midnight.addingTimeInterval(60)))
+        XCTAssertEqual(thisMorning.availability, .unavailable)
+    }
+
     func testTheCycleLineStaysWithoutALocalSummary() throws {
         let monthly = QuotaSnapshot(
             tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil, secondaryUsedPct: nil,
