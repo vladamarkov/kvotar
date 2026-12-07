@@ -745,7 +745,7 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   (`PollCoordinator.refreshPeriodReport`). The other periods (`5-hour`, `This week`, `Last week`,
   `This month`) and their spans come from `LocalReportPeriod` and, for the reading on screen,
   `LocalReportPeriod.span` (tests `LocalPeriodSpanTests`); a period with no start (an unstarted five-hour window, no weekly window,
-  no adjoining previous week, no monthly limit) is not read, and an end before its start reads
+  no monthly limit) is not read, and an end before its start reads
   nothing. Each report names which report it is (tool, live account, owner filter, period and
   start) and when it was read: for today the read time is the end; for a finished week it is
   later. (`LocalReportPeriod`, `LocalReportIdentity`; tests `LocalReportPeriodTests`,
