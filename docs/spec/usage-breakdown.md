@@ -135,9 +135,17 @@ the rows of the chosen view.
   restore) has every period's span resolved for that reading alone, with its own poll time and
   the record as it is after that poll's write attempt, and reaches the screen with them. A span
   resolved for another reading is never used, even when the two readings have identical values.
-  When one of the reading's windows passes its reset, its spans are resolved again. The outcome
-  stays what the resolver found: a span, not started, no record, bounds nobody can know, or a
-  failed lookup (unavailable figures, resolved again on the next read).
+  When one of the reading's windows passes its reset, its spans are resolved again, from that
+  reading's own values, never from a poll still on its way to the screen. The outcome stays
+  what the resolver found: a span, not started, no record, bounds nobody can know, or a failed
+  lookup (unavailable figures). A failed lookup is not retried on its own: it is retried at the
+  next read request (a poll, a pick, a refresh), and the period is read again only once its
+  span is known.
+- **A redraw belongs to the reading it was made for.** A redraw from the reading on screen (a
+  local change, a failed poll's stale card) that finds another reading on screen when it is
+  ready is dropped: an older reading never comes back over a newer one, and never with the
+  newer one's spans. Every redraw is drawn at the time it reaches the screen, so one prepared
+  before midnight shows no figures of the day before.
 - **A report is drawn only for the span the reading on screen resolved to:** the same start,
   and for `Last week` the same end; an open period's end may advance. Until the reading's spans
   are known the step shows the loading line. `Today`'s report is drawn only on its own local
@@ -618,6 +626,8 @@ rows are what is not known yet.
 | A weekly meter that drops with no reset | Seen once on Claude, 50 points, cause unknown | Separate from this work; it also touches forecast and notifications |
 | An early end seen late | An early end is the time of the poll that saw the next window. If the Mac was asleep, that is later than the real end, though never past the scheduled end | None planned; the project list for that week may include a little of the next window's work |
 | When a Codex period is final | One reply; both periods had `accounting_complete` true | Read again on a later day, with the maintainer's go |
+| The clock set back across an expiry | Once a window has expired and the reading's spans were resolved again, setting the system clock back before that expiry can show the window's step again while its span still says the figures are unavailable: the spans' validity has only an upper bound, and a clock change asks for reports with the spans held | None planned; the next successful poll resolves the reading's spans afresh |
+| A short `Last week` ending just after midnight | When a short `Last week` ends a fraction of a second after local midnight (say 00:00:00.5), a request at 00:00:00 belongs to it, but the title takes one whole second off the end and prints the day before as the last date | None planned; the query and the totals include the request, only the title's date range is one day short |
 
 ## Code and tests
 
@@ -727,16 +737,31 @@ Step D:
   `testASameSecondResetKeepsTheLargerExactValue`)
 - A reading's spans: `ReadingSpans` (the coordinator's number for the reading, every period's
   `LocalPeriodSpan`, and `validUntil`, the first window expiry) from `LocalReportPeriod.spans`
-  and `QuotaSnapshot.windowsValidUntil`; resolved by `PollCoordinator.resolveReadingSpans` after
+  and `QuotaSnapshot.windowsValidUntil`; resolved by `PollCoordinator.resolveSpans(for:)` after
   the poll's write attempt and before `AppViewModel.apply` / `applyCached`, which take them with
-  the reading; resolved again for the same reading by `PollCoordinator.refreshReadingSpans` when
-  they expire (`AppViewModel.onReadingSpansExpired`) or a lookup failed. A new poll handed over
-  without its spans draws no period report. Which held report is drawn: `PeriodReports`
+  the reading, and the reading is recorded as published (`PollCoordinator.published`: number,
+  snapshot, poll time, restore status) in the same step. `PollCoordinator.refreshReadingSpans`
+  resolves them again from the published reading's own inputs, for the reading number it is
+  given: when they expire (`AppViewModel.onReadingSpansExpired`, carrying that number) or a read
+  request finds them unknown or the shown period's lookup failed; the result is handed over only
+  while that reading is still published, and the shown period is read again only when no report
+  is held for its new window and its lookup no longer fails. A cached redraw
+  (`evaluateStaleness`, `reevaluateFromCache`) captures the published reading and draws only
+  while it is still published and the snapshot drawn is its own
+  (`PollCoordinator.redrawStillBound`); every hand-over to the view model renders at
+  `PollCoordinator.clock` at that moment, while engine calculations keep the evaluation's time.
+  A new poll handed over without its spans draws no period report. Which held report is drawn: `PeriodReports`
   (entries and the reading's spans), `PeriodReportEntry` (state and the span read) and
   `PeriodReports.drawable`. (tests
   `AppViewModelUsageBreakdownTests.testIdenticalReadingsWithDifferentSpansNeverShareADrawnReport`,
   `testExpiredSpansDrawNothingAndAreAskedForAgainOnce`,
-  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`; `DisplayFormatterLocalActivityTests.testYesterdaysFailureReadsAsLoadingAfterMidnight`)
+  `testAnEndedWeeksReportIsNotDrawnUnderTheNextWeek`; `DisplayFormatterLocalActivityTests.testYesterdaysFailureReadsAsLoadingAfterMidnight`;
+  `PollCoordinatorAccountSwitchTests.testALocalRedrawHeldAcrossTheNextReadingWithItsReportHeldIsDropped`,
+  `testALocalRedrawHeldAcrossTheNextReadingWithItsReportPendingIsDropped`,
+  `testAnExpiryWhileTheNextPollIsInProgressResolvesTheReadingOnScreen`,
+  `testAFailingLookupIsRetriedOnlyOnTheNextReadRequest`,
+  `testAFailedPollsStaleRedrawHeldAcrossMidnightDrawsNoYesterday`,
+  `testALocalDeltasStaleRedrawHeldAcrossMidnightDrawsNoYesterday`)
 - The section's render data and its copy: `LocalActivitySection`,
   `DisplayFormatter+LocalActivity.swift` (`localActivitySection`, `elsewhereRow`,
   `shortWeekDates`, `monthSinceLine`, `newestRequestLive`); the cards in `ExplanationRegistry`
