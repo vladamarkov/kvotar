@@ -386,6 +386,12 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// rows recorded before accounts were tracked hold, and what a test reader may return.
     public let accountKey: AccountKey?
 
+    /// The provider's own split of the weekly limit by product, from the same reply (Claude's
+    /// `seven_day_breakdown`). `nil` when the reply carried none or nothing of it could be read;
+    /// Codex never sets it. Decoded on its own: it never changes the windows above. Saved by
+    /// `writePoll` beside the weekly window it belongs to (docs/spec/usage-breakdown.md).
+    public let weeklySplit: WeeklySplit?
+
     public init(
         tool: Tool,
         primaryUsedPct: Double?,
@@ -409,7 +415,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         nullWindowSource: NullWindowSource? = nil,
         email: String? = nil,
         planType: String? = nil,
-        accountKey: AccountKey? = nil
+        accountKey: AccountKey? = nil,
+        weeklySplit: WeeklySplit? = nil
     ) {
         self.tool = tool
         self.primaryUsedPct = primaryUsedPct
@@ -434,6 +441,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.email = email
         self.planType = planType
         self.accountKey = accountKey
+        self.weeklySplit = weeklySplit
     }
 
     /// True when both quota windows are null — the §13 Null-window state (Codex healthy idle).
@@ -830,7 +838,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// `degradingExpiredWindows`), the weekly and monthly data are untouched. Display-only; the
     /// state engine never sees it.
     public func withdrawingPrimaryWindow() -> QuotaSnapshot {
-        QuotaSnapshot(
+        let rebuilt = QuotaSnapshot(
             tool: tool,
             primaryUsedPct: nil,
             primaryResetsAt: nil,
@@ -854,6 +862,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
             email: email,
             planType: planType,
             accountKey: accountKey)
+        return rebuilt.carryingWeeklySplit(from: self)
     }
 
     public func degradingExpiredWindows(now: Date) -> QuotaSnapshot {
@@ -890,7 +899,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
             return self
         }
         let spendControlExpired = monthlyLimit != nil ? monthlyExpired : primaryExpired
-        return QuotaSnapshot(
+        let rebuilt = QuotaSnapshot(
             tool: tool,
             primaryUsedPct: primaryExpired ? nil : primaryUsedPct,
             primaryResetsAt: primaryExpired ? nil : primaryResetsAt,
@@ -917,6 +926,109 @@ public struct QuotaSnapshot: Sendable, Equatable {
             email: email,
             planType: planType,
             accountKey: accountKey)
+        return rebuilt.carryingWeeklySplit(from: self)
+    }
+
+    /// `self`, a rebuilt copy of `original`, with the original's split when the weekly window it
+    /// belongs to survived the rebuild, and with none when that window was dropped: a split is
+    /// never left beside a window it does not describe.
+    private func carryingWeeklySplit(from original: QuotaSnapshot) -> QuotaSnapshot {
+        guard let split = original.weeklySplit, let kept = weeklyWindow,
+              let before = original.weeklyWindow, kept.slot == before.slot,
+              kept.resetsAt == before.resetsAt else { return self }
+        return QuotaSnapshot(
+            tool: tool, primaryUsedPct: primaryUsedPct, primaryResetsAt: primaryResetsAt,
+            primaryWindowSeconds: primaryWindowSeconds, secondaryUsedPct: secondaryUsedPct,
+            secondaryResetsAt: secondaryResetsAt, secondaryWindowSeconds: secondaryWindowSeconds,
+            rateLimitReached: rateLimitReached, extraUsage: extraUsage, prepaid: prepaid,
+            rateLimitLimit: rateLimitLimit, rateLimitRemaining: rateLimitRemaining,
+            rateLimitReset: rateLimitReset, spendControlReached: spendControlReached,
+            rateLimitResetCreditsCount: rateLimitResetCreditsCount, creditsBalance: creditsBalance,
+            additionalRateLimits: additionalRateLimits, monthlyLimit: monthlyLimit, source: source,
+            nullWindowSource: nullWindowSource, email: email, planType: planType,
+            accountKey: accountKey, weeklySplit: split)
+    }
+
+    // MARK: The weekly window (docs/spec/usage-breakdown.md, "Weeks and their two ends")
+
+    /// The width that makes a window weekly. Provider-reported, never inferred.
+    public static let weeklyWindowSeconds = 7 * 86_400
+
+    /// The reading's weekly window: the primary when its reported width is seven days; otherwise
+    /// the secondary when its reported width is seven days or it reports none (Claude's
+    /// `seven_day`, the shared fallback); otherwise none. A window of any other width is not
+    /// weekly. A weekly window with no reset (not started, or unreadable) is not returned: the
+    /// record of weekly windows starts a window only once the provider has started it.
+    public var weeklyWindow: WeeklyWindowReading? {
+        if primaryWindowSeconds == Self.weeklyWindowSeconds {
+            guard let reset = primaryResetsAt else { return nil }
+            return WeeklyWindowReading(slot: .primary, usedPct: primaryUsedPct, resetsAt: reset,
+                                       windowSeconds: primaryWindowSeconds)
+        }
+        guard secondaryWindowSeconds == nil || secondaryWindowSeconds == Self.weeklyWindowSeconds,
+              let reset = secondaryResetsAt else { return nil }
+        return WeeklyWindowReading(slot: .secondary, usedPct: secondaryUsedPct, resetsAt: reset,
+                                   windowSeconds: secondaryWindowSeconds)
+    }
+}
+
+/// One reading's weekly window, as `QuotaSnapshot.weeklyWindow` picks it.
+public struct WeeklyWindowReading: Sendable, Equatable {
+    public enum Slot: String, Sendable, Equatable {
+        case primary, secondary
+    }
+
+    public let slot: Slot
+    public let usedPct: Double?
+    public let resetsAt: Date
+    /// `nil` when the provider reports no width (Claude's `seven_day`).
+    public let windowSeconds: Int?
+
+    public init(slot: Slot, usedPct: Double?, resetsAt: Date, windowSeconds: Int?) {
+        self.slot = slot
+        self.usedPct = usedPct
+        self.resetsAt = resetsAt
+        self.windowSeconds = windowSeconds
+    }
+}
+
+/// A provider's own split of one weekly window's use by product (Claude's
+/// `seven_day_breakdown`). Every field is optional because the provider documents none of it.
+public struct WeeklySplit: Sendable, Equatable {
+    /// One product, as the provider sent it. A row has a key or a display name, or both.
+    public struct Row: Sendable, Equatable {
+        public let key: String?
+        public let displayName: String?
+        /// `percent_of_limit`: points of the weekly limit. `nil` in the older share-only shape.
+        public let percentOfLimit: Double?
+        /// `percent`: the product's share of the week's use.
+        public let percentOfUsage: Double?
+
+        /// `nil` when the row has neither a key nor a display name (an empty string counts as
+        /// none): such a row names nothing and is dropped.
+        public init?(key: String?, displayName: String?, percentOfLimit: Double?,
+                     percentOfUsage: Double?) {
+            let key = key.flatMap { $0.isEmpty ? nil : $0 }
+            let displayName = displayName.flatMap { $0.isEmpty ? nil : $0 }
+            guard key != nil || displayName != nil else { return nil }
+            self.key = key
+            self.displayName = displayName
+            self.percentOfLimit = percentOfLimit
+            self.percentOfUsage = percentOfUsage
+        }
+    }
+
+    /// In the provider's order.
+    public let rows: [Row]
+    /// The provider's `window_started_at`.
+    public let windowStartedAt: Date?
+    /// The provider's `as_of`.
+    public let asOf: Date?
+
+    public init(rows: [Row], windowStartedAt: Date?, asOf: Date?) {
+        self.rows = rows
+        self.windowStartedAt = windowStartedAt
+        self.asOf = asOf
     }
 }
 
