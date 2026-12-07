@@ -206,6 +206,34 @@ final class SQLiteStoreCodexWeeksTests: XCTestCase {
         XCTAssertNotNil(after, "just past the seven days, after rounding up")
     }
 
+    /// A write that runs after its deadline changes nothing, for every outcome; the attempt
+    /// reserved earlier stays. Before the deadline the same write is accepted.
+    func testTheAcceptingWriteRefusesToCommitAfterItsDeadline() async throws {
+        let outcomes: [CodexHistoryOutcome] = [reply([report()]), .noReport,
+                                               .refused(status: 401), .rateLimited(retryAfter: 30)]
+        for outcome in outcomes {
+            let t = try await ticket()
+            let late = await store.acceptHistory(ticket: t, outcome: outcome,
+                                                 readAt: d("2026-11-12T10:00:00Z"),
+                                                 deadline: Date().addingTimeInterval(-0.001),
+                                                 stillValid: { true })
+            XCTAssertFalse(late.accepted, "\(outcome)")
+            let state = try await store.codexHistoryState(account: alice)
+            XCTAssertNotNil(state.lastAttemptAt, "the reservation stays")
+            XCTAssertNil(state.noReportUntil)
+            XCTAssertFalse(state.refused)
+            let weeks = try await saved()
+            XCTAssertTrue(weeks.isEmpty)
+            try await clearAttempt(alice)
+        }
+        let t = try await ticket()
+        let inTime = await store.acceptHistory(ticket: t, outcome: .noReport,
+                                               readAt: d("2026-11-12T10:00:00Z"),
+                                               deadline: Date().addingTimeInterval(60),
+                                               stillValid: { true })
+        XCTAssertTrue(inTime.accepted)
+    }
+
     // MARK: - The accepting write
 
     /// A revoked ticket, the setting turned off (also off then on again), and a failed sign-in

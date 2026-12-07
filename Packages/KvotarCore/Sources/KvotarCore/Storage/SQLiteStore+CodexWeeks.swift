@@ -138,15 +138,22 @@ extension SQLiteStore {
 
     // MARK: - The accepting write
 
+    private struct CodexHistoryTooLate: Error {}
+
     /// Accepts `outcome` for the ticket's account, in one transaction, only when the ticket was
     /// not revoked, the setting is on with no change logged after the ticket, and `stillValid`
     /// (the caller's check of the sign-in, run inside the transaction) passes. Then, by outcome:
     /// a reply's periods are saved (whole-period replacement, a complete period never
     /// replaced); a 404 writes "no report" for seven days; a 401 or 403 writes the refusal
     /// marker; a 429 is accepted and saves nothing. Any other outcome is never accepted.
+    ///
+    /// `deadline` is the absolute time the history step must end by (the next ordinary poll's,
+    /// on the wall clock). The transaction refuses to start after it, and rolls back when it
+    /// would commit after it, as for a revoked ticket. The attempt reserved earlier stays.
     public func acceptHistory(ticket: CodexHistoryTicket, outcome: CodexHistoryOutcome,
-                              readAt: Date,
+                              readAt: Date, deadline: Date? = nil,
                               stillValid: @Sendable () -> Bool) -> CodexHistoryAcceptance {
+        func inTime() -> Bool { deadline.map { Date() <= $0 } ?? true }
         switch outcome {
         case .failed, .discarded: return .refused
         default: break
@@ -154,7 +161,8 @@ extension SQLiteStore {
         do {
             return try withPool { pool in
                 try pool.write { db -> CodexHistoryAcceptance in
-                    guard !ticket.revocation.isRevoked else { return .refused }
+                    guard !ticket.revocation.isRevoked, inTime() else { return .refused }
+                    let result = try { () throws -> CodexHistoryAcceptance in
                     let setting = try String.fetchOne(
                         db, sql: "SELECT value FROM settings WHERE key = ?",
                         arguments: [UsageBreakdownSettings.productsEnabledKey])
@@ -195,8 +203,18 @@ extension SQLiteStore {
                     case .failed, .discarded:
                         return .refused
                     }
+                    }()
+                    // Too late to commit: roll the whole transaction back.
+                    if result.accepted, !inTime() || ticket.revocation.isRevoked {
+                        throw CodexHistoryTooLate()
+                    }
+                    return result
                 }
             }
+        } catch is CodexHistoryTooLate {
+            Logger.info("Codex history not accepted — past its deadline",
+                        component: .sqliteStore)
+            return .refused
         } catch {
             Logger.warning("Codex history not accepted", component: .sqliteStore,
                            metadata: ["error": "\(error)"])
