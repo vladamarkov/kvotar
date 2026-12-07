@@ -108,7 +108,8 @@ final class DisplayFormatterElsewhereRowTests: XCTestCase {
                           monthly: MonthlyAttribution(localAmount: 80, offMachineAmount: 10,
                                                       unattributedAmount: 0, usedAmount: 90),
                           tool: .codex)
-        XCTAssertEqual(credits?.value, "≈10 (est.)", "the meter's own credit format")
+        XCTAssertEqual(credits?.value, "≈10 credits (est.)")
+        XCTAssertEqual(DisplayFormatter.elsewhereAmount(1, unit: .credits), "1 credit")
         let unknown = row(.thisMonth, monthlySnap(unit: .credits), monthly: nil, tool: .codex)
         XCTAssertEqual(unknown?.value, "—")
         XCTAssertEqual(unknown?.card, ExplanationRegistry.card(.monthlyOffMachine, tool: .codex))

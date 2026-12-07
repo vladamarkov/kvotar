@@ -116,7 +116,7 @@ bare row value).
 | Any displayed percent | `42%` | Nearest whole number; `.5` rounds away from zero | `Fmt.percentNumber`, `Fmt.percent` |
 | Percent left | `0%` at or past 100 % used; `<1%` while a fraction below 1 remains (Decided 3; today rounding gives `0%` above 99.5 % used) | Never negative | `Fmt.remaining` |
 | An estimated share | `≈12% of limit (est.)`; `<1% of limit (est.)` when it rounds to zero; `—` when unknown or stale | The usage breakdown's `Elsewhere` row on `5-hour` or `This week` | `DisplayFormatter.elsewhereRow` |
-| An estimated monthly amount | `≈$12.40 (est.)`, `≈120 (est.)`; `<$0.01 (est.)`, `<1 credit (est.)` when it rounds to zero | The `Elsewhere` row on `This month` | `DisplayFormatter.elsewhereRow` |
+| An estimated monthly amount | `≈$12.40 (est.)`, `≈120 credits (est.)`; `<$0.01 (est.)`, `<1 credit (est.)` when it rounds to zero | The `Elsewhere` row on `This month` | `DisplayFormatter.elsewhereRow` |
 | Money the provider reports | `$69.16`, `€69.16`, `69.16 CHF` | Provider currency, never converted; symbol only for USD, EUR, GBP, JPY | `Fmt.money` |
 | Estimated token value | `$12.00` | Always USD (Kvotar's own estimate from a USD price list) | `Fmt.dollarValue` |
 | Credits | `1,250` | Whole credits, grouped | `Fmt.credits` |

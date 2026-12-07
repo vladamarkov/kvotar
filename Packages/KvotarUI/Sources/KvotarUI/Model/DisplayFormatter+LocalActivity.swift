@@ -230,7 +230,7 @@ extension DisplayFormatter {
             guard split.offMachineAmount != 0 else { return nil }
             let amount = split.offMachineAmount > 0 && split.offMachineAmount.rounded() == 0
                 ? boundedMonthlyAmount(unit: monthly.unit)
-                : "≈\(monthlyAmount(split.offMachineAmount, unit: monthly.unit))"
+                : "≈\(elsewhereAmount(split.offMachineAmount, unit: monthly.unit))"
             return .init(value: "\(amount) (est.)", explanation: .monthlyOffMachine, card: card,
                          live: nil)
         case .fiveHour, .thisWeek:
@@ -254,6 +254,13 @@ extension DisplayFormatter {
         case .today, .lastWeek:
             return nil
         }
+    }
+
+    /// `$12.40`, or `120 credits` (`1 credit`): credits name their unit on this row.
+    static func elsewhereAmount(_ value: Double, unit: QuotaUnit) -> String {
+        let amount = monthlyAmount(value, unit: unit)
+        guard case .credits = unit else { return amount }
+        return amount == "1" ? "1 credit" : "\(amount) credits"
     }
 
     /// The `—` row and its whole card.
