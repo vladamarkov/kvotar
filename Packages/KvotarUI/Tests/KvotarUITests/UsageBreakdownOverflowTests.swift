@@ -46,4 +46,15 @@ final class UsageBreakdownOverflowTests: XCTestCase {
         XCTAssertFalse(LocalActivitySectionView.isExpanded(expanded, section: lastWeek),
                        "the expansion closes when the period changes")
     }
+
+    /// Expanded on `This week`, a visit to `Today`, then back: the list is closed again.
+    func testAReturnToThePeriodFindsTheListClosed() {
+        let week = section(.thisWeek, overflow: .expands(label: "1 more project", hidden: hidden))
+        var expanded: LocalReportPeriod?
+        LocalActivitySectionView.overflowTapped(section: week, expandedPeriod: &expanded) {}
+        XCTAssertTrue(LocalActivitySectionView.isExpanded(expanded, section: week))
+        expanded = LocalActivitySectionView.expansionAfterPeriodChange(expanded)   // to Today
+        expanded = LocalActivitySectionView.expansionAfterPeriodChange(expanded)   // back
+        XCTAssertFalse(LocalActivitySectionView.isExpanded(expanded, section: week))
+    }
 }

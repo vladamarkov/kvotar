@@ -18,8 +18,8 @@ struct LocalActivitySectionView: View {
     /// Pointer feedback on the projects-overflow link (STEP_180). Transient view state.
     @State private var overflowHovered = false
     /// The in-place expansion of `N more projects` on a period other than `Today`: the period
-    /// it was opened on, so it is closed again by construction once the period changes.
-    /// Transient view state.
+    /// it was opened on. Cleared whenever the period changes, so a return to that period finds
+    /// the list closed again. Transient view state.
     @State private var expandedPeriod: LocalReportPeriod?
     @Environment(\.explanationContext) private var explanation
 
@@ -31,6 +31,10 @@ struct LocalActivitySectionView: View {
         guard case .expands? = section.overflow else { return false }
         return expandedPeriod == section.period
     }
+
+    /// The expansion after the period changed: always closed.
+    static func expansionAfterPeriodChange(_ expandedPeriod: LocalReportPeriod?)
+        -> LocalReportPeriod? { nil }
 
     /// What a click on `N more projects` does: on `Today` it opens that day's History and opens
     /// nothing in place; on any other period it opens the list in place and nothing else.
@@ -52,7 +56,7 @@ struct LocalActivitySectionView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .explainable(.breakdownTitle, site: LocalActivitySection.titleSite,
                              body: explanation == nil ? nil : section.titleCard)
-            if section.steps.count > 1 {
+            if !section.steps.isEmpty {
                 Picker("", selection: Binding(get: { section.period },
                                               set: { onSelectPeriod($0) })) {
                     ForEach(section.steps, id: \.period) { step in
@@ -69,15 +73,18 @@ struct LocalActivitySectionView: View {
             }
             if let summary = section.summary {
                 RowView(row: summary)
-                if let since = section.sinceLine {
-                    Text(since)
-                        .font(.caption)
-                        .foregroundStyle(Theme.textTertiary)
-                }
                 if let status = section.statusCopy {
                     // The dated qualifier sits under the kept totals.
                     statusLine(status)
                 }
+            }
+            // The period's own context, known from the account whatever the local read found.
+            if let since = section.sinceLine {
+                Text(since)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            if section.summary != nil {
                 // STEP_197: the period's local apps, directly under the summary and styled as its
                 // sub-rows — the same relationship the model rows have to a project.
                 if !section.surfaces.isEmpty {
@@ -130,6 +137,9 @@ struct LocalActivitySectionView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.borderLight).frame(height: 1)
         }
+        .onChange(of: section.period) { _, _ in
+            expandedPeriod = Self.expansionAfterPeriodChange(expandedPeriod)
+        }
     }
 
     private func statusLine(_ text: String) -> some View {
@@ -167,22 +177,34 @@ private struct ElsewhereRowView: View {
     @Environment(\.explanationContext) private var explanation
 
     var body: some View {
+        ElsewhereRowContent(value: row.value)
+            .padding(.top, 2)
+            .contentShape(Rectangle())
+            .explainable(row.explanation, site: LocalActivitySection.elsewhereSite,
+                         body: explanation == nil ? nil : row.card, live: row.live)
+    }
+}
+
+/// The row's content, split out so the label can read the hover tell `.explainable` sets: the
+/// same brightening and dotted underline every explainable row label shows.
+private struct ElsewhereRowContent: View {
+    let value: String
+    @Environment(\.explanationHovered) private var hovered
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             HatchedChip()
                 .frame(width: 9, height: 9)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
             Text(LocalActivitySection.elsewhereLabel)
-                .foregroundStyle(Theme.textPrimary)
+                .explanationLabelTell(hovered, restColour: Theme.textSecondary)
             Spacer(minLength: 8)
-            Text(row.value)
+            Text(value)
+                .fontWeight(.medium)
                 .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.textPrimary)
         }
         .font(.callout)
-        .padding(.top, 2)
-        .contentShape(Rectangle())
-        .explainable(row.explanation, site: LocalActivitySection.elsewhereSite,
-                     body: explanation == nil ? nil : row.card, live: row.live)
     }
 }
 
