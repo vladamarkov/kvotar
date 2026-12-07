@@ -447,26 +447,59 @@ final class PollCoordinator {
         let refusedBefore = backoff[.codex]!.isElevated(now: sampledAt)
         guard case .success = await pollOnce(tool: .codex, adapter: codex) else { return nil }
         _ = backoff[.codex]!.succeeded(jitter: 0, now: Date())
-        let due = Date().addingTimeInterval(interval)
+        return await codexHistorySlotForTesting(interval: interval, busy: busy,
+                                                heldBefore: heldBefore,
+                                                refusedBefore: refusedBefore)
+    }
+
+    /// The history step and the wait after it, for the reading already published, with no poll
+    /// before it: a history commit that lands while the reading on screen stays. Tests only.
+    func codexHistoryStepForTesting(interval: TimeInterval = 120) async -> Date? {
+        let now = Date()
+        return await codexHistorySlotForTesting(
+            interval: interval, busy: false, heldBefore: backoff[.codex]!.isHeld(now: now),
+            refusedBefore: backoff[.codex]!.isElevated(now: now))
+    }
+
+    private func codexHistorySlotForTesting(interval: TimeInterval, busy: Bool,
+                                            heldBefore: Bool, refusedBefore: Bool) async -> Date? {
+        let completedAt = Date()
         guard let snapshot = lastSnapshot[.codex], let account = snapshot.accountKey else {
-            return due
+            return completedAt.addingTimeInterval(interval)
         }
         let gate = CodexHistoryGate(identified: !account.isUnidentified, bound: false,
                                     pollSucceeded: true, holdPending: heldBefore,
                                     refusedRecently: refusedBefore, busy: busy,
                                     hasStore: store != nil)
-        historyCycleLaterForTesting = nil
-        let slot = Task { [weak self] in
-            guard let self else { return }
-            self.historyCycleLaterForTesting = await self.runHistoryStep(
-                gate: gate, account: account, snapshot: snapshot, due: due)
+        // The loop's own sleeper, which settles the next poll's time and then returns at once.
+        var settled: Date?
+        let previousHook = sleeperDeadlineForTesting
+        sleeperDeadlineForTesting = { settled = $0; previousHook?($0) }
+        skipSleepAfterHistoryForTesting = true
+        defer {
+            sleeperDeadlineForTesting = previousHook
+            skipSleepAfterHistoryForTesting = false
         }
-        sleepers[.codex] = slot
-        await slot.value
-        sleepers[.codex] = nil
-        return max(due, historyCycleLaterForTesting ?? due)
+        await sleepRespectingHold(tool: .codex, adapter: codex, total: interval,
+                                  from: completedAt) { [weak self] due in
+            await self?.runHistoryStep(gate: gate, account: account, snapshot: snapshot,
+                                       due: due) ?? nil
+        }
+        return settled
     }
-    private var historyCycleLaterForTesting: Date?
+    /// What wake, alignment and the tripwire do to the wait: cancel the sleeper alone. Tests only.
+    func cancelSleeperForTesting(tool: Tool) { sleepers[tool]?.cancel() }
+    /// The published reading's poll time and number. Tests only.
+    func publishedPolledAtForTesting(tool: Tool) -> Date? { published[tool]?.polledAt }
+    func publishedSerialForTesting(tool: Tool) -> Int? { published[tool]?.serial }
+    /// The deadline the inter-poll sleeper settled on after the history step: when the next
+    /// ordinary poll starts. Tests only.
+    var sleeperDeadlineForTesting: ((Date) -> Void)?
+    /// Ends the sleeper right after its deadline is settled, so a test records the next poll's
+    /// time without waiting for it. Tests only.
+    var skipSleepAfterHistoryForTesting = false
+    /// Runs inside the history step just before the attempt is reserved. Tests only.
+    var beforeHistoryReserveForTesting: (@MainActor () async -> Void)?
 
     /// Whether a history ticket's write could still land. Tests only.
     var historyTicketHeldForTesting: Bool { historyRevocation != nil }
@@ -900,7 +933,7 @@ final class PollCoordinator {
                                                 now: pollCompletedAt)
             }
             await sleepRespectingHold(tool: tool, adapter: adapter, total: interval,
-                                      before: history)
+                                      from: pollCompletedAt, before: history)
         }
     }
 
@@ -971,17 +1004,22 @@ final class PollCoordinator {
     /// deadline is wall-clock, so a system sleep ends the wait at the deadline rather than
     /// sleeping the leftover — the same thing `wakeRefresh` already forces.
     ///
-    /// `before` (Codex's weekly history step) runs first, inside the same cancellable slot, with
-    /// the fixed deadline: the next poll keeps the time fixed from the poll's completion, unless
-    /// the step returns a later one (a history 429's wait).
+    /// `before` (Codex's weekly history step) runs first, inside the same cancellable slot, under
+    /// the fixed deadline taken from the poll's completion. The deadline ends the step even while
+    /// it waits on the store: the step is cancelled (its ticket revoked, so late work changes
+    /// nothing) and the wait goes on to the next poll. A step that finishes in time with its own
+    /// deadline (an accepted history 429's wait) replaces the fixed one.
     private func sleepRespectingHold(tool: Tool, adapter: any AccountAdapter,
-                                     total: TimeInterval,
+                                     total: TimeInterval, from anchor: Date? = nil,
                                      before: (@MainActor (Date) async -> Date?)? = nil) async {
         let sleeper = Task { [weak self] in
-            var deadline = Date().addingTimeInterval(max(1, total))
-            if let before, !Task.isCancelled, let later = await before(deadline) {
-                deadline = max(deadline, later)
+            var deadline = (anchor ?? Date()).addingTimeInterval(max(1, total))
+            if let before, !Task.isCancelled,
+               let replaced = await Self.runBounded(before, until: deadline) {
+                deadline = replaced
             }
+            self?.sleeperDeadlineForTesting?(deadline)
+            if self?.skipSleepAfterHistoryForTesting == true { return }
             while !Task.isCancelled {
                 let remaining = deadline.timeIntervalSinceNow
                 guard remaining > 0 else { return }
@@ -1012,6 +1050,68 @@ final class PollCoordinator {
         sleepers[tool] = nil
     }
 
+    /// Runs `step` in its own task and waits for it, for the deadline or for the caller's
+    /// cancellation, whichever comes first. Returns the step's own deadline only when it finished
+    /// first; otherwise the step is cancelled and left to wind down on its own, so a store wait
+    /// inside it never holds the next poll.
+    private static func runBounded(_ step: @escaping @MainActor (Date) async -> Date?,
+                                   until deadline: Date) async -> Date? {
+        let work = Task { @MainActor in await step(deadline) }
+        let gate = FirstResult()
+        let timer = Task {
+            let wait = max(0, deadline.timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            gate.resume(nil)
+        }
+        defer { timer.cancel() }
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Date??, Never>) in
+                gate.install(continuation)
+                Task { gate.resume(.some(await work.value)) }
+            }
+        } onCancel: {
+            work.cancel()
+            gate.resume(nil)
+        }
+        guard let finished = result else {
+            work.cancel()
+            return nil
+        }
+        return finished
+    }
+
+    /// The first of several racers to answer; later answers are dropped. An answer that comes
+    /// before the continuation is installed is kept and delivered on install.
+    private final class FirstResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Date??, Never>?
+        private var pending: Date???
+        private var done = false
+
+        func install(_ continuation: CheckedContinuation<Date??, Never>) {
+            let ready = lock.withLock { () -> Date??? in
+                if let pending { done = true; return pending }
+                self.continuation = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+
+        func resume(_ value: Date??) {
+            let waiting = lock.withLock { () -> CheckedContinuation<Date??, Never>? in
+                guard !done else { return nil }
+                guard let continuation else {
+                    if pending == nil { pending = .some(value) }
+                    return nil
+                }
+                done = true
+                self.continuation = nil
+                return continuation
+            }
+            waiting?.resume(returning: value)
+        }
+    }
+
     /// One history step after a successful Codex poll (docs/spec/usage-breakdown.md, "When it is
     /// asked"). Order: the gate, the refusal marker, what is missing, the attempt reserved in the
     /// store (no ticket sends nothing), a cancellation check, the request under one deadline
@@ -1032,11 +1132,27 @@ final class PollCoordinator {
         guard await historyMissing(account: account, snapshot: snapshot, store: store) else {
             return nil
         }
+        await beforeHistoryReserveForTesting?()
         guard !Task.isCancelled,
               let ticket = await store.beginHistoryAttempt(account: account, now: clock())
         else { return nil }
         historyRevocation = ticket.revocation
         defer { if historyRevocation === ticket.revocation { historyRevocation = nil } }
+        // Cancelling the slot, from any trigger, revokes the ticket, so a reply already delivered
+        // and waiting for the store changes nothing.
+        return await withTaskCancellationHandler {
+            await requestHistory(ticket: ticket, serial: serial, account: account,
+                                 due: due, reader: codexHistory, store: store)
+        } onCancel: {
+            ticket.revocation.revoke()
+        }
+    }
+
+    /// The request and its accepting write, for a reserved `ticket`.
+    private func requestHistory(ticket: SQLiteStore.CodexHistoryTicket, serial: Int,
+                                account: AccountKey, due: Date,
+                                reader codexHistory: any CodexHistoryReading,
+                                store: SQLiteStore) async -> Date? {
         let startedUnder = activation[.codex]
         let remaining = min(due.timeIntervalSinceNow, historyDeadline)
         guard !Task.isCancelled, !ticket.revocation.isRevoked, remaining > 0 else { return nil }
@@ -1117,24 +1233,26 @@ final class PollCoordinator {
                   polledAt: published[.codex]?.polledAt),
               evidence.current != .ambiguous, !evidence.previousLookupFailed,
               case .read(let reports, let records) = evidence.codexReports else { return false }
+        // The same week boundary the screen uses (`LocalPeriodSpan`): the recorded start first.
         let width = TimeInterval(weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds)
+        let start = evidence.current.record?.periodStart
+            ?? published[.codex]?.polledAt.flatMap { snapshot.liveWeeklyStart(polledAt: $0) }
+            ?? weekly.resetsAt.addingTimeInterval(-width)
         return CodexWeekMatch.missing(previous: evidence.previous, reports: reports,
-                                      records: records,
-                                      thisWeekStart: weekly.resetsAt.addingTimeInterval(-width),
-                                      now: clock())
+                                      records: records, thisWeekStart: start, now: clock())
     }
 
     /// Lifts the account's refusal marker once the adapter has seen the sign-in file change in
-    /// this process since the refusal; the caller has just proven the account.
+    /// this process since the refusal; the caller has just proven the account. A refusal kept
+    /// from before this launch counts from the launch (the adapter's count starts at zero and its
+    /// first read is not a change), so a change made while Kvotar was closed never lifts it, and
+    /// one Kvotar saw while running does.
     private func liftHistoryRefusalIfSignInChanged(account: AccountKey) async {
         guard let codexHistory, let store,
               let state = try? await store.codexHistoryState(account: account), state.refused
         else { return }
         let changes = await codexHistory.signInChanges()
-        guard let baseline = historyRefusalBaseline[account] else {
-            historyRefusalBaseline[account] = changes
-            return
-        }
+        let baseline = historyRefusalBaseline[account] ?? 0
         guard changes > baseline else { return }
         if (try? await store.clearHistoryRefusal(account: account)) != nil {
             historyRefusalBaseline[account] = nil

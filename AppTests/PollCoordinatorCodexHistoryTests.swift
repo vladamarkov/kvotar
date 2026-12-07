@@ -53,9 +53,14 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         private var held: CheckedContinuation<Void, Never>?
         private var permits = 0
         private var waiting = false
-        let usage: String
+        private var usageBody: String
+        /// The usage reply: whose reading the web path returns.
+        var usage: String {
+            get { lock.withLock { usageBody } }
+            set { lock.withLock { usageBody = newValue } }
+        }
 
-        init(usage: String) { self.usage = usage }
+        init(usage: String) { self.usageBody = usage }
 
         var historyRequests: Int { lock.withLock { historyCount } }
         /// A held reply is waiting for its release.
@@ -157,12 +162,15 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         """.write(to: authURL, atomically: true, encoding: .utf8)
     }
 
-    private func usageReply() -> String {
-        """
-        {"user_id":"user-synthetic-0001","account_id":"\(workspace)","email":"name@example.com",
+    private func usageReply(user: String = "user-synthetic-0001",
+                            workspace: String? = nil, reset: Date? = nil) -> String {
+        let workspace = workspace ?? self.workspace
+        let reset = reset ?? weeklyReset
+        return """
+        {"user_id":"\(user)","account_id":"\(workspace)","email":"name@example.com",
          "plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false,
          "primary_window":{"used_percent":9,"limit_window_seconds":604800,
-         "reset_at":\(Int(weeklyReset.timeIntervalSince1970))},"secondary_window":null},
+         "reset_at":\(Int(reset.timeIntervalSince1970))},"secondary_window":null},
          "additional_rate_limits":null,"credits":null,
          "spend_control":{"reached":false,"individual_limit":null},
          "rate_limit_reached_type":null,"rate_limit_reset_credits":{"available_count":0}}
@@ -210,12 +218,14 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
 
     /// The previous week as OpenAI reports it: complete or not, with a total and three rows.
     private func historyBody(complete: Bool = true, used: Double = 2_212.4,
-                             end: Date? = nil) -> String {
+                             start: Date? = nil, end: Date? = nil,
+                             asOf: Date? = nil) -> String {
         let end = end ?? previousReset
+        let start = start ?? end.addingTimeInterval(-604_800)
         return """
-        {"data_as_of":"\(iso(base))","approximate":true,"coverage_complete":true,
+        {"data_as_of":"\(iso(asOf ?? base))","approximate":true,"coverage_complete":true,
          "periods":[{"id":"period-synthetic-1","window_minutes":10080,"plan_type":"plus",
-          "starts_at":"\(iso(end.addingTimeInterval(-604_800)))","ends_at":"\(iso(end))",
+          "starts_at":"\(iso(start))","ends_at":"\(iso(end))",
           "accounting_complete":\(complete),"used_basis_points":\(used),
           "breakdowns":[{"dimension":"surface","rows":[
             {"key":"cli","basis_points":1530.6},{"key":"work_web","basis_points":681.8},
@@ -240,6 +250,72 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
     }
 
     private var lastWeek: LocalActivitySection? { viewModel.codexState.localActivity }
+
+    /// Lets the next attempt go at once: the day's attempt cleared, as a day passing would.
+    private func clearAttempt() async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "UPDATE codex_history_accounts SET last_attempt_at = NULL")
+            }
+        }
+    }
+
+    private func clearSavedWeeks() async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "DELETE FROM codex_week_report_rows")
+                try db.execute(sql: "DELETE FROM codex_week_reports")
+            }
+        }
+    }
+
+    private func recordWindow(reset: Date, at now: Date) async throws {
+        _ = try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 40, primaryResetsAt: reset,
+            primaryWindowSeconds: 604_800, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: false, source: .wham, planType: "plus", accountKey: personal),
+            now: now)
+    }
+
+    /// Fails every read of the saved weeks' rows while armed.
+    private final class RowFault: @unchecked Sendable {
+        private let lock = NSLock()
+        private var on = false
+        var armed: Bool {
+            get { lock.withLock { on } }
+            set { lock.withLock { on = newValue } }
+        }
+        struct Failure: Error {}
+        func check() throws { if armed { throw Failure() } }
+    }
+
+    /// A pause a hook waits on until the test lets it go.
+    private final class Pause: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var released = false
+        private var reached = false
+        var hasReached: Bool { lock.withLock { reached } }
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let go = lock.withLock { () -> Bool in
+                    reached = true
+                    if released { return true }
+                    self.continuation = continuation
+                    return false
+                }
+                if go { continuation.resume() }
+            }
+        }
+        func release() {
+            let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                released = true
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume()
+        }
+    }
 
     // MARK: Done when
 
@@ -499,10 +575,10 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         network.script(.never)
         coordinator.historyDeadline = 10
         let start = Date()
-        let value15 = await coordinator.codexCycleForTesting(interval: 0.5)
+        let value15 = await coordinator.codexCycleForTesting(interval: 1)
         let due = try XCTUnwrap(value15)
         XCTAssertLessThan(Date().timeIntervalSince(start), 3, "cut at the poll's due time")
-        XCTAssertEqual(due.timeIntervalSince(start), 0.5, accuracy: 0.4, "the poll time stays")
+        XCTAssertEqual(due.timeIntervalSince(start), 1, accuracy: 0.5, "the poll time stays")
         let value16 = try await savedWeeks()
         XCTAssertTrue(value16.isEmpty)
     }
@@ -554,5 +630,473 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         await coordinator.pollOnceForTesting(tool: .codex)
         let shown = await until { self.lastWeek?.productView != nil }
         XCTAssertTrue(shown, "the next reading shows the saved week")
+    }
+
+    // MARK: Fix round 1
+
+    /// Through the accepting write: a linked sign-in gets no request and no reservation; a
+    /// rewrite in place and a rename away and back are discarded with the reservation kept; an
+    /// unrelated new file in the Codex home folder and an untouched file are saved.
+    func testTheSignInFileDecidesThroughTheAcceptingWrite() async throws {
+        enum Change: CaseIterable { case linked, inPlace, renameBack, otherFileInHome, untouched }
+        try await recordPreviousWeek()
+        let target = directory.appendingPathComponent("linked-auth.json")
+        for change in Change.allCases {
+            try await clearAttempt()
+            try await clearSavedWeeks()
+            try? FileManager.default.removeItem(at: authURL)
+            if change == .linked {
+                try writeAuth(token: "tok-a")
+                try FileManager.default.moveItem(at: authURL, to: target)
+                try FileManager.default.createSymbolicLink(at: authURL, withDestinationURL: target)
+                let requests = network.historyRequests
+                let due = await coordinator.codexCycleForTesting()
+                XCTAssertNotNil(due, "the reading itself stands")
+                XCTAssertEqual(network.historyRequests, requests, "\(change)")
+                let state = try await attemptState()
+                XCTAssertNil(state.lastAttemptAt, "\(change): no reservation")
+                continue
+            }
+            try writeAuth(token: "tok-a")
+            network.script(.hold(200, [:], historyBody()))
+            let cycle = Task { await self.coordinator.codexCycleForTesting() }
+            let arrived = await until { self.network.hasArrived }
+            XCTAssertTrue(arrived, "\(change)")
+            let aBytes = try Data(contentsOf: authURL)
+            try await Task.sleep(nanoseconds: 20_000_000)
+            switch change {
+            case .inPlace:
+                let handle = try FileHandle(forWritingTo: authURL)
+                try handle.truncate(atOffset: 0)
+                try handle.write(contentsOf: aBytes)
+                try handle.close()
+            case .renameBack:
+                try writeAuth(token: "tok-b")
+                try aBytes.write(to: authURL, options: .atomic)
+            case .otherFileInHome:
+                try Data("{}".utf8).write(
+                    to: directory.appendingPathComponent("codex/other-state.json"))
+            case .untouched, .linked:
+                break
+            }
+            network.release()
+            _ = await cycle.value
+            let saved = try await savedWeeks()
+            let state = try await attemptState()
+            XCTAssertNotNil(state.lastAttemptAt, "\(change): the reservation stays")
+            switch change {
+            case .otherFileInHome, .untouched:
+                XCTAssertEqual(saved.count, 1, "\(change)")
+            default:
+                XCTAssertTrue(saved.isEmpty, "\(change)")
+            }
+        }
+    }
+
+    /// The slot cancelled after delivery and before the transaction checks the ticket, as a
+    /// wake, an alignment or the tripwire cancels it: no rows, no 404 marker, no hold.
+    func testCancellingTheSlotAfterDeliveryChangesNothing() async throws {
+        try await recordPreviousWeek()
+        let replies: [(Int, [String: String], String)] = [
+            (200, [:], historyBody()), (404, [:], ""), (429, ["Retry-After": "30"], "{}")]
+        for (status, headers, body) in replies {
+            try await clearAttempt()
+            network.script(.answer(status, headers, body))
+            var outcome: Bool?
+            coordinator.onHistoryOutcomeForTesting = { _, accepted in outcome = accepted }
+            coordinator.beforeHistoryAcceptForTesting = { [weak coordinator] in
+                coordinator?.cancelSleeperForTesting(tool: .codex)
+            }
+            _ = await coordinator.codexCycleForTesting()
+            let written = await until { outcome != nil }
+            XCTAssertTrue(written, "\(status)")
+            XCTAssertEqual(outcome, false, "\(status)")
+            let saved = try await savedWeeks()
+            XCTAssertTrue(saved.isEmpty, "\(status)")
+            let state = try await attemptState()
+            XCTAssertNil(state.noReportUntil, "\(status)")
+            XCTAssertEqual(coordinator.holdRemainingForTesting(tool: .codex), 0, "\(status)")
+            let cooldown = try await store.readSetting(key: "poll_cooldown_until.codex")
+            XCTAssertNil(cooldown, "\(status)")
+        }
+    }
+
+    /// A history 429 sets the next ordinary poll by its own deadline: with an ordinary interval
+    /// of 120 s and `Retry-After: 30`, the next poll is about 30 s away, not 120.
+    func testAHistoryRefusalSetsTheNextPollByItsOwnDeadline() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(429, ["Retry-After": "30"], "{}"))
+        let start = Date()
+        let settled = await coordinator.codexCycleForTesting(interval: 120)
+        let next = try XCTUnwrap(settled)
+        let wait = next.timeIntervalSince(start)
+        XCTAssertGreaterThanOrEqual(wait, 30)
+        XCTAssertLessThan(wait, 60, "the refusal's own deadline, not the ordinary 120 s")
+    }
+
+    /// A reservation held up by the store past the ordinary poll's time: the next poll keeps
+    /// its time, nothing is sent, and the reservation made late stays.
+    func testADelayedReservationDoesNotHoldTheNextPoll() async throws {
+        try await recordPreviousWeek()
+        let store = self.store!
+        coordinator.beforeHistoryReserveForTesting = {
+            let holding = Pause()
+            Task.detached {
+                try? await store.withPool { pool in
+                    try pool.write { _ in
+                        holding.release()
+                        Thread.sleep(forTimeInterval: 2.5)
+                    }
+                }
+            }
+            await holding.wait()
+        }
+        let start = Date()
+        let settled = await coordinator.codexCycleForTesting(interval: 1)
+        let next = try XCTUnwrap(settled)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2, "the slot ended at the poll's time")
+        XCTAssertEqual(next.timeIntervalSince(start), 1, accuracy: 0.5)
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertEqual(network.historyRequests, 0)
+        let state = try await attemptState()
+        XCTAssertNotNil(state.lastAttemptAt, "the reservation made late stays")
+    }
+
+    /// A reply that takes eight seconds is saved, and the next ordinary poll keeps the time
+    /// fixed at the poll's completion.
+    func testAnEightSecondSuccessKeepsTheNextPollTime() async throws {
+        try await recordPreviousWeek()
+        network.script(.hold(200, [:], historyBody()))
+        let start = Date()
+        let cycle = Task { await self.coordinator.codexCycleForTesting(interval: 120) }
+        let arrived = await until { self.network.hasArrived }
+        XCTAssertTrue(arrived)
+        try await Task.sleep(nanoseconds: 8_000_000_000)
+        network.release()
+        let settled = await cycle.value
+        let next = try XCTUnwrap(settled)
+        XCTAssertEqual(next.timeIntervalSince(start), 120, accuracy: 1.5)
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+    }
+
+    /// A refusal kept from before a relaunch is lifted by a sign-in change Kvotar sees while
+    /// running (A refused, relaunch into B, switch to A); a change made while Kvotar was closed
+    /// leaves it.
+    func testARefusalIsLiftedByASwitchSeenAfterARelaunch() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(401, [:], "{}"))
+        _ = await coordinator.codexCycleForTesting()
+        var state = try await attemptState()
+        XCTAssertTrue(state.refused)
+
+        // Renewed while Kvotar was closed, then relaunched on A: still refused.
+        try writeAuth(token: "tok-renewed-while-closed")
+        let later = Date().addingTimeInterval(25 * 3600)
+        let first = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter())
+        first.clock = { later }
+        _ = await first.codexCycleForTesting()
+        state = try await attemptState()
+        XCTAssertTrue(state.refused, "a change made while closed")
+        XCTAssertEqual(network.historyRequests, 1)
+
+        // Relaunched into B, then a switch to A while running.
+        let workspaceB = "00000000-0000-4000-8000-0000000000b2"
+        try writeAuth(token: "tok-b", workspace: workspaceB)
+        network.usage = usageReply(user: "user-synthetic-0002", workspace: workspaceB)
+        let relaunched = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter())
+        relaunched.clock = { later }
+        _ = await relaunched.codexCycleForTesting(busy: true)
+        try writeAuth(token: "tok-a")
+        network.usage = usageReply()
+        network.script(.answer(200, [:], historyBody()))
+        relaunched.clock = { later.addingTimeInterval(3600) }
+        _ = await relaunched.codexCycleForTesting()
+        state = try await attemptState()
+        XCTAssertFalse(state.refused, "a switch seen while running")
+        XCTAssertEqual(network.historyRequests, 2)
+    }
+
+    /// "Nothing missing" closes the gate: an ambiguous match, and, with no adjoining record, a
+    /// complete week matched by the recorded start the screen uses. No request, no reservation.
+    func testNothingMissingSendsNothingAndReservesNothing() async throws {
+        // Ambiguous: two recorded windows within 60 s of the saved week's end.
+        try await recordPreviousWeek()
+        try await store.withPool { pool in
+            try pool.write { db in
+                let twin = Int(self.previousReset.timeIntervalSince1970) + 30
+                try db.execute(sql: """
+                    INSERT INTO weekly_windows
+                        (tool, account_key, scheduled_reset_at, earliest_reset_at, window_seconds,
+                         first_seen_at, last_seen_at, last_sighting_seq, last_used_pct,
+                         last_used_at)
+                    VALUES ('codex', ?, ?, ?, 604800, ?, ?, 0, 50, ?)
+                    """, arguments: [self.personal.rawValue, twin, twin, twin - 86_400,
+                                     twin - 3_600, twin - 3_600])
+            }
+        }
+        network.script(.answer(200, [:], historyBody(complete: false)))
+        _ = await coordinator.codexCycleForTesting(busy: true)
+        let seeded = try await savedWeeks()
+        XCTAssertTrue(seeded.isEmpty)
+        // Seed an unfinished week ending at the shared end directly.
+        let reservedticket = await store.beginHistoryAttempt(account: personal, now: Date())
+        let ticket = try XCTUnwrap(reservedticket)
+        let period = CodexWeekReport(
+            periodId: "period-synthetic-1", plan: "plus",
+            startsAt: previousReset.addingTimeInterval(-604_800), endsAt: previousReset,
+            windowSeconds: 604_800, usedBasisPoints: 2_212.4, hasSurfaceGroup: true,
+            rows: [.init(key: "cli", basisPoints: 2_212.4)], accountingComplete: false,
+            dataAsOf: base, approximate: true, coverageComplete: true, readAt: base)
+        _ = await store.acceptHistory(ticket: ticket,
+                                      outcome: .reply(.init(periods: [period], dropped: 0)),
+                                      readAt: Date(), stillValid: { true })
+        try await clearAttempt()
+        let requests = network.historyRequests
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, requests, "ambiguous")
+        var state = try await attemptState()
+        XCTAssertNil(state.lastAttemptAt, "ambiguous: no reservation")
+
+        // No adjoining record: the recorded start is 55 s after the live reading's.
+        try await clearSavedWeeks()
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "DELETE FROM weekly_window_polls")
+                try db.execute(sql: "DELETE FROM weekly_windows")
+            }
+        }
+        let recordedReset = weeklyReset.addingTimeInterval(55)
+        try await recordWindow(reset: recordedReset, at: base.addingTimeInterval(-3_600))
+        let recordedStart = recordedReset.addingTimeInterval(-604_800)
+        let reservedticket2 = await store.beginHistoryAttempt(account: personal, now: Date())
+        let ticket2 = try XCTUnwrap(reservedticket2)
+        let complete = CodexWeekReport(
+            periodId: "period-synthetic-0", plan: "plus",
+            startsAt: recordedStart.addingTimeInterval(-604_800 + 20),
+            endsAt: recordedStart.addingTimeInterval(20), windowSeconds: 604_800,
+            usedBasisPoints: 1_000, hasSurfaceGroup: true,
+            rows: [.init(key: "cli", basisPoints: 1_000)], accountingComplete: true,
+            dataAsOf: base, approximate: true, coverageComplete: true, readAt: base)
+        _ = await store.acceptHistory(ticket: ticket2,
+                                      outcome: .reply(.init(periods: [complete], dropped: 0)),
+                                      readAt: Date(), stillValid: { true })
+        try await clearAttempt()
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, requests, "the recorded start matches within 20 s")
+        state = try await attemptState()
+        XCTAssertNil(state.lastAttemptAt, "no adjoining record: no reservation")
+    }
+
+    /// A history 429 leaves the meter's value and time alone; rendered ten minutes later, its
+    /// age has grown and the stale rule applies.
+    func testARefusedHistoryLeavesTheMeterAndItsAge() async throws {
+        try await recordPreviousWeek()
+        _ = await coordinator.pollOnceForTesting(tool: .codex)
+        let hero = viewModel.codexState.header?.heroText
+        let polledAt = try XCTUnwrap(coordinator.publishedPolledAtForTesting(tool: .codex))
+        viewModel.refreshFreshness(now: polledAt.addingTimeInterval(5))
+        let ageBefore = viewModel.codexState.header?.sourceTag?.age
+        network.script(.answer(429, ["Retry-After": "30"], "{}"))
+        _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 0)
+        XCTAssertEqual(viewModel.codexState.header?.heroText, hero)
+        XCTAssertEqual(coordinator.publishedPolledAtForTesting(tool: .codex), polledAt)
+        viewModel.refreshFreshness(now: polledAt.addingTimeInterval(630))
+        let tag = viewModel.codexState.header?.sourceTag
+        XCTAssertEqual(viewModel.codexState.header?.heroText, hero)
+        XCTAssertNotEqual(tag?.age, ageBefore, "the age has grown")
+        XCTAssertEqual(tag?.age, "10m ago")
+        XCTAssertEqual(tag?.ageIsAmber, true, "past two minutes")
+    }
+
+    /// Wednesday's early reset: the saved complete week matches the adjoining record by its
+    /// scheduled end, `Last week` shows the switch and the products, a project request after the
+    /// observed end is not counted, and eligible cycles over the next 48 hours send nothing.
+    func testAnEarlyResetWeekIsMatchedOnceAndNotAskedAgain() async throws {
+        let thisStart = weeklyReset.addingTimeInterval(-604_800)
+        let scheduled = thisStart.addingTimeInterval(2 * 86_400)
+        try await recordWindow(reset: scheduled, at: thisStart.addingTimeInterval(-3 * 86_400))
+        try await recordWindow(reset: weeklyReset, at: thisStart)
+        func event(_ name: String, at: Date) -> TokenEvent {
+            var event = TokenEvent(
+                tool: .codex, sessionId: name, project: "/synthetic/\(name)",
+                model: "gpt-synthetic", surfaceBucket: "CLI", slug: nil, startedAt: at,
+                inputTokens: 1_000, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0,
+                recordedAt: at, dedupKey: "\(name)_1", legacyDedupKey: nil,
+                originator: "codex_cli_rs")
+            event.accountKey = personal
+            return event
+        }
+        try await store.writeTokenEvents([
+            event("inside", at: thisStart.addingTimeInterval(-3_600)),
+            event("late", at: thisStart.addingTimeInterval(3_600))])
+        network.script(.answer(200, [:], historyBody(
+            start: scheduled.addingTimeInterval(-604_800), end: thisStart)))
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+
+        await coordinator.pollOnceForTesting(tool: .codex)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        let shown = await until { self.lastWeek?.productView?.rows.map(\.name)
+            == ["Codex CLI", "Work web", "Codex exec"] }
+        XCTAssertTrue(shown, "\(String(describing: lastWeek?.productView?.rows.map(\.name)))")
+        XCTAssertEqual(lastWeek?.viewSwitch, .product)
+        let span = viewModel.readingSpans(for: .codex)?.spans[.lastWeek]?.interval
+        XCTAssertEqual(span?.end, thisStart, "Last week ends at its observed end")
+        var lastWeekReport: LocalPeriodReportState?
+        coordinator.onPeriodReportAppliedForTesting = { tool, period, state in
+            if tool == .codex, period == .lastWeek { lastWeekReport = state }
+        }
+        viewModel.selectView(.project)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+
+        for hours in [25.0, 50.0] {
+            coordinator.clock = { Date().addingTimeInterval(hours * 3600) }
+            _ = await coordinator.codexCycleForTesting()
+        }
+        XCTAssertEqual(network.historyRequests, 1, "nothing asked over the next 48 hours")
+
+        let read = await until { lastWeekReport != nil && !(self.lastWeek?.projects.isEmpty ?? true) }
+        XCTAssertTrue(read)
+        XCTAssertEqual(lastWeek?.view, .project)
+        let names = lastWeek?.projects.map(\.name) ?? []
+        XCTAssertTrue(names.contains("inside"), "\(names)")
+        XCTAssertFalse(names.contains("late"), "the request after the observed end: \(names)")
+    }
+
+    /// Reading A's `Last week` failed its row read (retryable). Its retry is paused before its
+    /// read; a history revision commits; the retry, released, reads the new week and is dropped.
+    /// A keeps what it showed until the next reading publishes.
+    func testARetryPausedAcrossAHistoryCommitIsDropped() async throws {
+        try await recordPreviousWeek()
+        let fault = RowFault()
+        SQLiteStore.codexReportsFaultForTesting = { try fault.check() }
+        defer { SQLiteStore.codexReportsFaultForTesting = nil }
+        fault.armed = true
+        await coordinator.pollOnceForTesting(tool: .codex)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        let failed = await until {
+            self.viewModel.readingSpans(for: .codex)?.products[.lastWeek]?.split
+                == .unavailable(.readFailed)
+        }
+        XCTAssertTrue(failed)
+        fault.armed = false
+
+        let pause = Pause()
+        coordinator.beforeProductRetryReadForTesting = { _ in await pause.wait() }
+        let retries = coordinator.productRetriesForTesting
+        coordinator.popoverOpened()
+        let paused = await until { pause.hasReached }
+        XCTAssertTrue(paused, "the retry started and waits before its read")
+
+        network.script(.answer(200, [:], historyBody()))
+        _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+
+        pause.release()
+        let finished = await until { self.coordinator.productRetriesForTesting == retries + 1 }
+        XCTAssertTrue(finished)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(lastWeek?.productView, "the retry that read the new week is dropped")
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.products[.lastWeek]?.split,
+                       .unavailable(.readFailed))
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let next = await until { self.lastWeek?.productView != nil }
+        XCTAssertTrue(next, "the next reading shows it")
+    }
+
+    /// A failed row read, then an accepted 429 (no saved field changes), the read repaired, the
+    /// popover opened before another poll: the saved week recovers locally, with no further GET.
+    func testAnAcceptedRefusalLetsTheRepairedReadRecover() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(200, [:], historyBody(complete: false)))
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        try await clearAttempt()
+
+        let fault = RowFault()
+        SQLiteStore.codexReportsFaultForTesting = { try fault.check() }
+        defer { SQLiteStore.codexReportsFaultForTesting = nil }
+        fault.armed = true
+        await coordinator.pollOnceForTesting(tool: .codex)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        let failed = await until {
+            self.viewModel.readingSpans(for: .codex)?.products[.lastWeek]?.split
+                == .unavailable(.readFailed)
+        }
+        XCTAssertTrue(failed)
+        fault.armed = false
+
+        network.script(.answer(429, ["Retry-After": "30"], "{}"))
+        let number = coordinator.historyNumber[.codex, default: 0]
+        _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 2)
+        XCTAssertEqual(coordinator.historyNumber[.codex, default: 0], number,
+                       "a refusal changes no saved field")
+
+        coordinator.popoverOpened()
+        let recovered = await until { self.lastWeek?.productView?.totalLeft == "22% used" }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(network.historyRequests, 2)
+    }
+
+    /// A five-hour expiry after a history commit and before the next reading: a reading that
+    /// held a usable week keeps it; one that held none still shows none. The next reading shows
+    /// the new week.
+    func testAFiveHourExpiryAfterAHistoryCommitKeepsWhatTheReadingHeld() async throws {
+        // Held a usable week: an unfinished one, then a revision commits.
+        try await recordPreviousWeek()
+        network.script(.answer(200, [:], historyBody(complete: false)))
+        _ = await coordinator.codexCycleForTesting()
+        await coordinator.pollOnceForTesting(tool: .codex)
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        let held = await until { self.lastWeek?.productView?.totalLeft == "22% used" }
+        XCTAssertTrue(held)
+        try await clearAttempt()
+        network.script(.answer(200, [:], historyBody(complete: true, used: 3_000,
+                                                     asOf: base.addingTimeInterval(60))))
+        _ = await coordinator.codexHistoryStepForTesting()
+        let revised = try await savedWeeks()
+        XCTAssertEqual(revised.first?.usedBasisPoints, 3_000)
+        try await expireSpans()
+        XCTAssertEqual(lastWeek?.productView?.totalLeft, "22% used", "kept")
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let next = await until { self.lastWeek?.productView?.totalLeft == "30% used" }
+        XCTAssertTrue(next)
+
+        // Held none: no saved week, then one commits.
+        try await clearSavedWeeks()
+        try await clearAttempt()
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let none = await until { self.lastWeek?.noSplitLine == "No breakdown for last week." }
+        XCTAssertTrue(none)
+        network.script(.answer(200, [:], historyBody()))
+        _ = await coordinator.codexHistoryStepForTesting()
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+        try await expireSpans()
+        XCTAssertNil(lastWeek?.productView, "still none")
+        XCTAssertEqual(lastWeek?.noSplitLine, "No breakdown for last week.")
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let shown = await until { self.lastWeek?.productView != nil }
+        XCTAssertTrue(shown)
+    }
+
+    /// The five-hour expiry's windows-only read, for the reading on screen.
+    private func expireSpans() async throws {
+        var resolved = false
+        coordinator.spansResolvedForTesting = { _ in resolved = true }
+        defer { coordinator.spansResolvedForTesting = nil }
+        coordinator.refreshReadingSpans(
+            .codex, reading: coordinator.publishedSerialForTesting(tool: .codex))
+        let done = await until { resolved }
+        XCTAssertTrue(done)
+        try await Task.sleep(nanoseconds: 50_000_000)
     }
 }
