@@ -126,13 +126,14 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
     private func reading(_ account: AccountKey?, used: Double, plan: String?, email: String?,
                          blocked: Bool = false, weekly: Double? = nil,
                          resetsIn: TimeInterval = 3 * 3600,
-                         resetsAt: Date? = nil) -> QuotaSnapshot {
+                         resetsAt: Date? = nil, weeklyResetsAt: Date? = nil) -> QuotaSnapshot {
         QuotaSnapshot(
             tool: .codex, primaryUsedPct: used,
             primaryResetsAt: resetsAt ?? Date().addingTimeInterval(resetsIn),
             primaryWindowSeconds: 18_000,
             secondaryUsedPct: weekly,
-            secondaryResetsAt: weekly == nil ? nil : Date().addingTimeInterval(4 * 86_400),
+            secondaryResetsAt: weekly == nil ? nil
+                : weeklyResetsAt ?? Date().addingTimeInterval(4 * 86_400),
             secondaryWindowSeconds: weekly == nil ? nil : 604_800,
             rateLimitReached: blocked, source: .appServerRPC, email: email, planType: plan,
             accountKey: account)
@@ -989,10 +990,12 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
 
     /// Stores one of today's events of a session that `account` started (nil: a session file
     /// with no tag).
-    private func todaysSession(_ name: String, account: AccountKey?, tokens: Int) async throws {
-        let at = Date().addingTimeInterval(-60)
+    private func todaysSession(_ name: String, account: AccountKey?, tokens: Int,
+                               project: String = "/synthetic",
+                               ago: TimeInterval = 60) async throws {
+        let at = Date().addingTimeInterval(-ago)
         var event = TokenEvent(
-            tool: .codex, sessionId: name, project: "/synthetic", model: "gpt-synthetic",
+            tool: .codex, sessionId: name, project: project, model: "gpt-synthetic",
             surfaceBucket: "CLI", slug: nil, startedAt: at, inputTokens: tokens, outputTokens: 0,
             cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at, dedupKey: "\(name)_1",
             legacyDedupKey: nil, originator: "codex_cli_rs")
@@ -1294,24 +1297,28 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                            weekly: 20))
         let start = Date().addingTimeInterval(-2 * 86_400)
         let held = report(tokens: 900, identity: identity(.thisWeek, start: start))
-        viewModel.applyPeriodReport(tool: .codex, period: .thisWeek, .read(.available(held)))
+        viewModel.applyPeriodReport(tool: .codex, period: .thisWeek,
+                                    PeriodReportEntry(state: .read(.available(held)), anchor: nil,
+                                                      span: nil))
 
         coordinator.finishPeriodRefresh(tool: .codex, period: .thisWeek, reason: "test",
                                         span: .interval(DateInterval(start: start, end: Date())),
                                         requested: identity(.thisWeek, start: start),
                                         result: .failure(ReadFailed()), now: Date(),
                                         startedUnder: coordinator.activation[.codex])
-        XCTAssertEqual(viewModel.periodReport(for: .codex, period: .thisWeek)?.report?.totalTokens,
-                       900)
+        XCTAssertEqual(
+            viewModel.periodReport(for: .codex, period: .thisWeek)?.state.report?.totalTokens, 900)
 
-        viewModel.applyPeriodReport(tool: .codex, period: .thisWeek, .read(.available(held)))
+        viewModel.applyPeriodReport(tool: .codex, period: .thisWeek,
+                                    PeriodReportEntry(state: .read(.available(held)), anchor: nil,
+                                                      span: nil))
         let next = start.addingTimeInterval(604_800)
         coordinator.finishPeriodRefresh(tool: .codex, period: .thisWeek, reason: "test",
                                         span: .interval(DateInterval(start: next, end: next)),
                                         requested: identity(.thisWeek, start: next),
                                         result: .failure(ReadFailed()), now: Date(),
                                         startedUnder: coordinator.activation[.codex])
-        XCTAssertNil(viewModel.periodReport(for: .codex, period: .thisWeek)?.report,
+        XCTAssertNil(viewModel.periodReport(for: .codex, period: .thisWeek)?.state.report,
                      "another week's numbers never stand in")
     }
 
@@ -1328,21 +1335,27 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         coordinator.refreshPeriodReport(.codex, .fiveHour, reason: "test")
         let done = await until { !applied.isEmpty }
         XCTAssertTrue(done)
-        XCTAssertEqual(applied, [.noSpan(.notStarted)])
+        // The daily read after the poll may hand the shown step over too; never as a read.
+        XCTAssertTrue(applied.allSatisfy { $0 == .noSpan(.notStarted) }, "\(applied)")
     }
 
-    /// A second request while a read is in flight (a week that rolled over meanwhile) wins: the
-    /// first read's result is never handed over, only the newer read's.
-    func testARequestDuringAReadOvertakesIt() async throws {
+    /// Lets the daily read after a poll, and the period read it brings, land first.
+    private func settle() async {
+        var landed = false
+        coordinator.onPeriodReportAppliedForTesting = { _, period, _ in
+            if period == .fiveHour { landed = true }
+        }
+        _ = await until { landed }
+    }
+
+    /// A request for the same window while a read is in flight: the finished read is still
+    /// handed over, then the coalesced read runs and is handed over too. A steady stream of
+    /// requests can never keep a finished report off the screen.
+    func testARequestForTheSameWindowStillPublishesThenReadsAgain() async throws {
         try await todaysSession("rollout-a", account: personal, tokens: 700)
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
                            weekly: 20))
-        // The daily read after the poll also reads the period on screen (`5-hour`); let it land.
-        var fiveHourLanded = false
-        coordinator.onPeriodReportAppliedForTesting = { _, period, _ in
-            if period == .fiveHour { fiveHourLanded = true }
-        }
-        _ = await until { fiveHourLanded }
+        await settle()
         var applied: [LocalPeriodReportState] = []
         coordinator.onPeriodReportAppliedForTesting = { _, period, state in
             if period == .thisWeek { applied.append(state) }
@@ -1352,13 +1365,50 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
             guard !asked else { return }
             asked = true
             await MainActor.run { coordinator!.refreshPeriodReport(.codex, .thisWeek,
-                                                                   reason: "rollover") }
+                                                                   reason: "local update") }
         }
         coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
-        let done = await until { !applied.isEmpty }
-        XCTAssertTrue(done)
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertEqual(applied.count, 1, "only the newer read is handed over: \(applied)")
-        XCTAssertEqual(applied.first?.report?.totalTokens, 700)
+        let done = await until { applied.count >= 2 }
+        XCTAssertTrue(done, "the first read, then the coalesced one: \(applied)")
+        XCTAssertEqual(applied.map { $0.report?.totalTokens }, [700, 700])
+    }
+
+    /// The week ends while its read is in flight: that read is never handed over, and the next
+    /// week's read is. Each week has a project of its own, so what is visible tells them apart.
+    func testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver() async throws {
+        try await todaysSession("week-a", account: personal, tokens: 500, project: "/alpha",
+                                ago: 2 * 3600)
+        try await todaysSession("week-b", account: personal, tokens: 300, project: "/beta")
+        let weekA = Date().addingTimeInterval(4 * 86_400)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com",
+                           weekly: 20, weeklyResetsAt: weekA))
+        await settle()
+        var applied: [LocalPeriodReportState] = []
+        coordinator.onPeriodReportAppliedForTesting = { _, period, state in
+            if period == .thisWeek { applied.append(state) }
+        }
+        // Week B began 30 minutes ago: `/alpha` (two hours ago) is week A's alone.
+        let weekB = Date().addingTimeInterval(604_800 - 30 * 60)
+        var rolled = false
+        var during: [String?]?
+        coordinator.beforePeriodFinishForTesting = { [weak self] in
+            guard let self, !rolled else { return }
+            rolled = true
+            await self.poll(reading(personal, used: 9, plan: "prolite",
+                                    email: "name@example.com", weekly: 1, weeklyResetsAt: weekB))
+            during = await MainActor.run {
+                self.viewModel.periodReport(for: .codex, period: .thisWeek)?
+                    .state.report?.projects.map(\.name)
+            }
+        }
+        coordinator.refreshPeriodReport(.codex, .thisWeek, reason: "test")
+        let done = await until { applied.contains { $0.report != nil } }
+        XCTAssertTrue(done, "week B's read lands: \(applied)")
+        XCTAssertNil(during ?? nil, "no week A projects while week B is read")
+        let names = applied.compactMap { $0.report }.map { $0.projects.map(\.name) }
+        XCTAssertEqual(names, [["/beta"]], "week A's read is never handed over")
+        let shown = viewModel.periodReport(for: .codex, period: .thisWeek)
+        XCTAssertEqual(shown?.state.report?.projects.map(\.name), ["/beta"])
+        XCTAssertTrue(LocalReportPeriod.sameAnchor(shown?.anchor, weekB), "bound to week B")
     }
 }
