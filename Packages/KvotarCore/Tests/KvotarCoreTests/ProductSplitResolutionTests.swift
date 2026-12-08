@@ -673,6 +673,56 @@ final class ProductSplitResolutionTests: XCTestCase {
         return CodexWeekMatch.need(choice: choice, reports: reports, records: records, now: d(iso))
     }
 
+    /// The two malformed saved shapes, saved through the store with the current window
+    /// recorded. A report whose dates run backwards is a known week with no usable dates: the
+    /// assumed seven days, no products, and, being complete, nothing more asked.
+    func testASavedReportWhoseDatesRunBackwardsIsKnownButAssumed() async throws {
+        try await write(codexReading(reset: thisReset), at: "2026-12-03T09:00:00Z")
+        let backwards = malformed("period-backwards", start: d("2026-12-02T16:00:00Z"),
+                                  end: w2End)
+        try await saveCodex([backwards], at: d("2026-12-03T09:10:00Z"))
+        let resolved = await resolveCodexReading(codexReading(reset: thisReset),
+                                                 polledAt: "2026-12-04T12:00:00Z", bound: true)
+        let thisStart = thisReset.addingTimeInterval(-week)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .assumed(DateInterval(start: thisStart.addingTimeInterval(-week),
+                                             end: thisStart)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .assumedWeek)
+        let need = try await codexNeed(codexReading(reset: thisReset),
+                                       polledAt: "2026-12-04T12:00:00Z")
+        XCTAssertEqual(need, .nothingMissing)
+    }
+
+    /// A report that starts and ends inside this week's first minute (08:52:10 to 08:52:40) is
+    /// scheduled to end 10 s after the current window's reset, so it matches the current record:
+    /// it is this week's report, not a previous week, and claims nothing for `Last week`. With
+    /// no other week known, `Last week` is assumed and the gate asks, as it does with nothing
+    /// known.
+    func testASavedReportInsideThisWeeksFirstMinuteIsThisWeeks() async throws {
+        try await write(codexReading(reset: thisReset), at: "2026-12-03T09:00:00Z")
+        let inside = malformed("period-inside", start: d("2026-12-03T08:52:10Z"),
+                               end: d("2026-12-03T08:52:40Z"))
+        try await saveCodex([inside], at: d("2026-12-03T09:10:00Z"))
+        let resolved = await resolveCodexReading(codexReading(reset: thisReset),
+                                                 polledAt: "2026-12-04T12:00:00Z", bound: true)
+        let thisStart = thisReset.addingTimeInterval(-week)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .assumed(DateInterval(start: thisStart.addingTimeInterval(-week),
+                                             end: thisStart)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .assumedWeek)
+        let need = try await codexNeed(codexReading(reset: thisReset),
+                                       polledAt: "2026-12-04T12:00:00Z")
+        XCTAssertEqual(need, .missing)
+    }
+
+    private func malformed(_ id: String, start: Date, end: Date) -> CodexWeekReport {
+        CodexWeekReport(periodId: id, plan: "plus", startsAt: start, endsAt: end,
+                        windowSeconds: 604_800, usedBasisPoints: 500, hasSurfaceGroup: true,
+                        rows: [.init(key: "cli", basisPoints: 500)], accountingComplete: true,
+                        dataAsOf: d("2026-12-03T09:10:00Z"), approximate: true,
+                        coverageComplete: true, readAt: d("2026-12-03T09:10:00Z"))
+    }
+
     /// A week cut short ends where OpenAI says it ended.
     func testACodexWeekCutShortEndsAtOpenAIsEnd() async throws {
         try await write(codexReading(reset: thisReset), at: "2026-12-03T09:00:00Z")

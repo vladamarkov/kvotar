@@ -1361,7 +1361,9 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let revisedEnd = gapW2End.addingTimeInterval(-106_860)   // 1 Dec 10:00
         try await store.writeTokenEvents([
             // 1 Dec 12:00: inside W2 as first reported, after the revised end.
-            codexEvent("between", at: gapW2End.addingTimeInterval(-99_660))])
+            codexEvent("between", at: gapW2End.addingTimeInterval(-99_660)),
+            // 1 Dec 09:00: inside both, so it stays after the revision.
+            codexEvent("kept", at: gapW2End.addingTimeInterval(-110_460))])
         setClock(gapFirst)
         var w2 = gapW2
         w2.complete = false
@@ -1385,7 +1387,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertEqual(lastWeek?.productView?.totalRight, "week ending \(day(gapW2End))")
         viewModel.selectView(.project)
         pickLastWeek()
-        let counted = await until { self.shownNames == ["between"] }
+        let counted = await until { Set(self.shownNames) == ["between", "kept"] }
         XCTAssertTrue(counted, "\(shownNames)")
 
         await coordinator.pollOnceForTesting(tool: .codex)
@@ -1394,7 +1396,8 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
             self.lastWeek?.titleDates == self.titleDates(self.gapW2Start, revisedEnd)
         }
         XCTAssertTrue(next, "\(String(describing: lastWeek?.titleDates))")
-        let gone = await until { self.shownNames.isEmpty && self.lastWeek?.summary == nil }
+        // A successful read of the revised span: only the project inside it remains.
+        let gone = await until { self.shownNames == ["kept"] }
         XCTAssertTrue(gone, "\(shownNames)")
         viewModel.selectView(.product)
         XCTAssertEqual(lastWeek?.productView?.totalLeft, "30% used")
