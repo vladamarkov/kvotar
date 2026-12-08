@@ -23,8 +23,9 @@ public struct LongLimitAssessment: Sendable, Equatable {
         /// Past the floor **and** ahead of the calendar, outside the window's opening grace.
         /// Amber, display-only — it never notifies.
         case aheadOfPace = 1
-        /// At or past the nearly-spent line, whatever the pace. Red; fires event 9 once per
-        /// limit instance.
+        /// At or past the nearly-spent line — on a secondary weekly, only while its pace also
+        /// projects past 100 % by the reset; on a monthly, whatever the pace. Red; fires event 9
+        /// once per limit instance.
         case nearlySpent = 2
         /// At or past the ceiling, or the provider says so. Red; this is rank 2/3's block, and
         /// its banner is capped per `BlockEpisode`, not here.

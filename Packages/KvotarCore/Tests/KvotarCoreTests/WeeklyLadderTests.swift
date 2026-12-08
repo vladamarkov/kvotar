@@ -17,6 +17,22 @@ struct WeeklyLadderReplayWeek {
     let expected: [(Rung, Int)]
     /// `(hour_start, used %)`, ascending.
     let hours: [(Int, Double)]
+
+    /// `expected` under the shipped rule. The generated fixtures predate the 2026-12-08 ruling
+    /// that a secondary weekly is nearly spent only while its pace also projects past 100 % by
+    /// the reset, and the replay script still models the position-only line; until it is
+    /// regenerated, a secondary week's nearly-spent hour is moved here to the first hour that
+    /// passes both tests. It moved on one week only: `testerClaude15Sep` read 91 % at 92 % of
+    /// its week, on pace, and 94 % an hour later.
+    var shipped: [(Rung, Int)] {
+        guard limit == .secondary,
+              let hour = hours.first(where: { at, used in
+                  let elapsed = (Double(periodSeconds) - Double(resetsAt - at))
+                      / Double(periodSeconds) * 100
+                  return used >= 90 && (elapsed <= 0 || used > elapsed)
+              })?.0 else { return expected }
+        return expected.map { $0.0 == .nearlySpent ? ($0.0, hour) : $0 }
+    }
 }
 
 private final class LadderPresenter: NotificationPresenter, @unchecked Sendable {
@@ -558,6 +574,102 @@ final class WeeklyLadderTests: XCTestCase {
         XCTAssertEqual(presenter.kinds, [.limitNearlySpent, .limitNearlySpent])
     }
 
+    // MARK: The weekly's red line reads the pace (owner ruling 2026-12-08)
+
+    /// The state the real classifier gives a fresh poll of `snapshot` under a calm forecast.
+    private func classified(_ snapshot: QuotaSnapshot, at now: Date) -> AppState {
+        StateEngine.classify(
+            StateInputs(tool: snapshot.tool, snapshot: snapshot, health: .healthy,
+                        forecast: Forecast(tool: snapshot.tool, tier: .fullRunway,
+                                           runwayMinutes: 600, burnRatePerMin: 0.05,
+                                           isEstimate: false, pollCount: 10),
+                        trigger: .poll, now: now),
+            isStale: false)
+    }
+
+    /// One fresh poll through the classifier and the engine, carrying the transition.
+    private func classifiedPoll(_ engine: NotificationEngine, _ snapshot: QuotaSnapshot,
+                                at now: Date, previous: inout AppState) async {
+        let current = classified(snapshot, at: now)
+        await engine.evaluateCycle(
+            change: current == previous ? nil
+                : change(snapshot, from: previous, to: current, now: now),
+            signal: signal(snapshot, state: current, now: now), now: now)
+        previous = current
+    }
+
+    private func weeklyReading(_ tool: Tool, used: Double, reset: Date, at now: Date)
+        -> QuotaSnapshot {
+        QuotaSnapshot(tool: tool, primaryUsedPct: 20,
+                      primaryResetsAt: now.addingTimeInterval(3600), primaryWindowSeconds: 18_000,
+                      secondaryUsedPct: used, secondaryResetsAt: reset,
+                      secondaryWindowSeconds: tool == .codex ? Int(week) : nil,
+                      rateLimitReached: false, extraUsage: .disabled)
+    }
+
+    /// 9 % left with four days to go: red, and *Limit nearly spent* once. The week then catches
+    /// up with its usage (9 % left, three hours to go: calm, at unchanged utilization) and runs
+    /// ahead again before the same reset — red again, and no second notification.
+    func testNearlySpentOnceThroughRecoveryAndReEntryInOneWeek() async throws {
+        for tool in Tool.allCases {
+            let path = dbPath + "-pace-" + tool.rawValue
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let (engine, presenter) = makeEngine(try SQLiteStore(path: path))
+            let reset = base.addingTimeInterval(4 * 86_400)
+            var previous = AppState.healthy
+            let readings: [(Double, Date, AppState)] = [
+                (91, base, .limitNearlySpent),
+                (91, reset.addingTimeInterval(-3 * 3600), .healthy),
+                (99, reset.addingTimeInterval(-2 * 3600), .limitNearlySpent),
+            ]
+            for (used, at, expected) in readings {
+                let snapshot = weeklyReading(tool, used: used, reset: reset, at: at)
+                XCTAssertEqual(classified(snapshot, at: at), expected, "\(tool) \(used)% at \(at)")
+                await classifiedPoll(engine, snapshot, at: at, previous: &previous)
+            }
+            XCTAssertEqual(presenter.kinds.filter { $0 == .limitNearlySpent }.count, 1, "\(tool)")
+        }
+    }
+
+    /// 9 % left with three hours to go is not nearly spent: nothing is sent, on either tool.
+    func testNineLeftWithThreeHoursToGoSendsNothing() async throws {
+        for tool in Tool.allCases {
+            let path = dbPath + "-calm-" + tool.rawValue
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let (engine, presenter) = makeEngine(try SQLiteStore(path: path))
+            let reset = base.addingTimeInterval(3 * 3600)
+            var previous = AppState.healthy
+            await classifiedPoll(engine, weeklyReading(tool, used: 91, reset: reset, at: base),
+                                 at: base, previous: &previous)
+            await classifiedPoll(engine, weeklyReading(tool, used: 91, reset: reset,
+                                                       at: base.addingTimeInterval(120)),
+                                 at: base.addingTimeInterval(120), previous: &previous)
+            XCTAssertEqual(previous, .healthy, "\(tool)")
+            XCTAssertEqual(presenter.kinds, [], "\(tool)")
+        }
+    }
+
+    /// A weekly calm on the account's arrival (on pace at 91 %) that later runs past its pace is
+    /// news: the arrival baseline counted only what the arrival showed.
+    func testAWeeklyCalmOnArrivalThatQualifiesLaterNotifies() async throws {
+        for tool in Tool.allCases {
+            let path = dbPath + "-arrival-" + tool.rawValue
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let (engine, presenter) = makeEngine(try SQLiteStore(path: path))
+            let reset = base.addingTimeInterval(4 * 3600)
+            let arrival = weeklyReading(tool, used: 91, reset: reset, at: base)
+            var previous = classified(arrival, at: base)
+            XCTAssertEqual(previous, .healthy)
+            await engine.resetAccount(tool: tool, account: nil)
+            await engine.establishBaseline(signal: signal(arrival, state: previous, now: base))
+            let later = base.addingTimeInterval(3600)
+            await classifiedPoll(engine, weeklyReading(tool, used: 99, reset: reset, at: later),
+                                 at: later, previous: &previous)
+            XCTAssertEqual(previous, .limitNearlySpent)
+            XCTAssertEqual(presenter.kinds.filter { $0 == .limitNearlySpent }.count, 1, "\(tool)")
+        }
+    }
+
     // MARK: The replayed weeks (REV-106 §4.3, §4.5)
 
     /// A week's reading at one of its recorded hours, in the account shape it came from. On a
@@ -630,9 +742,9 @@ final class WeeklyLadderTests: XCTestCase {
             let (engine, presenter) = makeEngine(try SQLiteStore(path: path))
             let delivered = await replay(w, engine, presenter)
 
-            XCTAssertEqual(delivered.count, w.expected.count,
+            XCTAssertEqual(delivered.count, w.shipped.count,
                            "\(w.name): \(delivered.map { "\($0.0.eventType.rawValue)@\($0.1)" })")
-            for (got, want) in zip(delivered, w.expected) {
+            for (got, want) in zip(delivered, w.shipped) {
                 XCTAssertEqual(rung(got.0), want.0, w.name)
                 XCTAssertEqual(got.1, want.1, "\(w.name) \(want.0)")
             }
@@ -643,14 +755,15 @@ final class WeeklyLadderTests: XCTestCase {
     /// on the three weeks that ran out. Today's first notice came 6, 24 and 8 hours before it.
     func testTheThreeExhaustedWeeksLeadTheStopByDays() {
         func lead(_ w: WeeklyLadderReplayWeek, _ r: WeeklyLadderReplayWeek.Rung) -> Int? {
-            guard let stop = w.expected.first(where: { $0.0 == .spent })?.1,
-                  let at = w.expected.first(where: { $0.0 == r })?.1 else { return nil }
+            guard let stop = w.shipped.first(where: { $0.0 == .spent })?.1,
+                  let at = w.shipped.first(where: { $0.0 == r })?.1 else { return nil }
             return (stop - at) / 3600
         }
         let weeks: [WeeklyLadderReplayWeek] = [.testerClaude15Sep, .testerClaude22Sep, .testerCodex7Sep]
         XCTAssertEqual(weeks.map { lead($0, .half) }, [108, 64, 49])
         XCTAssertEqual(weeks.map { lead($0, .quarter) }, [84, 45, 25])
-        XCTAssertEqual(weeks.map { lead($0, .nearlySpent) }, [6, 24, 8])
+        // 6 before the weekly's red line read the pace; the 15 Sep week was on pace at 91 %.
+        XCTAssertEqual(weeks.map { lead($0, .nearlySpent) }, [5, 24, 8])
         for w in weeks {
             XCTAssertEqual(w.expected.map(\.0), [.half, .quarter, .nearlySpent, .spent], w.name)
         }
@@ -738,7 +851,7 @@ final class WeeklyLadderTests: XCTestCase {
                     key: LongLimitAssessment.nearlySpentSettingsKey(tool: w.tool, limit: .primary))
                 XCTAssertNil(nearlySpent, w.name)
             } else {
-                let shipped = w.expected.filter { $0.0 == .nearlySpent || $0.0 == .spent }
+                let shipped = w.shipped.filter { $0.0 == .nearlySpent || $0.0 == .spent }
                 XCTAssertEqual(delivered.compactMap { rung($0.0) }, shipped.map(\.0), w.name)
                 XCTAssertEqual(delivered.map(\.1), shipped.map(\.1), w.name)
             }

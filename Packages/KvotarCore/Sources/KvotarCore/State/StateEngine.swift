@@ -60,8 +60,9 @@ public actor StateEngine {
     /// that peaked at 72 %), on whole-integer readings at hourly grain. 105 is the one-constant
     /// fallback if dogfood finds amber too quiet.
     public static let longLimitProjectionPct = 110.0
-    /// The long-limit red line (UI Spec §5, REV-96 §2.2/§3.10): at or past this, the limit is
-    /// nearly spent whatever the pace, and event 9 fires once for that instance.
+    /// The long-limit red line (UI Spec §5, REV-96 §2.2/§3.10): at or past this, a monthly is
+    /// nearly spent whatever the pace, and a secondary weekly is nearly spent when its pace also
+    /// projects past `longLimitNearlySpentProjectionPct`; event 9 fires once for that instance.
     ///
     /// **Replay-derived, and the weakest number in this file** (STEP_196). The fleet contains
     /// exactly **one** exhausted long limit — the tester's Codex weekly, 4 Sep — so 85, 90 and
@@ -70,6 +71,12 @@ public actor StateEngine {
     /// because the evidence cannot discriminate, not because it won. Re-grade when a second
     /// exhaustion is ever recorded.
     public static let longLimitNearlySpentPct = 90.0
+    /// Where a **secondary weekly** at or past `longLimitNearlySpentPct` must be heading for it
+    /// to be nearly spent (owner ruling 2026-12-08): week-to-date usage projecting past 100 % by
+    /// the reset, exclusive. At exact pace the week lands on its allowance as it refills, and a
+    /// red warning and a *Limit nearly spent* notification about it would tell the reader to act
+    /// on a limit that will not stop them. The monthly keeps the position-only line.
+    public static let longLimitNearlySpentProjectionPct = 100.0
     /// The weekly ladder's second mark (UI Spec §5, REV-106 §2.6 — STEP_232): a weekly that is
     /// ahead of pace is on step `quarter` at or past this, and on step `half` below it. A
     /// notification mark only — no state, colour or tier reads it.
@@ -552,7 +559,8 @@ public actor StateEngine {
         }
 
         // 5b. Limit nearly spent (REV-96 §2.3 — STEP_194) — a secondary window or monthly pool
-        //     at or past `longLimitNearlySpentPct`, whatever the pace. Red. Ranked here so a
+        //     at or past `longLimitNearlySpentPct`; the secondary weekly also needs a pace that
+        //     projects past 100 % by its reset (the assessment's rule). Red. Ranked here so a
         //     five-hour *red* state (At risk, Bad timing) still speaks first while a five-hour
         //     amber does not: a limit that is about to stop you outranks Elevated.
         //

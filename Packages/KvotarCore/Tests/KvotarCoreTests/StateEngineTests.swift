@@ -245,7 +245,39 @@ final class StateEngineTests: XCTestCase {
         XCTAssertEqual(classify(i), .limitAheadOfPace)
     }
 
-    /// Past the red line, whatever the calendar says — here the week is barely half gone.
+    /// The weekly's red line reads the pace (owner ruling 2026-12-08), on both tools: 9 % left
+    /// with four days to go is red; with three hours to go the week refills before it runs out,
+    /// and nothing is a warning — not red, and not amber either.
+    func testTheWeeklyRedLineReadsThePaceOnBothTools() {
+        for tool in Tool.allCases {
+            let fourDays = inputs(tool: tool,
+                                  snapshot: snapshot(tool: tool, used: 22, secondary: 91,
+                                                     resetMinutes: 120,
+                                                     secondaryResetMinutes: 4 * 24 * 60),
+                                  forecast: forecast(tool: tool, runway: 240))
+            XCTAssertEqual(classify(fourDays), .limitNearlySpent, "\(tool)")
+            let threeHours = inputs(tool: tool,
+                                    snapshot: snapshot(tool: tool, used: 22, secondary: 91,
+                                                       resetMinutes: 120,
+                                                       secondaryResetMinutes: 3 * 60),
+                                    forecast: forecast(tool: tool, runway: 240))
+            XCTAssertEqual(classify(threeHours), .healthy, "\(tool)")
+        }
+    }
+
+    /// 30 % left: amber with four days to go, calm with two — the amber rule is unchanged.
+    func testThirtyPercentLeftIsAmberOnlyWhileThePaceRunsOut() {
+        let fourDays = inputs(snapshot: snapshot(used: 22, secondary: 70, resetMinutes: 120,
+                                                 secondaryResetMinutes: 4 * 24 * 60),
+                              forecast: forecast(runway: 240))
+        XCTAssertEqual(classify(fourDays), .limitAheadOfPace)
+        let twoDays = inputs(snapshot: snapshot(used: 22, secondary: 70, resetMinutes: 120,
+                                                secondaryResetMinutes: 2 * 24 * 60),
+                             forecast: forecast(runway: 240))
+        XCTAssertEqual(classify(twoDays), .healthy)
+    }
+
+    /// Past the red line — here the week is barely half gone, so the pace runs out too.
     func testLimitNearlySpent() {
         let i = inputs(snapshot: snapshot(used: 22, secondary: 91, secondaryResetMinutes: halfWeek),
                        forecast: forecast(runway: 240))
