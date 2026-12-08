@@ -1088,6 +1088,374 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
     }
 
+    // MARK: Codex's `Last week` across a gap (Decided 32)
+
+    // The real shape, as offsets from this week's start (`weeklyReset` less a week), which
+    // stands for 3 Dec 08:52: W2 ends 17 h 11 min before it (2 Dec 15:41), and W1 ends 5 h
+    // 58 min before W2 starts (25 Nov 09:43). The harness's readings follow the real clock, so
+    // the plan's fixed instants are the same offsets: the first cycle at 7 Dec 06:00, the later
+    // eligible ones at 8 Dec 07:00 and 9 Dec 08:00, 25 hours apart, before this week's reset
+    // and before W2's seven days run out (9 Dec 15:41). In seconds: 17 h 11 min is 61,860,
+    // 5 h 58 min 21,480, and 7 Dec 06:00 is 3 days 21 h 8 min (335,280) after this week's start.
+    private var gapThisStart: Date { weeklyReset.addingTimeInterval(-604_800) }
+    private var gapW2End: Date { gapThisStart.addingTimeInterval(-61_860) }
+    private var gapW2Start: Date { gapW2End.addingTimeInterval(-604_800) }
+    private var gapW1End: Date { gapW2Start.addingTimeInterval(-21_480) }
+    private var gapFirst: Date { gapThisStart.addingTimeInterval(335_280) }
+    private var gapSecond: Date { gapFirst.addingTimeInterval(25 * 3600) }
+    private var gapThird: Date { gapFirst.addingTimeInterval(50 * 3600) }
+
+    private struct Period {
+        var id: String
+        var start: Date
+        var end: Date
+        var complete = true
+        var used = 2_212.4
+    }
+
+    private var gapW1: Period {
+        Period(id: "period-w1", start: gapW1End.addingTimeInterval(-604_800), end: gapW1End)
+    }
+    private var gapW2: Period { Period(id: "period-w2", start: gapW2Start, end: gapW2End) }
+
+    /// A history reply carrying `periods`, each with OpenAI's three rows.
+    private func periodsBody(_ periods: [Period], asOf: Date? = nil) -> String {
+        let listed = periods.map { period in
+            """
+            {"id":"\(period.id)","window_minutes":10080,"plan_type":"plus",
+             "starts_at":"\(iso(period.start))","ends_at":"\(iso(period.end))",
+             "accounting_complete":\(period.complete),"used_basis_points":\(period.used),
+             "breakdowns":[{"dimension":"surface","rows":[
+               {"key":"cli","basis_points":1530.6},{"key":"work_web","basis_points":681.8},
+               {"key":"exec","basis_points":null}]}]}
+            """
+        }.joined(separator: ",")
+        return """
+        {"data_as_of":"\(iso(asOf ?? base))","approximate":true,"coverage_complete":true,
+         "periods":[\(listed)]}
+        """
+    }
+
+    /// Saves `periods` as an accepted reply would, then frees the day's attempt again.
+    private func seed(_ periods: [Period]) async throws {
+        let reserved = await store.beginHistoryAttempt(account: personal, now: Date())
+        let ticket = try XCTUnwrap(reserved)
+        let reports = periods.map { period in
+            CodexWeekReport(
+                periodId: period.id, plan: "plus", startsAt: period.start, endsAt: period.end,
+                windowSeconds: 604_800, usedBasisPoints: period.used, hasSurfaceGroup: true,
+                rows: [.init(key: "cli", basisPoints: period.used)],
+                accountingComplete: period.complete, dataAsOf: base, approximate: true,
+                coverageComplete: true, readAt: base)
+        }
+        let accepted = await store.acceptHistory(
+            ticket: ticket, outcome: .reply(.init(periods: reports, dropped: 0)), readAt: Date(),
+            stillValid: { true })
+        XCTAssertTrue(accepted.accepted)
+        try await clearAttempt()
+    }
+
+    private func codexEvent(_ name: String, at: Date) -> TokenEvent {
+        var event = TokenEvent(
+            tool: .codex, sessionId: name, project: "/synthetic/\(name)",
+            model: "gpt-synthetic", surfaceBucket: "CLI", slug: nil, startedAt: at,
+            inputTokens: 1_000, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0,
+            recordedAt: at, dedupKey: "\(name)_1", legacyDedupKey: nil,
+            originator: "codex_cli_rs")
+        event.accountKey = personal
+        return event
+    }
+
+    private func setClock(_ instant: Date) { coordinator.clock = { instant } }
+
+    /// The reader picks `Last week`, and its local report is read, as the app's pick does.
+    private func pickLastWeek() {
+        viewModel.selectPeriod(.lastWeek, tool: .codex)
+        coordinator.refreshPeriodReport(.codex, .lastWeek, reason: "period")
+    }
+
+    /// `25 Nov`, the Mac's time zone, as the total's end is printed.
+    private func day(_ date: Date) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "d MMM"
+        return format.string(from: date)
+    }
+
+    /// A dated week's title dates, worked out here on their own: the start's day, then the last
+    /// day the half-open week reaches, upper case.
+    private func titleDates(_ start: Date, _ end: Date) -> String {
+        let calendar = Calendar.current
+        let endDay = calendar.startOfDay(for: end)
+        let last = end > endDay ? end : calendar.date(byAdding: .day, value: -1, to: endDay)!
+        let sameMonth = calendar.component(.month, from: start)
+            == calendar.component(.month, from: last)
+        let first = sameMonth ? String(calendar.component(.day, from: start)) : day(start)
+        return "\(first)–\(day(last))".uppercased()
+    }
+
+    private var shownNames: [String] { lastWeek?.projects.map(\.name) ?? [] }
+    private var codexRows: [String] { ["Codex CLI", "Work web", "Codex exec"] }
+
+    /// OpenAI's W1 and W2 saved by the first cycle, with no record of W2: the next reading's
+    /// `Last week` is W2, its dates, products and projects together; the later eligible cycles
+    /// send nothing and reserve nothing, since W2's complete report is saved.
+    func testAGappedPreviousWeekShowsOpenAIsWeekAndAsksNothingMore() async throws {
+        try await store.writeTokenEvents([
+            codexEvent("inside", at: gapW2End.addingTimeInterval(-86_400)),
+            codexEvent("gap", at: gapThisStart.addingTimeInterval(-8 * 3600)),
+            codexEvent("before", at: gapW2Start.addingTimeInterval(-86_400))])
+        setClock(gapFirst)
+        network.script(.answer(200, [:], periodsBody([gapW1, gapW2])))
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        let saved = try await savedWeeks()
+        XCTAssertEqual(Set(saved.map(\.periodId)), ["period-w1", "period-w2"])
+        let attempt = try await attemptState().lastAttemptAt
+        XCTAssertNotNil(attempt)
+
+        await coordinator.pollOnceForTesting(tool: .codex)
+        pickLastWeek()
+        let shown = await until { self.lastWeek?.productView?.rows.map(\.name) == self.codexRows }
+        XCTAssertTrue(shown, "\(String(describing: lastWeek?.productView?.rows.map(\.name)))")
+        XCTAssertEqual(lastWeek?.viewSwitch, .product)
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.spans[.lastWeek],
+                       .interval(DateInterval(start: gapW2Start, end: gapW2End)))
+        XCTAssertEqual(lastWeek?.productView?.totalLeft, "22% used")
+        XCTAssertEqual(lastWeek?.productView?.totalRight, "week ending \(day(gapW2End))")
+        XCTAssertEqual(lastWeek?.titleDates, titleDates(gapW2Start, gapW2End))
+
+        viewModel.selectView(.project)
+        pickLastWeek()
+        let read = await until { !self.shownNames.isEmpty }
+        XCTAssertTrue(read)
+        XCTAssertEqual(shownNames, ["inside"], "W2 only: not the gap, not the week before")
+
+        for instant in [gapSecond, gapThird] {
+            setClock(instant)
+            _ = await coordinator.codexCycleForTesting()
+        }
+        XCTAssertEqual(network.historyRequests, 1, "nothing missing: no request")
+        let after = try await attemptState().lastAttemptAt
+        XCTAssertEqual(after, attempt, "no reservation")
+    }
+
+    /// The control beside it: W2 recorded and no report saved, on the first later cycle.
+    func testAMissingReportIsAskedForOnTheFirstLaterCycle() async throws {
+        try await missingReportIsAskedFor(at: gapSecond)
+    }
+
+    /// The same control, on its own store, at the second later cycle: still within W2's seven
+    /// days, so it reserves and sends.
+    func testAMissingReportIsAskedForOnTheSecondLaterCycle() async throws {
+        try await missingReportIsAskedFor(at: gapThird)
+    }
+
+    private func missingReportIsAskedFor(at instant: Date) async throws {
+        try await recordWindow(reset: gapW2End, at: gapW2Start.addingTimeInterval(86_400))
+        setClock(instant)
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 1)
+        let attempt = try await attemptState().lastAttemptAt
+        XCTAssertNotNil(attempt)
+    }
+
+    /// A recorded, complete W2 and no record of the current window (its write lost): the gate
+    /// still finds W2, so nothing is asked and nothing reserved.
+    func testWithNoCurrentRecordACompleteRecordedWeekAsksNothing() async throws {
+        try await recordWindow(reset: gapW2End, at: gapW2Start.addingTimeInterval(86_400))
+        try await seed([gapW2])
+        setClock(gapFirst)
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let reset = Int(weeklyReset.timeIntervalSince1970)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    DELETE FROM weekly_window_polls WHERE window_id IN
+                        (SELECT id FROM weekly_windows WHERE scheduled_reset_at = ?)
+                    """, arguments: [reset])
+                try db.execute(sql: "DELETE FROM weekly_windows WHERE scheduled_reset_at = ?",
+                               arguments: [reset])
+            }
+        }
+        _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 0)
+        let attempt = try await attemptState().lastAttemptAt
+        XCTAssertNil(attempt)
+    }
+
+    /// Two report-only weeks ending 30 s apart at the top, both unfinished and recent: the
+    /// choice is ambiguous, so nothing is asked and nothing reserved.
+    func testTwoReportOnlyWinnersWithinAMinuteAskNothing() async throws {
+        var w2 = gapW2
+        w2.complete = false
+        let twin = Period(id: "period-w2-twin", start: gapW2Start.addingTimeInterval(30),
+                          end: gapW2End.addingTimeInterval(30), complete: false)
+        try await seed([w2, twin])
+        setClock(gapFirst)
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 0)
+        let attempt = try await attemptState().lastAttemptAt
+        XCTAssertNil(attempt)
+    }
+
+    /// Two unfinished reports matching the winning record W2: ambiguous, nothing asked.
+    func testTwoReportsMatchingTheWinningRecordAskNothing() async throws {
+        try await recordWindow(reset: gapW2End, at: gapW2Start.addingTimeInterval(86_400))
+        var w2 = gapW2
+        w2.complete = false
+        let other = Period(id: "period-w2-other", start: gapW2Start.addingTimeInterval(20),
+                           end: gapW2End.addingTimeInterval(20), complete: false)
+        try await seed([w2, other])
+        setClock(gapFirst)
+        _ = await coordinator.codexCycleForTesting()
+        XCTAssertEqual(network.historyRequests, 0)
+        let attempt = try await attemptState().lastAttemptAt
+        XCTAssertNil(attempt)
+    }
+
+    /// Nothing saved: the reading shows the assumed week. A history save then lands; a spans
+    /// refresh of the same reading keeps its assumed dates, projects and no switch; the next
+    /// reading shows W2's dates, the other request and the products, together.
+    func testAFirstSaveUnderAnAssumedWeekShowsWithTheNextReading() async throws {
+        // 2 Dec 20:00 is in the assumed week (26 Nov 08:52 → 3 Dec 08:52), not in W2;
+        // 25 Nov 20:00 is in W2, not in the assumed week. Both are 4 h 19 min (15,540 s) after
+        // 15:41.
+        try await store.writeTokenEvents([
+            codexEvent("assumed", at: gapW2End.addingTimeInterval(15_540)),
+            codexEvent("openai", at: gapW2Start.addingTimeInterval(15_540))])
+        setClock(gapFirst)
+        await coordinator.pollOnceForTesting(tool: .codex)
+        viewModel.selectView(.project)
+        pickLastWeek()
+        let assumedStart = gapThisStart.addingTimeInterval(-604_800)
+        let first = await until { self.shownNames == ["assumed"] }
+        XCTAssertTrue(first, "\(shownNames)")
+        XCTAssertEqual(lastWeek?.titleDates, titleDates(assumedStart, gapThisStart))
+        XCTAssertNil(lastWeek?.viewSwitch)
+
+        network.script(.answer(200, [:], periodsBody([gapW2])))
+        _ = await coordinator.codexHistoryStepForTesting()
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+        try await expireSpans()
+        XCTAssertEqual(lastWeek?.titleDates, titleDates(assumedStart, gapThisStart), "held")
+        XCTAssertEqual(shownNames, ["assumed"])
+        XCTAssertNil(lastWeek?.viewSwitch)
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.spans[.lastWeek],
+                       .assumed(DateInterval(start: assumedStart, end: gapThisStart)))
+
+        await coordinator.pollOnceForTesting(tool: .codex)
+        pickLastWeek()
+        let next = await until { self.shownNames == ["openai"] }
+        XCTAssertTrue(next, "\(shownNames)")
+        XCTAssertEqual(lastWeek?.titleDates, titleDates(gapW2Start, gapW2End))
+        XCTAssertEqual(lastWeek?.viewSwitch, .project)
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.products[.lastWeek]?.split.hasSplit,
+                       true)
+    }
+
+    /// A same-id revision that ends the week earlier: the reading on screen keeps its dates,
+    /// projects and figures through a spans refresh; the next reading shows the revision's.
+    func testARevisedWeekKeepsItsDatesProjectsAndFiguresUntilTheNextReading() async throws {
+        let revisedEnd = gapW2End.addingTimeInterval(-106_860)   // 1 Dec 10:00
+        try await store.writeTokenEvents([
+            // 1 Dec 12:00: inside W2 as first reported, after the revised end.
+            codexEvent("between", at: gapW2End.addingTimeInterval(-99_660))])
+        setClock(gapFirst)
+        var w2 = gapW2
+        w2.complete = false
+        network.script(.answer(200, [:], periodsBody([w2])))
+        _ = await coordinator.codexCycleForTesting()
+        await coordinator.pollOnceForTesting(tool: .codex)
+        pickLastWeek()
+        let held = await until { self.lastWeek?.productView?.totalLeft == "22% used" }
+        XCTAssertTrue(held)
+
+        try await clearAttempt()
+        let revised = Period(id: "period-w2", start: gapW2Start, end: revisedEnd, complete: true,
+                             used: 3_000)
+        network.script(.answer(200, [:], periodsBody([revised], asOf: base.addingTimeInterval(60))))
+        _ = await coordinator.codexHistoryStepForTesting()
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.first?.endsAt, revisedEnd)
+        try await expireSpans()
+        XCTAssertEqual(lastWeek?.titleDates, titleDates(gapW2Start, gapW2End))
+        XCTAssertEqual(lastWeek?.productView?.totalLeft, "22% used")
+        XCTAssertEqual(lastWeek?.productView?.totalRight, "week ending \(day(gapW2End))")
+        viewModel.selectView(.project)
+        pickLastWeek()
+        let counted = await until { self.shownNames == ["between"] }
+        XCTAssertTrue(counted, "\(shownNames)")
+
+        await coordinator.pollOnceForTesting(tool: .codex)
+        pickLastWeek()
+        let next = await until {
+            self.lastWeek?.titleDates == self.titleDates(self.gapW2Start, revisedEnd)
+        }
+        XCTAssertTrue(next, "\(String(describing: lastWeek?.titleDates))")
+        let gone = await until { self.shownNames.isEmpty && self.lastWeek?.summary == nil }
+        XCTAssertTrue(gone, "\(shownNames)")
+        viewModel.selectView(.product)
+        XCTAssertEqual(lastWeek?.productView?.totalLeft, "30% used")
+        XCTAssertEqual(lastWeek?.productView?.totalRight, "week ending \(day(revisedEnd))")
+    }
+
+    /// A failed read of the saved weeks fails `Last week` whole; the next read request's retry
+    /// brings its span and products back together. A history save since the publish stops it.
+    func testAFailedCodexLastWeekLookupRecoversAsOneUnit() async throws {
+        setClock(gapFirst)
+        var unfinished = gapW2
+        unfinished.complete = false
+        network.script(.answer(200, [:], periodsBody([gapW1, unfinished])))
+        _ = await coordinator.codexCycleForTesting()
+        let fault = RowFault()
+        SQLiteStore.codexReportsFaultForTesting = { try fault.check() }
+        defer { SQLiteStore.codexReportsFaultForTesting = nil }
+        fault.armed = true
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let failed = await until {
+            self.viewModel.readingSpans(for: .codex)?.products[.lastWeek]?.split
+                == .unavailable(.readFailed)
+        }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.spans[.lastWeek], .lookupFailed)
+        fault.armed = false
+
+        let retries = coordinator.productRetriesForTesting
+        coordinator.popoverOpened()
+        let recovered = await until {
+            self.viewModel.readingSpans(for: .codex)?.spans[.lastWeek]
+                == .interval(DateInterval(start: self.gapW2Start, end: self.gapW2End))
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(coordinator.productRetriesForTesting, retries + 1)
+        guard case .codexWeek? = viewModel.readingSpans(for: .codex)?.products[.lastWeek]?.split
+        else { return XCTFail("the products came with the span") }
+        pickLastWeek()
+        let shown = await until { self.lastWeek?.productView?.rows.map(\.name) == self.codexRows }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(lastWeek?.titleDates, titleDates(gapW2Start, gapW2End))
+
+        // Failed again, then a history save lands before the read request: no retry starts.
+        fault.armed = true
+        await coordinator.pollOnceForTesting(tool: .codex)
+        let failedAgain = await until {
+            self.viewModel.readingSpans(for: .codex)?.spans[.lastWeek] == .lookupFailed
+        }
+        XCTAssertTrue(failedAgain)
+        fault.armed = false
+        try await clearAttempt()
+        network.script(.answer(200, [:], periodsBody([gapW2], asOf: base.addingTimeInterval(60))))
+        _ = await coordinator.codexHistoryStepForTesting()
+        XCTAssertEqual(network.historyRequests, 2, "the unfinished week is asked again")
+        let before = coordinator.productRetriesForTesting
+        coordinator.popoverOpened()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(coordinator.productRetriesForTesting, before, "no retry after a save")
+        XCTAssertEqual(viewModel.readingSpans(for: .codex)?.spans[.lastWeek], .lookupFailed)
+    }
+
     // MARK: Fix round 2: the real loop
 
     private var loop: Task<Void, Never>?

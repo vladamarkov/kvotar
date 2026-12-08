@@ -423,14 +423,19 @@ public final class AppViewModel: ObservableObject {
 
     /// Hands over the products of the reading `reading` resolved again (a retry after a failed
     /// read, or after a refresh found a week's evidence no longer fits). Applied only while that
-    /// reading's spans are the ones held; the weeks given replace their entries.
+    /// reading's spans are the ones held; the weeks given replace their entries. `spans` are
+    /// merged in the same step: Codex's `Last week` comes back with its span, one render.
     public func applyProducts(tool: Tool, reading: Int,
                               _ products: [LocalReportPeriod: ProductResult],
+                              spans: [LocalReportPeriod: LocalPeriodSpan] = [:],
                               now: Date = Date()) {
-        guard var held = periodReports[tool]?.reading, held.reading == reading else { return }
-        let before = held.products
+        guard let before = periodReports[tool]?.reading, before.reading == reading else { return }
+        var held = before
         held.products.merge(products, uniquingKeysWith: { _, new in new })
-        guard held.products != before else { return }
+        let merged = held.spans.merging(spans, uniquingKeysWith: { _, new in new })
+        held = ReadingSpans(reading: held.reading, spans: merged, validUntil: held.validUntil,
+                            products: held.products)
+        guard held != before else { return }
         periodReports[tool]?.reading = held
         renderDisplay(tool: tool, now: now)
     }

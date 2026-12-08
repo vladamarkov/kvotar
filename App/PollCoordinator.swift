@@ -1349,26 +1349,35 @@ final class PollCoordinator {
     }
 
     /// Whether the account's saved weeks leave something to ask for, from one store read of the
-    /// reading's weekly evidence. A failed or ambiguous lookup, or a reading with no weekly
-    /// window, asks for nothing. The reading is the one the screen resolves: a window whose
-    /// reset has passed (beyond the jitter tolerance) is dropped, so an expired week asks for
-    /// nothing and leaves the day's attempt unspent.
+    /// reading's weekly evidence and the same choice of `Last week` the screen makes
+    /// (`LocalReportPeriod.codexLastWeek`, `CodexWeekMatch.need`). A failed read, an ambiguous
+    /// lookup or choice, a reading with no weekly window, a complete `Last week` and one that
+    /// aged out ask for nothing; each logs its own reason. The reading is the one the screen
+    /// resolves: a window whose reset has passed (beyond the jitter tolerance) is dropped, so an
+    /// expired week asks for nothing and leaves the day's attempt unspent.
     private func historyMissing(account: AccountKey, snapshot rawSnapshot: QuotaSnapshot,
                                 store: SQLiteStore) async -> Bool {
-        let snapshot = rawSnapshot.degradingExpiredWindows(now: clock())
-        guard let weekly = snapshot.weeklyWindow,
-              let evidence = try? await store.weeklyProductEvidence(
-                  tool: .codex, account: account, reading: snapshot, restored: false,
-                  polledAt: published[.codex]?.polledAt),
-              evidence.current != .ambiguous, !evidence.previousLookupFailed,
-              case .read(let reports, let records) = evidence.codexReports else { return false }
-        // The same week boundary the screen uses (`LocalPeriodSpan`): the recorded start first.
-        let width = TimeInterval(weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds)
-        let start = evidence.current.record?.periodStart
-            ?? published[.codex]?.polledAt.flatMap { snapshot.liveWeeklyStart(polledAt: $0) }
-            ?? weekly.resetsAt.addingTimeInterval(-width)
-        return CodexWeekMatch.missing(previous: evidence.previous, reports: reports,
-                                      records: records, thisWeekStart: start, now: clock())
+        func notAsked(_ reason: String) -> Bool {
+            Logger.debug("Codex history not asked", component: .pollEngine,
+                         metadata: ["reason": reason])
+            return false
+        }
+        let now = clock()
+        let snapshot = rawSnapshot.degradingExpiredWindows(now: now)
+        let polledAt = published[.codex]?.polledAt
+        guard snapshot.weeklyWindow != nil else { return notAsked("no_weekly_window") }
+        guard let evidence = try? await store.weeklyProductEvidence(
+            tool: .codex, account: account, reading: snapshot, restored: false,
+            polledAt: polledAt) else { return notAsked("evidence_unread") }
+        guard evidence.current != .ambiguous else { return notAsked("ambiguous") }
+        guard case .chosen(let choice)? = LocalReportPeriod.codexLastWeek(
+                  snapshot: snapshot, polledAt: polledAt, evidence: evidence, now: now),
+              case .read(let reports, let records) = evidence.codexReports
+        else { return notAsked("evidence_unread") }
+        let need = CodexWeekMatch.need(choice: choice, reports: reports, records: records,
+                                       now: now)
+        if let reason = need.logReason { return notAsked(reason) }
+        return true
     }
 
     /// Lifts the account's refusal marker once the adapter has seen the sign-in file change in
@@ -1644,6 +1653,10 @@ final class PollCoordinator {
     /// the products `held` gave it only while their evidence still fits (the same account, the
     /// same window, recorded or assumed alike); a week whose products need no row takes the new
     /// result; any other week has none until it is resolved again (`retryProductsIfNeeded`).
+    ///
+    /// Codex's `Last week` is one unit, its span and its products (Decided 32): while the
+    /// reading still has its weekly window, the refresh keeps the pair the reading holds when
+    /// it is delivered (`keepingCodexLastWeek`), since it reads no saved week.
     private func refreshSpansOnly(for reading: PublishedReading,
                                   held: [LocalReportPeriod: ProductResult]) async -> ReadingSpans {
         let now = clock()
@@ -1664,6 +1677,26 @@ final class PollCoordinator {
         return ReadingSpans(reading: reading.serial, spans: resolved.spans,
                             validUntil: reading.snapshot.windowsValidUntil(after: now),
                             products: products)
+    }
+
+    /// `refreshed`, a windows-only refresh of Codex's reading on screen, with `Last week` as
+    /// that reading holds it now, span and products as one unit (Decided 32), while the
+    /// reading still has its weekly window (the refresh's `Last week` is not unknown bounds).
+    /// Taken when the refresh is delivered, so a product retry that repaired the pair meanwhile
+    /// is kept. With no pair held, a failed lookup with no products, which the next read
+    /// request retries. Once the weekly window has expired the refresh's own result stands.
+    private func keepingCodexLastWeek(_ refreshed: ReadingSpans) -> ReadingSpans {
+        guard let fresh = refreshed.spans[.lastWeek], fresh != .unknownBounds else {
+            return refreshed
+        }
+        let held = viewModel.readingSpans(for: .codex)
+        let holds = held?.reading == refreshed.reading
+        var spans = refreshed.spans
+        var products = refreshed.products
+        spans[.lastWeek] = (holds ? held?.spans[.lastWeek] : nil) ?? .lookupFailed
+        products[.lastWeek] = holds ? held?.products[.lastWeek] : nil
+        return ReadingSpans(reading: refreshed.reading, spans: spans,
+                            validUntil: refreshed.validUntil, products: products)
     }
 
     /// Resolves again the weeks of the reading on screen whose products could not be resolved
@@ -1704,8 +1737,19 @@ final class PollCoordinator {
                   self.pollWrites[tool, default: 0] == writesBefore else { return }
             var products: [LocalReportPeriod: ProductResult] = [:]
             for week in weeks { products[week] = resolved.products[week] }
+            // Codex's `Last week` is handed over with its span, as one unit (Decided 32).
+            var spans: [LocalReportPeriod: LocalPeriodSpan] = [:]
+            if tool == .codex, weeks.contains(.lastWeek),
+               let span = resolved.spans[.lastWeek] {
+                spans[.lastWeek] = span
+            }
             self.viewModel.applyProducts(tool: tool, reading: reading.serial, products,
-                                         now: self.clock())
+                                         spans: spans, now: self.clock())
+            guard let span = spans[.lastWeek], self.viewModel.shownPeriod(tool) == .lastWeek,
+                  span != .lookupFailed else { return }
+            if let shown = self.viewModel.periodReport(for: tool, period: .lastWeek),
+               shown.span.sameWindow(as: span, period: .lastWeek) { return }
+            self.refreshPeriodReport(tool, .lastWeek, reason: "spans")
         }
     }
 
@@ -1798,11 +1842,12 @@ final class PollCoordinator {
         let heldProducts = held?.reading == reading.serial ? held?.products ?? [:] : [:]
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let spans = await self.refreshSpansOnly(for: reading, held: heldProducts)
+            var spans = await self.refreshSpansOnly(for: reading, held: heldProducts)
             self.spansRefreshInFlight.remove(tool)
             self.spansResolvedForTesting?(tool)
             guard self.activation[tool] == startedUnder,
                   self.published[tool]?.serial == reading.serial else { return }
+            if tool == .codex { spans = self.keepingCodexLastWeek(spans) }
             self.viewModel.applyReadingSpans(tool: tool, spans, now: self.clock())
             guard let shown = self.viewModel.shownPeriod(tool), shown != .today,
                   let after = spans.spans[shown], after != .lookupFailed else { return }
