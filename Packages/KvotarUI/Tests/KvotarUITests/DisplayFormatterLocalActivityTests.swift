@@ -635,6 +635,47 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
                        "a recorded short week keeps its rule")
     }
 
+    /// Codex (Decided 32): a `Last week` with a gap before `This week` shows its dates, though
+    /// it is a full seven days; the last date is the day its end reaches (an end half a second
+    /// after midnight names that day, exactly at midnight the day before). Claude's full week
+    /// beside the same `This week` shows none.
+    func testAGappedCodexLastWeekShowsItsDates() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        func local(_ day: Int, _ month: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour,
+                                               minute: minute))!
+        }
+        let w2 = DateInterval(start: local(25, 11, 15, 41), end: local(2, 12, 15, 41))
+        let thisWeek = DateInterval(start: local(3, 12, 8, 52), end: local(8, 12, 12))
+        func lastWeek(_ tool: Tool) -> LocalActivitySection {
+            DisplayFormatter.localActivitySection(
+                tool: tool, report: nil, attribution: nil, snapshot: snapshot(tool: tool),
+                period: .lastWeek,
+                periodReports: PeriodReports(entries: [:], reading: ReadingSpans(
+                    reading: 1, spans: [.lastWeek: .interval(w2), .thisWeek: .interval(thisWeek)],
+                    validUntil: nil)),
+                now: now)
+        }
+        XCTAssertEqual(lastWeek(.codex).title, "USAGE BREAKDOWN · LAST WEEK · 25 NOV–2 DEC")
+        XCTAssertEqual(lastWeek(.codex).titleDates, "25 NOV–2 DEC")
+        XCTAssertNil(lastWeek(.claude).titleDates, "Claude: a full week shows no dates")
+
+        func dates(endingAt end: Date) -> String? {
+            DisplayFormatter.shortWeekDates(
+                period: .lastWeek, span: DateInterval(start: local(25, 11, 15, 41), end: end),
+                thisWeekStart: thisWeek.start)
+        }
+        XCTAssertEqual(dates(endingAt: local(2, 12)), "25 Nov–1 Dec")
+        XCTAssertEqual(dates(endingAt: local(2, 12).addingTimeInterval(0.5)), "25 Nov–2 Dec")
+        // A week that adjoins (within 60 s) is not gapped: no dates.
+        XCTAssertNil(DisplayFormatter.shortWeekDates(
+            period: .lastWeek,
+            span: DateInterval(start: thisWeek.start.addingTimeInterval(-7 * 86_400 - 60),
+                               end: thisWeek.start.addingTimeInterval(-60)),
+            thisWeekStart: thisWeek.start))
+    }
+
     /// On `This month` the cycle line is the account's: it stays when nothing was recorded here
     /// and only the estimate is drawn.
     /// Just after midnight, yesterday's last read had failed: today's first read is still to

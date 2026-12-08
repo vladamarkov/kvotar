@@ -184,7 +184,11 @@ extension DisplayFormatter {
                                        span: heldSpan ?? report.map {
                                            DateInterval(start: $0.dayStart,
                                                         end: max($0.dayStart, $0.readUntil))
-                                       })?.uppercased(),
+                                       },
+                                       thisWeekStart: tool == .codex
+                                           ? periodReports.currentSpan(.thisWeek, at: now)?
+                                               .interval?.start
+                                           : nil)?.uppercased(),
             titleCard: ExplanationRegistry.breakdownTitleCard(period: period, tool: tool),
             steps: steps,
             availability: availability,
@@ -232,15 +236,24 @@ extension DisplayFormatter {
     /// record says the provider's window ran there. Its last date is the end's local day when any
     /// part of that day is inside the span, the day before when the end is exactly at midnight.
     /// A recorded short week takes one second off its end (a Known gap).
+    ///
+    /// Codex only (`thisWeekStart`, Decided 32): a `Last week` that ends more than 60 s before
+    /// `This week` starts also shows its dates, a gap being between them, its last date found as
+    /// for an assumed week.
     static func shortWeekDates(period: LocalReportPeriod, assumed: Bool = false,
-                               span interval: DateInterval?) -> String? {
+                               span interval: DateInterval?,
+                               thisWeekStart: Date? = nil) -> String? {
         guard period == .lastWeek, let interval else { return nil }
-        guard assumed || interval.duration < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
+        let gapped = thisWeekStart.map {
+            interval.end < $0.addingTimeInterval(-QuotaSnapshot.resetJitterTolerance)
+        } ?? false
+        guard assumed || gapped
+                || interval.duration < TimeInterval(QuotaSnapshot.weeklyWindowSeconds)
                 - QuotaSnapshot.resetJitterTolerance else { return nil }
         let start = interval.start
         let calendar = Calendar.current
         let last: Date
-        if assumed {
+        if assumed || gapped {
             let endDay = calendar.startOfDay(for: interval.end)
             last = max(start, interval.end > endDay
                 ? interval.end
