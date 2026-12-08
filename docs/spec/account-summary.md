@@ -97,7 +97,15 @@ Why the order:
   `testSpendControlIsTheMonthlyBlockWhereAMeterExists`,
   `testOverQuotaKeepsThePrimaryAndSaysWhetherTheLimitIsIdentified`)
 - **The popover leads with the limit that owns the menu-bar warning** (maintainer ruling
-  2026-12-08). An amber weekly slot `wk30%`, a red `⚠wk 9%` or a weekly block `⚠wk 0%` makes the
+  2026-12-08). **One decision names that limit** for every surface — the bar's held shape and
+  weekly slot, the hero, its verdict, the strip and the weekly hover: `warningOwner`, read from
+  Core's one ranking (`rankedLongLimit`: the secondary weekly, the monthly and a seven-day
+  primary; worst tier, then the nearer reset). Only the two warning tiers count, never a held
+  state alone, so a monthly rollover's held red cannot become a weekly warning about an on-pace
+  week (`WeeklyLeadTests.testAMonthlyRolloverHoldClaimsNoWeeklyWarning`). A weekly-only plan's
+  red week and a red monthly name the same limit on the bar and in the popover whichever resets
+  first (`testABarAndPopoverNameOneRedLimitWhicheverResetIsNearer`); the week keeps its own
+  colour on the hero when the monthly owns the warning. An amber weekly slot `wk30%`, a red `⚠wk 9%` or a weekly block `⚠wk 0%` makes the
   weekly the hero; an urgent five-hour runway `◔~20m` or a five-hour red keeps the five-hour,
   because each takes the bar back too. One decision, `DisplayFormatter.weeklyLead`, reads the
   bar's own shapes (`weeklyOwnerShape`, `steadyWeeklySlot`) and the exhaustion arm without hero
@@ -382,7 +390,8 @@ It shows only when all of these hold:
 
 - the reading is fresh (a tier from frozen data would be a confident claim);
 - there is no hard block (the blocking limit has the hero);
-- the monthly ([state](state.md#long-limits-as-states)) is *ahead of pace* or *nearly spent*;
+- the monthly is **the ranked warning** (`rankedWarning`: the head of the ranking, ahead of pace
+  or nearly spent) — a weekly or seven-day primary ranked first takes no strip under it;
 - that limit is not already the hero.
 
 **Never two.** There is one monthly. An elevated weekly beside it keeps its tier word in its
@@ -444,7 +453,7 @@ source tag repeats at its foot. (`otherLimitsSection`, `OtherLimitsSectionView`;
 | Value | Percent left, bare; `—` when unknown, never `100%`. A stale weekly row adds the time it was read: `9% · at 9:15 pm` |
 | Tier word | ` · on pace`, ` · runs out early`, ` · nearly spent` / ` · nearly reached`, ` · spent` / ` · reached` on a weekly or monthly with a fresh assessment. The row the strip names drops it: the strip already says it |
 | Reset | `· resets [clock]` below a day, `· resets [date]` for a day or wider and for the monthly; the weekly adds `· day [n] of [days]` (`· day 4 of 7`); `not started`; `reset unknown`. Full date and time on hover and for VoiceOver |
-| Dot | The weekly and monthly take their tier's colour when fresh and assessed ([display semantics](display-semantics.md#colours)); an unassessed weekly (no reset, or not started) falls back to the threshold dot and an unassessed monthly to its forecast dot. A **stale weekly** is grey (a confirmed weekly block stays red). The **five-hour** row takes its own assessment (`fiveHourCue`, `FiveHourAssessment`), the one the weekly notice's "fine" reads: runs out before its reset → amber at least (red past the threshold); the reset comes first on measured evidence → green, even at 88 % used with thirty minutes to go; unknown (no burn measured yet) → never green: grey, or the threshold's amber or red. Model windows take the threshold dot. No dot when the value is unknown |
+| Dot | The weekly and monthly take their tier's colour when fresh and assessed ([display semantics](display-semantics.md#colours)); an unassessed weekly (no reset, or not started) falls back to the threshold dot and an unassessed monthly to its forecast dot. A **stale weekly** is grey (a confirmed weekly block stays red). The **five-hour** row takes its own assessment (`fiveHourCue`, `FiveHourAssessment`), the one the weekly notice's "fine" reads: runs out before its reset → amber at least (red past the threshold); the reset comes first on measured evidence → green, even at 88 % used with thirty minutes to go; unknown (no burn measured yet) → neutral grey, whatever its utilisation — neither "has room" nor "runs out" is known. Model windows take the threshold dot. No dot when the value is unknown |
 | Monthly lines | `[used] of [limit]` and the meta line ([credits](credits-and-monthly-limits.md#the-hero-and-its-lines)) |
 
 - **Blocked by another limit:** in a fresh hard block that has a [block episode](state.md#blocks-are-episodes)

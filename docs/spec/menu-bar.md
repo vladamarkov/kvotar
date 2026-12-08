@@ -186,7 +186,9 @@ What each placeholder means is [display semantics'](display-semantics.md#unknown
 ### The steady weekly slot
 
 The maintainer ruled on 2026-12-08: while the **secondary weekly** is ahead of its pace (the amber
-tier, by the unchanged rule in [state](state.md#long-limits-as-states)), the row keeps its five-hour
+tier, by the unchanged rule in [state](state.md#long-limits-as-states)) and owns the warning — the
+head of the one ranking (`DisplayFormatter.warningOwner`), so a monthly pool ahead of its month
+with a nearer reset takes precedence — the row keeps its five-hour
 percentage and puts what is left of the weekly in the slot: `CL 71% wk30%`. It holds there for as
 long as the weekly is amber, and the countdown returns when the warning clears. Reason: the
 seven-second reminder could pass unseen, and a reader glancing at the bar should see which limit
@@ -256,6 +258,12 @@ pulse, no cycle. (`DisplayFormatter.longLimitBlockShape`; tests
   gone". The monthly's `⚠mo` keeps ordinary ink, and so does every other percentage.
   (`MenuBarPercentTone`; `MenuBarItemView` columns; test
   `WeeklyLeadTests.testRedInkIsTheHeldWeeklysAlone`)
+- **One owner for the held shapes.** `⚠wk` and `⚠mo` hold for the limit `warningOwner` names —
+  the head of Core's one ranking (`rankedLongLimit`), which includes a weekly-only plan's
+  seven-day primary — and only for a real red tier, never a held state alone. When that primary
+  is the red owner, no other limit takes the bar: a red monthly with a later reset stays a row in
+  the popover. (`WeeklyLeadTests.testABarAndPopoverNameOneRedLimitWhicheverResetIsNearer`,
+  `testAMonthlyRolloverHoldClaimsNoWeeklyWarning`)
 - **A weekly-only plan keeps its ordinary string**: its weekly is the primary window and already
   the main number, so red reads `CX 9% ↻4d` in ordinary ink with a red dot, never `⚠wk`; amber
   reads `CX 15% ↻39h00m` with an amber dot. The dot follows the one weekly rule
