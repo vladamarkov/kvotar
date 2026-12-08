@@ -130,8 +130,39 @@ final class WeeklySlotTests: XCTestCase {
                            "\(tool) in \(racing.state): \(racing.menu.fullString)")
             XCTAssertEqual(racing.menu.timeSlotTone, MenuBarSlotTone.plain, "\(tool)")
 
+            XCTAssertEqual(racing.state, .atRisk, "\(tool)")
+            XCTAssertEqual(racing.menu.dot, .red, "\(tool)")
+
             let cooled = bar(reading(tool, weeklyUsed: 70, weekLeft: 4 * day))
             XCTAssertEqual(cooled.menu.timeSlot, "wk30%", "\(tool)")
+        }
+    }
+
+    /// **The runway decision is the existing one** (M4): a short estimate whose reset comes
+    /// first is not a runway, and a non-urgent five-hour amber is not either — both keep the
+    /// weekly slot, on the state the classifier gives them, and the popover agrees on the dot.
+    func testANonUrgentFiveHourKeepsTheWeeklySlot() {
+        for tool in Tool.allCases {
+            let cases: [(String, Double, Double, Double, AppState)] = [
+                ("the reset comes first", 90, 30, 45, .limitAheadOfPace),
+                ("a five-hour amber", 80, 200, 90, .elevated),
+            ]
+            for (label, used, resetMinutes, runway, expected) in cases {
+                let s = reading(tool, primaryUsed: used, weeklyUsed: 70, weekLeft: 4 * day,
+                                primaryResetMinutes: resetMinutes)
+                let f = Forecast(tool: tool, tier: .fullRunway, runwayMinutes: runway,
+                                 burnRatePerMin: 0.5, isEstimate: false, pollCount: 10)
+                let (state, menu) = bar(s, forecast: f)
+                XCTAssertEqual(state, expected, "\(tool): \(label)")
+                XCTAssertEqual(menu.fullString,
+                               "\(tool.menuBarPrefix) \(Fmt.percentLeft(used)) wk30%",
+                               "\(tool): \(label)")
+                XCTAssertEqual(menu.dot, .amber, "\(tool): \(label)")
+                let popoverDot = tool == .claude
+                    ? DisplayFormatter.claude(state: state, snapshot: s, forecast: f, now: now).dot
+                    : DisplayFormatter.codex(state: state, snapshot: s, forecast: f, now: now).dot
+                XCTAssertEqual(popoverDot, menu.dot, "\(tool): \(label)")
+            }
         }
     }
 
@@ -436,7 +467,7 @@ final class WeeklySlotTests: XCTestCase {
                         steady: "\(prefix) \(percent)", dot: .green,
                         fields: .init(prefix: prefix, percent: percent, slot: nil))
                     starts.insert(width(MenuBarLineView(line: bare, size: size, dotDiameter: 5)))
-                    for slot in ["↻2h04m", "wk30%"] {
+                    for slot in ["↻2h04m", "wk30%", "◔~20m"] {
                         let full = MenuBarRender.TextLine(
                             steady: "\(prefix) \(percent) \(slot)", dot: .green,
                             fields: .init(prefix: prefix, percent: percent, slot: slot,
@@ -451,6 +482,64 @@ final class WeeklySlotTests: XCTestCase {
             }
             XCTAssertEqual(starts.count, 1, "\(size)pt: the slot column starts at \(starts)")
             XCTAssertEqual(slotEnds.count, 1, "\(size)pt: the same slot ends at \(slotEnds)")
+        }
+    }
+
+    // MARK: The paired fixtures (M7)
+
+    /// Every frame the pairs use states the rank and the tier its own numbers produce, through
+    /// the classifier — a fixture cannot describe a state its inputs would never reach.
+    func testEveryPairFrameStatesWhatItsNumbersClassifyAs() {
+        for f in LongLimitFixture.pairFrames {
+            XCTAssertEqual(f.snapshot.longLimit(now: now)?.tier, f.expectedTier, f.name)
+            let state = StateEngine.classify(
+                StateInputs(tool: f.tool, snapshot: f.snapshot, health: .healthy,
+                            forecast: f.forecast ?? calmForecast, trigger: .poll, now: now),
+                isStale: false)
+            XCTAssertEqual(state, f.state, f.name)
+        }
+    }
+
+    /// **Each pair draws the strings the visual check is for**, and the popover each row sits
+    /// over agrees with it on the dot.
+    func testThePairsDrawTheirCases() {
+        let expected: [String: [String]] = [
+            "pair-claude-amber-over-codex-five-hour": ["CL 71% wk30%", "CX 7% ↻8m"],
+            "pair-codex-amber-under-claude": ["CL 62% ↻1h52m", "CX 76% wk30%"],
+            "pair-claude-amber-over-codex-weekly-only": ["CL 71% wk30%", "CX 100% ↻4d"],
+            "pair-claude-nine-left-four-days": ["CL ⚠wk 9% ↻4d", "CX 7% ↻8m"],
+            "pair-claude-nine-left-three-hours": ["CL 71% ↻3h46m", "CX 7% ↻8m"],
+            "pair-claude-urgent-runway": ["CL 20% ◔~20m", "CX 76% wk30%"],
+        ]
+        XCTAssertEqual(Set(expected.keys), Set(LongLimitFixture.pairs.map(\.name)))
+        for pair in LongLimitFixture.pairs {
+            let render = DisplayFormatter.menuBarRender(mode: .bothStacked,
+                                                        claude: pair.claude.menuBar,
+                                                        codex: pair.codex.menuBar)
+            XCTAssertEqual(render.lines.map(\.text), expected[pair.name], pair.name)
+            XCTAssertEqual(render.lines.map(\.dot),
+                           [pair.claude.displayDot, pair.codex.displayDot], pair.name)
+            XCTAssertTrue(render.lines.allSatisfy { $0.fields != nil }, pair.name)
+        }
+    }
+
+    /// In every pair whose rows both draw the ordinary shape, the two rows' slot columns start
+    /// at one x: each row without its slot measures the same.
+    func testThePairsRowsLineUp() {
+        for pair in LongLimitFixture.pairs {
+            let render = DisplayFormatter.menuBarRender(mode: .bothStacked,
+                                                        claude: pair.claude.menuBar,
+                                                        codex: pair.codex.menuBar)
+            let ordinary = render.lines.compactMap(\.fields).filter { !$0.percent.contains("⚠") }
+            guard ordinary.count == 2 else { continue }
+            let starts = Set(ordinary.map { f in
+                width(MenuBarLineView(
+                    line: MenuBarRender.TextLine(
+                        steady: "\(f.prefix) \(f.percent)", dot: .green,
+                        fields: .init(prefix: f.prefix, percent: f.percent, slot: nil)),
+                    size: 9, dotDiameter: 5))
+            })
+            XCTAssertEqual(starts.count, 1, "\(pair.name): \(starts)")
         }
     }
 }

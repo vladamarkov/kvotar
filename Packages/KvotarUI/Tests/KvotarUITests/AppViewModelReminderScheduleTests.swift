@@ -566,12 +566,21 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         XCTAssertNotNil(LongLimitFixture.named("claude-five-hour-outranks-the-weekly"))
         XCTAssertNil(LongLimitFixture.named("claude-limit-nearly-spend"))
         XCTAssertNil(LongLimitFixture.named(""))
+        // A pair forces both rows; a single frame one; an unknown name nothing.
+        for pair in LongLimitFixture.pairs {
+            let forced = LongLimitFixture.forced(pair.name)
+            XCTAssertEqual(forced[.claude]?.name, pair.claude.name, pair.name)
+            XCTAssertEqual(forced[.codex]?.name, pair.codex.name, pair.name)
+        }
+        XCTAssertEqual(LongLimitFixture.forced("codex-limit-ahead-of-pace").keys.sorted {
+            $0.rawValue < $1.rawValue }, [.codex])
+        XCTAssertTrue(LongLimitFixture.forced("pair-nonsense").isEmpty)
     }
 
     /// Nothing is forced unless the environment says so, which is what keeps the override out of
     /// every ordinary run — including this test suite.
     func testNoFixtureIsForcedByDefault() {
-        XCTAssertNil(AppViewModel.menuBarFixture)
+        XCTAssertTrue(AppViewModel.menuBarFixtures.isEmpty)
     }
 
     // MARK: Helpers

@@ -707,6 +707,15 @@ public final class AppViewModel: ObservableObject {
     /// Rebuilds one tool's display state from its retained inputs against `now`, mapping the live /
     /// cached distinction onto the formatter's `pollAsOf` (quota freshness `asOf`) and `staleAsOf`.
     func renderDisplay(tool: Tool, now: Date) {
+        // The diagnostics override draws the popover from the same frame as the row, so the
+        // look it exists for sees one reading on both surfaces.
+        if let fixture = Self.menuBarFixtures[tool] {
+            switch tool {
+            case .claude: claudeState = fixture.claude
+            case .codex:  codexState = fixture.codex
+            }
+            return
+        }
         guard let render = lastRender[tool] else { return }
         switch render {
         case let .live(snapshot, forecast, state, attribution, offMachine, fastBurnDelta,
@@ -994,7 +1003,7 @@ public final class AppViewModel: ObservableObject {
     /// leave a fabricated red episode behind for the next launch to restore. The other tool's
     /// rows are untouched — only the forced one is silent.
     private func persistEpisode(tool: Tool, limit: BlockEpisode.Limit, value: String?) {
-        guard Self.menuBarFixture?.tool != tool else { return }
+        guard Self.menuBarFixtures[tool] == nil else { return }
         onPersistReminderEpisode?(tool, limit, value)
     }
 
@@ -1090,19 +1099,20 @@ public final class AppViewModel: ObservableObject {
     }
 
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
-        if let fixture = Self.menuBarFixture, fixture.tool == tool { return fixture.menuBar }
+        if let fixture = Self.menuBarFixtures[tool] { return fixture.menuBar }
         return tool == .claude ? claudeMenu : codexMenu
     }
 
-    /// Diagnostics only: forces one `LongLimitFixture` onto the live status item so the amber and
-    /// red phases can be watched on a real menu bar. Read once, never persisted, never surfaced —
-    /// there is no fixture setting (the `KVOTAR_MAX_POPOVER_HEIGHT` precedent). The owner's own
-    /// account has never reached the nearly-spent line, so without this the shipped colour and
-    /// pulse could only ever be looked at in a PNG.
-    static let menuBarFixture: LongLimitFixture? = {
+    /// Diagnostics only: forces a `LongLimitFixture` — or a pair, one per row — onto the live
+    /// status item and the popover so the amber and red phases can be watched on a real menu
+    /// bar. Read once, never persisted, never surfaced — there is no fixture setting (the
+    /// `KVOTAR_MAX_POPOVER_HEIGHT` precedent). The owner's own account has never reached the
+    /// nearly-spent line, so without this the shipped colour and pulse could only ever be looked
+    /// at in a PNG.
+    static let menuBarFixtures: [Tool: LongLimitFixture] = {
         guard let name = ProcessInfo.processInfo.environment["KVOTAR_MENU_BAR_FIXTURE"],
-              !name.isEmpty else { return nil }
-        return LongLimitFixture.named(name)
+              !name.isEmpty else { return [:] }
+        return LongLimitFixture.forced(name)
     }()
 }
 
