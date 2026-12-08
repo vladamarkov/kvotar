@@ -682,8 +682,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// gate that suppresses false alarms at a window's open must never suppress a genuine late
     /// one.
     ///
-    /// **The secondary weekly's nearly-spent is pace-gated** (`paceGatedNearlySpent`, owner
-    /// ruling 2026-12-08): at or past the line *and* a week-to-date pace that projects past
+    /// **A weekly's nearly-spent is pace-gated** (`paceGatedNearlySpent`, owner ruling
+    /// 2026-12-08; the secondary and the seven-day primary alike): at or past the line *and* a week-to-date pace that projects past
     /// 100 % by the reset. 9 % left with four days to go will run out early and is red; 9 % left
     /// with three hours to go will not, and is calm — the popover still states the figure, but
     /// nothing turns red and nothing is announced about a week that is about to refill. The
@@ -736,9 +736,10 @@ public struct QuotaSnapshot: Sendable, Equatable {
     ///
     /// **An unanchored or reset-less limit yields nothing**, per §11.3: no reset means no pace
     /// claim and no position to be nearly spent *at* — consistent with REV-57/REV-64, where a
-    /// window that never started cannot be over-spent. The **primary** window is never assessed
-    /// here, including a long one: Codex Plus's seven-day primary keeps its REV-65 "On pace" /
-    /// "Above pace" verdict rows and is deliberately not re-tiered by this revision (§3.3).
+    /// window that never started cannot be over-spent. The **primary** window is never listed
+    /// here: a seven-day primary is assessed by the same tier rule in `primaryWeeklyAssessment`,
+    /// and reaches the state through `rankedLongLimit`, but it is the hero on its own plan and
+    /// never gets a strip or an `OTHER LIMITS` row of its own.
     public func longLimitAssessments(now: Date) -> [LongLimitAssessment] {
         var out: [LongLimitAssessment] = []
         if let used = secondaryUsedPct, let reset = secondaryResetsAt {
@@ -798,39 +799,63 @@ public struct QuotaSnapshot: Sendable, Equatable {
         longLimitAssessments(now: now).first { $0.limit == limit }
     }
 
-    // MARK: The weekly, for notifications (Baseline §11.3/§16, REV-106 §2.3 — STEP_232)
+    // MARK: The weekly — one rule for both shapes (Baseline §11.3/§13/§16, owner ruling 2026-12-08)
 
-    /// The one primary width the weekly ladder reads. Provider-reported, never inferred: Codex
-    /// states 10 080 minutes on a Plus / Pro seat, and Claude's primary is never this wide.
+    /// The one primary width read as a weekly. Provider-reported, never inferred: Codex states
+    /// 10 080 minutes on a Plus / Pro seat, and Claude's primary is never this wide.
     public static let weeklyPrimarySeconds = 7 * 86_400
 
-    /// **The account's weekly, for §16 only** (REV-106 §2.3): the secondary window as
-    /// `longLimitAssessments` builds it, otherwise a primary whose reported width is seven days,
-    /// that is anchored, on a shape that is not low-allowance. Same tier rule, same two clocks —
-    /// with one line moved: a seven-day primary is nearly spent at
-    /// `weeklyPrimaryNearlySpentPct` (85), where its tab turns red, not at 90 (STEP_238).
+    /// Whether the primary window **is** the account's weekly: a reported seven-day width on a
+    /// shape that is not low-allowance (a Codex weekly-only plan). On this shape the five-hour
+    /// rules do not apply to the primary — Bad timing is not a state here, and its amber comes
+    /// from the weekly tier rather than from Elevated (owner ruling 2026-12-08: one weekly rule).
+    public var primaryIsWeekly: Bool {
+        primaryWindowSeconds == Self.weeklyPrimarySeconds && !isLowAllowanceShape
+    }
+
+    /// The seven-day primary, assessed by **exactly** the secondary weekly's tiers (owner ruling
+    /// 2026-12-08): amber past the grace, at least 50 % used and projecting past 110 %; red at
+    /// 90 % used or more with a pace that projects past 100 % by the reset; spent at 100 % or on
+    /// the provider's flag. `nil` when the primary is not the weekly (`primaryIsWeekly`), or has
+    /// no reading or no reset (no pace and no instance to key on).
     ///
-    /// `NotificationEngine` is the only reader. `longLimitAssessments`, `longLimitsRanked` and
-    /// `longLimit(now:)` keep excluding the primary, so the strip, ranks 5b and 10, the menu-bar
-    /// reminder and every row are untouched by this — a seven-day primary is assessed so it can
-    /// be *announced*, not so it can be re-tiered on screen.
-    ///
-    /// Out, deliberately: a monthly limit (no evidence on a monthly cycle), a per-model
-    /// allowance (it stops a model, not the account), the 30-day Free / Go primary (REV-59:
-    /// only Over quota fires there) and an unanchored weekly (no reset, so no pace and no
-    /// instance to key on).
-    public func weeklyForNotifications(now: Date) -> LongLimitAssessment? {
-        if let secondary = longLimit(.secondary, now: now) { return secondary }
-        guard primaryWindowSeconds == Self.weeklyPrimarySeconds, !isLowAllowanceShape,
-              let used = primaryUsedPct, let reset = primaryResetsAt,
+    /// It used to be a notification-only assessment with its red line at 85 %, the line Bad
+    /// timing painted the tab red at whatever the pace. That told a reader at 13 % left with
+    /// three hours to go that the week was in trouble when it was about to refill.
+    public func primaryWeeklyAssessment(now: Date) -> LongLimitAssessment? {
+        guard primaryIsWeekly, let used = primaryUsedPct, let reset = primaryResetsAt,
               let elapsed = paceElapsedPct(now: now) else { return nil }
         return LongLimitAssessment(
             limit: .primary,
             tier: Self.longLimitTier(usedPct: used, elapsedPct: elapsed,
                                      spentByFlag: rateLimitReached == true,
-                                     nearlySpentPct: StateEngine.weeklyPrimaryNearlySpentPct),
+                                     paceGatedNearlySpent: true),
             usedPct: used, elapsedPct: elapsed, resetsAt: reset,
             periodSeconds: Self.weeklyPrimarySeconds)
+    }
+
+    /// **The account's weekly**: the secondary window as `longLimitAssessments` builds it,
+    /// otherwise the seven-day primary (`primaryWeeklyAssessment`). One rule, so the ladder, the
+    /// state, the menu bar and the popover read the same tier whichever slot the weekly sits in.
+    ///
+    /// Out, deliberately: a monthly limit (no evidence on a monthly cycle), a per-model
+    /// allowance (it stops a model, not the account), the 30-day Free / Go primary (REV-59:
+    /// only Over quota fires there) and an unanchored weekly (no reset, so no pace and no
+    /// instance to key on).
+    public func weeklyAssessment(now: Date) -> LongLimitAssessment? {
+        longLimit(.secondary, now: now) ?? primaryWeeklyAssessment(now: now)
+    }
+
+    /// The long limit the **state** ranks on (ranks 5b and 10): the head of `longLimitsRanked`,
+    /// or the seven-day primary where that is worse — the same comparator, worst tier first,
+    /// then the nearer reset. The display's strip and rows keep reading `longLimitsRanked`,
+    /// which never contains the primary: on a weekly-only plan the weekly is already the hero.
+    public func rankedLongLimit(now: Date) -> LongLimitAssessment? {
+        let candidates = [longLimit(now: now), primaryWeeklyAssessment(now: now)].compactMap { $0 }
+        return candidates.min { a, b in
+            if a.tier != b.tier { return a.tier > b.tier }
+            return a.resetsAt < b.resetsAt
+        }
     }
 
     /// A window reset is only real when `resets_at` moves by more than this — the usage

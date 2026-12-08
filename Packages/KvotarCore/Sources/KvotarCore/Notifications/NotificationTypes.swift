@@ -270,7 +270,7 @@ public struct NotificationSignal: Sendable {
     /// what lets the engine retire that limit's spent `nearly_spent.*` key once the period rolls.
     public let longLimit: LongLimitAssessment?
     /// The account's weekly as the ladder reads it (REV-106 §2.3 — STEP_232):
-    /// `QuotaSnapshot.weeklyForNotifications`, the secondary window or a seven-day primary.
+    /// `QuotaSnapshot.weeklyAssessment`, the secondary window or a seven-day primary.
     /// Only a poll signal carries it, which is what keeps the ladder off every restored, stale
     /// and JSONL-delta evaluation.
     public let weekly: LongLimitAssessment?

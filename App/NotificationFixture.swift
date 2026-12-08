@@ -105,7 +105,7 @@ enum NotificationFixture: String, CaseIterable {
                 primaryWindowSeconds: s.primaryWindowSeconds,
                 isLowAllowanceShape: s.isLowAllowanceShape,
                 blockEpisode: s.blockEpisode, longLimit: s.longLimit(now: now),
-                weekly: s.weeklyForNotifications(now: now), now: now)
+                weekly: s.weeklyAssessment(now: now), now: now)
             await engine.evaluateCycle(change: change, signal: signal, now: now)
         }
     }

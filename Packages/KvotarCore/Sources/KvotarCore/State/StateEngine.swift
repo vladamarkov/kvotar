@@ -61,7 +61,8 @@ public actor StateEngine {
     /// fallback if dogfood finds amber too quiet.
     public static let longLimitProjectionPct = 110.0
     /// The long-limit red line (UI Spec §5, REV-96 §2.2/§3.10): at or past this, a monthly is
-    /// nearly spent whatever the pace, and a secondary weekly is nearly spent when its pace also
+    /// nearly spent whatever the pace, and a weekly — the secondary window or a seven-day
+    /// primary (owner ruling 2026-12-08) — is nearly spent when its pace also
     /// projects past `longLimitNearlySpentProjectionPct`; event 9 fires once for that instance.
     ///
     /// **Replay-derived, and the weakest number in this file** (STEP_196). The fleet contains
@@ -71,7 +72,7 @@ public actor StateEngine {
     /// because the evidence cannot discriminate, not because it won. Re-grade when a second
     /// exhaustion is ever recorded.
     public static let longLimitNearlySpentPct = 90.0
-    /// Where a **secondary weekly** at or past `longLimitNearlySpentPct` must be heading for it
+    /// Where a **weekly** at or past `longLimitNearlySpentPct` must be heading for it
     /// to be nearly spent (owner ruling 2026-12-08): week-to-date usage projecting past 100 % by
     /// the reset, exclusive. At exact pace the week lands on its allowance as it refills, and a
     /// red warning and a *Limit nearly spent* notification about it would tell the reader to act
@@ -86,15 +87,6 @@ public actor StateEngine {
     /// in the fleet and no completed one; 80 misses one of the three. The corpus cannot choose
     /// inside the range, and 75 is `atRiskUtilFloor`, so no new number enters the app.
     public static let weeklySecondNoticePct = 75.0
-    /// Where a **seven-day primary** is nearly spent *for notifications* (UI Spec §5, REV-106
-    /// §2.4 as amended — STEP_238): the line the weekly-only tab already turns red at, so the
-    /// notice and the red state arrive together. A notification mark only — the secondary
-    /// weekly, the monthly, rank 5b and every display reader keep `longLimitNearlySpentPct`.
-    ///
-    /// Defined as Bad timing's line rather than as a number so the two cannot drift: rank 5
-    /// is what paints that tab red, and this is the notice that goes with it (owner ruling
-    /// 2026-10-02 — at 13 % left the tab had been red for an hour and nothing had been sent).
-    public static let weeklyPrimaryNearlySpentPct = badTimingUtil
     /// The line a **model allowance** is promoted at — its own symbol since STEP_194, pinned at
     /// the value Weekly-elevated used to lend it.
     ///
@@ -133,6 +125,9 @@ public actor StateEngine {
     private var lastLivePrimaryUsedPct: [Tool: Double] = [:]
     /// Consecutive calmer poll-triggered classifications per tool (§13.4 de-escalation hysteresis).
     private var calmStreaks: [Tool: Int] = [:]
+    /// Which long limit the current rank-5b / rank-10 state was classified from, per tool — the
+    /// identity the §13.4 hold needs to let a **weekly** that has lost its warning go at once.
+    private var stateLongLimits: [Tool: BlockEpisode.Limit] = [:]
     /// §1.6 money-glyph hysteresis state, mirroring `calmStreaks` (display-only). Claude-only in
     /// practice; the map keys on Tool for uniformity.
     private var currentGlyphs: [Tool: MoneyGlyph] = [:]
@@ -154,6 +149,7 @@ public actor StateEngine {
         currentStates[tool] = nil; lastSuccessfulPollAt[tool] = nil
         lastPrimaryResetsAt[tool] = nil; lastLivePrimaryUsedPct[tool] = nil
         calmStreaks[tool] = nil; currentGlyphs[tool] = nil; glyphDemoteStreaks[tool] = nil
+        stateLongLimits[tool] = nil
     }
 
     /// After `resetAccount`, gives the engine the reset anchor of the account now live: its own
@@ -232,9 +228,21 @@ public actor StateEngine {
         let resolved = Self.resolveHysteresis(
             previous: currentStates[tool], candidate: candidate,
             calmStreak: calmStreaks[tool] ?? 0,
-            trigger: inputs.trigger, windowReset: windowReset, localActive: localActive)
+            trigger: inputs.trigger, windowReset: windowReset, localActive: localActive,
+            weeklyCalmed: Self.weeklyLostWarning(
+                previous: currentStates[tool], heldLimit: stateLongLimits[tool],
+                snapshot: degraded, now: inputs.now))
         calmStreaks[tool] = resolved.streak
         let newState = resolved.state
+        // The limit a long-limit rank is about: taken when the rank is adopted from this
+        // evaluation, kept while it is held, dropped with the rank.
+        if newState == .limitNearlySpent || newState == .limitAheadOfPace {
+            if newState == candidate {
+                stateLongLimits[tool] = degraded?.rankedLongLimit(now: inputs.now)?.limit
+            }
+        } else {
+            stateLongLimits[tool] = nil
+        }
         if newState != candidate {
             Logger.debug("De-escalation held", component: .stateEngine,
                          metadata: ["tool": tool.rawValue,
@@ -300,7 +308,7 @@ public actor StateEngine {
             extraUsageCurrency: degraded?.extraUsage?.currency,
             extraUsageCurrencyExponent: degraded?.extraUsage?.currencyExponent,
             blockEpisode: episode,
-            longLimit: degraded?.longLimit(now: inputs.now))
+            longLimit: degraded?.rankedLongLimit(now: inputs.now))
         Logger.debug("Transition: \(effectivePrevious.rawValue)→\(newState.rawValue)",
                      component: .stateEngine,
                      metadata: ["tool": tool.rawValue,
@@ -418,17 +426,42 @@ public actor StateEngine {
     /// the alarming "Claude Code is idle" banner must not linger for the 3-poll de-escalation while
     /// the burn card simultaneously shows an active local session. This fires on JSONL-delta too, so
     /// the first local write after a lull clears the banner immediately.
+    ///
+    /// And one more (owner ruling 2026-12-08): a rank-5b or rank-10 state held for a **weekly**
+    /// that has lost that warning (`weeklyCalmed`) is let go at once. The weekly's text in the
+    /// bar and the popover follows its tier on every render, so holding the colour would leave a
+    /// red or amber dot beside a plain five-hour reading for three polls. Whatever warning still
+    /// applies is the candidate, and a five-hour or monthly warning keeps its own hold.
     static func resolveHysteresis(
         previous: AppState?, candidate: AppState, calmStreak: Int,
-        trigger: StateTrigger, windowReset: Bool, localActive: Bool
+        trigger: StateTrigger, windowReset: Bool, localActive: Bool,
+        weeklyCalmed: Bool = false
     ) -> (state: AppState, streak: Int) {
         guard let previous else { return (candidate, 0) }
         guard candidate.priorityRank > previous.priorityRank else { return (candidate, 0) }
         if windowReset || candidate == .idleFallback { return (candidate, 0) }
         if previous == .offMachineBurn && localActive { return (candidate, 0) }
+        if weeklyCalmed { return (candidate, 0) }
         guard trigger == .poll else { return (previous, calmStreak) }
         let streak = calmStreak + 1
         return streak >= deEscalationCalmPolls ? (candidate, 0) : (previous, streak)
+    }
+
+    /// Whether the held state is a long-limit rank about a **weekly** (the secondary window or a
+    /// seven-day primary) whose own tier no longer supports it: red held while the weekly is now
+    /// below the red line, amber held while it is now on pace. A monthly, or a rank whose limit
+    /// is unknown, is never let go early.
+    static func weeklyLostWarning(previous: AppState?, heldLimit: BlockEpisode.Limit?,
+                                  snapshot: QuotaSnapshot?, now: Date) -> Bool {
+        guard let previous, let heldLimit, heldLimit != .monthly, let snapshot else { return false }
+        let tier = heldLimit == .primary
+            ? snapshot.primaryWeeklyAssessment(now: now)?.tier
+            : snapshot.longLimit(.secondary, now: now)?.tier
+        switch previous {
+        case .limitNearlySpent: return (tier ?? .onPace) < .nearlySpent
+        case .limitAheadOfPace: return (tier ?? .onPace) < .aheadOfPace
+        default: return false
+        }
     }
 
     /// §1.6 money-glyph hysteresis — the same escalate-now / demote-after-N rule as
@@ -508,7 +541,12 @@ public actor StateEngine {
         // One assessment, read by ranks 5b and 10 below (Baseline §19). Computed off the same
         // degraded snapshot everything else here reads, so a limit whose reset has passed is
         // already gone rather than being tiered from a window that no longer exists.
-        let longLimit = snapshot.longLimit(now: inputs.now)
+        // The seven-day primary is in it too (`rankedLongLimit`): on a weekly-only plan the
+        // primary *is* the weekly, and one weekly rule decides its red and its amber.
+        let longLimit = snapshot.rankedLongLimit(now: inputs.now)
+        // On that shape the five-hour ranks that read the primary's position against a short
+        // horizon — Bad timing and Elevated — do not apply: the weekly tier replaces them.
+        let primaryIsWeekly = snapshot.primaryIsWeekly
 
         // 2. Spend control reached / hard block. **Both tools since STEP_193** (REV-96 §3.1):
         //    a monthly pool at its ceiling is a block whether or not the provider says so, which
@@ -551,16 +589,19 @@ public actor StateEngine {
             return .atRisk
         }
 
-        // 5. Bad timing — util ≥ 85% AND reset ≥ 90 min away.
-        if let util, util >= Self.badTimingUtil,
+        // 5. Bad timing — util ≥ 85% AND reset ≥ 90 min away. **Not on a seven-day primary**
+        //    (owner ruling 2026-12-08): there the reset is days away whenever it is reached, so
+        //    the rank was a position test that turned the tab red at 85 % whatever the pace.
+        //    Red on that shape comes from the weekly tier (5b), At risk, or a block.
+        if !primaryIsWeekly, let util, util >= Self.badTimingUtil,
            let minutesToReset = minutesToReset(snapshot, now: inputs.now),
            minutesToReset >= Self.badTimingResetDistanceMin {
             return .badTiming
         }
 
-        // 5b. Limit nearly spent (REV-96 §2.3 — STEP_194) — a secondary window or monthly pool
-        //     at or past `longLimitNearlySpentPct`; the secondary weekly also needs a pace that
-        //     projects past 100 % by its reset (the assessment's rule). Red. Ranked here so a
+        // 5b. Limit nearly spent (REV-96 §2.3 — STEP_194) — a weekly (the secondary window, or a
+        //     seven-day primary) or a monthly pool at or past `longLimitNearlySpentPct`; a weekly
+        //     also needs a pace that projects past 100 % by its reset (the assessment's rule). Red. Ranked here so a
         //     five-hour *red* state (At risk, Bad timing) still speaks first while a five-hour
         //     amber does not: a limit that is about to stop you outranks Elevated.
         //
@@ -598,7 +639,9 @@ public actor StateEngine {
         //    comparison alone is unlosable, and 5% weekly used classified Elevated for 19% of an
         //    evening. No reset time, no runway, or no pace claim → gate cannot fire. At-risk and
         //    Fast-burn above are deliberately not pace-gated — they backstop the late-window burst.
-        if util != nil, let runway,
+        //    **Not on a seven-day primary** (owner ruling 2026-12-08): one amber rule per weekly,
+        //    and on that shape it is the weekly tier at rank 10 below.
+        if !primaryIsWeekly, util != nil, let runway,
            let minutesToReset = minutesToReset(snapshot, now: inputs.now),
            runway < minutesToReset,
            snapshot.paceExceeded(now: inputs.now) == true {
