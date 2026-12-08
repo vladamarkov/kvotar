@@ -1529,6 +1529,32 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         await settleWrites()
     }
 
+    /// Holds the store's writer from another thread until the returned closure is called;
+    /// returns once held. Calling the closure more than once is harmless.
+    private func holdWriterUntilReleased() -> () -> Void {
+        let store = self.store!
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        writerHolds.append(Task.detached {
+            try? await store.withPool { pool in
+                try pool.write { _ in
+                    held.signal()
+                    release.wait()
+                }
+            }
+        })
+        held.wait()
+        return { release.signal() }
+    }
+
+    private func healthRowCount(_ store: SQLiteStore) async throws -> Int {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_health_events") ?? 0
+            }
+        }
+    }
+
     /// Holds the store's writer from another thread until `seconds` pass; returns once held.
     private func holdWriter(_ seconds: TimeInterval) {
         let store = self.store!
@@ -1839,16 +1865,22 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
     /// it: the hold's deadline is already saved by the accepting write. The running coordinator
     /// holds, and a fresh one, on its own connection to the same database file, restores the
     /// hold before its first poll.
+    ///
+    /// The writer stays held until the test lets it go, after the fresh coordinator's restore
+    /// and the checks on it, so the hold can only have come from the saved setting. The
+    /// restore's own forecast-log write waits out the store's busy timeout behind the held
+    /// writer and is dropped; that costs a few seconds, not correctness.
     func testAnAcceptedHoldIsSavedWithTheAcceptance() async throws {
         try await recordPreviousWeek()
         network.script(.answer(429, ["Retry-After": "300"], "{}"))
-        var blocked = false
+        var release: (() -> Void)?
+        defer { release?() }
         coordinator.onHistoryOutcomeForTesting = { [unowned self] outcome, accepted in
-            if accepted, case .rateLimited = outcome { blocked = true; self.holdWriter(8) }
+            if accepted, case .rateLimited = outcome { release = self.holdWriterUntilReleased() }
         }
         let started = Date()
         let cycle = Task { await self.coordinator.codexCycleForTesting(interval: 1) }
-        let reached = await until { blocked }
+        let reached = await until { release != nil }
         XCTAssertTrue(reached)
         XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 280)
         let store = try SQLiteStore(path: directory.appendingPathComponent("kvotar.sqlite").path)
@@ -1856,19 +1888,17 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let epoch = try XCTUnwrap(saved.flatMap(TimeInterval.init),
                                   "saved before the health write")
         XCTAssertGreaterThan(epoch - started.timeIntervalSince1970, 280)
-        let rows = try await store.withPool { pool in
-            try pool.read { db in
-                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_health_events") ?? 0
-            }
-        }
+        var rows = try await healthRowCount(store)
         XCTAssertEqual(rows, 0, "the health write is still blocked")
 
         let relaunched = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter(),
                                          store: store)
         await relaunched.restoreForTesting()
-        XCTAssertLessThan(Date().timeIntervalSince(started), 8, "checked while still blocked")
+        rows = try await healthRowCount(store)
+        XCTAssertEqual(rows, 0, "restored while the health write is still blocked")
         XCTAssertGreaterThan(relaunched.holdRemainingForTesting(tool: .codex), 280)
         XCTAssertGreaterThan(relaunched.firstPollDelayForTesting(tool: .codex), 280)
+        release?()
         _ = await cycle.value
         await awaitHealthRow()
     }
