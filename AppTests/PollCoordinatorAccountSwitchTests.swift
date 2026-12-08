@@ -95,22 +95,10 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        await SyntheticDatabaseTeardown.finish(coordinator: coordinator, store: store,
+                                               directory: directory)
         coordinator = nil
         store = nil
-        // The folder is removed after the whole class: background work the coordinator started
-        // (the daily report, the table rebuild) may still hold the database open for a moment,
-        // and a database file must not be unlinked while it is open.
-        Self.used.append(directory)
-    }
-
-    private static var used: [URL] = []
-
-    override class func tearDown() {
-        MainActor.assumeIsolated {
-            for directory in used { try? FileManager.default.removeItem(at: directory) }
-            used.removeAll()
-        }
-        super.tearDown()
     }
 
     private func makeCoordinator(viewModel: AppViewModel) -> PollCoordinator {
