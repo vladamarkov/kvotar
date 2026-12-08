@@ -175,6 +175,13 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
 
     override func tearDown() async throws {
         loop?.cancel()
+        await loop?.value
+        // Nothing may still write to the database when its files are deleted: every writer
+        // hold is released, then one more write waits for whatever was queued behind it.
+        await settleWrites()
+        // Then the connections are closed, so the files are never unlinked while in use; work
+        // still winding down gets an error, which it already ignores.
+        try? await store?.withPool { pool in try pool.close() }
         coordinator = nil
         adapter = nil
         store = nil
@@ -1114,18 +1121,44 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         return network.usageTimes.count >= count
     }
 
+    /// The tasks holding the writer, awaited before the database is closed.
+    private var writerHolds: [Task<Void, Never>] = []
+
+    /// Waits for every writer hold to end, then for one write queued after them.
+    private func settleWrites() async {
+        for hold in writerHolds { await hold.value }
+        writerHolds.removeAll()
+        try? await store?.withPool { pool in try pool.write { _ in } }
+    }
+
+    /// Lets a history 429's bookkeeping finish before the test ends: the writer hold released,
+    /// the health row written.
+    private func awaitHealthRow() async {
+        await settleWrites()
+        for _ in 0..<250 {
+            let rows = try? await store.withPool { pool in
+                try pool.read { db in
+                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_health_events") ?? 0
+                }
+            }
+            if (rows ?? 0) > 0 { break }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        await settleWrites()
+    }
+
     /// Holds the store's writer from another thread until `seconds` pass; returns once held.
     private func holdWriter(_ seconds: TimeInterval) {
         let store = self.store!
         let held = DispatchSemaphore(value: 0)
-        Task.detached {
+        writerHolds.append(Task.detached {
             try? await store.withPool { pool in
                 try pool.write { _ in
                     held.signal()
                     Thread.sleep(forTimeInterval: seconds)
                 }
             }
-        }
+        })
         held.wait()
     }
 
@@ -1205,6 +1238,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertEqual(network.usageTimes.count, 2, "no ordinary request during the hold")
         XCTAssertGreaterThan(coordinator.holdRemainingForTesting(tool: .codex), 280)
         await stopLoop()
+        await awaitHealthRow()
     }
 
     // MARK: Fix round 2: deadline, proof, plain file
@@ -1321,6 +1355,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let times = network.usageTimes
         await stopLoop()
         XCTAssertTrue(third, "the next ordinary request came before the bookkeeping ended")
+        await awaitHealthRow()
         let gap = try thirdGap(times)
         XCTAssertGreaterThanOrEqual(gap, 5)
         XCTAssertLessThan(gap, 10)
@@ -1374,6 +1409,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         await claudeLoop.value
         await stopLoop()
         XCTAssertTrue(third, "the next ordinary request came before the bookkeeping ended")
+        await awaitHealthRow()
         let gap = try thirdGap(times)
         XCTAssertGreaterThanOrEqual(gap, 5)
         XCTAssertLessThan(gap, 12)
@@ -1452,6 +1488,7 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertGreaterThan(relaunched.holdRemainingForTesting(tool: .codex), 280)
         XCTAssertGreaterThan(relaunched.firstPollDelayForTesting(tool: .codex), 280)
         _ = await cycle.value
+        await awaitHealthRow()
     }
 
     /// Successful polls keep returning a weekly reset that passed more than the tolerance ago:
