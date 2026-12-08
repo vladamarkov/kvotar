@@ -207,7 +207,8 @@ struct MenuBarLayers: View {
                         // Both-stacked: two ~9pt rows, a status dot each (§1.0).
                         VStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                MenuBarLineView(line: line, size: 9, dotDiameter: 5, motion: motion)
+                                MenuBarLineView(line: line, size: 9, dotDiameter: 5, motion: motion,
+                                                percentTemplates: lines.compactMap(\.fields?.percent))
                             }
                         }
                     }
@@ -245,6 +246,9 @@ struct MenuBarLineView: View {
     /// means "do not scale", which is every row.
     var minimumScale: CGFloat = 1
     var motion: MenuBarLayerMotion = .live(pulseDelay: 0)
+    /// The other rows' percentages, so the percentage column is as wide as the widest one shown
+    /// and a held `⚠wk 9%` does not push its slot past the peer row's.
+    var percentTemplates: [String] = []
 
     /// Reduced motion keeps the colour and drops the pulse (REV-97 §2.8): the reminder carries
     /// information, and the pulse only draws the eye to it.
@@ -298,12 +302,11 @@ struct MenuBarLineView: View {
     private var font: Font { .system(size: size, weight: .regular).monospacedDigit() }
 
     /// The steady string as three columns (owner ruling 2026-12-08): a prefix column as wide as
-    /// the wider of the two prefixes, a percentage column at least as wide as `100%`, and the
-    /// slot. In the stacked mode both rows therefore start their percentages and their slots at
-    /// the same x for any one-, two- or three-digit percentage; a wider percent (a held
-    /// `⚠wk 8%`) pushes its own slot along rather than clipping. The slot column also reserves
-    /// `slotReserve`, so the countdown a weekly slot replaced fits back into the same width when
-    /// the warning clears.
+    /// the wider of the two prefixes, a percentage column as wide as the widest of `100%` and
+    /// every displayed row's percentage, and the slot. In the stacked mode both rows therefore
+    /// start their percentages and their slots at the same x for any one-, two- or three-digit
+    /// percentage, and beside a held `⚠wk 9%` too. The slot column also reserves `slotReserve`,
+    /// so the item keeps one width from the countdown to the weekly slot and back.
     @ViewBuilder
     private func columns(_ fields: MenuBarRender.TextLine.Fields) -> some View {
         HStack(spacing: size * 0.3) {
@@ -312,14 +315,14 @@ struct MenuBarLineView: View {
                 Text(fields.prefix).font(font)
             }
             ZStack(alignment: .leading) {
-                Text(Self.percentTemplate).font(font).hidden()
+                ForEach(Self.distinct([Self.percentTemplate] + percentTemplates), id: \.self) {
+                    Text($0).font(font).hidden()
+                }
                 Text(fields.percent).font(font)
             }
             if let slot = fields.slot {
                 ZStack(alignment: .leading) {
-                    if let reserve = fields.slotReserve {
-                        Text(reserve).font(font).hidden()
-                    }
+                    ForEach(Self.distinct(fields.slotReserve), id: \.self) { Text($0).font(font).hidden() }
                     slotText(slot, tone: fields.slotTone)
                 }
             }
@@ -332,6 +335,13 @@ struct MenuBarLineView: View {
     /// What the prefix and percentage columns reserve their widths against.
     static let prefixTemplates = [Tool.claude.menuBarPrefix, Tool.codex.menuBarPrefix]
     static let percentTemplate = "100%"
+
+    /// Width templates without repeats — `ForEach` needs unique identities, and two rows can
+    /// show the same percentage.
+    static func distinct(_ strings: [String]) -> [String] {
+        var seen: Set<String> = []
+        return strings.filter { seen.insert($0).inserted }
+    }
 
     /// The slot's text. The steady weekly slot is amber and, while its onset pulse runs, dims
     /// and returns on the reminder's floor and cycle — the text alone, never the dot or the

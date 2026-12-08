@@ -117,9 +117,11 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     public let longLimits: LongLimitReading
     /// What the time slot says — `.weekly` for the steady weekly slot, `.plain` otherwise.
     public let timeSlotTone: MenuBarSlotTone
-    /// The slot the steady weekly slot stands in for — the five-hour countdown — so the item can
-    /// reserve the wider of the two and keep its width when the warning clears. `nil` otherwise.
-    public let timeSlotReserve: String?
+    /// The strings the slot column reserves its width against besides its own: on a reading whose
+    /// weekly could take the slot, the widest countdown and the widest weekly slot, on **both**
+    /// sides of the warning, so the item keeps one width from the countdown to the weekly slot
+    /// and back. Empty otherwise.
+    public let timeSlotReserve: [String]
 
     /// The §2.1 reminder strings this tool cycles through while a long limit carries a warning
     /// tier — `CL ⚠wk 8%` — **most severe first** (REV-97 §2.3). Empty is the ordinary case:
@@ -153,7 +155,7 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     public init(prefix: String, dot: StatusDot, percentText: String, timeSlot: String?,
                 glyph: MoneyGlyph = .none, moneySymbol: String = "$",
                 longLimits: LongLimitReading = .unknown,
-                timeSlotTone: MenuBarSlotTone = .plain, timeSlotReserve: String? = nil) {
+                timeSlotTone: MenuBarSlotTone = .plain, timeSlotReserve: [String] = []) {
         self.prefix = prefix
         self.dot = dot
         self.percentText = percentText
@@ -206,12 +208,12 @@ public struct MenuBarRender: Sendable, Equatable {
             public let percent: String
             public let slot: String?
             public let slotTone: MenuBarSlotTone
-            /// The string the slot column reserves its width against besides its own — the
-            /// countdown a weekly slot replaced.
-            public let slotReserve: String?
+            /// The strings the slot column reserves its width against besides its own
+            /// (`ToolMenuBarDisplay.timeSlotReserve`).
+            public let slotReserve: [String]
 
             public init(prefix: String, percent: String, slot: String?,
-                        slotTone: MenuBarSlotTone = .plain, slotReserve: String? = nil) {
+                        slotTone: MenuBarSlotTone = .plain, slotReserve: [String] = []) {
                 self.prefix = prefix
                 self.percent = percent
                 self.slot = slot

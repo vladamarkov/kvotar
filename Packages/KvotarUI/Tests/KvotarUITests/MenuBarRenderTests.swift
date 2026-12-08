@@ -229,7 +229,8 @@ final class MenuBarRenderTests: XCTestCase {
         XCTAssertEqual(amber.reminders, [])
         XCTAssertEqual(amber.fullString, "CL 71% wk30%")
         XCTAssertEqual(amber.timeSlotTone, .weekly)
-        XCTAssertEqual(amber.timeSlotReserve, "↻3h46m", "the countdown it stands in for")
+        XCTAssertEqual(amber.timeSlotReserve, ["↻4h59m", "wk50%", "↻3h46m"],
+                       "the widest countdown, the widest weekly slot, and its own countdown")
         let red = LongLimitFixture.claudeNearlySpent.menuBar
         XCTAssertEqual(red.reminders, [])
         XCTAssertEqual(red.fullString, "CL ⚠wk 9% ↻4d")

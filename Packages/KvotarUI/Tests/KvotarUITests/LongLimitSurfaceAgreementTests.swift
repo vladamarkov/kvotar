@@ -125,10 +125,8 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
                     XCTAssertEqual(f.menuBar.timeSlot, "wk\(Fmt.percent(weekly.remainingPct))",
                                    f.name)
                     XCTAssertEqual(f.menuBar.timeSlotTone, .weekly, f.name)
-                    XCTAssertEqual(f.menuBar.timeSlotReserve,
-                                   f.snapshot.primaryResetsAt
-                                    .flatMap { Fmt.countdown(to: $0, from: now) }
-                                    .map { "↻\($0)" }, f.name)
+                    XCTAssertEqual(f.menuBar.timeSlotReserve, calm.timeSlotReserve,
+                                   "\(f.name): the same reserve on both sides of the warning")
                 } else {
                     XCTAssertEqual(f.menuBar.fullString, calm.fullString,
                                    "\(f.name): an amber monthly moved the steady string")

@@ -72,7 +72,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
                                                  snapshot: s, forecast: nil, now: now)
         XCTAssertEqual(amber.fullString, "CX 76% wk12%")
         XCTAssertEqual(amber.timeSlotTone, .weekly)
-        XCTAssertEqual(amber.timeSlotReserve, "↻2h04m")
+        XCTAssertEqual(amber.timeSlotReserve, ["↻4h59m", "wk50%", "↻2h04m"])
         XCTAssertEqual(amber.percentText,
                        DisplayFormatter.toolMenuBar(tool: .codex, state: .healthy, snapshot: s,
                                                     forecast: nil, now: now).percentText)
@@ -553,10 +553,10 @@ final class DisplayFormatterV46Tests: XCTestCase {
         // §1.3 carries the pace condition, so the ◔ slot and the §2.2a verdict cannot disagree:
         // a 40-minute runway on an under-pace weekly window keeps the ↻ reset form.
         let resetMin = 6.0 * 24 * 60
-        let slot = DisplayFormatter.menuBarTimeSlot(
+        let slot = DisplayFormatter.menuBarSlot(
             state: .elevated,
             snapshot: snapshot(tool: .codex, used: 5, resetMinutes: resetMin, windowSeconds: 604_800),
-            forecast: forecast(tool: .codex, runway: 40), now: now)
+            forecast: forecast(tool: .codex, runway: 40), now: now).text
         XCTAssertEqual(slot, "↻6d", "under pace → reset countdown, never the runway slot")
     }
 
