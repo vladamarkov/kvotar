@@ -377,6 +377,10 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(b.header?.verdict?.colour, .red)
         XCTAssertEqual(b.header?.verdict?.line2, "6 days until the weekly reset")
         XCTAssertFalse(b.header?.verdict?.line1.contains("safe") == true)
+        // The reset is stated once: the verdict's, with no second line under it.
+        let details = b.header?.heroDetails.map(\.text) ?? []
+        XCTAssertFalse(details.contains { $0.localizedCaseInsensitiveContains("reset") },
+                       "\(details)")
     }
 
     /// The winning week holds its ordinary `CX 9% ↻4d`, and the **published** menu keeps it
@@ -421,6 +425,17 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(x.header?.verdict?.colour, .red)
         XCTAssertTrue(x.header?.verdict?.line1.hasPrefix("Won't make it") == true,
                       x.header?.verdict?.line1 ?? "—")
+        assertWeekPaceHover(x, elapsed: "43", pace: "over pace")
+    }
+
+    /// The hero hover on a seven-day primary keeps the long-window pace wording, from the
+    /// decision's calendar position: three days into a seven-day week is 43 % gone.
+    private func assertWeekPaceHover(_ x: Surfaces, elapsed: String, pace: String,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        let hover = x.header?.heroLive?.text ?? "—"
+        XCTAssertTrue(hover.contains("\(elapsed)%"), hover, file: file, line: line)
+        XCTAssertTrue(hover.contains("week"), hover, file: file, line: line)
+        XCTAssertTrue(hover.contains(pace), hover, file: file, line: line)
     }
 
     /// The same plan at 70 % with a fast-burn spike and a 20-minute runway: the bar shows the
@@ -436,6 +451,80 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertTrue(line1.contains("20m"), line1)
         XCTAssertFalse(line1.contains("week"), line1)
         XCTAssertEqual(x.header?.heroCue, x.bar.dot, "the hero's colour is the bar's")
+        assertWeekPaceHover(x, elapsed: "43", pace: "over pace")
+    }
+
+    /// The hover reads the decision's calendar position, not the render's clock: a popover
+    /// re-rendered later under the same assessment time states the same pace.
+    func testTheWeekPaceHoverReadsTheReadingsAssessmentTime() {
+        let s = weeklyOnly(used: 80, left: 4 * day)
+        let f = forecast(.codex, runway: 20, burn: 1)
+        let decision = DisplayFormatter.displayDecision(state: .atRisk, snapshot: s, forecast: f,
+                                                        now: now)
+        let later = now.addingTimeInterval(day)
+        let c = DisplayFormatter.$assessmentTime.withValue(now) {
+            DisplayFormatter.codex(state: .atRisk, snapshot: s, forecast: f, decision: decision,
+                                   now: later)
+        }
+        let hover = c.header?.heroLive?.text ?? "—"
+        XCTAssertTrue(hover.contains("43%"), hover)
+        XCTAssertFalse(hover.contains("57%"), hover)
+    }
+
+    /// A monthly that resets between the poll and a reopen: the popover drops its row **and**
+    /// the strip the retained decision was drawn with, and nothing else names the old month.
+    @MainActor
+    func testAMonthlyThatResetBeforeTheReopenLeavesNoStrip() {
+        let s = QuotaSnapshot(tool: .codex, primaryUsedPct: 30,
+                              primaryResetsAt: now.addingTimeInterval(7200),
+                              primaryWindowSeconds: 18_000, secondaryUsedPct: 20,
+                              secondaryResetsAt: now.addingTimeInterval(4 * day),
+                              rateLimitReached: false, extraUsage: nil,
+                              monthlyLimit: MonthlyLimit(limitAmount: 1_000, usedAmount: 950,
+                                                         remainingPercent: 5,
+                                                         resetsAt: now.addingTimeInterval(20),
+                                                         unit: .credits),
+                              planType: "pro")
+        let vm = AppViewModel()
+        vm.clock = { self.now }
+        vm.apply(tool: .codex, snapshot: s, forecast: forecast(.codex), state: .limitNearlySpent,
+                 now: now)
+        XCTAssertEqual(vm.codexState.header?.longLimitStrip?.limitID, .monthly, "before the reset")
+        XCTAssertNotNil(vm.codexState.otherLimits?.rows.first { $0.id == .monthly })
+
+        vm.refreshFreshness(now: now.addingTimeInterval(90))
+        XCTAssertNil(vm.codexState.otherLimits?.rows.first { $0.id == .monthly }, "the row goes")
+        XCTAssertNil(vm.codexState.header?.longLimitStrip, "and the strip with it")
+        XCTAssertNil(vm.codexState.header?.selection.decision?.monthly)
+        XCTAssertNil(vm.codexState.header?.selection.decision?.rankedWarning)
+    }
+
+    /// The reminder entries are the decision's own assessments: an amber weekly beside an
+    /// amber monthly reminds with exactly the monthly the decision ranked.
+    func testTheReminderEntriesAreTheDecisionsAssessments() {
+        let s = QuotaSnapshot(tool: .claude, primaryUsedPct: 30,
+                              primaryResetsAt: now.addingTimeInterval(7200),
+                              primaryWindowSeconds: 18_000, secondaryUsedPct: 70,
+                              secondaryResetsAt: now.addingTimeInterval(4 * day),
+                              rateLimitReached: false, extraUsage: .disabled,
+                              monthlyLimit: MonthlyLimit(limitAmount: 40_000, usedAmount: 30_000,
+                                                         remainingPercent: 25,
+                                                         resetsAt: now.addingTimeInterval(15 * day),
+                                                         unit: .money(currency: "USD", exponent: 2)),
+                              planType: "max")
+        let decision = DisplayFormatter.displayDecision(state: .limitAheadOfPace, snapshot: s,
+                                                        forecast: forecast(), now: now)
+        XCTAssertTrue(decision.monthlyMayRemind)
+        let bar = DisplayFormatter.toolMenuBar(tool: .claude, state: .limitAheadOfPace,
+                                               snapshot: s, forecast: forecast(),
+                                               decision: decision, now: now)
+        guard case let .live(statuses) = bar.longLimits else {
+            return XCTFail("\(bar.longLimits)")
+        }
+        XCTAssertEqual(statuses.map(\.limit), decision.elevatedLongLimits.map(\.limit))
+        XCTAssertEqual(statuses.map(\.tier), decision.elevatedLongLimits.map(\.tier))
+        XCTAssertEqual(statuses.compactMap(\.reminderText).count, 1)
+        XCTAssertTrue(statuses.first { $0.limit == .monthly }?.reminderText?.contains("⚠mo") == true)
     }
 
     // MARK: One decision, every surface
@@ -511,6 +600,11 @@ final class WeeklyLeadTests: XCTestCase {
                 XCTAssertTrue(header?.verdict?.line1.hasPrefix("Won't make it") == true,
                               "\(name): \(header?.verdict?.line1 ?? "—")")
                 XCTAssertTrue(bar.reminders.isEmpty, "\(name): \(bar.reminders)")
+                if s.primaryIsWeekly {
+                    let hover = header?.heroLive?.text ?? "—"
+                    XCTAssertTrue(hover.contains("43%") && hover.contains("over pace"),
+                                  "\(name): \(hover)")
+                }
             case .weekly:
                 XCTAssertTrue(bar.percentText.hasPrefix("⚠wk"), "\(name): \(bar.fullString)")
                 XCTAssertEqual(header?.limit?.id, .secondaryWindow, name)

@@ -333,7 +333,7 @@ public enum DisplayFormatter {
     /// but the dot alone could not say which limit, how much was left, or when it resets.
     static func longLimitReading(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                  decision: DisplayDecision, now: Date) -> LongLimitReading {
-        guard let snapshot else { return .unknown }
+        guard snapshot != nil else { return .unknown }
         let prefix = tool.menuBarPrefix
         // Who reminds is the state ranking, not a new predicate (§2.4). A block says its piece
         // through the steady string, and a five-hour warning outranks both long-limit ranks — in
@@ -352,8 +352,9 @@ public enum DisplayFormatter {
         // Worst tier first, then the nearer reset — Core's one comparator (`longLimitsRanked`),
         // filtered to the limits that have something to warn about. A second limit sitting calmly
         // on pace does not get a turn in the cycle, and has no episode either.
-        let statuses = snapshot.longLimitsRanked(now: now)
-            .filter(\.isElevated)
+        // Read off the decision, so the entries are the same assessments that decided who owns
+        // the bar and whether the monthly may remind.
+        let statuses = decision.elevatedLongLimits
             .map { assessment in
                 LongLimitStatus(
                     limit: assessment.limit, tier: assessment.tier, resetsAt: assessment.resetsAt,
@@ -952,7 +953,8 @@ public enum DisplayFormatter {
             // tier it falls back to the drop it has always taken.
             heroLive: heroIsPrimary
                 ? heroLive(snapshot: snapshot, forecast: forecast, util: util,
-                           monthlyHero: monthlyHero, stale: stale, now: now)
+                           monthlyHero: monthlyHero, stale: stale,
+                           paceElapsed: heroDecision.primaryPaceElapsedPct, now: now)
                 : (hero?.id == .monthly
                     ? (stale ? .dropped(.monthlyLayout)
                              : longLimitCardLive(heroDecision.monthly,
@@ -978,8 +980,10 @@ public enum DisplayFormatter {
             // still stated exactly once (REV-66 / D-70), and now stated under a promoted hero too,
             // which STEP_176 left captionless (STEP_178).
             heroDetails: heroDetailLines(hero, heroReason: selection.heroReason, tool: tool,
-                                         snapshot: snapshot,
-                                         staleAsOf: staleAsOf, now: now),
+                                         snapshot: snapshot, staleAsOf: staleAsOf,
+                                         verdictStatesReset: !stale
+                                             && sevenDayPrimaryOwnTier(selection) != nil,
+                                         now: now),
             sourceTag: sourceTag,
             // The hero and its meter are about the limit in the hero, so a long-limit rank does
             // not repaint them (REV-96 §5.7) — the same one test the verdict's colour takes.
@@ -1004,12 +1008,14 @@ public enum DisplayFormatter {
     /// percent), the `——` placeholder, and staleness (a remaining-as-time claim from a frozen
     /// reading is the confident claim D-35 refuses).
     static func heroLive(snapshot: QuotaSnapshot?, forecast: Forecast?, util: Double?,
-                         monthlyHero: Double?, stale: Bool, now: Date) -> ExplanationLive {
+                         monthlyHero: Double?, stale: Bool,
+                         paceElapsed: Double?, now: Date) -> ExplanationLive {
         if util == nil, monthlyHero != nil { return .dropped(.monthlyLayout) }
         guard let snapshot, let util else { return .dropped(.placeholderHero) }
         guard !stale else { return .dropped(.stale) }
         if snapshot.primaryWindowLength >= 86_400 {
-            let elapsed = snapshot.paceElapsedPct(now: now).map { min(100, max(0, $0)) }
+            // The decision's calendar position, read at the reading's assessment time.
+            let elapsed = paceElapsed
             // The same sign convention the anatomy's shape C settled in STEP_129: `util − elapsed`
             // positive means you have used *more* than the calendar would by now. Worded in the
             // anatomy Pace-row's over/under/on vocabulary, not "ahead of the calendar": "ahead"

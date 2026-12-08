@@ -141,8 +141,11 @@ extension DisplayFormatter {
         guard let raw = rawSnapshot else { return .empty }
         // The reading's one decision: handed in by the view model (the same value the bar was
         // drawn from), else derived from these inputs. Every tier, lead and colour below reads it.
-        let decision = providedDecision
-            ?? displayDecision(state: state, snapshot: raw, forecast: forecast, now: now)
+        // Only what the rendered snapshot still holds (`keeping(onlyWhatIsIn:)`): a popover
+        // reopened after a reset must not warn about the limit instance that reset.
+        let decision = (providedDecision
+            ?? displayDecision(state: state, snapshot: raw, forecast: forecast, now: now))
+            .keeping(onlyWhatIsIn: raw.degradingExpiredWindows(now: now))
         let snapshot = raw.degradingExpiredWindows(now: now)
         let stale = staleAsOf != nil
         let blocked = state.isHardBlock
@@ -724,6 +727,7 @@ extension DisplayFormatter {
     /// `in 7h 24m` / `resets in 7h 24m` top to bottom.
     static func heroDetailLines(_ hero: AccountLimitCandidate?, heroReason: HeroReason, tool: Tool,
                                 snapshot: QuotaSnapshot?, staleAsOf: Date?,
+                                verdictStatesReset: Bool = false,
                                 now: Date) -> [DetailLine] {
         guard let hero else { return [] }
         switch hero.id {
@@ -742,6 +746,8 @@ extension DisplayFormatter {
             if case .blocked = heroReason { heroIsTheBlock = true }
             // A weekly that leads states its reset in its verdict's detail line already.
             if case .weeklyLead = heroReason { heroIsTheBlock = true }
+            // So does a weekly-only plan's week speaking its own tier under a monthly owner.
+            if verdictStatesReset { heroIsTheBlock = true }
             if !heroIsTheBlock, let text = heroResetLine(hero, now: now) {
                 let element: ExplanationElement = hero.id == .primaryWindow ? .reset : .weeklyReset
                 lines.append(DetailLine(text: text, explanation: element))

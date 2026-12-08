@@ -104,7 +104,12 @@ Why the order:
   deciding again; it rides the selection (`AccountLimitSelection.decision`). It holds the owner
   (the five-hour runway or red, a weekly or monthly block, or the red / amber head of Core's one
   ranking, `rankedLongLimit`: the secondary weekly, the monthly and a seven-day primary; worst
-  tier, then the nearer reset), each limit's own current assessment and the five-hour runway.
+  tier, then the nearer reset), each limit's own current assessment, the elevated limits the
+  reminder cycle carries, the five-hour runway and a long primary's calendar position (the hero
+  hover's pace line, `testTheWeekPaceHoverReadsTheReadingsAssessmentTime`). A popover re-rendered
+  past a reset before the next poll keeps only what its snapshot still holds: a monthly that
+  rolled over loses its row, its strip and every claim from the retained decision together
+  (`testAMonthlyThatResetBeforeTheReopenLeavesNoStrip`).
   **A runway the bar shows owns the popover too**: At risk, or a `◔` runway under any amber
   long limit — a seven-day primary's calendar amber included — keeps the five-hour hero in the
   bar's colour with its estimate (`testAnAtRiskRunwayOnASevenDayPrimaryIsRedLikeTheBar`,
@@ -116,7 +121,8 @@ Why the order:
   first (`testABarAndPopoverNameOneRedLimitWhicheverResetIsNearer`); the week keeps its own
   colour on the hero when the monthly owns the warning, and its verdict is its own current tier
   (`Nearly spent. At this week’s pace, it will run out early.`), never the held row's "safe if
-  this pace holds". An amber weekly slot `wk30%`, a red `⚠wk 9%` or a weekly block `⚠wk 0%` makes the
+  this pace holds". The verdict's line 2 states the weekly reset, so no second reset line sits
+  under it. An amber weekly slot `wk30%`, a red `⚠wk 9%` or a weekly block `⚠wk 0%` makes the
   weekly the hero; an urgent five-hour runway `◔~20m` or a five-hour red keeps the five-hour,
   because each takes the bar back too (`DisplayDecision.weeklyLead`). The amber lead
   needs a five-hour reading, as the `wk30%` slot does; the red and blocked leads do not, with or
