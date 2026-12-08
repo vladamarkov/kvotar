@@ -1244,12 +1244,16 @@ Step G:
   `CodexWeekMatchTests.testLastWeekIsTheNewestFinishedWeek`,
   `testAnUnfinishedRecordIsNotAPreviousWeek`, `testAmbiguityCountsOnlyAtTheWinner`,
   `testANewestReportWithNoStartIsAssumedButKnown`, `testAReportsDatesMustFitAfterClamping`,
-  `testWhatIsMissingAcrossAGap`, `testWhatIsMissing`;
+  `testWhatIsMissingAcrossAGap`, `testWhatIsMissing`,
+  `testAReportMatchingTheCurrentResetIsNeverLastWeekEvenUnlinked`,
+  `testTwoReportsOfOneUnfinishedRecordAreAmbiguous`;
   `ProductSplitResolutionTests.testAGappedCodexWeekIsOpenAIsWeek`,
   `testAGappedCodexWeekNeedsNoCurrentRecord`, `testAnUnfinishedRecordNeverDisplacesAFinishedWeek`,
   `testACodexWeekCutShortEndsAtOpenAIsEnd`, `testAGappedClaudeWeekStaysAssumed`,
   `testASavedReportWhoseDatesRunBackwardsIsKnownButAssumed`,
-  `testASavedReportInsideThisWeeksFirstMinuteIsThisWeeks`;
+  `testASavedReportInsideThisWeeksFirstMinuteIsThisWeeks`,
+  `testAReplacedPeriodsSingleReportIsLastWeekWithNoOlderWeek`,
+  `testTwoReportsOfAReplacedPeriodAreAmbiguous`;
   `LocalPeriodReportTests.testACodexReportEndingInsideThisWeekIsClampedSoARequestCountsOnce`,
   `testACodexRecordEndingInsideThisWeekNeverCountsARequestTwice`.
 - One unit on screen: `PollCoordinator.keepingCodexLastWeek` at a windows-only refresh, the
