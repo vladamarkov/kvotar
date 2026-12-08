@@ -254,7 +254,10 @@ pulse, no cycle. (`DisplayFormatter.longLimitBlockShape`; tests
 A stale reading follows [display semantics](display-semantics.md#fresh-and-stale): the last
 percent, a grey dot, no time slot; a monthly keeps its `↻Nd`. A hard block keeps red, and a
 long-limit block keeps its name without the countdown: `CL ⚠wk 0%`. A weekly block keeps it also
-after the five-hour window under it has ended, and beside a monthly pool. Reason: which limit blocked is not a countdown, and
+after the five-hour window under it has ended, and beside a monthly pool. Only a confirmed block
+does: a red weekly that is not spent greys while stale like every other non-block state, so local
+activity over a cached reading cannot bring red back (`testAStaleRedWeeklyGreysAndAStaleBlockHolds`).
+Reason: which limit blocked is not a countdown, and
 a spent limit cannot un-spend itself.
 (`DisplayFormatter.staleMenuBar`; tests `DisplayFormatterTests.testStaleMenuBarHardBlockKeepsRedDotAndPercent`,
 `testStaleMenuBarHardBlockWithExpiredWindowDegrades`, `DisplayFormatterMonthlyTests.testMonthlyStaleMenuBarE10`)
@@ -443,8 +446,10 @@ its left. Digits are tabular. (`MenuBarController.render`, `reservedWidth`; `Men
 - **One width across the weekly slot.** On a reading whose weekly could take the slot, the slot
   column reserves the same templates on both sides of the warning — the widest five-hour
   countdown (`↻4h59m`) and the widest weekly slot (`wk50%`) — plus its own countdown, so the item
-  is one width before the warning, during it and after it, in either mode. A row with no weekly
-  under its five-hour window reserves nothing extra.
+  is one width before the warning, during it and after it, in either mode. The column stays
+  while it has a width to keep, even empty: a five-hour window with no reset shows
+  `CL 100% wk30%` and then `CL 100%` at one width. A row with no weekly under its five-hour window
+  reserves nothing extra. (`testAResetLessFiveHourKeepsTheWidthWhenTheSlotClears`)
   (`DisplayFormatter.weeklySlotReserve`, `menuBarSlot`; `ToolMenuBarDisplay.timeSlotReserve`;
   test `testTheItemKeepsOneWidthAcrossTheWeeklySlot`)
   (`MenuBarWidth.phaseRenders`, `steadyForm`; tests `testTheReservedWidthIsIdenticalAcrossAPhaseEdge`,
@@ -486,9 +491,11 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
   (see Known gaps). The pairs are the steady weekly slot's visual cases: `pair-claude-amber-over-codex-five-hour`,
   `pair-codex-amber-under-claude`, `pair-claude-amber-over-codex-weekly-only`,
   `pair-claude-nine-left-four-days`, `pair-claude-nine-left-three-hours`, `pair-claude-urgent-runway`.
-  A forced tab saves no "since you last looked" comparison: its header is the fixture's and its
-  reading the account's, so the pair is not a look. (`AppViewModel.forcedFixtures`,
-  `noteTabDisplayed`; test `WeeklySlotTests.testAForcedFrameSavesNoLastLook`)
+  A forced tab saves no "since you last looked" comparison and an open records no
+  `popover_opens` glance: the header is the fixture's and the retained reading the account's, so
+  neither is a look. (`AppViewModel.forcedFixtures`, `noteTabDisplayed`, `glance`; tests
+  `WeeklySlotTests.testAForcedFrameSavesNoLastLook`,
+  `PopoverGlanceRecordingTests` in the app tests)
   (`AppViewModel.menuBarFixtures`, `persistEpisode`, `renderDisplay`; `Previews/LongLimitFixtures.swift`
   (`LongLimitFixturePair`, `pairs`); tests `testEveryFixtureNameResolvesAndAnUnknownOneDoesNot`,
   `testNoFixtureIsForcedByDefault`, `WeeklySlotTests.testThePairsDrawTheirCases`)

@@ -763,4 +763,73 @@ final class WeeklySlotTests: XCTestCase {
             XCTAssertNil(vm.deltaLines[tool], "\(tool)")
         }
     }
+
+    // MARK: Stale red is not a block
+
+    /// **A failed poll, then local activity over the cached reading:** at 9 % left the weekly is
+    /// red on its pace but not spent, so the stale render greys like every other non-block state
+    /// and red does not come back; at 0 % left it is a confirmed block and keeps `⚠wk 0%` in red.
+    /// Both tools, through the view model's cached path with the state the classifier gives.
+    func testAStaleRedWeeklyGreysAndAStaleBlockHolds() {
+        for tool in Tool.allCases {
+            let prefix = tool.menuBarPrefix
+            let cases: [(Double, AppState, String, StatusDot)] = [
+                (91, .limitNearlySpent, "\(prefix) 71%", .grey),
+                (100, .overQuota, "\(prefix) ⚠wk 0%", .red),
+            ]
+            for (used, expectedState, text, dot) in cases {
+                let cached = reading(tool, weeklyUsed: used, weekLeft: 4 * day)
+                let state = classified(cached)
+                XCTAssertEqual(state, expectedState, "\(tool) \(used)%")
+                let vm = AppViewModel()
+                vm.clock = { [now] in now }
+                vm.applyCached(tool: tool, state: state, snapshot: cached,
+                               asOf: now.addingTimeInterval(-15 * 60), now: now)
+                let line = vm.menuBarRender.lines.first { $0.steady.hasPrefix(prefix) }
+                XCTAssertEqual(line?.text, text, "\(tool) \(used)%")
+                XCTAssertEqual(line?.dot, dot, "\(tool) \(used)%")
+            }
+        }
+    }
+
+    // MARK: A five-hour window with no reset
+
+    /// **A five-hour window with no reset keeps the item's width when the weekly slot clears**:
+    /// `CL 100% wk30%` → `CL 100%` has no countdown to fall back to, and the slot column stays
+    /// at the width it reserved, single and stacked.
+    func testAResetLessFiveHourKeepsTheWidthWhenTheSlotClears() {
+        for tool in Tool.allCases {
+            func notStarted(weekLeft: TimeInterval) -> ToolMenuBarDisplay {
+                let base = reading(tool, primaryUsed: 0, weeklyUsed: 70, weekLeft: weekLeft)
+                let s = QuotaSnapshot(tool: tool, primaryUsedPct: 0, primaryResetsAt: nil,
+                                      primaryWindowSeconds: 18_000, secondaryUsedPct: 70,
+                                      secondaryResetsAt: base.secondaryResetsAt,
+                                      secondaryWindowSeconds: base.secondaryWindowSeconds,
+                                      rateLimitReached: false, extraUsage: base.extraUsage,
+                                      source: base.source, planType: base.planType)
+                return DisplayFormatter.toolMenuBar(
+                    tool: tool, state: weekLeft > 3 * day ? .limitAheadOfPace : .healthy,
+                    snapshot: s, forecast: nil, now: now)
+            }
+            let during = notStarted(weekLeft: 4 * day)
+            let after = notStarted(weekLeft: 2 * day)
+            XCTAssertEqual(during.fullString, "\(tool.menuBarPrefix) 100% wk30%", "\(tool)")
+            XCTAssertEqual(after.fullString, "\(tool.menuBarPrefix) 100%", "\(tool)")
+            XCTAssertEqual(after.timeSlotReserve, during.timeSlotReserve, "\(tool)")
+            let peer = bar(reading(tool == .claude ? .codex : .claude, weeklyUsed: 10,
+                                   weekLeft: 4 * day)).menu
+            for mode in ["single", "stacked"] {
+                let widths = [during, after].map { m -> CGFloat in
+                    reserved(mode == "single"
+                        ? DisplayFormatter.menuBarRender(
+                            mode: tool == .claude ? .claudeOnly : .codexOnly,
+                            claude: tool == .claude ? m : nil, codex: tool == .codex ? m : nil)
+                        : DisplayFormatter.menuBarRender(
+                            mode: .bothStacked, claude: tool == .claude ? m : peer,
+                            codex: tool == .codex ? m : peer))
+                }
+                XCTAssertEqual(widths[0], widths[1], "\(tool) \(mode)")
+            }
+        }
+    }
 }

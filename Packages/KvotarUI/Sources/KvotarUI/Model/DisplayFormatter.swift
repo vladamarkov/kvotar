@@ -155,11 +155,14 @@ public enum DisplayFormatter {
                                     snapshot: QuotaSnapshot?,
                                     now: Date = Date()) -> ToolMenuBarDisplay {
         let degraded = degradeExpiredWindows(snapshot, now: now)
-        // A weekly block keeps its shape while stale even when the five-hour window under it
-        // has ended, and over a monthly pool (owner ruling 2026-12-08): the block is the
-        // weekly's, and its reset is still ahead or the degradation above would have removed it.
-        // Name only, like every other stale-keep — a cached countdown would lie.
-        if let block = weeklyOwnerShape(tool: tool, state: state, snapshot: degraded, now: now) {
+        // A confirmed weekly **block** keeps its shape while stale even when the five-hour
+        // window under it has ended, and over a monthly pool (owner ruling 2026-12-08): the
+        // block is the weekly's, and its reset is still ahead or the degradation above would
+        // have removed it. Name only, like every other stale-keep — a cached countdown would lie.
+        // A red weekly that is not spent is not a block: stale, it follows every other non-block
+        // state and greys, so local activity over a cached reading cannot bring red back.
+        if state.isHardBlock,
+           let block = weeklyOwnerShape(tool: tool, state: state, snapshot: degraded, now: now) {
             return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
                                       percentText: block.percentText, timeSlot: nil)
         }

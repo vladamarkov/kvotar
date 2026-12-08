@@ -645,8 +645,13 @@ public final class AppViewModel: ObservableObject {
     /// `degradingExpiredWindows` exactly as `DisplayFormatter` applies it — never recomputed
     /// from fresh engine state. Nil fields = the tool was showing an unknown/loading
     /// presentation. Call after `selectDefaultTab()` so `tab` is the §15.1 outcome.
-    public func glance(now: Date = Date()) -> PopoverGlance {
-        PopoverGlance(tab: activeTab,
+    ///
+    /// `nil` while the diagnostics override forces a frame: the popover then shows the fixture,
+    /// and a row read from the retained live values would record a glance at a reading the
+    /// reader never saw.
+    public func glance(now: Date = Date()) -> PopoverGlance? {
+        guard forcedFixtures.isEmpty else { return nil }
+        return PopoverGlance(tab: activeTab,
                       claudeState: lastState[.claude]?.rawValue,
                       claudeUsedPct: shownUtilization(for: .claude, now: now),
                       codexState: lastState[.codex]?.rawValue,

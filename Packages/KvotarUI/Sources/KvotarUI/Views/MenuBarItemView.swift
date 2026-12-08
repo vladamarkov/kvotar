@@ -320,10 +320,13 @@ struct MenuBarLineView: View {
                 }
                 Text(fields.percent).font(font)
             }
-            if let slot = fields.slot {
+            // The column stays while it has a width to keep, even with nothing in it — a
+            // five-hour window with no reset has no countdown to fall back to when a weekly
+            // slot clears, and the item must not narrow then.
+            if fields.slot != nil || !fields.slotReserve.isEmpty {
                 ZStack(alignment: .leading) {
                     ForEach(Self.distinct(fields.slotReserve), id: \.self) { Text($0).font(font).hidden() }
-                    slotText(slot, tone: fields.slotTone)
+                    if let slot = fields.slot { slotText(slot, tone: fields.slotTone) }
                 }
             }
         }
