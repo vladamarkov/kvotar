@@ -1162,6 +1162,7 @@ final class PollCoordinator {
                 viewModel.seedReminderEpisode(tool: tool, limit: limit, storedValue: raw)
             }
         }
+        viewModel.reminderEpisodesSeeded(tool: tool)
     }
 
     // Serialize the whole poll transaction with reconnection, not only credential resolution:

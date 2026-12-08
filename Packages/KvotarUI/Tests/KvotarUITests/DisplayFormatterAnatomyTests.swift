@@ -271,6 +271,35 @@ final class DisplayFormatterAnatomyTests: XCTestCase {
                        "Reads *on pace* again once the calendar catches up. 30% left is about 8% a day.")
     }
 
+    /// A secondary weekly past the line reads the pace (owner ruling 2026-12-08): 9 % left with
+    /// four days to go runs out first and is red; with three hours to go it refills first. Neither
+    /// says the warning stays until the reset, and both keep the line and even-pace rows.
+    func testAnatomyWeeklyPastTheLineReadsThePace() {
+        let fourDays = try! XCTUnwrap(DisplayFormatter.weeklyAnatomy(
+            snapshot: snapshot(used: 22, secondary: 91, secondaryResetDays: 4, resetMinutes: 112),
+            util: 22, now: now))
+        XCTAssertEqual(value(fourDays, "Nearly-spent line"), "90% used")
+        XCTAssertEqual(value(fourDays, "Even pace would be"), "43% used")
+        XCTAssertEqual(fourDays.comparison,
+                       "Weekly is at 91%, past the 90% line, with 43% of the week gone — at this pace it runs out before the reset; the 5-hour window at 22% isn't the problem.")
+        XCTAssertEqual(fourDays.flip,
+                       "Clears once the week catches up with the usage, or at the reset on \(Fmt.monthDay(now.addingTimeInterval(4 * 86_400))). 9% left is about 2% a day.")
+
+        let threeHours = try! XCTUnwrap(DisplayFormatter.weeklyAnatomy(
+            snapshot: snapshot(used: 22, secondary: 91, secondaryResetDays: 3.0 / 24,
+                               resetMinutes: 112),
+            util: 22, now: now))
+        XCTAssertEqual(value(threeHours, "Nearly-spent line"), "90% used")
+        XCTAssertEqual(threeHours.comparison,
+                       "Weekly is at 91%, past the 90% line, with 98% of the week gone — at this pace it lasts until the reset.")
+        XCTAssertEqual(threeHours.flip,
+                       "Turns red if usage runs ahead of the week before the reset on \(Fmt.monthDay(now.addingTimeInterval(3 * 3600))).")
+        for a in [fourDays, threeHours] {
+            XCTAssertFalse(a.flip?.contains("Stays until the reset") ?? false)
+            XCTAssertFalse(a.comparison.contains("whatever the pace"))
+        }
+    }
+
     /// A block the five-hour window owns carries no Shape B — there is no second limit to explain.
     func testAnatomyAbsentOnAPrimaryBlock() {
         let v = verdict(state: .overQuota, snapshot: snapshot(used: 100, resetMinutes: 112),

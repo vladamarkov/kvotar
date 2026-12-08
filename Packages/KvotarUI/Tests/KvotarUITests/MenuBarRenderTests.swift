@@ -31,8 +31,10 @@ final class MenuBarRenderTests: XCTestCase {
     func testStackedRendersOneRowPerToolWithDots() {
         let r = render(.bothStacked, claude: claudeCalm, codex: codexElevated)
         XCTAssertEqual(r.lines, [
-            MenuBarRender.TextLine(text: "CL 38% ↻1h52m", dot: .green),
-            MenuBarRender.TextLine(text: "CX 71% ◔~31m", dot: .amber),
+            MenuBarRender.TextLine(steady: "CL 38% ↻1h52m", dot: .green,
+                                   fields: .init(prefix: "CL", percent: "38%", slot: "↻1h52m")),
+            MenuBarRender.TextLine(steady: "CX 71% ◔~31m", dot: .amber,
+                                   fields: .init(prefix: "CX", percent: "71%", slot: "◔~31m")),
         ])
     }
 
@@ -50,7 +52,9 @@ final class MenuBarRenderTests: XCTestCase {
 
     func testClaudeOnlyIgnoresCodex() {
         let r = render(.claudeOnly, claude: claudeCritical, codex: codexElevated)
-        XCTAssertEqual(r.lines, [MenuBarRender.TextLine(text: "CL 87% ◔~11m", dot: .red)])
+        XCTAssertEqual(r.lines, [MenuBarRender.TextLine(
+            steady: "CL 87% ◔~11m", dot: .red,
+            fields: .init(prefix: "CL", percent: "87%", slot: "◔~11m"))])
     }
 
     func testCodexOnlyWithUndetectedCodexRendersNothing() {
@@ -76,7 +80,8 @@ final class MenuBarRenderTests: XCTestCase {
     func testOneDetectedToolReplacesTheMark() {
         let r = render(.bothStacked, claude: claudeCalm, codex: nil)
         XCTAssertEqual(r.content, .tools(lines: [
-            MenuBarRender.TextLine(text: "CL 38% ↻1h52m", dot: .green),
+            MenuBarRender.TextLine(steady: "CL 38% ↻1h52m", dot: .green,
+                                   fields: .init(prefix: "CL", percent: "38%", slot: "↻1h52m")),
         ]))
     }
 
@@ -89,8 +94,9 @@ final class MenuBarRenderTests: XCTestCase {
         XCTAssertNotEqual(r.content, .nothingDetected)
         // `.immediate` is the §2.4a rule, not an accident: a missing or pending reading is one of
         // the three states that land at once, and idle is exactly that (STEP_203).
-        XCTAssertEqual(r.lines, [MenuBarRender.TextLine(text: "CL –– est", dot: .grey,
-                                                        transition: .immediate)])
+        XCTAssertEqual(r.lines, [MenuBarRender.TextLine(
+            steady: "CL –– est", dot: .grey, transition: .immediate,
+            fields: .init(prefix: "CL", percent: "––", slot: "est"))])
     }
 
     /// And the converse: a single-tool mode whose tool is the undetected one still renders
@@ -153,8 +159,8 @@ final class MenuBarRenderTests: XCTestCase {
     /// do. The whole risk in dropping it was dropping it from the wrong place: a held block reads
     /// `CL ⚠wk 0% ↻3d` and that countdown is the only thing on the bar saying when the block ends.
     func testOnlyTheReminderLostItsReset() {
-        let reminding = LongLimitFixture.claudeAheadOfPace.menuBar
-        XCTAssertEqual(reminding.reminders, ["CL ⚠wk 30%"])
+        let reminding = LongLimitFixture.claudeMonthlyAheadOfPace.menuBar
+        XCTAssertEqual(reminding.reminders, ["CL ⚠mo 37%"])
         XCTAssertTrue(reminding.fullString.contains("↻"), "the steady phase keeps its slot")
 
         // Red holds the limit's own reset, like a block (REV-100 §2.1 — STEP_210).
@@ -179,9 +185,11 @@ final class MenuBarRenderTests: XCTestCase {
                                    LongLimitFixture.claudeBlockBoth.name,
                                    LongLimitFixture.claudeFiveHourOutranksTheWeekly.name]
         for fixture in LongLimitFixture.all + [.claudeFiveHourOutranksTheWeekly] {
+            // A steady weekly slot has no phase to fade into and nothing that reminds, so it
+            // lands at once like the exemptions; only a line with a reminder can fade.
             let expected: MenuBarRender.TextLine.Transition =
                 exempt.contains(fixture.name) || fixture.state == .limitNearlySpent
-                    ? .immediate : .animated
+                    || fixture.menuBar.reminders.isEmpty ? .immediate : .animated
             XCTAssertEqual(fixture.menuBar.transition, expected, fixture.name)
         }
     }
@@ -210,12 +218,18 @@ final class MenuBarRenderTests: XCTestCase {
                        ["CL 38% ↻1h52m"])
     }
 
-    /// **Amber reminds in the §3.1 grammar** — the limit's name and what is left of it — and
-    /// **red holds the same two facts plus the limit's own reset** in the steady string, with no
-    /// reminder (REV-100 §2.1 / D-124 — STEP_210).
+    /// **An amber monthly reminds in the §3.1 grammar** — the limit's name and what is left of
+    /// it — an **amber weekly holds the steady weekly slot** beside the five-hour percentage
+    /// (owner ruling 2026-12-08), and **red holds the same two facts plus the limit's own reset**
+    /// in the steady string, with no reminder (REV-100 §2.1 / D-124 — STEP_210).
     func testAmberRemindsAndRedHoldsInTheSpecGrammar() {
+        let amberMonthly = LongLimitFixture.claudeMonthlyAheadOfPace.menuBar
+        XCTAssertEqual(amberMonthly.reminders, ["CL ⚠mo 37%"])
         let amber = LongLimitFixture.claudeAheadOfPace.menuBar
-        XCTAssertEqual(amber.reminders, ["CL ⚠wk 30%"])
+        XCTAssertEqual(amber.reminders, [])
+        XCTAssertEqual(amber.fullString, "CL 71% wk30%")
+        XCTAssertEqual(amber.timeSlotTone, .weekly)
+        XCTAssertEqual(amber.timeSlotReserve, "↻3h46m", "the countdown it stands in for")
         let red = LongLimitFixture.claudeNearlySpent.menuBar
         XCTAssertEqual(red.reminders, [])
         XCTAssertEqual(red.fullString, "CL ⚠wk 9% ↻4d")
@@ -228,7 +242,7 @@ final class MenuBarRenderTests: XCTestCase {
     /// only thing that changes between two polls is the countdown the steady phase already had;
     /// the reminder's compact reset is stable for hours, which is the point of §2.7.
     func testTheReminderIsStableBetweenPolls() {
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         func menu(_ offset: TimeInterval) -> ToolMenuBarDisplay {
             DisplayFormatter.toolMenuBar(tool: .claude, state: f.state, snapshot: f.snapshot,
                                          forecast: f.forecast,
@@ -309,10 +323,12 @@ final class MenuBarRenderTests: XCTestCase {
     /// like a bug.
     func testTheFormatterNeverPicksAPhase() {
         let render = DisplayFormatter.menuBarRender(
-            mode: .bothStacked, claude: LongLimitFixture.claudeAheadOfPace.menuBar,
+            mode: .bothStacked, claude: LongLimitFixture.claudeMonthlyAheadOfPace.menuBar,
             codex: LongLimitFixture.codexAheadOfPace.menuBar)
         XCTAssertTrue(render.lines.allSatisfy { $0.reminderIndex == nil })
         XCTAssertEqual(render.lines.map(\.text), render.lines.map(\.steady))
-        XCTAssertFalse(render.lines.contains { $0.reminders.isEmpty }, "…but both can remind")
+        XCTAssertFalse(render.lines[0].reminders.isEmpty, "…but the monthly can remind")
+        XCTAssertTrue(render.lines.allSatisfy { $0.pulseUntil == nil },
+                      "and it never starts the weekly pulse either")
     }
 }

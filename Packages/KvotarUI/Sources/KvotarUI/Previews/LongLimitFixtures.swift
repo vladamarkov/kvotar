@@ -101,7 +101,7 @@ extension LongLimitFixture {
             email: tool == .claude ? "owner@example.com" : nil, planType: plan)
     }
 
-    private static func monthlySnapshot(usedAmount: Double, monthElapsed: Double,
+    static func monthlySnapshot(usedAmount: Double, monthElapsed: Double,
                                         primaryUsed: Double? = 16,
                                         weeklyUsed: Double = 34,
                                         weeklyResetDays: Double = 4) -> QuotaSnapshot {

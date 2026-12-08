@@ -26,9 +26,9 @@ final class MenuBarMotionTests: XCTestCase {
     /// the motion is dropped.
     func testReducedMotionKeepsTheReminderAndItsColour() {
         let reminding = DisplayFormatter.menuBarRender(
-            mode: .claudeOnly, claude: LongLimitFixture.claudeAheadOfPace.menuBar, codex: nil)
+            mode: .claudeOnly, claude: LongLimitFixture.claudeMonthlyAheadOfPace.menuBar, codex: nil)
             .showingReminder(0, on: 0)
-        XCTAssertEqual(reminding.lines[0].text, "CL ⚠wk 30%")
+        XCTAssertEqual(reminding.lines[0].text, "CL ⚠mo 37%")
         XCTAssertEqual(reminding.lines[0].dot, .amber, "the account colour the row takes")
         XCTAssertFalse(MenuBarReminder.pulses(reminderIndex: reminding.lines[0].reminderIndex,
                                               reduceMotion: true))
@@ -45,8 +45,8 @@ final class MenuBarMotionTests: XCTestCase {
     /// Both directions, which is the half the prototype originally had and the half it skipped:
     /// entry read as a glitch while exit read as a transition.
     func testBothEdgesOfAReminderFade() {
-        let steady = reminding(.claudeAheadOfPace, nil)
-        let shown = reminding(.claudeAheadOfPace, 0)
+        let steady = reminding(.claudeMonthlyAheadOfPace, nil)
+        let shown = reminding(.claudeMonthlyAheadOfPace, 0)
         XCTAssertTrue(MenuBarReminder.fades(from: steady, to: shown, reduceMotion: false),
                       "entry")
         XCTAssertTrue(MenuBarReminder.fades(from: shown, to: steady, reduceMotion: false),
@@ -56,15 +56,15 @@ final class MenuBarMotionTests: XCTestCase {
     /// **Reduce motion drops the fade and the pulse together**, and keeps the colour — the
     /// reminder still appears, it simply arrives whole.
     func testReducedMotionDropsTheFade() {
-        XCTAssertFalse(MenuBarReminder.fades(from: reminding(.claudeAheadOfPace, nil),
-                                             to: reminding(.claudeAheadOfPace, 0),
+        XCTAssertFalse(MenuBarReminder.fades(from: reminding(.claudeMonthlyAheadOfPace, nil),
+                                             to: reminding(.claudeMonthlyAheadOfPace, 0),
                                              reduceMotion: true))
     }
 
     /// **An identical re-render keeps the layer and the pulse it already had.** At the 120 s poll
     /// cadence a fade on every rebuild would fire one every other minute, for nothing.
     func testAnIdenticalRerenderDoesNotFade() {
-        let shown = reminding(.claudeAheadOfPace, 0)
+        let shown = reminding(.claudeMonthlyAheadOfPace, 0)
         XCTAssertFalse(MenuBarReminder.fades(from: shown, to: shown, reduceMotion: false))
     }
 
@@ -72,7 +72,7 @@ final class MenuBarMotionTests: XCTestCase {
     /// long limit, and a missing or pending reading all land at once. A fade is a softening, and
     /// nothing about arriving at a block should be soft.
     func testTheThreeExemptionsLandAtOnce() {
-        let shown = reminding(.claudeAheadOfPace, 0)
+        let shown = reminding(.claudeMonthlyAheadOfPace, 0)
         let exemptions: [LongLimitFixture] = [.claudeWeeklySpent,
                                               .claudeFiveHourOutranksTheWeekly,
                                               .claudeBlockStale]
@@ -90,7 +90,7 @@ final class MenuBarMotionTests: XCTestCase {
     func testArrivingAtRedLandsAtOnce() {
         let to = reminding(.claudeNearlySpent, nil)
         XCTAssertEqual(to.lines[0].transition, .immediate)
-        XCTAssertFalse(MenuBarReminder.fades(from: reminding(.claudeAheadOfPace, 0), to: to,
+        XCTAssertFalse(MenuBarReminder.fades(from: reminding(.claudeMonthlyAheadOfPace, 0), to: to,
                                              reduceMotion: false))
     }
 
@@ -98,16 +98,16 @@ final class MenuBarMotionTests: XCTestCase {
     func testARecoveryFades() {
         let to = reminding(.claudeRecoveryOnPace, nil)
         XCTAssertEqual(to.lines[0].transition, .animated)
-        XCTAssertTrue(MenuBarReminder.fades(from: reminding(.claudeAheadOfPace, 0), to: to,
+        XCTAssertTrue(MenuBarReminder.fades(from: reminding(.claudeMonthlyAheadOfPace, 0), to: to,
                                             reduceMotion: false))
     }
 
     /// **A layout change never overlays two differently sized layers** — a tool appearing or
     /// disappearing swaps outright.
     func testALineCountChangeDoesNotFade() {
-        let single = reminding(.claudeAheadOfPace, 0)
+        let single = reminding(.claudeMonthlyAheadOfPace, 0)
         let stacked = DisplayFormatter.menuBarRender(
-            mode: .bothStacked, claude: LongLimitFixture.claudeAheadOfPace.menuBar,
+            mode: .bothStacked, claude: LongLimitFixture.claudeMonthlyAheadOfPace.menuBar,
             codex: ToolMenuBarDisplay(prefix: "CX", dot: .green, percentText: "58%",
                                       timeSlot: "↻2h04m", longLimits: .live([])))
             .showingReminder(0, on: 0)

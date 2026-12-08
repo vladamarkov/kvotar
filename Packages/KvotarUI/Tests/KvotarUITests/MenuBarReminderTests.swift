@@ -400,16 +400,16 @@ final class MenuBarReminderTests: XCTestCase {
     /// warning — seven seconds up, a minute apart (REV-100 §2.2 — STEP_211). Red no longer cycles
     /// (REV-100 §2.1 — STEP_210), so amber is the tier this frame is about.
     func testTheReminderCycleRendersFrameByFrame() {
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         let render = DisplayFormatter.menuBarRender(mode: .claudeOnly, claude: f.menuBar,
                                                     codex: nil)
         let e = episode(.aheadOfPace)
         let expected: [(TimeInterval, String)] = [
-            (0,    "CL ⚠wk 30%"),
-            (6.9,  "CL ⚠wk 30%"),
-            (7,    "CL 71% ↻3h46m"),
-            (59.9, "CL 71% ↻3h46m"),
-            (60,   "CL ⚠wk 30%"),
+            (0,    "CL ⚠mo 37%"),
+            (6.9,  "CL ⚠mo 37%"),
+            (7,    "CL 84% ↻2h44m"),
+            (59.9, "CL 84% ↻2h44m"),
+            (60,   "CL ⚠mo 37%"),
         ]
         for (offset, text) in expected {
             let index = MenuBarReminder.phase(episode: e, now: start.addingTimeInterval(offset),
@@ -461,13 +461,13 @@ final class MenuBarReminderTests: XCTestCase {
     /// **The other tool never moves** (§2.1). One tool reminding leaves the other's line exactly
     /// as it was — the phase is per line, not per render.
     func testTheOtherToolIsUntouchedByAReminder() {
-        let claude = LongLimitFixture.claudeAheadOfPace.menuBar
+        let claude = LongLimitFixture.claudeMonthlyAheadOfPace.menuBar
         let codex = ToolMenuBarDisplay(prefix: "CX", dot: .green, percentText: "58%",
                                        timeSlot: "↻2h04m")
         let render = DisplayFormatter.menuBarRender(mode: .bothStacked, claude: claude,
                                                     codex: codex)
         let reminding = render.showingReminder(0, on: 0)
-        XCTAssertEqual(reminding.lines[0].text, "CL ⚠wk 30%")
+        XCTAssertEqual(reminding.lines[0].text, "CL ⚠mo 37%")
         XCTAssertEqual(reminding.lines[1], render.lines[1])
         XCTAssertEqual(reminding.lines[1].text, "CX 58% ↻2h04m")
     }

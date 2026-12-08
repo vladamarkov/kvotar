@@ -365,10 +365,10 @@ public enum ExplanationRegistry {
             let both = "*[used]% of the week used with [elapsed]% of it gone — [diff] points ahead.*"
             cells = (both, both)
         case (.secondaryWindow, .nearlySpent):   // E-02·nearlySpent
-            // The line, named. A reader at 92 % with four days left and a calm five-hour window
-            // needs to be told the *position* is what decided it, not the pace — otherwise the
-            // red reads as a mistake.
-            let both = "*At [used]%, past the [line]% line — that sets the verdict whatever the pace.*"
+            // The line and the week, named. Since the owner ruling of 2026-12-08 the weekly is
+            // red only past the line *and* ahead of its week, so a reader at 92 % with four days
+            // left is told both — and a spent weekly, which shares this line, is both too.
+            let both = "*At [used]%, past the [line]% line and ahead of the week — [elapsed]% of it gone.*"
             cells = (both, both)
         case (.monthlyUsed, .aheadOfPace):   // E-15/E-16·aheadOfPace
             cells = ("*[used]% spent, [elapsed]% of the month gone — [diff] points ahead of even pace.*",

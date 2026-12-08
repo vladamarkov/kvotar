@@ -155,6 +155,7 @@ public final class AppViewModel: ObservableObject {
         lastSuccessfulPollAt[.claude] = nil; lastMonthlyAttribution[.claude] = nil
         lastLocalDay[.claude] = nil
         reminderEpisodes[.claude] = nil
+        reminderEpisodesRead.remove(.claude)
         applyUnavailable(tool: .claude)
     }
     /// The account each tool's display state belongs to (decision record 0006); absent before the
@@ -180,6 +181,7 @@ public final class AppViewModel: ObservableObject {
         lastSuccessfulPollAt[tool] = nil; lastMonthlyAttribution[tool] = nil
         lastLocalDay[tool] = nil
         reminderEpisodes[tool] = nil
+        reminderEpisodesRead.remove(tool)
         // The outgoing account's day report is never shown, nor kept to stand in for a failed
         // first read, under the incoming one.
         lastDailyReport[tool] = .loading
@@ -224,6 +226,10 @@ public final class AppViewModel: ObservableObject {
     /// recovery-then-re-entry were the same event, and all three replayed the reminder from the
     /// top.
     private var reminderEpisodes: [Tool: [BlockEpisode.Limit: ReminderEpisode]] = [:]
+    /// The tools whose current account's stored episodes have been read. Until then an episode a
+    /// poll opened may be one the read is about to replace with an older one, so it is not known
+    /// to be new and its weekly slot does not pulse.
+    private var reminderEpisodesRead: Set<Tool> = []
     /// The one clock for both tools: sleeps to the next phase edge, republishes, repeats. Present
     /// only while something is reminding, so an ordinary green bar has no timer at all.
     private var reminderTask: Task<Void, Never>?
@@ -794,6 +800,10 @@ public final class AppViewModel: ObservableObject {
                                                     claude: menuDisplay(.claude),
                                                     codex: menuDisplay(.codex))
         for (index, tool) in renderedTools.enumerated() {
+            if render.lines.indices.contains(index), render.lines[index].showsWeeklySlot,
+               let until = weeklyPulseUntil(tool), until > now {
+                render = render.pulsing(until: until, on: index)
+            }
             guard let episode = schedulingEpisode(tool),
                   let count = menuDisplay(tool)?.reminders.count,
                   let phase = MenuBarReminder.phase(episode: episode, now: now,
@@ -814,6 +824,28 @@ public final class AppViewModel: ObservableObject {
         guard let lead = menuDisplay(tool)?.longLimits.statuses
             .first(where: { $0.reminderText != nil }) else { return nil }
         return reminderEpisodes[tool]?[lead.limit]
+    }
+
+    /// When the steady weekly slot's onset pulse ends for `tool`, or `nil` where it has none:
+    /// the secondary weekly's episode must be **known to be new** — opened by a live reading in
+    /// this run, after this account's stored episodes were read — still amber, and not yet
+    /// looked at. The end is the episode's own onset plus the pulse, so nothing that re-renders
+    /// the row can move it.
+    private func weeklyPulseUntil(_ tool: Tool) -> Date? {
+        guard reminderEpisodesRead.contains(tool),
+              let episode = reminderEpisodes[tool]?[.secondary],
+              episode.openedThisRun, episode.tier == .aheadOfPace,
+              episode.acknowledgedAt == nil else { return nil }
+        return episode.enteredAt.addingTimeInterval(MenuBarReminder.weeklyPulseSeconds)
+    }
+
+    /// This account's stored episodes have been read — every row there was, possibly none. The
+    /// composition root calls it after the launch read and after each account switch's read.
+    /// From here an episode this run opened is known to be new, so a weekly warning that began
+    /// moments ago pulses for what is left of its ten seconds.
+    public func reminderEpisodesSeeded(tool: Tool) {
+        reminderEpisodesRead.insert(tool)
+        rebuildMenuBar()
     }
 
     /// The §2.3 lifecycle, applied to whatever the last render knows.
@@ -847,7 +879,7 @@ public final class AppViewModel: ObservableObject {
                     // zero and the full first-hour cadence.
                     let fresh = ReminderEpisode(tool: tool, limit: status.limit, tier: status.tier,
                                                 enteredAt: now, tierAt: now,
-                                                resetsAt: status.resetsAt)
+                                                resetsAt: status.resetsAt, openedThisRun: true)
                     live[status.limit] = fresh
                     persistEpisode(tool: tool, limit: status.limit, value: fresh.storedValue)
                     continue
@@ -924,8 +956,9 @@ public final class AppViewModel: ObservableObject {
     /// tools is acknowledged, and reminds no more (REV-100 §2.2 — STEP_211).
     ///
     /// Both tools from one look, because the normal user has one account and opens one popover.
-    /// Nothing is republished: a reminder on screen at this instant ends at its own edge through
-    /// the ordinary crossfade, and the dot keeps its colour. An episode still awaiting its resume
+    /// A reminder on screen at this instant ends at its own edge through the ordinary
+    /// crossfade, and the dot keeps its colour; the render is republished only so a steady weekly
+    /// slot still in its onset pulse goes still — the slot itself stays (owner ruling 2026-12-08). An episode still awaiting its resume
     /// is acknowledged too — the reader looked before the first poll confirmed it, and owes no
     /// reminder when it does. Red episodes are left alone; red does not remind.
     public func acknowledgeReminders(now: Date? = nil) {
@@ -946,6 +979,9 @@ public final class AppViewModel: ObservableObject {
         guard !acknowledged.isEmpty else { return }
         Logger.debug("Menu-bar reminders acknowledged · " + acknowledged.sorted().joined(separator: " "),
                      component: .appLifecycle)
+        // The steady weekly slot stays; only a pulse still running stops. A monthly reminder on
+        // screen is unaffected — it was owed before the look and ends at its own edge.
+        advanceReminderPhase(now: now)
         syncReminderClock()
     }
 

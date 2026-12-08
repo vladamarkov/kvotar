@@ -268,11 +268,15 @@ struct MenuBarLineView: View {
                     .fill(Theme.menuBarStatus(dot))
                     .frame(width: dotDiameter, height: dotDiameter)
             }
-            Text(line.text)
-                .font(.system(size: size, weight: .regular).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(minimumScale)
-                .foregroundStyle(ink)
+            if !isReminding, let fields = line.fields {
+                columns(fields)
+            } else {
+                Text(line.text)
+                    .font(.system(size: size, weight: .regular).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(minimumScale)
+                    .foregroundStyle(ink)
+            }
             // §1.6 money glyph: the account's currency symbol appended after the string, in its own amber/red colour —
             // except inside a reminder, where the whole row takes the account colour (§2.1).
             if let moneyColour = Theme.money(line.glyph) {
@@ -289,6 +293,54 @@ struct MenuBarLineView: View {
         .accessibilityLabel(Text(line.accessibilityLabel))
         .onAppear { pulse() }
         .onChange(of: line.reminderIndex) { _, _ in pulse() }
+    }
+
+    private var font: Font { .system(size: size, weight: .regular).monospacedDigit() }
+
+    /// The steady string as three columns (owner ruling 2026-12-08): the prefix, a percentage
+    /// column at least as wide as `100%`, and the slot. In the stacked mode both rows therefore
+    /// start their percentages and their slots at the same x for any one-, two- or three-digit
+    /// percentage; a wider percent (a held `⚠wk 8%`) pushes its own slot along rather than
+    /// clipping. The slot column also reserves `slotReserve`, so the countdown a weekly slot
+    /// replaced fits back into the same width when the warning clears.
+    @ViewBuilder
+    private func columns(_ fields: MenuBarRender.TextLine.Fields) -> some View {
+        HStack(spacing: size * 0.3) {
+            Text(fields.prefix).font(font).lineLimit(1)
+            ZStack(alignment: .leading) {
+                Text("100%").font(font).lineLimit(1).hidden()
+                Text(fields.percent).font(font).lineLimit(1)
+            }
+            if let slot = fields.slot {
+                ZStack(alignment: .leading) {
+                    if let reserve = fields.slotReserve {
+                        Text(reserve).font(font).lineLimit(1).hidden()
+                    }
+                    slotText(slot, tone: fields.slotTone)
+                }
+            }
+        }
+        .foregroundStyle(Color.primary)
+    }
+
+    /// The slot's text. The steady weekly slot is amber and, while its onset pulse runs, dims
+    /// and returns on the reminder's floor and cycle — the text alone, never the dot or the
+    /// percentage. The opacity is read off the wall clock against the line's absolute end, so
+    /// a re-render mid-pulse lands on the same frame rather than starting over.
+    @ViewBuilder
+    private func slotText(_ slot: String, tone: MenuBarSlotTone) -> some View {
+        if tone == .weekly, case .live = motion, !reduceMotion, let until = line.pulseUntil,
+           until > Date() {
+            TimelineView(WeeklyPulseSchedule(until: until)) { context in
+                Text(slot).font(font).lineLimit(1)
+                    .foregroundStyle(Theme.menuBarStatus(.amber))
+                    .opacity(MenuBarReminder.weeklyPulseOpacity(
+                        at: context.date, until: until, reduceMotion: reduceMotion))
+            }
+        } else {
+            Text(slot).font(font).lineLimit(1)
+                .foregroundStyle(tone == .weekly ? Theme.menuBarStatus(.amber) : Color.primary)
+        }
     }
 
     /// Three opacity cycles at the top of each reminder, then still — **after** the fade (§2.4a).
@@ -317,6 +369,27 @@ struct MenuBarLineView: View {
             dimmed = true
         } completion: {
             dimmed = false
+        }
+    }
+}
+
+/// Frames for the steady weekly slot's onset pulse: about thirty a second until the pulse's
+/// absolute end, then one last frame at the end itself, and nothing after — so the timeline
+/// stops ticking on its own once the slot is still.
+struct WeeklyPulseSchedule: TimelineSchedule {
+    let until: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        let step: TimeInterval = mode == .lowFrequency ? 1 : 1.0 / 30
+        var next: Date? = startDate
+        return AnyIterator {
+            guard let current = next else { return nil }
+            if current >= until {
+                next = nil
+                return until
+            }
+            next = current.addingTimeInterval(step)
+            return current
         }
     }
 }

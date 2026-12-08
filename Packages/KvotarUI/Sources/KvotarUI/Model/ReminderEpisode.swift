@@ -50,11 +50,18 @@ public struct ReminderEpisode: Sendable, Equatable {
     /// this run of the app, so a relaunch after it owes no resume reminder. Kept on escalation
     /// and ignored there — `MenuBarReminder` honours it in amber only.
     public var acknowledgedAt: Date?
+    /// Whether this run of the app opened the episode from a live reading, rather than restoring
+    /// it from `settings`. **Transient**, like `resumedAt`. It is half of "known to be new" — the
+    /// other half is that this account's stored episodes have been read
+    /// (`AppViewModel.reminderEpisodesSeeded`), since a poll can open an episode before the read
+    /// that would have restored an older one lands. Only a known-new weekly earns the steady
+    /// slot's onset pulse.
+    public var openedThisRun: Bool
 
     public init(tool: Tool, limit: BlockEpisode.Limit, tier: LongLimitAssessment.Tier,
                 enteredAt: Date, tierAt: Date, resetsAt: Date,
                 resumedAt: Date? = nil, awaitingResume: Bool = false,
-                acknowledgedAt: Date? = nil) {
+                acknowledgedAt: Date? = nil, openedThisRun: Bool = false) {
         self.tool = tool
         self.limit = limit
         self.tier = tier
@@ -64,6 +71,7 @@ public struct ReminderEpisode: Sendable, Equatable {
         self.resumedAt = resumedAt
         self.awaitingResume = awaitingResume
         self.acknowledgedAt = acknowledgedAt
+        self.openedThisRun = openedThisRun
     }
 
     // MARK: Storage (§17.1)
