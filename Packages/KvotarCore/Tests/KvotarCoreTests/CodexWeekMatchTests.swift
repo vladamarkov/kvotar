@@ -246,6 +246,41 @@ final class CodexWeekMatchTests: XCTestCase {
                        ended)
     }
 
+    /// The record of the current week, found by its reset but not linked to a restored poll
+    /// (the store's lookup then gives no current record): a report that starts 30 s before this
+    /// week and ends 20 s into it matches that record. The record is this week's, not an older
+    /// one whose write was lost, so the report is not taken as `Last week`.
+    func testAReportMatchingTheCurrentResetIsNeverLastWeekEvenUnlinked() {
+        let currentRecord = record(20, reset: thisReset)
+        let straddling = report("this", start: thisStart.addingTimeInterval(-30),
+                                end: thisStart.addingTimeInterval(20))
+        let choice = choose(current: nil, records: [currentRecord], reports: [straddling])
+        XCTAssertEqual(choice, .none)
+        // Days apart, the lost write's record does not hide the report (the failed-write case).
+        let replaced = record(14, reset: d("2026-12-09T16:00:00Z"))
+        let early = report("replaced", start: d("2026-12-02T16:00:00Z"),
+                           end: d("2026-12-03T08:00:00Z"))
+        XCTAssertEqual(dated(choose(records: [replaced], reports: [early],
+                                    now: d("2026-12-04T13:00:00Z"))),
+                       DateInterval(start: d("2026-12-02T16:00:00Z"),
+                                    end: d("2026-12-03T08:00:00Z")))
+    }
+
+    /// Two reports that match the same unfinished record are two accounts of one week: neither
+    /// is taken, though their ends are more than 60 s apart.
+    func testTwoReportsOfOneUnfinishedRecordAreAmbiguous() {
+        let replaced = record(14, reset: d("2026-12-09T16:00:00Z"))
+        let first = report("replaced-a", start: d("2026-12-02T16:00:00Z"),
+                           end: d("2026-12-03T07:00:00Z"), complete: false)
+        let second = report("replaced-b", start: d("2026-12-02T16:00:00Z"),
+                            end: d("2026-12-03T08:00:00Z"))
+        let now = d("2026-12-04T13:00:00Z")
+        let choice = choose(records: [replaced], reports: [first, second], now: now)
+        XCTAssertEqual(choice, .ambiguous)
+        XCTAssertEqual(CodexWeekMatch.need(choice: choice, reports: [first, second],
+                                           records: [replaced], now: now), .ambiguous)
+    }
+
     /// Ambiguity counts only at the winner: an older tie under a clear winner does not matter;
     /// two weeks ending within 60 s at the top, or two reports matching the winning record, do.
     func testAmbiguityCountsOnlyAtTheWinner() {

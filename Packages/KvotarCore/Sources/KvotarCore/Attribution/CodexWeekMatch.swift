@@ -91,12 +91,14 @@ public enum CodexWeekMatch {
     ///    and whose scheduled reset is more than 60 s before the current window's (`current`'s,
     ///    else `readingReset`). A saved week that is week-wide, has an end at most 60 s past
     ///    `thisWeekStart`, and matches no record, or only a non-current record that is not a
-    ///    candidate; one that matches a candidate record is that record's week. With no
+    ///    candidate and belongs to an earlier week (its reset more than 60 s before the current
+    ///    window's); one that matches a candidate record is that record's week. With no
     ///    `thisWeekStart`, records only.
     /// 2. The newest by end wins: a record's end (observed, else scheduled), a saved week's
     ///    `ends_at`.
     /// 3. Another candidate ending within 60 s of the winner, or two saved weeks matching the
-    ///    winning record, make the choice ambiguous. An older tie does not matter.
+    ///    winning record (or the unfinished record a winning saved week matches), make the
+    ///    choice ambiguous. An older tie does not matter.
     /// 4. A record's bounds are its own, with its matched saved week. A saved week's are its
     ///    start to its end, the end clamped to `thisWeekStart` so no request counts in both
     ///    weeks; with no start, or a start not before that end, they are assumed.
@@ -106,11 +108,12 @@ public enum CodexWeekMatch {
                                 now: Date) -> LastWeekChoice {
         enum Candidate {
             case record(SQLiteStore.WeeklyWindowRecord)
-            case report(CodexWeekReport, end: Date)
+            /// `of`: the unfinished record of an earlier week the report alone matches.
+            case report(CodexWeekReport, end: Date, of: SQLiteStore.WeeklyWindowRecord?)
             var end: Date {
                 switch self {
                 case .record(let record): return record.end
-                case .report(_, let end): return end
+                case .report(_, let end, _): return end
                 }
             }
         }
@@ -137,14 +140,18 @@ public enum CodexWeekMatch {
                       let scheduled = report.scheduledEnd else { continue }
                 let close = records.filter { isNear(scheduled, $0) }
                 // A report matching an eligible record is that record's week; one matching the
-                // current record is this week's; one near two records claims nothing. One whose
-                // only match is a record that has not finished (its replacement's write was
-                // lost) is taken on its own dates, so that record never hides it.
+                // current record, or any record of the current reset (a restored poll finds no
+                // linked current record), is this week's; one near two records claims nothing.
+                // One whose only match is an earlier week's record that has not finished (its
+                // replacement's write was lost) is taken on its own dates, so that record never
+                // hides it; it keeps that record, so two such reports stay ambiguous.
                 if let only = close.first {
+                    let onlyReset = only.scheduledResetExact ?? only.scheduledResetAt
                     guard close.count == 1, only.id != current?.id,
+                          onlyReset < currentReset.addingTimeInterval(-tolerance),
                           !eligible.contains(only.id) else { continue }
                 }
-                candidates.append(.report(report, end: end))
+                candidates.append(.report(report, end: end, of: close.first))
             }
         }
         guard let winner = candidates.max(by: { $0.end < $1.end }) else { return .none }
@@ -164,7 +171,11 @@ public enum CodexWeekMatch {
                                       start: record.periodStart,
                                       end: max(record.periodStart, record.periodEnd))),
                                   record: record, report: report, end: record.end))
-        case .report(let report, let end):
+        case .report(let report, let end, let record):
+            if let record, case .ambiguous = self.report(for: record, among: reports,
+                                                         records: records) {
+                return .ambiguous
+            }
             var bounds = LastWeek.Bounds.assumed
             if let start = report.startsAt, let thisWeekStart {
                 let clamped = min(end, thisWeekStart)

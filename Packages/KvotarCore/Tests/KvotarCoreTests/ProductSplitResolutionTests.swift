@@ -657,6 +657,55 @@ final class ProductSplitResolutionTests: XCTestCase {
         XCTAssertEqual(need, .nothingMissing, "no request")
     }
 
+    /// The lost-write shape with no older week saved: OpenAI's single report of the replaced
+    /// period is `Last week` by itself, with its products, and nothing more is asked.
+    func testAReplacedPeriodsSingleReportIsLastWeekWithNoOlderWeek() async throws {
+        try await write(codexReading(reset: d("2026-12-09T16:00:00Z")), at: "2026-12-03T12:00:00Z")
+        let replaced = replacedReport("period-replaced", end: d("2026-12-03T08:00:00Z"))
+        try await saveCodex([replaced], at: d("2026-12-04T12:30:00Z"))
+        let resolved = await resolveCodexReading(codexReading(reset: thisReset),
+                                                 polledAt: "2026-12-04T13:00:00Z", bound: true)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .interval(DateInterval(start: d("2026-12-02T16:00:00Z"),
+                                              end: d("2026-12-03T08:00:00Z"))))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .codexWeek(.init(report: replaced)))
+        let need = try await codexNeed(codexReading(reset: thisReset),
+                                       polledAt: "2026-12-04T13:00:00Z")
+        XCTAssertEqual(need, .nothingMissing)
+    }
+
+    /// Two reports of the replaced period (distinct ids, ends 07:00 and 08:00, the earlier
+    /// unfinished) match the same unfinished record: an ambiguous week, with assumed dates, no
+    /// products and nothing asked.
+    func testTwoReportsOfAReplacedPeriodAreAmbiguous() async throws {
+        try await write(codexReading(reset: w2End), at: "2026-11-26T12:00:00Z")
+        try await write(codexReading(reset: d("2026-12-09T16:00:00Z")), at: "2026-12-03T12:00:00Z")
+        let first = replacedReport("period-replaced-a", end: d("2026-12-03T07:00:00Z"),
+                                   complete: false)
+        let second = replacedReport("period-replaced-b", end: d("2026-12-03T08:00:00Z"))
+        try await saveCodex([first, second], at: d("2026-12-04T12:30:00Z"))
+        let resolved = await resolveCodexReading(codexReading(reset: thisReset),
+                                                 polledAt: "2026-12-04T13:00:00Z", bound: true)
+        let thisStart = thisReset.addingTimeInterval(-week)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .assumed(DateInterval(start: thisStart.addingTimeInterval(-week),
+                                             end: thisStart)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .assumedWeek)
+        let need = try await codexNeed(codexReading(reset: thisReset),
+                                       polledAt: "2026-12-04T13:00:00Z")
+        XCTAssertEqual(need, .ambiguous, "no reservation")
+    }
+
+    private func replacedReport(_ id: String, end: Date,
+                                complete: Bool = true) -> CodexWeekReport {
+        CodexWeekReport(
+            periodId: id, plan: "plus", startsAt: d("2026-12-02T16:00:00Z"), endsAt: end,
+            windowSeconds: 604_800, usedBasisPoints: 800, hasSurfaceGroup: true,
+            rows: [.init(key: "cli", basisPoints: 800)], accountingComplete: complete,
+            dataAsOf: d("2026-12-04T12:30:00Z"), approximate: true, coverageComplete: true,
+            readAt: d("2026-12-04T12:30:00Z"))
+    }
+
     /// What the history gate decides for `snapshot`, through the same evidence read and choice.
     private func codexNeed(_ snapshot: QuotaSnapshot,
                            polledAt iso: String) async throws -> CodexWeekMatch.Need {
