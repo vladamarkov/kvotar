@@ -341,7 +341,9 @@ read this one derivation; never fork it.
   `secondaryWindowSeconds`, else seven days (`secondaryWindowFallbackSeconds`). Computed inline
   in `QuotaSnapshot.longLimitAssessments`, unclamped. (`LongLimitAssessmentTests.testClaudeWeeklyWithNoReportedWidthUsesSevenDays`,
   `testCodexWeeklyPacesAgainstTheReportedWidth`, `testUnanchoredLimitYieldsNoAssessment`)
-- A **seven-day primary**, for the notification ladder only: `paceElapsedPct`.
+- A **seven-day primary** (a weekly-only plan): `paceElapsedPct`, read by the same tiers as the
+  secondary weekly (`primaryWeeklyAssessment`) for the state, the dot, the popover's weekly lead
+  and the notification ladder alike (owner ruling 2026-12-08: one weekly rule).
 - The **2 % grace** is the same `paceGraceFraction`. (`LongLimitAssessmentTests.testTheGraceIsInclusiveAtItsEdge`)
 - The monthly pool's elapsed share comes from its calendar cycle
   (`MonthlyLimit.elapsedPctInCycle`) and is [credits and monthly limits](credits-and-monthly-limits.md)'s.

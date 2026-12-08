@@ -83,6 +83,7 @@ only a width is an expired one and is dropped. (`selectLimit`; tests
 | 3 | Over quota with no episode | The primary, else the monthly | `blocked(…)`, identified only when the primary reads 100 % |
 | 4 | Stale, Idle or Null window | The primary slot, else the monthly | default |
 | 4b | The secondary weekly owns the menu-bar warning: its steady amber slot `wk30%`, or its held red `⚠wk 9%` | The weekly | `weeklyLead(.aheadOfPace / .nearlySpent)` |
+| 4c | A weekly-only plan whose seven-day primary is the ranked long limit (amber or red tier) | The primary, which is the weekly | `weeklyLead(…)` (`primaryWeeklyLead`) |
 | 5 | A five-hour warning state (Elevated, At risk, Bad timing, Fast burn spike, Off-machine burn, Multi-surface) | The primary | `stateWarning` |
 | 6 | Otherwise | The primary; else the monthly | default |
 
@@ -102,7 +103,11 @@ Why the order:
   bar's own shapes (`weeklyOwnerShape`, `steadyWeeklySlot`) and the exhaustion arm without hero
   selection, so the bar and the hero cannot disagree and nothing is circular. The amber lead
   needs a five-hour reading, as the `wk30%` slot does; the red and blocked leads do not, with or
-  without a monthly pool. A weekly-only plan's weekly is the primary and leads already. A hot
+  without a monthly pool. A weekly-only plan's weekly is the primary and leads already; when it
+  is amber or red, its header takes the same weekly verdict, colour and reset line (row 4c), while
+  its menu-bar string stays ordinary and an At risk runway verdict still leads
+  (`WeeklyLeadTests.testAWeeklyOnlyPopoverTakesTheWeeksColourVerdictAndReset`,
+  `testAWeeklyOnlyAtRiskKeepsItsRunwayVerdict`). A hot
   **monthly** still does not take the hero; it speaks through the strip. (tests
   `AccountLimitSelectionTests.testANearlySpentWeeklyLeadsThePopover`,
   `WeeklyLeadTests`, `testHeldLongLimitRankKeepsThePrimaryHero`,
@@ -175,7 +180,7 @@ reconnecting, unknown, idle, the stale row) are grey.
 |---|---|---|---|
 | 0 | The weekly leads, ahead of its pace (amber) | `At this week’s pace, it will run out before reset.` | `[time] until the weekly reset` |
 | 0a | The weekly leads, nearly spent (red) | `Nearly spent. At this week’s pace, it will run out early.` | `[time] until the weekly reset` |
-| 0b | The weekly is the block (any freshness) | The weekly block row below | |
+| 0b | The weekly is the identified block (any freshness; Over quota or Spend control — with a monthly pool spent too, the weekly that frees the account last) | The weekly block row below | |
 | 0c | Stale, a window hero with a figure, no block, not the monthly layout, not a not-started window: sign-in expired / polls refused | As rows 3 and 3a | `—` |
 | 0d | … otherwise | `Last reading at [clock].` (grey) | `Waiting for a fresh reading` |
 | 1 | Monthly layout (a monthly meter and no primary value) | The monthly family: [credits](credits-and-monthly-limits.md#the-hero-and-its-lines) | |
@@ -381,7 +386,11 @@ It shows only when all of these hold:
 - that limit is not already the hero.
 
 **Never two.** There is one monthly. An elevated weekly beside it keeps its tier word in its
-`OTHER LIMITS` row, or leads the popover.
+`OTHER LIMITS` row, or leads the popover — and while a weekly leads there is **no strip**: an
+amber monthly beside it keeps its tier word in its row. A red monthly that outranks an amber
+weekly keeps its strip under the five-hour hero. (tests
+`LongLimitSurfaceAgreementTests.testASecondElevatedLimitKeepsItsSuffix`,
+`WeeklyLeadTests.testASecondWarningLimitIsARowUnderALeadingWeeklyAndTheMonthlyStripStays`)
 
 | Tier | Colour | Text |
 |---|---|---|
@@ -435,16 +444,19 @@ source tag repeats at its foot. (`otherLimitsSection`, `OtherLimitsSectionView`;
 | Value | Percent left, bare; `—` when unknown, never `100%`. A stale weekly row adds the time it was read: `9% · at 9:15 pm` |
 | Tier word | ` · on pace`, ` · runs out early`, ` · nearly spent` / ` · nearly reached`, ` · spent` / ` · reached` on a weekly or monthly with a fresh assessment. The row the strip names drops it: the strip already says it |
 | Reset | `· resets [clock]` below a day, `· resets [date]` for a day or wider and for the monthly; the weekly adds `· day [n] of [days]` (`· day 4 of 7`); `not started`; `reset unknown`. Full date and time on hover and for VoiceOver |
-| Dot | The weekly and monthly take their tier's colour when fresh and assessed ([display semantics](display-semantics.md#colours)); an unassessed weekly (no reset, or not started) falls back to the threshold dot and an unassessed monthly to its forecast dot. A **stale weekly** is grey (a confirmed weekly block stays red). The **five-hour** row takes its own assessment (`fiveHourCue`, `FiveHourAssessment`): the used-percent threshold dot, raised to amber at least while the burn runs it out before its reset — green only when it really has room. Model windows take the threshold dot. No dot when the value is unknown |
+| Dot | The weekly and monthly take their tier's colour when fresh and assessed ([display semantics](display-semantics.md#colours)); an unassessed weekly (no reset, or not started) falls back to the threshold dot and an unassessed monthly to its forecast dot. A **stale weekly** is grey (a confirmed weekly block stays red). The **five-hour** row takes its own assessment (`fiveHourCue`, `FiveHourAssessment`), the one the weekly notice's "fine" reads: runs out before its reset → amber at least (red past the threshold); the reset comes first on measured evidence → green, even at 88 % used with thirty minutes to go; unknown (no burn measured yet) → never green: grey, or the threshold's amber or red. Model windows take the threshold dot. No dot when the value is unknown |
 | Monthly lines | `[used] of [limit]` and the meta line ([credits](credits-and-monthly-limits.md#the-hero-and-its-lines)) |
 
 - **Blocked by another limit:** in a fresh hard block that has a [block episode](state.md#blocks-are-episodes)
   (a block with no episode marks nothing), every other row ends
   ` · blocked by the weekly` (or `5-hour`, `monthly spend`, `monthly usage`), drops its tier word
   and dot, and is drawn in tertiary ink. Model rows are marked the same way. A green dot beside
-  quota that cannot be spent is a lie about headroom. Withheld while stale. (tests
+  quota that cannot be spent is a lie about headroom. Withheld while stale, except under a
+  confirmed **weekly** block, which survives staleness and keeps the five-hour row muted and
+  marked. The row's hover figures are dated from the reading (`· at 9:15 pm`). (tests
   `LongLimitSurfaceAgreementTests.testABlockGreysTheOtherLimitsAndDropsTheirDots`,
-  `testAStaleBlockKeepsTheBlockAndWithholdsTheTierWords`)
+  `testAStaleBlockKeepsTheBlockAndWithholdsTheTierWords`,
+  `WeeklyLeadTests.testAStaleWeeklyBlockKeepsTheFiveHourRowBlocked`)
 - **Stale weekly:** grey dot, muted ink (`OtherLimitRow.isStale`), the last figure with the time
   it was read, no tier word; its hover has the definition and the dated figures (`*9% left · 91%
   used* · at 9:15 pm`) and no present-tense line. Other rows keep today's stale treatment.
@@ -533,7 +545,6 @@ from and how old they are. (`sourceTag`, `SourceTagView`)
 |---|---|---|
 | Windowed spend control loses its date | With a monthly meter and a populated window (a Codex workspace seat), a spend-control block puts the meter in the hero but line 1 is the bare `Spend limit reached` with line 2 `—`, also on a credits meter. The branch meant to give a monthly hero the monthly family sits below the spend-control row and no current path reaches it | Check `selection.hero?.id == .monthly` before the spend-control row, so a monthly hero always takes the monthly family's reached row (`Spend limit reached — resets [date]` on money, `Monthly limit reached — resets [date]` on credits); keep `Spend limit reached` / `—` for a spend-control block with no meter; add a test |
 | `Nothing burning` on a positive burn | Row 12 is the fall-through: any burn rate that reaches it reads `Nothing burning` / `no burn`. A positive burn on a window whose reset cannot be read (no reset, so no row 10) lands there and claims a measured zero | Take row 12 only for a burn at or below the engine's near-zero line (no runway); give a positive burn with no reset its own row or `Measuring…`; add a test |
-| Sign-in expired hidden over a live cached window | The sign-in line is checked only when the primary has no value. A stale Claude reading whose window has not yet expired falls to the Idle row and reads `—`, while the source tag's card names the lapsed sign-in | Let the sign-in fork win in the Idle branch, as `Reconnecting…` already does; add a test |
 | Hero ink ignores the display repaints | The number and meter take `dot(for: state)`. On a fresh monthly layout the tab dot follows the monthly forecast but the hero is neutral blue; on the Codex low-allowance shape the tab dot is repainted from the used percent but the hero keeps the state colour. No test covers either (the agreement fixtures exclude repainted dots) | Decide whether the hero follows the repaint; then make `heroCue` read the same repaint helpers and extend `testTheHeroInkFollowsTheLimitInTheHeaderNotTheAccount` to those fixtures |
 | `PlanBadgeKind` draws nothing | `badgeKind` (`exact`, `credit`, `stale`) is still computed, but `Theme.badge` returns one neutral style for all three. `testStalePlanBadgeTextMatchesFreshOnlyStylingDiffers` and `testPlanBadgeNoCreditSuffixWhileOnCredits` still assert a "visual tell". The `Theme.badge` comment says the kind rides the diagnostics bundle; nothing in diagnostics reads it | Delete `PlanBadgeKind` and its assertions, or record why it stays; fix the comment |
 | Window names fixed to five hours and a week | The weekly lead's verdict says `week` and the stale caption `Last known 5-hour quota` on a primary with no width, whatever the reported widths; `OTHER LIMITS` names the secondary `Weekly` | With [quota readings Decided 2](quota-readings.md#decided): name each from its width |
