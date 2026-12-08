@@ -699,134 +699,61 @@ extension DisplayFormatter {
 
     // MARK: Header facts (Baseline §15.2 "scope of header facts")
 
-    /// `Quota burn` and `Not seen locally`, each scoped to the limit it was measured on. The
-    /// burn is the primary-series forecast (or the monthly meter's hourly rate on a monthly hero);
-    /// the not-seen estimate is the window `Elsewhere` share (or the monthly split's amount).
-    /// A hero that is neither the primary nor the monthly gets the primary's facts **labelled with
-    /// the primary's interval** — never re-denominated — and no estimate at all when nothing was
-    /// measured on that interval. Unknown is `—`; inapplicable is hidden.
+    /// `Quota burn`, scoped to the limit it was measured on: the primary-series forecast, or the
+    /// monthly meter's hourly rate on a monthly hero. A hero that is neither the primary nor the
+    /// monthly gets the primary's burn **labelled with the primary's interval** — never
+    /// re-denominated. Unknown is hidden; inapplicable is `—` with no card. The header says
+    /// nothing about where usage came from: the Elsewhere estimate is a row of the Usage
+    /// breakdown section (`elsewhereRow`).
     static func headerFacts(tool: Tool, selection: AccountLimitSelection, snapshot: QuotaSnapshot?,
-                            forecast: Forecast?, offMachine: WindowAttribution?,
-                            monthlyRatePerHour: Double?, monthlyAttribution: MonthlyAttribution?,
-                            staleAsOf: Date?, retrospective: Bool,
-                            now: Date) -> (burn: HeaderFact?, notSeen: HeaderFact?) {
-        guard let hero = selection.hero else { return (nil, nil) }
+                            forecast: Forecast?, monthlyRatePerHour: Double?,
+                            staleAsOf: Date?, now: Date) -> HeaderFact? {
+        guard let hero = selection.hero else { return nil }
         let stale = staleAsOf != nil
 
         // Monthly hero: the meter's own units (REV-47/D-42, REV-48/D-43).
         if hero.id == .monthly, let monthly = snapshot?.monthlyLimit {
-            let burn: HeaderFact?
-            if !stale, let monthlyRatePerHour {
-                let burnValue = boundedHourlyToken(monthlyRatePerHour, unit: monthly.unit)
-                let (pill, dot) = monthlyBurnTier(monthly, ratePerHour: monthlyRatePerHour, now: now)
-                burn = HeaderFact(limitID: .monthly, label: "Quota burn",
-                                  value: burnDisplayValue(tier: pill, rate: monthlyRatePerHour,
-                                                         token: burnValue),
-                                  dot: dot, intervalLabel: "Monthly", availability: .shown,
-                                  explanation: .spendRate,
-                                  explanationBody: ExplanationRegistry.burnFactCard(
-                                      tool: tool, period: "Monthly", monthly: true),
-                                  tier: pill)
-            } else {
-                burn = nil
-            }
-            let notSeen: HeaderFact?
-            if let split = monthlyAttribution, !stale, split.offMachineAmount == 0 {
-                notSeen = nil
-            } else if let split = monthlyAttribution, !stale {
-                let amount: String
-                if split.offMachineAmount > 0, split.offMachineAmount.rounded() == 0 {
-                    amount = boundedMonthlyAmount(unit: monthly.unit)
-                } else {
-                    amount = "≈\(monthlyAmount(split.offMachineAmount, unit: monthly.unit))"
-                }
-                notSeen = HeaderFact(limitID: .monthly, label: "Not seen locally",
-                                     value: "\(amount) (est.)", dot: .grey,
-                                     intervalLabel: "Monthly", availability: .shown,
-                                     explanation: .monthlyOffMachine,
-                                     explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                        period: "monthly period"))
-            } else {
-                notSeen = HeaderFact(limitID: .monthly, label: "Not seen locally", value: "—",
-                                     dot: .grey, intervalLabel: "Monthly", availability: .unknown,
-                                     explanation: .monthlyOffMachine,
-                                     explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                        period: "monthly period"))
-            }
-            return (burn, notSeen)
+            guard !stale, let monthlyRatePerHour else { return nil }
+            let burnValue = boundedHourlyToken(monthlyRatePerHour, unit: monthly.unit)
+            let (pill, dot) = monthlyBurnTier(monthly, ratePerHour: monthlyRatePerHour, now: now)
+            return HeaderFact(limitID: .monthly, label: "Quota burn",
+                              value: burnDisplayValue(tier: pill, rate: monthlyRatePerHour,
+                                                     token: burnValue),
+                              dot: dot, intervalLabel: "Monthly", availability: .shown,
+                              explanation: .spendRate,
+                              explanationBody: ExplanationRegistry.burnFactCard(
+                                  tool: tool, period: "Monthly", monthly: true),
+                              tier: pill)
         }
 
-        // Windowed: both facts are the primary window's, whoever the hero is.
-        guard let snapshot, snapshot.primaryUsedPct != nil else {
-            return (nil, nil)
-        }
+        // Windowed: the burn is the primary window's, whoever the hero is.
+        guard let snapshot, snapshot.primaryUsedPct != nil else { return nil }
         if snapshot.isLowAllowanceShape {
             let why = "low-allowance shape (D-60): no rate can be stated"
-            return (HeaderFact(limitID: .primaryWindow, label: "Quota burn", value: "—", dot: .grey,
-                               intervalLabel: nil, availability: .inapplicable(why),
-                               explanation: .burn),
-                    HeaderFact(limitID: .primaryWindow, label: "Not seen locally", value: "—", dot: .grey,
-                               intervalLabel: nil, availability: .inapplicable(why),
-                               explanation: .offMachine))
+            return HeaderFact(limitID: .primaryWindow, label: "Quota burn", value: "—", dot: .grey,
+                              intervalLabel: nil, availability: .inapplicable(why),
+                              explanation: .burn)
         }
         let interval = windowGrain(seconds: snapshot.primaryWindowSeconds)
         let heroIsPrimary = hero.id == .primaryWindow
         // Name the interval when it is not the hero's own; otherwise keep the compact label.
         let burnLabel = heroIsPrimary ? "Quota burn" : "Quota burn · \(interval ?? "Window")"
-        let notSeenLabel = heroIsPrimary ? "Not seen locally"
-            : "Not seen locally · \(interval?.lowercased() ?? "window")"
         let window = snapshot.primaryWindowLength
-        let burn: HeaderFact?
-        if !stale, let forecast, burnHasDisplayEvidence(forecast, window: window),
-           let rate = forecast.burnRatePerMin {
-            let (pill, dot) = burnTier(rate, windowSeconds: window)
-            let perHour = window >= burnUnitHourFrom
-            let displayRate = perHour ? rate * 60 : rate
-            let token = rate > 0 && Fmt.oneDecimal(displayRate) == "0.0"
-                ? "<0.1% / \(perHour ? "hr" : "min")"
-                : "\(Fmt.oneDecimal(displayRate))% / \(perHour ? "hr" : "min")"
-            burn = HeaderFact(limitID: .primaryWindow, label: burnLabel,
-                              value: burnDisplayValue(tier: pill, rate: rate, token: token), dot: dot,
-                              intervalLabel: interval, availability: .shown,
-                              explanation: .burn,
-                              explanationBody: ExplanationRegistry.burnFactCard(
-                                tool: tool, period: interval ?? "quota period", monthly: false),
-                              tier: pill)
-        } else {
-            burn = nil
-        }
-        let notSeen: HeaderFact
-        if retrospective {
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: "—", dot: .grey,
-                                 intervalLabel: interval,
-                                 availability: .inapplicable("retrospective grain (D-51): no live window"),
-                                 explanation: .offMachine)
-        } else if stale {
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: "—", dot: .grey,
-                                 intervalLabel: interval, availability: .unknown,
-                                 explanation: .offMachine,
-                                 explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                    period: interval ?? "quota period"))
-        } else if let wa = offMachine, wa.offMachinePct == 0 {
-            return (burn, nil)
-        } else if let wa = offMachine, wa.hasUsage {
-            let pct = Int(wa.offMachinePct.rounded())
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel,
-                                 value: pct == 0 ? "<1% (est.)" : "≈\(pct)% (est.)", dot: .grey,
-                                 intervalLabel: interval, availability: .shown,
-                                 explanation: .offMachine,
-                                 explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                    period: interval ?? "quota period"))
-        } else if offMachine != nil {
-            return (burn, nil)
-        } else {
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: "—", dot: .grey,
-                                 intervalLabel: interval, availability: .unknown,
-                                 explanation: .offMachine,
-                                 explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                    period: interval ?? "quota period"))
-        }
-        return (burn, notSeen)
+        guard !stale, let forecast, burnHasDisplayEvidence(forecast, window: window),
+              let rate = forecast.burnRatePerMin else { return nil }
+        let (pill, dot) = burnTier(rate, windowSeconds: window)
+        let perHour = window >= burnUnitHourFrom
+        let displayRate = perHour ? rate * 60 : rate
+        let token = rate > 0 && Fmt.oneDecimal(displayRate) == "0.0"
+            ? "<0.1% / \(perHour ? "hr" : "min")"
+            : "\(Fmt.oneDecimal(displayRate))% / \(perHour ? "hr" : "min")"
+        return HeaderFact(limitID: .primaryWindow, label: burnLabel,
+                          value: burnDisplayValue(tier: pill, rate: rate, token: token), dot: dot,
+                          intervalLabel: interval, availability: .shown,
+                          explanation: .burn,
+                          explanationBody: ExplanationRegistry.burnFactCard(
+                            tool: tool, period: interval ?? "quota period", monthly: false),
+                          tier: pill)
     }
 
     /// Provider utilization is quantized to whole percentage points. A rate extrapolated from a
@@ -997,7 +924,7 @@ extension DisplayFormatter {
         }
     }
 
-    private static func boundedMonthlyAmount(unit: QuotaUnit) -> String {
+    static func boundedMonthlyAmount(unit: QuotaUnit) -> String {
         switch unit {
         case .credits: return "<1 credit"
         case .money: return "<\(monthlyAmount(1, unit: unit))"

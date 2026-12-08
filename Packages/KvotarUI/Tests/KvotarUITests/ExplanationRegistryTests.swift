@@ -98,18 +98,39 @@ final class ExplanationRegistryTests: XCTestCase {
     }
 
     /// The *fixed* rows only — an ID with a `·` is a live/family template (STEP_130, now landed),
-    /// counted by `liveRows` below and deliberately outside this count. There are 22 elements and **21** fixed rows:
-    /// E-08's card changes with the verdict family, so it has no generic cell (REV-75/D-90).
+    /// counted by `liveRows` below and deliberately outside this count. Two elements have no
+    /// fixed row: E-08's card changes with the verdict family (REV-75/D-90), and E-25's, the
+    /// Usage breakdown title, with the period. The product view's E-27 to E-30 are whole cards
+    /// filled with the provider's figures, so they have no fixed row either.
     private func fixedRows(_ rows: [String: (claude: String, codex: String)])
         -> [String: (claude: String, codex: String)] {
         rows.filter { !$0.key.contains("·") }
     }
 
-    func testSpecTableHasTwentyThreeFixedRowsAndTheIDsMatch() throws {
+    /// The product view's elements: whole-card rows only, no fixed cell.
+    private static let productElementIDs: Set<String> = ["E-27", "E-28", "E-29", "E-30"]
+    private static let wholeCardOnly: Set<ExplanationElement> = [
+        .verdictDetail, .breakdownTitle, .productTotal, .productAgent, .productLessThanOne,
+        .productNotReported]
+
+    func testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch() throws {
         let rows = fixedRows(try spec())
-        XCTAssertEqual(rows.count, 23)
+        XCTAssertEqual(rows.count, 24)
         XCTAssertEqual(Set(rows.keys),
-                       Set(ExplanationElement.allCases.map(\.specID)).subtracting(["E-08"]))
+                       Set(ExplanationElement.allCases.map(\.specID))
+                        .subtracting(["E-08", "E-25"]).subtracting(Self.productElementIDs))
+    }
+
+    /// The title has a card on `Today`, `5-hour` and `This month` only, and no fixed cell.
+    func testBreakdownTitleHasACardOnThreePeriodsOnly() {
+        for tool in [Tool.claude, .codex] {
+            XCTAssertNil(ExplanationRegistry.card(.breakdownTitle, tool: tool))
+            for period in [LocalReportPeriod.today, .fiveHour, .thisMonth] {
+                XCTAssertNotNil(ExplanationRegistry.breakdownTitleCard(period: period, tool: tool))
+            }
+            XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: .thisWeek, tool: tool))
+            XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: .lastWeek, tool: tool))
+        }
     }
 
     /// E-08 is the one element with no fixed cell — its per-family cards land in STEP_130, and
@@ -123,7 +144,7 @@ final class ExplanationRegistryTests: XCTestCase {
 
     func testEveryClaudeCellIsByteForByte() throws {
         let rows = try spec()
-        for element in ExplanationElement.allCases where element != .verdictDetail {
+        for element in ExplanationElement.allCases where !Self.wholeCardOnly.contains(element) {
             XCTAssertEqual(registryCell(element, tool: .claude), rows[element.specID]?.claude,
                            "\(element.specID) Claude cell drifted from the spec")
         }
@@ -131,7 +152,7 @@ final class ExplanationRegistryTests: XCTestCase {
 
     func testEveryCodexCellIsByteForByte() throws {
         let rows = try spec()
-        for element in ExplanationElement.allCases where element != .verdictDetail {
+        for element in ExplanationElement.allCases where !Self.wholeCardOnly.contains(element) {
             XCTAssertEqual(registryCell(element, tool: .codex), rows[element.specID]?.codex,
                            "\(element.specID) Codex cell drifted from the spec")
         }
@@ -169,11 +190,6 @@ final class ExplanationRegistryTests: XCTestCase {
         XCTAssertTrue(burn.contains("derived from changes in the account meter"))
         XCTAssertTrue(burn.contains("bounded rather than shown as zero"))
 
-        let gap = ExplanationRegistry.notSeenLocallyFactCard(period: "5-hour")
-        XCTAssertTrue(gap.contains("during this 5-hour period"))
-        XCTAssertTrue(gap.contains("other apps on this Mac, other devices"))
-        XCTAssertTrue(gap.contains("missing or delayed data"))
-        XCTAssertTrue(gap.contains("does not necessarily mean another device was used"))
     }
 
     /// §5.2 rule 7 (D-87): the app has no first person. "we" would spread from one card.
@@ -316,9 +332,10 @@ final class ExplanationRegistryTests: XCTestCase {
     /// Direction 1: every live row in the spec is a template in the registry, byte for byte.
     func testLiveRowsMatchTheRegistry() throws {
         let rows = liveRows(try spec())
-        XCTAssertEqual(rows.count, 24,
-                       "REV-94 removed the model-hero verdict row; STEP_194 adds four tier lines; "
-                       + "STEP_220 adds E-12·orgManaged")
+        XCTAssertEqual(rows.count, 36,
+                       "the Usage breakdown section retired E-07·none and added E-07·unknown, "
+                       + "E-23·live and the three E-25 title cards; the product view added four "
+                       + "E-27 cards and one each of E-28, E-29 and E-30")
         for row in rows {
             for (tool, cell) in [(Tool.claude, row.claude), (Tool.codex, row.codex)] {
                 let template = ExplanationRegistry.liveTemplate(row.element, variant: row.variant,
@@ -364,12 +381,13 @@ final class ExplanationRegistryTests: XCTestCase {
     }
 
     /// §5.2 rule 5, the amended form: 45 words **concept + live line together**, per (element,
-    /// variant, tool). E-08's rows are whole cards and count on their own.
+    /// variant, tool). E-08's, E-25's and E-07·unknown are whole cards and count on their own.
     func testConceptPlusLiveLineIsAtMost45Words() throws {
         for row in liveRows(try spec()) {
             for (tool, cell) in [(Tool.claude, row.claude), (Tool.codex, row.codex)] {
                 guard cell != "—" else { continue }
-                let concept = row.element == .verdictDetail
+                let whole = Self.wholeCardOnly.contains(row.element) || row.variant == .unknown
+                let concept = whole
                     ? "" : (ExplanationRegistry.card(row.element, tool: tool, grain: "Weekly") ?? "")
                 let body = (concept + " " + cell).trimmingCharacters(in: .whitespaces)
                 let words = body.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
@@ -393,10 +411,14 @@ final class ExplanationRegistryTests: XCTestCase {
     /// to the fixed Codex E-01 cell and to no live template; the union is what is checked.
     func testPlaceholderVocabularyIsClosed() throws {
         // `[left]` / `[wkLeft]` replaced `[used]` / `[wk]` / `[remaining]` in the percentage cells
-        // (REV-77 / D-97); `[used]` survives in E-07·live and in the rule 8 bridge line.
+        // (REV-77 / D-97); `[used]` survives in the tier lines and in the rule 8 bridge line.
         let allowed: Set<String> = ["start", "reset", "wkReset", "left", "wkLeft", "used", "grain",
                                     "runway", "countdown", "stops", "elapsed", "period", "pace",
-                                    "total", "local", "off", "balance", "limit", "days", "Width",
+                                    "balance", "limit", "days", "Width",
+                                    "age",   // E-23·live, the newest request's age; E-27·live
+                                    // The product view's cards (E-27 to E-30).
+                                    "product", "share", "asOf", "meter", "meterAt",
+                                    "weekEnd", "dataUpTo",   // E-27·codexWeek
                                     "diff", "line",   // the STEP_194 long-limit tier lines
                                     "t"]   // `[t]` is E-09's own, from STEP_111
         var seen: Set<String> = []
@@ -470,6 +492,61 @@ final class ExplanationRegistryTests: XCTestCase {
         XCTAssertNil(ExplanationRegistry.bridgeLine(utilization: nil).text)
     }
 
+    // MARK: The product view's cards
+
+    /// Every product card, rendered with long invented values, stays within 45 words, keeps the
+    /// copy rule and never speaks as "we"; and no value is read as a placeholder.
+    func testProductCardsRenderWithinTheRulesWithLongValues() {
+        let long = "Extraordinarily Long Invented Product Name"
+        let values: [String: String?] = ["used": "100", "age": "59 minutes ago",
+                                         "asOf": "Wed 30 Dec, 12:59 pm", "meter": "100",
+                                         "meterAt": "12:59 pm on Thu 31 Dec", "product": long,
+                                         "share": "99"]
+        var rendered = 0
+        for element in [ExplanationElement.productTotal, .productAgent, .productLessThanOne,
+                        .productNotReported] {
+            for variant in LiveVariant.allCases {
+                for tool in [Tool.claude, .codex] {
+                    guard let card = ExplanationRegistry.productCard(
+                        element, variant: variant, tool: tool, values: values) else { continue }
+                    rendered += 1
+                    let words = card.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+                    XCTAssertLessThanOrEqual(words, 45, "\(element.specID)·\(variant) \(tool)")
+                    XCTAssertNil(UserCopyRules.pollingWord(in: card))
+                    XCTAssertFalse(card.lowercased().contains("we "))
+                    XCTAssertFalse(card.contains("["), "a placeholder left in: \(card)")
+                }
+            }
+        }
+        XCTAssertEqual(rendered, 9, "four E-27, two E-28, one E-29, two E-30")
+    }
+
+    /// The age and the "as of" sentence are left out when the provider sent no time; any other
+    /// missing value gives no card; a value holding a bracketed word is shown as it is.
+    func testProductCardDropsOnlyTheTimeSentences() {
+        XCTAssertEqual(ExplanationRegistry.productCard(
+            .productTotal, variant: .live, tool: .claude, values: ["used": "46", "age": nil]),
+            "**46% used.** How much of the weekly limit this account has used. Rows are rounded, so they may not add up.")
+        XCTAssertEqual(ExplanationRegistry.productCard(
+            .productTotal, variant: .savedOpen, tool: .claude, values: ["used": "46", "asOf": nil]),
+            "**46% used.** Rows are rounded, so they may not add up to the total.")
+        XCTAssertNil(ExplanationRegistry.productCard(
+            .productTotal, variant: .live, tool: .claude, values: ["used": nil, "age": "1 minute ago"]))
+        XCTAssertNil(ExplanationRegistry.productCard(
+            .productTotal, variant: .live, tool: .codex, values: ["used": "46", "age": nil]))
+        // A bracketed word in a value is never read as a placeholder, and the card draws it as
+        // sent: the value is kept out of the Markdown parse.
+        XCTAssertEqual(ExplanationRegistry.productCard(
+            .productNotReported, variant: .notReported, tool: .claude,
+            values: ["product": "Odd [share] name"]),
+            "**Odd [share] name.** Anthropic sent no figure for this product.")
+        let odd = ExplanationRegistry.productCardText(
+            .productNotReported, variant: .notReported, tool: .claude,
+            values: ["product": "Odd [share] name"])
+        XCTAssertEqual(odd.map { String($0.rendered().characters) },
+                       "Odd [share] name. Anthropic sent no figure for this product.")
+    }
+
     func testSpecIDsAreStable() {
         XCTAssertEqual(ExplanationElement.primaryWindow.specID, "E-01")
         XCTAssertEqual(ExplanationElement.sourceTag.specID, "E-09")
@@ -489,6 +566,14 @@ final class ExplanationRegistryTests: XCTestCase {
         // Appended by STEP_178 for the daily local section and its recency marker.
         XCTAssertEqual(ExplanationElement.localActivity.specID, "E-23")
         XCTAssertEqual(ExplanationElement.projectRecency.specID, "E-24")
-        XCTAssertEqual(ExplanationElement.allCases.count, 24)
+        // Appended for the Usage breakdown section: its title and its projects heading.
+        XCTAssertEqual(ExplanationElement.breakdownTitle.specID, "E-25")
+        XCTAssertEqual(ExplanationElement.byProject.specID, "E-26")
+        // Appended for the usage breakdown's product view.
+        XCTAssertEqual(ExplanationElement.productTotal.specID, "E-27")
+        XCTAssertEqual(ExplanationElement.productAgent.specID, "E-28")
+        XCTAssertEqual(ExplanationElement.productLessThanOne.specID, "E-29")
+        XCTAssertEqual(ExplanationElement.productNotReported.specID, "E-30")
+        XCTAssertEqual(ExplanationElement.allCases.count, 30)
     }
 }

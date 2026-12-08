@@ -33,6 +33,7 @@ make test    # every test suite, with live access disabled
 | ClaudeAdapter | `ClaudeAccountAdapterOwnerTests.testNoRawIdInTheLogOrAnyTable`, `ClaudeSessionOwnerTests.testNoRawIdInAnyTableOrTheLog` | A Claude account is stored and logged only as the digest of its account and organisation ids, from the profile or from a session file's owner lines; no raw id reaches a table or the log, with debug logging on |
 | KvotarCore | `LoggerTests.testRateLimitDetailsBodyNeverReachesTheDescription` | A response body never reaches a log line |
 | KvotarCore | `SQLiteStorePollHealthTests.testWriteCredentialExpiredReclassifiedRowDropsResponseContent`, `EndpointRejectionSinkTests.testHealthRowNeverStoresBodyWhenExtendedCaptureIsOn` | Health records keep no response headers or bodies |
+| CodexAdapter | `CodexHistoryRequestTests.testAHistoryReplyIsNeverCaptured` | Built as the app builds it, with capture on: a weekly history reply and its 429, each carrying a marker, reach no captured payload, no table and no log line, while an ordinary usage reply is still captured |
 
 ### R2 — Never write credential files (`~/.claude/`, `~/.codex/auth.json`, the Keychain)
 
@@ -52,6 +53,7 @@ make test    # every test suite, with live access disabled
 |---|---|---|
 | ClaudeAdapter | `NoRefreshNetworkSeamTests.testAFullCycleReachesOnlyTheQuotaEndpointsAndNeverSendsARefreshToken` | Across a normal poll, an expired credential, a 401 with and without rotation, a 429 and a credential changed mid-run, every request goes to the usage, profile or prepaid endpoint on `api.anthropic.com`; none to a token endpoint; no header carries a refresh token or `grant_type` |
 | CodexAdapter | `NoRefreshNetworkSeamTests.testAFullCycleSpeaksOnlyTheQuotaMethodsAndNeverSendsARefreshToken` | The app-server hears only `initialize`, `account/read` and `account/rateLimits/read`; HTTP goes only to `wham/usage`; nothing carries the refresh token |
+| CodexAdapter | `CodexHistoryRequestTests.testAnEligibleHistoryRequestIsOneGetToOneAddress`, `testARedirectIsNotFollowedAndCountsAsAFailure` | One eligible weekly history request, under the real fetcher, is one GET to `wham/usage/plan_limit_history?days=7` with the file's token, the workspace header and Kvotar's user agent, no cookie, no body and no refresh marker, `auth.json` unchanged; a redirect is never followed |
 | ClaudeAdapter | `ClaudeAccountAdapterTests.testExpiredCredentialGatesPollNoRequestSent`, `testExpiredCredentialGatesWithNoRefreshSeam` | An expired token sends no request at all |
 | ClaudeAdapter | `ClaudeAccountAdapterTests.testZeroNetworkRecoveryPollsWhenExpiryFlipsFuture`, `testEpisodeEndsOnCredentialHealthNotOnAPoll` | Recovery happens only when the owning tool has renewed the token |
 

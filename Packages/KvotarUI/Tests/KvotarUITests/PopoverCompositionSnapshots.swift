@@ -189,7 +189,7 @@ final class PopoverCompositionSnapshots: XCTestCase {
             ("claude-local-unavailable", .localUnavailable),
             ("claude-local-retained", .localRetained),
             ("rev94-claude-fable-warning", rev94FableState()),
-        ]
+        ] + ProductViewPreviewFixture.all
         for (name, state) in claude {
             for dark in [false, true] {
                 snap(AppViewModel.previewModel(claude: state, activeTab: .claude),
@@ -208,7 +208,7 @@ final class PopoverCompositionSnapshots: XCTestCase {
             ("rev94-codex-long-content", rev94LongContentState()),
             ("step197-codex-surfaces", step197SurfacesState()),
             ("step197-codex-surfaces-unknown", step197UnknownSurfaceState()),
-        ]
+        ] + ProductViewPreviewFixture.codex
         for (name, state) in codex {
             for dark in [false, true] {
                 snap(AppViewModel.previewModel(codex: state, activeTab: .codex),

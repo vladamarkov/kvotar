@@ -93,7 +93,7 @@ final class ExplanationLiveDiagnostics: XCTestCase {
             show("hero detail", element, label: "detail", value: detail.text, live: nil,
                  tool: tool, grain: grain)
         }
-        for fact in [header.accountBurn, header.notSeenLocally].compactMap({ $0 })
+        for fact in [header.accountBurn].compactMap({ $0 })
         where fact.isApplicable {
             show("header fact", fact.explanation, label: fact.label, value: fact.value,
                  live: nil, tool: tool, grain: grain)

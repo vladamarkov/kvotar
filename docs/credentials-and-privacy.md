@@ -53,7 +53,7 @@ an identity-free history marker. An expired CLI token never starts an app connec
   (`CodexAdapter/CodexTokenProvider.swift`)
 - **Around every poll,** the same passive read tells Kvotar whose sign-in the file holds: whether it
   is there, the account id, and a hash of its bytes, so a sign-in change is noticed. These stay in
-  memory; the token is sent only on the web leg. See
+  memory; the token is sent only on the web leg and with the weekly history request below. See
   [decision 0006](decisions/0006-accounts.md).
 
 ### Never a refresh
@@ -95,7 +95,10 @@ Processing is local. Network use is listed here in full.
    - Codex: the `codex app-server` process on your Mac, sent `initialize` when it starts and then only
      `account/read` and `account/rateLimits/read`. Kvotar calls `chatgpt.com/backend-api/wham/usage`
      when that fails, and also when an Enterprise or Business account's reply has no windows and no
-     monthly limit, to fill in the monthly limit.
+     monthly limit, to fill in the monthly limit. At most once a day, after a successful reading of
+     a signed-in account, Kvotar also asks `chatgpt.com/backend-api/wham/usage/plan_limit_history?days=7`
+     for your finished weeks by product. The request carries your Codex token, your workspace id
+     and Kvotar's version.
    - Direct requests to the providers identify themselves honestly with `User-Agent: Kvotar/<version>`. The
      `codex app-server` sees Kvotar's name in `initialize`.
    - How often: see [decision 0003](decisions/0003-polling-and-rate-limits.md).
@@ -126,7 +129,7 @@ than the first: `initialize` and the two account questions.
 
 | Where | What |
 |---|---|
-| `~/Library/Application Support/Kvotar/kvotar.db` | Quota readings, local token counts per session, project folders, model names, account email and plan, state and notification history, settings. Every account it has seen, for Claude and Codex: a digest (SHA-256) of the user and workspace (for Claude, organisation) ids beside the plain email and plan, never the ids themselves. The digest is the same in every export, so it does not hide who the account is |
+| `~/Library/Application Support/Kvotar/kvotar.db` | Quota readings, local token counts per session, project folders, model names, account email and plan, state and notification history, settings. Every account it has seen, for Claude and Codex: a digest (SHA-256) of the user and workspace (for Claude, organisation) ids beside the plain email and plan, never the ids themselves. The digest is the same in every export, so it does not hide who the account is. For Codex, per account (its digest) and finished week: OpenAI's id for the week, the plan, the week's start, end and length, the total and each product's key and share of the weekly limit, OpenAI's data time and its completeness and approximation flags, and when Kvotar read it; per account, when it last asked and whether OpenAI answered "no report" or refused; and a health record when the request is refused with a wait. The reply itself is not kept |
 | `~/Library/Logs/Kvotar/` | The app's own logs (and the CLI's, in a separate file): about 5 MB per file, the active file plus up to ten older ones each. They contain your home folder path; emails are written as `<redacted>` |
 | `~/Library/Application Support/Kvotar/kvotar.pid` | A lock so only one copy polls at a time |
 

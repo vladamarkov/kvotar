@@ -58,8 +58,14 @@ extension EnvironmentValues {
 /// [used]% used`* — drawn **above** the concept text on a percentage element; same nil rule.
 struct ExplanationCardContent: Equatable {
     let body: String
+    /// The body with its values kept apart from its markup (the product view's cards): drawn
+    /// with `CardText.rendered`, so a value is never parsed. `nil` for every other card.
+    var bodyText: ExplanationRegistry.CardText? = nil
     var live: String? = nil
     var bridge: String? = nil
+    /// A plain line after the live line, in the concept text's style: the account-grouping
+    /// sentence that ends an identified account's local-activity card (E-23).
+    var closing: String? = nil
 }
 
 /// One element's frame (as an anchor, resolved by the overlay) and its card content — the content
@@ -88,13 +94,31 @@ extension View {
     /// likewise, the rule 8 line a percentage element opens with (REV-77/D-97). `site`
     /// disambiguates repeated elements. The whole modified view is the hover and click target and
     /// the anchor the card hangs under.
+    /// The same, with the card content already assembled by the model (the product view's
+    /// cards, whose content is tested as delivered). `nil` content leaves the view inert.
+    @ViewBuilder
+    func explainable(_ element: ExplanationElement, site: String,
+                     content: ExplanationCardContent?) -> some View {
+        if let content {
+            modifier(ExplainableModifier(target: ExplanationTarget(element, site: site),
+                                         content: content))
+        } else {
+            self
+        }
+    }
+
+    /// `pinsOnClick: false` makes the card hover-only: the view keeps its own click (a view
+    /// switch segment, whose click only selects).
     @ViewBuilder
     func explainable(_ element: ExplanationElement, site: String = "",
-                     body: String?, live: String? = nil, bridge: String? = nil) -> some View {
+                     body: String?, live: String? = nil, closing: String? = nil,
+                     bridge: String? = nil, pinsOnClick: Bool = true) -> some View {
         if let body {
             modifier(ExplainableModifier(target: ExplanationTarget(element, site: site),
                                          content: ExplanationCardContent(body: body, live: live,
-                                                                         bridge: bridge)))
+                                                                         bridge: bridge,
+                                                                         closing: closing),
+                                         pinsOnClick: pinsOnClick))
         } else {
             self
         }
@@ -106,6 +130,8 @@ extension View {
 private struct ExplainableModifier: ViewModifier {
     let target: ExplanationTarget
     let content: ExplanationCardContent
+    /// Whether a click pins the card; `false` for a hover-only card.
+    var pinsOnClick: Bool = true
     @EnvironmentObject private var vm: AppViewModel
 
     // The wrapped view is named `wrapped`, not `content`: the stored card content already owns
@@ -115,7 +141,7 @@ private struct ExplainableModifier: ViewModifier {
             .environment(\.explanationHovered, vm.hoveredExplanation == target)
             .contentShape(Rectangle())
             .onHover { vm.explanationHover(target, hovering: $0) }
-            .onTapGesture { vm.togglePinnedCard(target) }
+            .onTapGesture { if pinsOnClick { vm.togglePinnedCard(target) } }
             .anchorPreference(key: ExplanationAnchorKey.self, value: .bounds) {
                 [target: ExplanationAnchor(bounds: $0, content: content)]
             }
@@ -192,7 +218,7 @@ struct ExplanationCardView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(Self.rendered(content.body))
+            Text(content.bodyText?.rendered() ?? Self.rendered(content.body))
                 .font(.caption)
                 .foregroundStyle(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -202,11 +228,18 @@ struct ExplanationCardView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let closing = content.closing {
+                Text(Self.rendered(closing))
+                    .font(.caption)
+                    .foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .hoverCardChrome()
     }
 
-    private static func rendered(_ markdown: String) -> AttributedString {
+    /// A card part as the card draws it: inline Markdown.
+    static func rendered(_ markdown: String) -> AttributedString {
         (try? AttributedString(markdown: markdown,
                                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(markdown)
@@ -278,6 +311,9 @@ struct ExplanationCardOverlay: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: vm.activeCard)
             .onChange(of: vm.activeCard) { _, _ in placedAbove = nil }
+            // A pin whose target is no longer laid out has no card to draw; its scrim would
+            // swallow the next click. Release it.
+            .onChange(of: Set(anchors.keys)) { _, drawn in vm.pinnedTargetLeftRender(drawn: drawn) }
         }
     }
 

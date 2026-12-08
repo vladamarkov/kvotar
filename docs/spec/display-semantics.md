@@ -88,6 +88,8 @@ one hover away. (D-97)
 | Pace statements (verdict, anatomy) | Used against time gone | `Above pace — 87% used`, `87% used at 64% of the window` | `headerVerdict`; `DisplayFormatter+Anatomy.swift` |
 | Anatomy threshold rows | Used against a used-based line | `Weekly used 91%` | `DisplayFormatter+Anatomy.swift` |
 | Hover-card bridge line | Left, then used (uncapped) | *`0% left · 106% used`* | `ExplanationRegistry.bridgeLine` |
+| Usage breakdown product total | Used; the string says so | `46% used` · `of the weekly limit`; `46% used · split as of Tue 10 Nov, 2:03 am`; Codex `22% used` · `week ending 11 Nov` | `DisplayFormatter.productView` |
+| Usage breakdown product rows | Used, under the heading `Weekly limit used`; a share of consumption, not a gauge, so no bridge line on their cards | `Claude Code 31%` | `DisplayFormatter.productRow` |
 | Monthly money or credits amount | Spend, as an amount of a limit | `$69.16 of $120.00` | `DisplayFormatter.usedOfLimitText` (verdict detail), `otherLimitRow` (row detail) |
 | Notifications | Left | `13% left · runs out in ~11 min at this pace.` | `App/UserNotificationPresenter.swift`: `coreBody`, `nearlySpentBody`, `aheadOfPaceBody` |
 | Weekly ahead-of-pace notification average | Used per day, named | `this week has averaged 15% a day` | `aheadOfPaceBody` |
@@ -117,11 +119,14 @@ bare row value).
 |---|---|---|---|
 | Any displayed percent | `42%` | Nearest whole number; `.5` rounds away from zero | `Fmt.percentNumber`, `Fmt.percent` |
 | Percent left | `0%` at or past 100 % used; `<1%` while a fraction below 1 remains (Decided 3; today rounding gives `0%` above 99.5 % used) | Never negative | `Fmt.remaining` |
-| An estimated share | `≈12% (est.)`; `<1% (est.)` when it rounds to zero | The `Not seen locally` header fact | `DisplayFormatter+LimitSelection.swift` |
+| An estimated share | `≈12% of limit (est.)`; `<1% of limit (est.)` when it rounds to zero; `—` when unknown or stale | The usage breakdown's `Elsewhere` row on `5-hour` or `This week` | `DisplayFormatter.elsewhereRow` |
+| An estimated monthly amount | `≈$12.40 (est.)`, `≈120 credits (est.)`; `<$0.01 (est.)`, `<1 credit (est.)` when it rounds to zero | The `Elsewhere` row on `This month` | `DisplayFormatter.elsewhereRow` |
 | Money the provider reports | `$69.16`, `€69.16`, `69.16 CHF` | Provider currency, never converted; symbol only for USD, EUR, GBP, JPY | `Fmt.money` |
 | Estimated token value | `$12.00` | Always USD (Kvotar's own estimate from a USD price list) | `Fmt.dollarValue` |
 | Credits | `1,250` | Whole credits, grouped | `Fmt.credits` |
 | Token counts | `900k`, `1.2M`, `2.50B` | Compact | `Fmt.tokens` |
+| A product row of the usage breakdown | `31%`; `0%`; `<1%`; `— not reported`; `—` | The provider's figure as a whole percent, however large; `<1%` when it rounds to zero and it or the row's usage share is above zero, `0%` for any other zero; `— not reported` when the provider sent no figure; `—` for a figure that is not finite or is negative. Rows are rounded on their own and may not add up to the provider's total, which is kept | `DisplayFormatter.productRow`, `wholeNumber` (cannot trap) |
+| The product total and its card's dates | `46% used`; `Tue 10 Nov, 2:03 am`; "2 minutes ago" spelled out on the live card; Codex `week ending 11 Nov`, `with data up to 12 Nov` | The provider's own weekly percent and its own `as_of`; times in the popover's one clock style, `Fmt.clock`, like the header (usage breakdown, Decided 30); they move to the Mac's setting with the rest under Decided 1. Codex's are OpenAI's basis points over 100 and its own dates, date only (`d MMM`) | `DisplayFormatter.productView`, `Fmt.dayAndClock`, `Fmt.spelledAge`, `Fmt.dayMonth` |
 
 **One rounding for one figure.** A row and the card that explains it, and a notification and the
 popover, must print the same figure the same way, so they all call `Fmt.percent` /

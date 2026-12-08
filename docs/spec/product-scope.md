@@ -111,7 +111,7 @@ percent left in [display semantics](display-semantics.md); poll, refusal and hol
 | **Plan** | A property of an account (`pro`, `team`, …). It can change without the account changing; a change of login or workspace is an account switch, not a plan change |
 | **Surface** | A local app that spends a tool's quota on this Mac. Claude has one, Claude Code. Codex has `Desktop`, `CLI` and `IDE extension`; an unmapped one is `Unknown`. (`CodexSurface.bucket`; `SurfaceWorkSplit.claudeMainAgent`) |
 | **Local activity** | Token use read from a tool's own session logs on this Mac (with Codex's local metadata). Kvotar does not decode or store message, prompt, or code content; it scans raw error-flagged lines for quota markers. Owned by [local usage](local-usage.md) |
-| **Elsewhere** | Quota use no local activity on this Mac explains: Claude Desktop chat (no session log), the web, a phone, another computer. Estimated, not measured. The popover header says `Not seen locally`; identifiers say `offMachine` |
+| **Elsewhere** | Quota use no local activity on this Mac explains: Claude Desktop chat (no session log), the web, a phone, another computer. Estimated, not measured. The popover shows it as the `Elsewhere` row of the usage breakdown; identifiers say `offMachine` |
 | **Est. token value** | What local tokens would cost at published API prices. An estimate, never "cost" ([estimated value](estimated-value.md)) |
 
 The naming rules for code and copy are in [PATTERNS.md — Naming

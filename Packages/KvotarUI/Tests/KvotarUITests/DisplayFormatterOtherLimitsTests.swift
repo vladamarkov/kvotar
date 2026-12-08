@@ -233,19 +233,21 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         XCTAssertEqual(burn.label, "Quota burn · 5-hour", "the interval is named when it is not the hero's")
         XCTAssertEqual(burn.intervalLabel, "5-hour")
         XCTAssertEqual(burn.value, "Low · 0.2% / min")
-        let notSeen = try! XCTUnwrap(state.header?.notSeenLocally)
-        XCTAssertEqual(notSeen.limitID, .primaryWindow)
-        XCTAssertEqual(notSeen.label, "Not seen locally · 5-hour")
-        XCTAssertEqual(notSeen.value, "≈12% (est.)")
+        // The estimate measures the five-hour window: no row under `This week`, where the
+        // section opens; under `5-hour` it is there.
+        XCTAssertEqual(state.localActivity?.period, .thisWeek)
+        XCTAssertNil(state.localActivity?.elsewhere)
+        let fiveHour = DisplayFormatter.claude(state: .overQuota, snapshot: s, forecast: forecast(),
+                                               localAttribution: nil, offMachine: off,
+                                               period: .fiveHour, now: now)
+        XCTAssertEqual(fiveHour.localActivity?.elsewhere?.value, "≈12% of limit (est.)")
     }
 
     func testHeaderFactsUnderThePrimaryHeroUseTheSpecLabels() {
         let state = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(), forecast: forecast(),
                                             localAttribution: nil, offMachine: nil, now: now)
         XCTAssertEqual(state.header?.accountBurn?.label, "Quota burn")
-        XCTAssertEqual(state.header?.notSeenLocally?.label, "Not seen locally")
-        XCTAssertEqual(state.header?.notSeenLocally?.value, "—", "unknown, never zero")
-        XCTAssertEqual(state.header?.notSeenLocally?.availability, .unknown)
+        XCTAssertEqual(state.localActivity?.elsewhere?.value, "—", "unknown, never zero")
     }
 
     func testUnknownBurnIsUnknownAndLowAllowanceIsInapplicable() {
@@ -270,6 +272,6 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                                             localAttribution: nil, staleAsOf: now.addingTimeInterval(-900),
                                             now: now)
         XCTAssertNil(state.header?.accountBurn)
-        XCTAssertEqual(state.header?.notSeenLocally?.value, "—")
+        XCTAssertEqual(state.localActivity?.elsewhere?.value, "—")
     }
 }

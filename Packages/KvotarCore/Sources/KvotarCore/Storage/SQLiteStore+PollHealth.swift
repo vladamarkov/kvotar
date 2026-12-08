@@ -21,6 +21,9 @@ public enum PollHealthEndpoint: String, Sendable {
     case whamUsage = "wham_usage"
     case claudeProfile = "claude_profile"
     case claudePrepaid = "claude_prepaid"
+    /// Codex's weekly history request (docs/spec/usage-breakdown.md, "Refusals"): its 429 joins
+    /// Codex's shared wait and is recorded under its own name, with no headers and no body.
+    case whamPlanLimitHistory = "wham_plan_limit_history"
 
     /// Translates a `DiagnosticsEndpoint` name into this table's vocabulary. Nil for a name with
     /// no health-table equivalent (`claude_other`, a raw JSON-RPC method) — the caller logs the

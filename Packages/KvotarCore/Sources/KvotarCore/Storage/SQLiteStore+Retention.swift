@@ -131,7 +131,8 @@ extension SQLiteStore {
 
     /// The §17.2 retention pass, all steps in one transaction:
     /// 1. `history_rollups` merge-upsert from exactly the `poll_snapshots` rows step 2 deletes
-    /// 2. `poll_snapshots` DELETE (2h; most recent row per tool exempt)
+    /// 2. `poll_snapshots` DELETE (2h; most recent row per tool exempt), and the
+    ///    `weekly_window_polls` links of the deleted rows
     /// 3. `session_summaries` upsert for sessions idle > 24h
     /// 4. time-based deletes — `poll_health_events` / `state_transitions` / `notification_events`
     ///    at 90 days
@@ -195,6 +196,11 @@ extension SQLiteStore {
                     try db.execute(
                         sql: "DELETE FROM poll_snapshots WHERE \(doomedPredicate)",
                         arguments: [snapshotCutoff])
+                    // A weekly window's link to a poll goes with the poll row.
+                    try db.execute(sql: """
+                        DELETE FROM weekly_window_polls
+                        WHERE poll_id NOT IN (SELECT id FROM poll_snapshots)
+                        """)
 
                     // 3. session_summaries — upsert for sessions idle > 24h. Full-row recompute,
                     // so a session that resumes after being summarized self-corrects next pass.

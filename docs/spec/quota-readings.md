@@ -269,6 +269,19 @@ that is correct. (Tests `DiscontinuityDetectorTests`:
 `testEarlyResetAtZeroPercentWritesNothing`, `testEarlyResetSuppressedOnPlanChange`,
 `testWindowRemovedWhenSlotVanishesWithAnchorAheadAndOtherWindowLive`)
 
+**Each weekly window is also recorded on its own,** per account, for both tools, on every
+successful poll that carries one, whatever the primary window holds: the permanent series keeps
+a weekly reading only beside a primary with a value and a reset. The weekly window is the one a
+week wide by its reported width, in either slot (a secondary that reports no width counts as a
+week). The record keeps the scheduled reset and an observed end when a later weekly window was
+read more than 60 s before it. That is the same 60 s timing threshold as `early_reset`, not the
+same rule: the record needs no previous use and is not suppressed on a plan change, so a week
+replaced early at 0 % still gets an observed end. The reset tolerance groups its jitter, on the
+resets as the provider reported them, before any de-jitter. No record is kept for a reading with no account or the unidentified one. What the record
+holds and how it is read is [usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)'s.
+(`QuotaSnapshot.weeklyWindow`, `SQLiteStore+WeeklyWindows.swift`; tests
+`SQLiteStoreWeeklyWindowsTests`)
+
 The monthly limit's cycle end comes from the payload on Codex. On a Claude seat it is derived as the
 start of the next calendar month in UTC and tagged `derived_calendar_month_utc`, never shown as
 payload data. A `monthly_rollover` fact is written when the cycle end advances by more than 60 s.

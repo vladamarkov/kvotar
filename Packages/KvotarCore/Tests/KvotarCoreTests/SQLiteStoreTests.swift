@@ -115,6 +115,10 @@ final class SQLiteStoreTests: XCTestCase {
             "model_limit_series",
             // v26 account boundary (decision record 0006).
             "known_accounts",
+            // v29 the record of weekly windows and Claude's saved split (usage breakdown).
+            "weekly_windows", "weekly_window_polls", "claude_weekly_split_rows",
+            // v30 Codex's finished weeks by product (usage breakdown).
+            "codex_week_reports", "codex_week_report_rows", "codex_history_accounts",
         ]
 
         try await store.withPool { pool in
@@ -124,7 +128,7 @@ final class SQLiteStoreTests: XCTestCase {
                 }
                 let version = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-                XCTAssertEqual(version, "28",
+                XCTAssertEqual(version, "30",
                                "the migration lineage reaches the account boundary")
                 // v2 additive forensic columns on poll_health_events (§9.5 — R31-4).
                 let cols = try db.columns(in: "poll_health_events").map(\.name)
@@ -142,6 +146,14 @@ final class SQLiteStoreTests: XCTestCase {
                             "monthly_resets_at", "monthly_currency", "monthly_exponent",
                             "primary_window_seconds"] {
                     XCTAssertTrue(snapCols.contains(col), "missing poll_snapshots column: \(col)")
+                }
+                // v29 the exact twins of the weekly start and latest reset, for a period's bound.
+                let weekCols = try db.columns(in: "weekly_windows")
+                for col in ["provider_started_at_exact", "scheduled_reset_at_exact"] {
+                    let column = try XCTUnwrap(weekCols.first { $0.name == col },
+                                               "missing weekly_windows column: \(col)")
+                    XCTAssertEqual(column.type, "REAL", col)
+                    XCTAssertFalse(column.isNotNull, col)
                 }
             }
         }

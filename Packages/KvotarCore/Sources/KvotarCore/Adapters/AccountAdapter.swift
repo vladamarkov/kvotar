@@ -386,6 +386,19 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// rows recorded before accounts were tracked hold, and what a test reader may return.
     public let accountKey: AccountKey?
 
+    /// The provider's own split of the weekly limit by product, from the same reply (Claude's
+    /// `seven_day_breakdown`). `nil` when the reply carried none or nothing of it could be read;
+    /// Codex never sets it. Decoded on its own: it never changes the windows above. Saved by
+    /// `writePoll` beside the weekly window it belongs to (docs/spec/usage-breakdown.md).
+    public let weeklySplit: WeeklySplit?
+
+    /// The secondary reset exactly as the provider reported it, where the adapter steadies
+    /// `secondaryResetsAt` against wobble (Claude's de-jitter). Read only by the record of weekly
+    /// windows, which groups a window's jitter itself and needs every reported value; every other
+    /// consumer reads the steadied `secondaryResetsAt`. `nil` means the same as
+    /// `secondaryResetsAt`.
+    public let reportedSecondaryResetsAt: Date?
+
     public init(
         tool: Tool,
         primaryUsedPct: Double?,
@@ -409,7 +422,9 @@ public struct QuotaSnapshot: Sendable, Equatable {
         nullWindowSource: NullWindowSource? = nil,
         email: String? = nil,
         planType: String? = nil,
-        accountKey: AccountKey? = nil
+        accountKey: AccountKey? = nil,
+        weeklySplit: WeeklySplit? = nil,
+        reportedSecondaryResetsAt: Date? = nil
     ) {
         self.tool = tool
         self.primaryUsedPct = primaryUsedPct
@@ -434,6 +449,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.email = email
         self.planType = planType
         self.accountKey = accountKey
+        self.weeklySplit = weeklySplit
+        self.reportedSecondaryResetsAt = reportedSecondaryResetsAt
     }
 
     /// True when both quota windows are null — the §13 Null-window state (Codex healthy idle).
@@ -854,7 +871,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// `degradingExpiredWindows`), the weekly and monthly data are untouched. Display-only; the
     /// state engine never sees it.
     public func withdrawingPrimaryWindow() -> QuotaSnapshot {
-        QuotaSnapshot(
+        let rebuilt = QuotaSnapshot(
             tool: tool,
             primaryUsedPct: nil,
             primaryResetsAt: nil,
@@ -877,7 +894,9 @@ public struct QuotaSnapshot: Sendable, Equatable {
             nullWindowSource: nullWindowSource,
             email: email,
             planType: planType,
-            accountKey: accountKey)
+            accountKey: accountKey,
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
+        return rebuilt.carryingWeeklySplit(from: self)
     }
 
     public func degradingExpiredWindows(now: Date) -> QuotaSnapshot {
@@ -914,7 +933,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
             return self
         }
         let spendControlExpired = monthlyLimit != nil ? monthlyExpired : primaryExpired
-        return QuotaSnapshot(
+        let rebuilt = QuotaSnapshot(
             tool: tool,
             primaryUsedPct: primaryExpired ? nil : primaryUsedPct,
             primaryResetsAt: primaryExpired ? nil : primaryResetsAt,
@@ -940,7 +959,212 @@ public struct QuotaSnapshot: Sendable, Equatable {
             nullWindowSource: nullWindowSource,
             email: email,
             planType: planType,
-            accountKey: accountKey)
+            accountKey: accountKey,
+            reportedSecondaryResetsAt: secondaryExpired ? nil : reportedSecondaryResetsAt)
+        return rebuilt.carryingWeeklySplit(from: self)
+    }
+
+    /// `self`, a rebuilt copy of `original`, with the original's split when the weekly window it
+    /// belongs to survived the rebuild, and with none when that window was dropped: a split is
+    /// never left beside a window it does not describe.
+    private func carryingWeeklySplit(from original: QuotaSnapshot) -> QuotaSnapshot {
+        guard let split = original.weeklySplit, let kept = weeklyWindow,
+              let before = original.weeklyWindow, kept.slot == before.slot,
+              kept.resetsAt == before.resetsAt else { return self }
+        return QuotaSnapshot(
+            tool: tool, primaryUsedPct: primaryUsedPct, primaryResetsAt: primaryResetsAt,
+            primaryWindowSeconds: primaryWindowSeconds, secondaryUsedPct: secondaryUsedPct,
+            secondaryResetsAt: secondaryResetsAt, secondaryWindowSeconds: secondaryWindowSeconds,
+            rateLimitReached: rateLimitReached, extraUsage: extraUsage, prepaid: prepaid,
+            rateLimitLimit: rateLimitLimit, rateLimitRemaining: rateLimitRemaining,
+            rateLimitReset: rateLimitReset, spendControlReached: spendControlReached,
+            rateLimitResetCreditsCount: rateLimitResetCreditsCount, creditsBalance: creditsBalance,
+            additionalRateLimits: additionalRateLimits, monthlyLimit: monthlyLimit, source: source,
+            nullWindowSource: nullWindowSource, email: email, planType: planType,
+            accountKey: accountKey, weeklySplit: split,
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
+    }
+
+    // MARK: The weekly window (docs/spec/usage-breakdown.md, "Weeks and their two ends")
+
+    /// The width that makes a window weekly. Provider-reported, never inferred.
+    public static let weeklyWindowSeconds = 7 * 86_400
+
+    /// The reading's weekly window: the primary when its reported width is seven days and it has
+    /// a reset; otherwise the secondary when its reported width is seven days or it reports none
+    /// (Claude's `seven_day`, the shared fallback) and it has a reset; otherwise none. A window
+    /// of any other width is not weekly. A weekly window with no reset (not started, or
+    /// unreadable) is not returned: the record of weekly windows starts a window only once the
+    /// provider has started it. The secondary's reset is the one the provider reported
+    /// (`reportedSecondaryResetsAt`), not the steadied one.
+    public var weeklyWindow: WeeklyWindowReading? {
+        if primaryWindowSeconds == Self.weeklyWindowSeconds, let reset = primaryResetsAt {
+            return WeeklyWindowReading(slot: .primary, usedPct: primaryUsedPct, resetsAt: reset,
+                                       windowSeconds: primaryWindowSeconds)
+        }
+        guard secondaryWindowSeconds == nil || secondaryWindowSeconds == Self.weeklyWindowSeconds,
+              let reset = secondaryResetsAt.map({ reportedSecondaryResetsAt ?? $0 })
+        else { return nil }
+        return WeeklyWindowReading(slot: .secondary, usedPct: secondaryUsedPct, resetsAt: reset,
+                                   windowSeconds: secondaryWindowSeconds)
+    }
+}
+
+/// One reading's weekly window, as `QuotaSnapshot.weeklyWindow` picks it.
+public struct WeeklyWindowReading: Sendable, Equatable {
+    public enum Slot: String, Sendable, Equatable {
+        case primary, secondary
+    }
+
+    public let slot: Slot
+    public let usedPct: Double?
+    public let resetsAt: Date
+    /// `nil` when the provider reports no width (Claude's `seven_day`).
+    public let windowSeconds: Int?
+
+    public init(slot: Slot, usedPct: Double?, resetsAt: Date, windowSeconds: Int?) {
+        self.slot = slot
+        self.usedPct = usedPct
+        self.resetsAt = resetsAt
+        self.windowSeconds = windowSeconds
+    }
+}
+
+/// A provider's own split of one weekly window's use by product (Claude's
+/// `seven_day_breakdown`). Every field is optional because the provider documents none of it.
+public struct WeeklySplit: Sendable, Equatable {
+    /// One product, as the provider sent it. A row has a key or a display name, or both.
+    public struct Row: Sendable, Equatable {
+        public let key: String?
+        public let displayName: String?
+        /// `percent_of_limit`: points of the weekly limit. `nil` in the older share-only shape.
+        public let percentOfLimit: Double?
+        /// `percent`: the product's share of the week's use.
+        public let percentOfUsage: Double?
+
+        /// `nil` when the row has neither a key nor a display name (an empty string counts as
+        /// none): such a row names nothing and is dropped.
+        public init?(key: String?, displayName: String?, percentOfLimit: Double?,
+                     percentOfUsage: Double?) {
+            let key = key.flatMap { $0.isEmpty ? nil : $0 }
+            let displayName = displayName.flatMap { $0.isEmpty ? nil : $0 }
+            guard key != nil || displayName != nil else { return nil }
+            self.key = key
+            self.displayName = displayName
+            self.percentOfLimit = percentOfLimit
+            self.percentOfUsage = percentOfUsage
+        }
+    }
+
+    /// In the provider's order.
+    public let rows: [Row]
+    /// The provider's `window_started_at`.
+    public let windowStartedAt: Date?
+    /// The provider's `as_of`.
+    public let asOf: Date?
+
+    public init(rows: [Row], windowStartedAt: Date?, asOf: Date?) {
+        self.rows = rows
+        self.windowStartedAt = windowStartedAt
+        self.asOf = asOf
+    }
+}
+
+// MARK: Whether a split fits the window the same reply reports
+
+// The checks one reading can make on its own (docs/spec/usage-breakdown.md, "Claude's saved
+// split"). The record of weekly windows applies them before it saves a split, and
+// `QuotaSnapshot.liveWeeklyStart(polledAt:)` before it takes a split's start. Both compare whole
+// seconds, as the record stores them. The check against another recorded window's start needs the
+// stored history and stays with the writer.
+extension WeeklySplit {
+    /// The rows that name a product.
+    var namedRows: [Row] { rows.filter { $0.key != nil || $0.displayName != nil } }
+
+    /// A supplied start fits when it is at most 60 s after the poll and strictly before the reset.
+    static func suppliedStartFits(_ start: Int, reset: Int, polledAt: Int) -> Bool {
+        start <= polledAt + Int(QuotaSnapshot.resetJitterTolerance) && start < reset
+    }
+
+    /// An `as_of` more than 60 s before the window's start describes an earlier window.
+    static func isStale(asOf: Int, windowStart: Int) -> Bool {
+        asOf < windowStart - Int(QuotaSnapshot.resetJitterTolerance)
+    }
+
+    /// Whether a split fits the weekly window it arrived with, and if not, why.
+    public enum Validity: String, Sendable, Equatable {
+        case fits
+        case noProductRow = "no product row"
+        case anotherWindowsStart = "start of another window"
+        case startOutOfRange = "start out of range"
+        case stale
+    }
+
+    /// The one rule that decides whether this split belongs to its window, shared by the writer
+    /// (which saves only a split that fits) and the display (which draws a live split only when
+    /// it fits), so saving and drawing cannot differ. All values are whole seconds.
+    ///
+    /// - `reset`: the window's scheduled reset.
+    /// - `acceptedStart`: the start already accepted for the window, when it has one.
+    /// - `fallbackStart`: the reset less the width; the start used when neither the split nor the
+    ///   window supplies one, never a bound on a supplied start.
+    /// - `otherStarts`: the starts of the account's other recorded windows (empty for an account
+    ///   with no history).
+    /// - `polledAt`: when the reply carrying the split was read.
+    ///
+    /// It refuses a split with no row naming a product; a supplied start within 60 s of another
+    /// window's start (and not of this window's accepted start); a supplied start more than 60 s
+    /// after the poll or not before the reset; and an `as_of` more than 60 s before the effective
+    /// start (supplied, else accepted, else the fallback), also when no start is supplied.
+    /// Whether `validity` reads `otherStarts` for this split: only for a split that names a
+    /// product and supplies its own start. Callers read the other recorded starts only then, so a
+    /// split with no supplied start never depends on reading unrelated windows.
+    public var judgedAgainstOtherStarts: Bool { !namedRows.isEmpty && windowStartedAt != nil }
+
+    public func validity(reset: Int, acceptedStart: Int?, fallbackStart: Int,
+                         otherStarts: [Int], polledAt: Int) -> Validity {
+        guard !namedRows.isEmpty else { return .noProductRow }
+        let tolerance = Int(QuotaSnapshot.resetJitterTolerance)
+        var windowStart = acceptedStart ?? fallbackStart
+        if let supplied = windowStartedAt.map({ Int($0.timeIntervalSince1970) }) {
+            let isOwn = acceptedStart.map { abs(supplied - $0) <= tolerance } ?? false
+            let isAnother = otherStarts.contains { abs(supplied - $0) <= tolerance }
+            if isAnother && !isOwn { return .anotherWindowsStart }
+            if !Self.suppliedStartFits(supplied, reset: reset, polledAt: polledAt) {
+                return .startOutOfRange
+            }
+            windowStart = supplied
+        }
+        if let asOf = asOf.map({ Int($0.timeIntervalSince1970) }),
+           Self.isStale(asOf: asOf, windowStart: windowStart) {
+            return .stale
+        }
+        return .fits
+    }
+}
+
+extension QuotaSnapshot {
+    /// The start of this reading's weekly window, for a report of `This week`. The provider's own
+    /// start when the reading's split names a product, its start is at most 60 s after
+    /// `polledAt` and before the reset, and its `as_of`, when present, is not more than 60 s
+    /// before that start; otherwise the reset less the width, with seven days when the provider
+    /// reports none. `nil` when the reading has no weekly window. `polledAt` is when this reading
+    /// was polled, never the caller's clock: a reading restored or opened later is judged as it
+    /// was read. An account with a stored record prefers the record's start.
+    public func liveWeeklyStart(polledAt: Date) -> Date? {
+        guard let weekly = weeklyWindow else { return nil }
+        let fallback = weekly.resetsAt.addingTimeInterval(
+            -TimeInterval(weekly.windowSeconds ?? Self.weeklyWindowSeconds))
+        guard let split = weeklySplit, !split.namedRows.isEmpty,
+              let supplied = split.windowStartedAt else { return fallback }
+        func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
+        guard WeeklySplit.suppliedStartFits(seconds(supplied), reset: seconds(weekly.resetsAt),
+                                            polledAt: seconds(polledAt)) else { return fallback }
+        if let asOf = split.asOf,
+           WeeklySplit.isStale(asOf: seconds(asOf), windowStart: seconds(supplied)) {
+            return fallback
+        }
+        return supplied
     }
 }
 

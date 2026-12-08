@@ -169,7 +169,7 @@ final class SQLiteStorePollHealthTests: XCTestCase {
                 XCTAssertNil(rows[1]["retry_after_seconds"] as Int?)
                 let version = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-                XCTAssertEqual(version, "28",
+                XCTAssertEqual(version, "30",
                                "the migration lineage reaches the account boundary")
             }
         }

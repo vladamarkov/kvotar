@@ -241,6 +241,48 @@ pending hold binds the next account's polls too (same test).
 Reason for the hold: around each long lockout, wake and local-activity polls each probed into the
 cooldown and were refused with the same countdown; a relaunch did the same.
 
+### Codex's weekly history request
+
+One optional request, at most once per account per 24 hours
+([usage breakdown](usage-breakdown.md#when-it-is-asked) owns the gate). It runs inside the wait
+after a successful Codex poll, in the same cancellable sleeper slot, so it never overlaps an
+ordinary Codex request and never moves the next poll's time: the next poll stays fixed from the
+poll's completion. Its deadline is the earlier of 10 seconds and that time; a poll already due
+sends nothing, and that time ends the slot even while the step waits on the store (an attempt
+already reserved stays; later work changes nothing). A Re-check, a wake, an alignment poll, the
+tripwire, a stop or an account switch cancels the slot and abandons it; cancelling the slot
+revokes its ticket, so a write still queued for it changes nothing. The accepting transaction
+also carries the poll's time and refuses to commit after it, so a write the timer could not
+cancel in time changes nothing either. Right before each ordinary Codex request the loop waits
+out a pending hold, a history 429's zero-`Retry-After` wait, and a history outcome still being
+written while it can still land (a write past the poll's time or revoked holds nothing, as the
+database will refuse it), whichever path woke it. The 429's wait is published synchronously,
+before its health row or cooldown is written, and handed to the running wait at once, so a short
+`Retry-After` is kept even while that bookkeeping is slow. A Re-check still goes through a hold. The hold and the
+refused-recently flag are sampled before the cycle's poll, so a poll made through a hold by
+Re-check gets no history.
+
+A 429 on it, once accepted:
+
+| `Retry-After` | Wait before the next poll | Refused-recently flag | Hold |
+|---|---|---|---|
+| Non-zero | The shared policy's own wait, from the refusal's time (`PollBackoffPolicy.rateLimited`); it replaces the fixed time, also when it ends sooner | As for a usage 429 | Set and persisted, as for a usage 429 |
+| `0` or absent | 120 s plus a jitter of 0 to 5 s, from the refusal | Set (`rateLimited(retryAfter: 0)`) | None |
+
+Either way a health row is written with endpoint `wham_plan_limit_history`, no headers and no
+body. A discarded reply installs no wait. (`PollCoordinator.runHistoryStep`,
+`historyRateLimited`, `sleepRespectingHold(…, before:)`; tests
+`PollCoordinatorCodexHistoryTests.testAHistoryRefusalAndTheSharedWait`,
+`testTheLoopTakesAHistoryRefusalsOwnDeadline`,
+`testTheRequestStopsAtItsDeadlineAndKeepsThePollTime`,
+`testTheLoopIsNotHeldByADelayedReservation`, `testTheLoopKeepsItsTimeThroughAnEightSecondSuccess`,
+`testTheLoopDoesNotPollThroughAHoldWhoseBookkeepingIsBlocked`,
+`testAQueuedWriteAfterThePollsTimeIsRefusedByTheDatabase`,
+`testTheLoopIsNotHeldByAWriteThatCanNoLongerLand`,
+`testAnAcceptedWaitReachesTheSleeperBeforeItsBookkeeping`,
+`testCancellingTheSlotAfterDeliveryChangesNothing`, `testRecheckDuringHistoryPollsAtOnce`,
+`testNoRequestThroughAHoldOrAfterARecentRefusal`)
+
 ## Claude's secondary calls
 
 The profile call and the prepaid-balance call share the usage endpoint's account. They are kept
