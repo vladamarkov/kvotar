@@ -576,21 +576,24 @@ final class WeeklyLadderTests: XCTestCase {
 
     // MARK: The weekly's red line reads the pace (owner ruling 2026-12-08)
 
-    /// The state the real classifier gives a fresh poll of `snapshot` under a calm forecast.
-    private func classified(_ snapshot: QuotaSnapshot, at now: Date) -> AppState {
+    /// The state the real classifier gives a poll of `snapshot` under a calm forecast — fresh
+    /// unless `isStale` says the reading has aged.
+    private func classified(_ snapshot: QuotaSnapshot, at now: Date,
+                            isStale: Bool = false) -> AppState {
         StateEngine.classify(
             StateInputs(tool: snapshot.tool, snapshot: snapshot, health: .healthy,
                         forecast: Forecast(tool: snapshot.tool, tier: .fullRunway,
                                            runwayMinutes: 600, burnRatePerMin: 0.05,
                                            isEstimate: false, pollCount: 10),
                         trigger: .poll, now: now),
-            isStale: false)
+            isStale: isStale)
     }
 
-    /// One fresh poll through the classifier and the engine, carrying the transition.
+    /// One poll through the classifier and the engine, carrying the transition.
     private func classifiedPoll(_ engine: NotificationEngine, _ snapshot: QuotaSnapshot,
-                                at now: Date, previous: inout AppState) async {
-        let current = classified(snapshot, at: now)
+                                at now: Date, previous: inout AppState,
+                                isStale: Bool = false) async {
+        let current = classified(snapshot, at: now, isStale: isStale)
         await engine.evaluateCycle(
             change: current == previous ? nil
                 : change(snapshot, from: previous, to: current, now: now),
@@ -627,6 +630,30 @@ final class WeeklyLadderTests: XCTestCase {
                 XCTAssertEqual(classified(snapshot, at: at), expected, "\(tool) \(used)% at \(at)")
                 await classifiedPoll(engine, snapshot, at: at, previous: &previous)
             }
+            XCTAssertEqual(presenter.kinds.filter { $0 == .limitNearlySpent }.count, 1, "\(tool)")
+        }
+    }
+
+    /// **No second alert going stale and back** (known gap M3: no new stale policy). A red
+    /// weekly notifies once; the reading then ages through a gap and comes back fresh, still red
+    /// on its pace, in the same week — and nothing more is sent.
+    func testAStaleGapAndAFreshReturnSendNoSecondAlert() async throws {
+        for tool in Tool.allCases {
+            let path = dbPath + "-stale-" + tool.rawValue
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + s) } }
+            let (engine, presenter) = makeEngine(try SQLiteStore(path: path))
+            let reset = base.addingTimeInterval(4 * 86_400)
+            var previous = AppState.healthy
+            await classifiedPoll(engine, weeklyReading(tool, used: 91, reset: reset, at: base),
+                                 at: base, previous: &previous)
+            XCTAssertEqual(previous, .limitNearlySpent, "\(tool)")
+            let gap = base.addingTimeInterval(40 * 60)
+            await classifiedPoll(engine, weeklyReading(tool, used: 91, reset: reset, at: base),
+                                 at: gap, previous: &previous, isStale: true)
+            let back = base.addingTimeInterval(80 * 60)
+            await classifiedPoll(engine, weeklyReading(tool, used: 92, reset: reset, at: back),
+                                 at: back, previous: &previous)
+            XCTAssertEqual(previous, .limitNearlySpent, "\(tool)")
             XCTAssertEqual(presenter.kinds.filter { $0 == .limitNearlySpent }.count, 1, "\(tool)")
         }
     }
