@@ -1,7 +1,7 @@
 import XCTest
 @testable import KvotarCore
 import ClaudeAdapter
-import CodexAdapter
+@testable import CodexAdapter
 import KvotarUI
 
 /// Codex's weekly history through the coordinator (docs/spec/usage-breakdown.md, "Codex's weekly
@@ -204,11 +204,12 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         """
     }
 
-    private func makeAdapter(rpc: any CodexRPCPolling = DownRPC()) -> CodexAccountAdapter {
+    private func makeAdapter(rpc: any CodexRPCPolling = DownRPC(),
+                             historyFetcher: (any CodexHTTPFetcher)? = nil) -> CodexAccountAdapter {
         let reader = CodexAuthFileReader(path: authURL)
         return CodexAccountAdapter(
             rpc: rpc,
-            wham: CodexWhamHTTPClient(fetcher: network, historyFetcher: network,
+            wham: CodexWhamHTTPClient(fetcher: network, historyFetcher: historyFetcher ?? network,
                                       tokenProvider: reader),
             auth: reader,
             metadataReader: CodexSQLiteMetadataReader(
@@ -1466,5 +1467,139 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertEqual(network.historyRequests, 1, "a current week is eligible")
         state = try await attemptState()
         XCTAssertNotNil(state.lastAttemptAt)
+    }
+
+    // MARK: Final fixes: stop, a slow reply
+
+    /// The production `stop()` while the attempt's reservation waits for the writer: the loop
+    /// ends at once, no GET is sent, and a loop started afterwards polls as usual.
+    func testStopDuringTheReservationSendsNothing() async throws {
+        try await recordPreviousWeek()
+        coordinator.beforeHistoryReserveForTesting = { [unowned self] in
+            self.holdWriter(2)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                self.coordinator.stop()
+            }
+        }
+        startLoop([1, 120])
+        let task = try XCTUnwrap(loop)
+        let ended = Date()
+        await task.value
+        XCTAssertLessThan(Date().timeIntervalSince(ended), 2, "the loop ends at the stop")
+        let usageBefore = network.usageTimes.count
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        XCTAssertEqual(network.historyRequests, 0, "no GET")
+        XCTAssertEqual(network.usageTimes.count, usageBefore, "nothing after the stop")
+
+        coordinator.beforeHistoryReserveForTesting = nil
+        loop = coordinator.startCodexLoopForTesting()
+        let polled = await waitForUsage(usageBefore + 1, within: 5)
+        await stopLoop()
+        XCTAssertTrue(polled, "the next ordinary poll is unaffected")
+    }
+
+    /// The production `stop()` while the reply is on its way: the reply delivered afterwards
+    /// writes nothing, and a loop started afterwards polls as usual.
+    func testStopDuringDeliveryWritesNothing() async throws {
+        try await recordPreviousWeek()
+        network.script(.hold(200, [:], historyBody()))
+        startLoop([1, 120])
+        let arrived = await until { self.network.hasArrived }
+        XCTAssertTrue(arrived)
+        let stoppedAt = Date()
+        coordinator.stop()
+        network.release()
+        let task = try XCTUnwrap(loop)
+        await task.value
+        XCTAssertLessThan(Date().timeIntervalSince(stoppedAt), 2, "the loop ends at the stop")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let saved = try await savedWeeks()
+        XCTAssertTrue(saved.isEmpty, "no write")
+        XCTAssertEqual(coordinator.historyNumber[.codex, default: 0], 0)
+        XCTAssertFalse(coordinator.historyTicketHeldForTesting)
+        let state = try await attemptState()
+        XCTAssertNotNil(state.lastAttemptAt, "the reservation stays")
+
+        let usageBefore = network.usageTimes.count
+        loop = coordinator.startCodexLoopForTesting()
+        let polled = await waitForUsage(usageBefore + 1, within: 5)
+        await stopLoop()
+        XCTAssertTrue(polled, "the next ordinary poll is unaffected")
+        XCTAssertEqual(network.historyRequests, 1)
+    }
+
+    /// A history reply that answers 200 and then sends one byte every half second, never
+    /// finishing, through the production `URLSession` fetcher (whose per-request timeout each
+    /// byte resets). The 10-second elapsed limit ends it: a timeout, the saved week kept, the
+    /// next poll's time unchanged.
+    func testAReplyStillSendingBytesIsEndedAtTenSeconds() async throws {
+        try await recordPreviousWeek()
+        network.script(.answer(200, [:], historyBody(complete: false)))
+        _ = await coordinator.codexCycleForTesting()
+        let before = try await savedWeeks()
+        XCTAssertEqual(before.count, 1)
+        try await clearAttempt()
+
+        TrickleProtocol.reset()
+        let slow = makeAdapter(historyFetcher: CodexURLSessionFetcher(
+            timeout: 10, protocolClasses: [TrickleProtocol.self], followsRedirects: false))
+        let slowCoordinator = makeCoordinator(viewModel: AppViewModel(), adapter: slow)
+        var outcome: CodexHistoryOutcome?
+        slowCoordinator.onHistoryOutcomeForTesting = { result, _ in outcome = result }
+        await slowCoordinator.pollOnceForTesting(tool: .codex)
+        let start = Date()
+        let value = await slowCoordinator.codexHistoryStepForTesting(interval: 120)
+        let elapsed = Date().timeIntervalSince(start)
+        let due = try XCTUnwrap(value)
+        XCTAssertGreaterThanOrEqual(elapsed, 9.5)
+        XCTAssertLessThan(elapsed, 13, "ended at the elapsed limit")
+        XCTAssertEqual(due.timeIntervalSince(start), 120, accuracy: 1, "the poll time stays")
+        XCTAssertEqual(outcome, .failed(category: "timeout"))
+        let sending = try XCTUnwrap(TrickleProtocol.lastByteAfter)
+        XCTAssertGreaterThan(sending, 9, "bytes were still arriving near the limit")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(TrickleProtocol.stopped, "the data task was cancelled")
+        let after = try await savedWeeks()
+        XCTAssertEqual(after, before, "the saved week is kept")
+    }
+}
+
+/// Answers a history request with 200 and then one byte every half second, for a minute, until
+/// the task is stopped. Records when the last byte went out, counted from the start.
+final class TrickleProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var last: TimeInterval?
+    nonisolated(unsafe) private static var wasStopped = false
+    private let cancelled = NSLock()
+    private var isCancelled = false
+
+    static var lastByteAfter: TimeInterval? { lock.withLock { last } }
+    static var stopped: Bool { lock.withLock { wasStopped } }
+    static func reset() { lock.withLock { last = nil; wasStopped = false } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        let started = Date()
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        DispatchQueue.global().async { [self] in
+            for _ in 0..<120 {
+                Thread.sleep(forTimeInterval: 0.5)
+                if cancelled.withLock({ isCancelled }) { return }
+                client?.urlProtocol(self, didLoad: Data(" ".utf8))
+                let after = Date().timeIntervalSince(started)
+                Self.lock.withLock { Self.last = after }
+            }
+        }
+    }
+
+    override func stopLoading() {
+        cancelled.withLock { isCancelled = true }
+        Self.lock.withLock { Self.wasStopped = true }
     }
 }
