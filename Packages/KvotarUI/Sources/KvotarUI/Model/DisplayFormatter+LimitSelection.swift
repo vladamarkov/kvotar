@@ -927,10 +927,11 @@ extension DisplayFormatter {
         // **The weekly has no strip any more** (owner ruling 2026-12-08): where it owns the
         // menu-bar warning it leads the popover and its verdict says it; under a five-hour hero
         // it is a coloured `OTHER LIMITS` row. The strip is the monthly's.
-        // The strip is the monthly's, and only while the monthly is **the** ranked warning — the
-        // same ranking `warningOwner` reads for the bar. A weekly (or a weekly-only plan's
-        // seven-day primary) ranked first owns the header, and a second warning limit beside it
-        // keeps its tier word in its row; it never gets a strip under the weekly verdict.
+        // The strip is the monthly's, and only while the monthly is **the** ranked warning —
+        // `DisplayDecision.rankedWarning`, the ranking the bar reads too. A weekly (or a
+        // weekly-only plan's seven-day primary) ranked first owns the header, and a second
+        // warning limit beside it keeps its tier word in its row; it never gets a strip under the
+        // weekly verdict.
         if case .weeklyLead = selection.heroReason { return nil }
         guard !state.isHardBlock,
               let assessment = (selection.decision
