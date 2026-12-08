@@ -236,8 +236,8 @@ extension LocalReportPeriod {
         /// The current record (none when there is none or the reset is ambiguous) and the
         /// adjoining previous one; `previousFailed` when the query for that one failed, which
         /// leaves `This week` standing and makes `Last week` a failed lookup. `splitRejected`
-        /// when the same read judged the reading's own split and did not accept it (or could
-        /// not judge it): that split's start then never bounds a week.
+        /// when the same read judged the reading's own split and refused it: that split's start
+        /// then never bounds a week. A split that could not be judged keeps the bounds it had.
         case read(current: SQLiteStore.WeeklyWindowRecord?,
                   previous: SQLiteStore.WeeklyWindowRecord?, previousFailed: Bool,
                   splitRejected: Bool)
@@ -398,9 +398,9 @@ extension QuotaSnapshot {
 }
 
 extension SQLiteStore.WeeklyProductEvidence {
-    /// Whether this read judged the reading's own split and did not accept it, or could not
-    /// judge it. Such a split shows no products and supplies no week start.
+    /// Whether this read judged the reading's own split and refused it. Such a split shows no
+    /// products and supplies no week start.
     public var readingSplitRejected: Bool {
-        readingSplitFailed || (readingSplit.map { $0 != .fits } ?? false)
+        readingSplit.map { $0 != .fits } ?? false
     }
 }
