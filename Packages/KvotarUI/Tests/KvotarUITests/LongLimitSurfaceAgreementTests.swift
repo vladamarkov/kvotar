@@ -116,10 +116,24 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
                 let calm = DisplayFormatter.toolMenuBar(tool: f.tool, state: .healthy,
                                                         snapshot: f.snapshot, forecast: f.forecast,
                                                         now: now)
-                XCTAssertEqual(f.menuBar.fullString, calm.fullString,
-                               "\(f.name): amber moved the steady string")
-                XCTAssertFalse(f.menuBar.reminders.isEmpty, "\(f.name): amber with no reminder")
+                XCTAssertEqual(f.menuBar.percentText, calm.percentText,
+                               "\(f.name): amber moved the five-hour percentage")
                 XCTAssertEqual(f.menuBar.dot, .amber, f.name)
+                if let weekly = f.snapshot.longLimit(.secondary, now: now),
+                   weekly.tier == .aheadOfPace {
+                    // The weekly holds the steady slot and reminds about nothing (2026-12-08).
+                    XCTAssertEqual(f.menuBar.timeSlot, "wk\(Fmt.percent(weekly.remainingPct))",
+                                   f.name)
+                    XCTAssertEqual(f.menuBar.timeSlotTone, .weekly, f.name)
+                    XCTAssertEqual(f.menuBar.timeSlotReserve, calm.timeSlotReserve,
+                                   "\(f.name): the same reserve on both sides of the warning")
+                } else {
+                    XCTAssertEqual(f.menuBar.fullString, calm.fullString,
+                                   "\(f.name): an amber monthly moved the steady string")
+                }
+                XCTAssertEqual(f.menuBar.reminders.isEmpty,
+                               f.snapshot.longLimit(.monthly, now: now)?.tier != .aheadOfPace,
+                               "\(f.name): only an amber monthly reminds")
                 continue
             }
             red += 1

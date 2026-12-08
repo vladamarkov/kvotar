@@ -177,12 +177,17 @@ extension DisplayFormatter {
             ?? "Weekly"
         let used = assessment?.usedPct ?? fallbackUsedPct
         let line = StateEngine.longLimitNearlySpentPct
-        // `nearlySpent` is a *position* test: the pace rows are still shown, because the reader
-        // asked why, but the sentence names the line rather than the calendar.
-        let pastTheLine = (assessment?.tier ?? .onPace) >= .nearlySpent || used >= line
+        let tier = assessment?.tier ?? .onPace
+        // A monthly's `nearlySpent`, and every `spent`, is a *position* test: the pace rows are
+        // still shown, because the reader asked why, but the sentence names the line rather than
+        // the calendar. A secondary weekly past the line reads the pace as well (owner ruling
+        // 2026-12-08), so its two cases — red because the week runs out first, calm because it
+        // refills first — say so, and neither claims the red stays until the reset.
+        let weeklyPace = assessment?.limit == .secondary && tier < .spent && used >= line
+        let pastTheLine = !weeklyPace && (tier >= .nearlySpent || used >= line)
 
         var rows: [LabeledRow] = [LabeledRow(label: "\(name) used", value: Fmt.percent(used))]
-        if pastTheLine {
+        if pastTheLine || weeklyPace {
             rows.append(LabeledRow(label: assessment?.limit == .monthly
                                        ? "Nearly-reached line" : "Nearly-spent line",
                                    value: "\(Fmt.percent(line)) used"))
@@ -209,7 +214,19 @@ extension DisplayFormatter {
         }
 
         let comparison: String
-        if pastTheLine {
+        if weeklyPace, let a = assessment {
+            let elapsed = min(100, max(0, a.elapsedPct))
+            let primaryClause = primaryUsedPct.map {
+                "; the \(grain) window at \(Fmt.percent($0)) isn't the problem"
+            } ?? ""
+            comparison = tier == .nearlySpent
+                ? "\(name) is at \(Fmt.percent(used)), past the \(Fmt.percent(line)) line, with "
+                    + "\(Fmt.percent(elapsed)) of the week gone — at this pace it runs out before "
+                    + "the reset\(primaryClause)."
+                : "\(name) is at \(Fmt.percent(used)), past the \(Fmt.percent(line)) line, with "
+                    + "\(Fmt.percent(elapsed)) of the week gone — at this pace it lasts until the "
+                    + "reset."
+        } else if pastTheLine {
             let primaryClause = primaryUsedPct.map {
                 "; the \(grain) window at \(Fmt.percent($0)) isn't the problem"
             } ?? ""
@@ -239,7 +256,11 @@ extension DisplayFormatter {
             ? " \(Fmt.percent(remaining)) left is about \(Fmt.percent(remaining / daysLeft)) a day."
             : ""
         let flip: String
-        if pastTheLine {
+        if weeklyPace {
+            flip = tier == .nearlySpent
+                ? "Clears once the week catches up with the usage, or at the reset\(resetClause).\(budget)"
+                : "Turns red if usage runs ahead of the week before the reset\(resetClause).\(budget)"
+        } else if pastTheLine {
             flip = "Stays until the reset\(resetClause) — usage can't go down before then.\(budget)"
         } else {
             flip = "Reads *on pace* again once the calendar catches up.\(budget)"

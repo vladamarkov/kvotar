@@ -248,9 +248,11 @@ Product rows are sited by position, so two rows with the same element keep their
 
 - **The strip and the row are two doors into one card.** The long-limit strip opens the card of
   the limit it names, with the same tier line, so the two cannot explain one limit two ways.
-- **The tier line names what decided the verdict.** `·nearlySpent` names the
-  [90 % line](state.md#long-limits-as-states) ("that sets the verdict whatever the pace");
-  `·aheadOfPace` names how far ahead of the calendar. An on-pace limit has no line: a card that
+- **The tier line names what decided the verdict.** On the monthly, `·nearlySpent` names the
+  [90 % line](state.md#long-limits-as-states) ("that sets the verdict whatever the pace"); on the
+  weekly it names the line **and** the week ("past the 90% line and ahead of the week"), because a
+  weekly is red only when both hold (owner ruling 2026-12-08); a spent weekly shares that line and
+  is both too. `·aheadOfPace` names how far ahead of the calendar. An on-pace limit has no line: a card that
   says "nothing is wrong" is one nobody opened for a reason.
 
 ### Verdict line 2
@@ -292,7 +294,7 @@ that tool. `[name]` is a placeholder the formatter fills.
 | **E-02·primaryTighter** | *live* — the primary window drives | *Right now the 5-hour window is the tighter one — [left]% left, against [wkLeft]% on the weekly.* | *Right now the [grain] window is the tighter one — [left]% left, against [wkLeft]% on the weekly.* |
 | **E-02·weeklyTighter** | *live* — weekly drives (more of the weekly spent than of the primary) | *Right now the weekly window is the tighter one — [wkLeft]% left, against [left]% on the 5-hour.* | *Right now the weekly window is the tighter one — [wkLeft]% left, against [left]% on the [grain] window.* |
 | **E-02·aheadOfPace** | *live* — weekly ahead of the week *(REV-96 §3.9 — STEP_194)* | *[used]% of the week used with [elapsed]% of it gone — [diff] points ahead.* | *[used]% of the week used with [elapsed]% of it gone — [diff] points ahead.* |
-| **E-02·nearlySpent** | *live* — weekly past the line *(REV-96 §3.9 — STEP_194)* | *At [used]%, past the [line]% line — that sets the verdict whatever the pace.* | *At [used]%, past the [line]% line — that sets the verdict whatever the pace.* |
+| **E-02·nearlySpent** | *live* — weekly past the line and ahead of the week *(REV-96 §3.9 — STEP_194; pace since 2026-12-08)* | *At [used]%, past the [line]% line and ahead of the week — [elapsed]% of it gone.* | *At [used]%, past the [line]% line and ahead of the week — [elapsed]% of it gone.* |
 | **E-03** | Primary reset row | **Reset.** When this window ends and usage goes back to zero. The time comes from the account and is exact. Using Claude doesn't push it later — after the reset, your next message simply starts a new window. | **Reset.** When this window ends and usage goes back to zero. The time comes from the account and is exact. Using Codex doesn't push it later — after the reset, your next turn simply starts a new window. |
 | **E-04** | Header hero `%` (no tell; monthly layout → E-15) | **Percent left.** How much of this window's quota you still have, straight from your account. | **Percent left.** How much of this window's quota you still have, straight from your account. |
 | **E-04·runway** | *live* — short window, forecast present | *About [runway] of usage left at today's speed.* | *About [runway] of usage left at today's speed.* |
@@ -552,6 +554,14 @@ time the header speaks about a limit the reader was not watching. (`weeklyAnatom
 catches up") and monthly labels (`Nearly-reached line`, `Month elapsed`). No verdict reaches them
 today: a weekly block is always past the line, and no monthly verdict carries an anatomy.
 (`testAnatomyWeeklyAheadOfPace` pins the unreached form)
+
+A secondary weekly past the line but not spent reads the pace too (owner ruling 2026-12-08), so
+`longLimitAnatomy` gives it its own unreached form: an `Even pace would be` row, and either "… past
+the 90% line, with [N]% of the week gone — at this pace it runs out before the reset" with "Clears
+once the week catches up with the usage, or at the reset on [date]." (nearly spent), or "… at this
+pace it lasts until the reset" with "Turns red if usage runs ahead of the week before the reset on
+[date]." (on pace at 90 % or more). Neither says the warning stays until the reset; a spent weekly
+keeps the block form above. (`testAnatomyWeeklyPastTheLineReadsThePace`)
 
 ### Shape C — pace on a long window
 

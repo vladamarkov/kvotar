@@ -19,7 +19,11 @@ has a row in *Known gaps* below, which a later agreed issue closes.
    ([display semantics](display-semantics.md)), and returning to fresh data sends no second alert.
    Reason: a used percentage only rises within a window, so an old 92 % is still true or worse; the
    cost, a red that can outlive a provider's early reset until the next good poll, is the one the
-   block rule already accepts. Today it drops to Idle like every other non-block state.
+   block rule already accepts. Today it drops to Idle like every other non-block state. Since
+   2026-12-08 a secondary weekly's red also reads the pace (see the tiers below); a stale reading
+   is not reassessed, the next fresh reading is assessed with the pace rule, and a red that
+   returns in the same week sends no second alert
+   (`WeeklyLadderTests.testAStaleGapAndAFreshReturnSendNoSecondAlert`).
 
 ## About this page
 
@@ -111,6 +115,7 @@ not measured optima.
 | `longLimitAheadFloorPct` | 50 % used | Long-limit amber floor |
 | `longLimitProjectionPct` | projects past 110 % | Long-limit amber trigger |
 | `longLimitNearlySpentPct` | 90 % used | Long-limit red line |
+| `longLimitNearlySpentProjectionPct` | projects past 100 % | Secondary weekly's red line, with the 90 % |
 | `QuotaSnapshot.paceGraceFraction` | first 2 % of the period | Elevated and long-limit amber |
 | `deEscalationCalmPolls` | 3 | De-escalation hold |
 | `glyphDemotePolls` | 2 | Money-glyph hold (display-only) |
@@ -169,12 +174,24 @@ Each long limit gets one of four tiers, tested in this order
 | Tier | Rule | Becomes |
 |---|---|---|
 | spent | At or over 100 %, or the provider's flag (monthly) | Over quota / Spend control |
-| nearly spent | At or over 90 %, **whatever the pace** | Limit nearly spent |
+| nearly spent | At or over 90 %; for the **secondary weekly** also a pace that runs out before the reset (`used ÷ elapsed × 100 > 100`) | Limit nearly spent |
 | ahead of pace | Past the 2 % grace, at least 50 % used, **and** `used ÷ elapsed × 100 > 110` | Limit ahead of pace |
 | on pace | None of the above | nothing |
 
-- **The red tiers are position tests and ignore pace**; amber needs all three conditions. A gate
-  that hides early false alarms must never hide a real late one.
+- **Spent is a position test; nearly spent reads the pace on the secondary weekly only**
+  (maintainer ruling 2026-12-08). 9 % left with four days to go projects far past the reset and is
+  red; 9 % left with three hours to go projects to about 93 % and is on pace, because the week has
+  caught up with the usage — the same for the bar, the popover and the notification. The test is
+  cross-multiplied, so a weekly exactly on the 100 line stays on pace, and it takes no grace: a
+  weekly at 90 % early in its week is far ahead of it. A weekly whose start is unknown or in the
+  future (elapsed at or below zero) keeps the position test, because a pace cannot be read. The
+  monthly keeps the position test. Amber needs all three of its conditions. A gate that hides early
+  false alarms must never hide a real late one.
+  (`StateEngine.longLimitNearlySpentProjectionPct`; `QuotaSnapshot.longLimitTier(paceGatedNearlySpent:)`;
+  tests `LongLimitAssessmentTests.testTheFourReadingsOfTheRuling`,
+  `testTheWeeklyRedLineNeedsAPacePastOneHundred`, `testTheGraceDoesNotGateTheWeeklyRedLine`,
+  `testAnInvalidOrFutureStartKeepsThePositionLine`, `testCodexSecondaryWeeklyIsPaceGatedOnItsReportedWidth`,
+  `StateEngineTests.testTheWeeklyRedLineReadsThePaceOnBothTools`)
 - **Amber asks where the pace lands, not whether it is ahead.** On a week, a pace two points
   ahead projects to about 114 % on day 1 and about 102 % on day 6 — the first is real, the second
   noise (on day 1 the floor below still holds it). The test is cross-multiplied so a limit

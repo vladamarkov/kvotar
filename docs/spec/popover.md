@@ -306,7 +306,8 @@ Tests: `PopoverViewportTests` (`testAvailableHeightIsTheRoomUnderTheStatusItem`,
 ## While it is open
 
 - **Opening does not poll.** It refreshes the local daily report
-  ([polling](polling.md#extra-polls)) and acknowledges the menu-bar reminders ([menu bar](menu-bar.md#acknowledgement)). (`PollCoordinator.popoverOpened`)
+  ([polling](polling.md#extra-polls)) and acknowledges the menu-bar reminders ([menu bar](menu-bar.md#acknowledgement)):
+  a running weekly pulse stops, and the steady weekly slot stays. (`PollCoordinator.popoverOpened`)
 - **The age stamps keep moving.** Each ordinary open re-renders both tools against the current
   time, and a 30-second timer does it again while the surface stays up, so a source tag ages and
   turns amber in place ([display semantics](display-semantics.md#fresh-and-stale)).

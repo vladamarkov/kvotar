@@ -312,6 +312,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                            storedValue: raw)
                         }
                     }
+                    // Read, whether or not a row was there: from here an episode this run opens
+                    // is known to be new, and only that one earns the weekly slot's pulse.
+                    viewModel?.reminderEpisodesSeeded(tool: tool)
                 }
             }
             // The live account's own previous window only (exact owner): another account's

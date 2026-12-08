@@ -101,7 +101,7 @@ extension LongLimitFixture {
             email: tool == .claude ? "owner@example.com" : nil, planType: plan)
     }
 
-    private static func monthlySnapshot(usedAmount: Double, monthElapsed: Double,
+    static func monthlySnapshot(usedAmount: Double, monthElapsed: Double,
                                         primaryUsed: Double? = 16,
                                         weeklyUsed: Double = 34,
                                         weeklyResetDays: Double = 4) -> QuotaSnapshot {
@@ -345,7 +345,16 @@ extension LongLimitFixture {
     /// The fixture the `KVOTAR_MENU_BAR_FIXTURE` override names, or nil — every frame, in the
     /// set or outside it.
     static func named(_ name: String) -> LongLimitFixture? {
-        (all + outsideTheRankSet + teamCredits).first { $0.name == name }
+        (all + outsideTheRankSet + teamCredits + pairFrames).first { $0.name == name }
+    }
+
+    /// What the `KVOTAR_MENU_BAR_FIXTURE` override forces, per tool: both rows for a pair, one
+    /// row for a single frame, nothing for an unknown name.
+    static func forced(_ name: String) -> [Tool: LongLimitFixture] {
+        if let pair = pairs.first(where: { $0.name == name }) {
+            return [.claude: pair.claude, .codex: pair.codex]
+        }
+        return named(name).map { [$0.tool: $0] } ?? [:]
     }
 
     static let all: [LongLimitFixture] = [
@@ -354,5 +363,92 @@ extension LongLimitFixture {
         codexAheadOfPace, codexNearlySpent,
         claudeMonthlyAheadOfPace, claudeMonthlyNearlyReached,
         claudeBothLimitsWarning,
+    ]
+}
+
+/// **Both rows at once** (owner ruling 2026-12-08): the steady weekly slot is about how one
+/// row's columns sit against the other's, so the look it needs is a whole stacked bar and the
+/// popover behind it, not one row beside whatever the real other account happens to say. The
+/// override forces both tools from one name.
+struct LongLimitFixturePair {
+    let name: String
+    let claude: LongLimitFixture
+    let codex: LongLimitFixture
+}
+
+extension LongLimitFixture {
+
+    private static func steadyForecast(_ tool: Tool) -> Forecast {
+        Forecast(tool: tool, tier: .fullRunway, runwayMinutes: 420, burnRatePerMin: 0.2,
+                 isEstimate: false, pollCount: 10)
+    }
+
+    /// A calm Claude row: a two-digit five-hour percentage and a countdown.
+    static let claudeCalm = LongLimitFixture(
+        name: "claude-calm", tool: .claude, state: .healthy,
+        snapshot: weeklySnapshot(tool: .claude, primaryUsed: 38, weeklyUsed: 20,
+                                 weekElapsed: 0.4, primaryResetMinutes: 112, plan: "max"),
+        forecast: steadyForecast(.claude), expectedTier: .onPace)
+
+    /// A calm Codex row in the ordinary five-hour + weekly shape, one-digit percentage left, so
+    /// the columns are checked against the narrowest number — calm because the window resets
+    /// in minutes.
+    static let codexCalmFiveHour = LongLimitFixture(
+        name: "codex-calm-five-hour", tool: .codex, state: .healthy,
+        snapshot: weeklySnapshot(tool: .codex, primaryUsed: 93, weeklyUsed: 20,
+                                 weekElapsed: 0.4, primaryResetMinutes: 8, plan: "plus"),
+        forecast: steadyForecast(.codex), expectedTier: .onPace)
+
+    /// A Codex weekly-only plan, its weekly the primary window: three-digit percentage left,
+    /// untouched by the weekly slot.
+    static let codexWeeklyOnly = LongLimitFixture(
+        name: "codex-weekly-only", tool: .codex, state: .healthy,
+        snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: 0,
+                                primaryResetsAt: now.addingTimeInterval(4 * 86_400),
+                                primaryWindowSeconds: 7 * 86_400,
+                                secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                rateLimitReached: false, source: .appServerRPC,
+                                planType: "free"),
+        forecast: steadyForecast(.codex), expectedTier: nil)
+
+    /// 9 % left with three hours to go: the week has caught up with the usage, so the line is
+    /// calm and the countdown shows.
+    static let claudeNineLeftThreeHours = LongLimitFixture(
+        name: "claude-nine-left-three-hours", tool: .claude, state: .healthy,
+        snapshot: weeklySnapshot(tool: .claude, primaryUsed: 29, weeklyUsed: 91,
+                                 weekElapsed: 1 - 3.0 / 168, plan: "max"),
+        forecast: steadyForecast(.claude), expectedTier: .onPace)
+
+    /// An amber weekly under a five-hour window that runs out in twenty minutes: At risk, and
+    /// the runway takes the slot.
+    static let claudeUrgentRunway = LongLimitFixture(
+        name: "claude-urgent-runway", tool: .claude, state: .atRisk,
+        snapshot: weeklySnapshot(tool: .claude, primaryUsed: 80, weeklyUsed: 70,
+                                 weekElapsed: 0.4, primaryResetMinutes: 120, plan: "max"),
+        forecast: Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: 20,
+                           burnRatePerMin: 1, isEstimate: false, pollCount: 10),
+        expectedTier: .aheadOfPace)
+
+    /// The frames only the pairs use. Each still states the rank and tier its numbers produce
+    /// (`WeeklySlotTests`).
+    static let pairFrames: [LongLimitFixture] = [
+        claudeCalm, codexCalmFiveHour, codexWeeklyOnly, claudeNineLeftThreeHours,
+        claudeUrgentRunway,
+    ]
+
+    /// The visual check's cases: each names both rows, and the popover follows them.
+    static let pairs: [LongLimitFixturePair] = [
+        LongLimitFixturePair(name: "pair-claude-amber-over-codex-five-hour",
+                             claude: claudeAheadOfPace, codex: codexCalmFiveHour),
+        LongLimitFixturePair(name: "pair-codex-amber-under-claude",
+                             claude: claudeCalm, codex: codexAheadOfPace),
+        LongLimitFixturePair(name: "pair-claude-amber-over-codex-weekly-only",
+                             claude: claudeAheadOfPace, codex: codexWeeklyOnly),
+        LongLimitFixturePair(name: "pair-claude-nine-left-four-days",
+                             claude: claudeNearlySpent, codex: codexCalmFiveHour),
+        LongLimitFixturePair(name: "pair-claude-nine-left-three-hours",
+                             claude: claudeNineLeftThreeHours, codex: codexCalmFiveHour),
+        LongLimitFixturePair(name: "pair-claude-urgent-runway",
+                             claude: claudeUrgentRunway, codex: codexAheadOfPace),
     ]
 }

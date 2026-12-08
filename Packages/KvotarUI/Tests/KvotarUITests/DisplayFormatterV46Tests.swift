@@ -62,16 +62,20 @@ final class DisplayFormatterV46Tests: XCTestCase {
         XCTAssertEqual(green.dot, .green)
     }
 
-    func testLimitAheadOfPaceKeepsTheOrdinaryStringOnCodex() {
+    /// A Codex weekly ahead of its pace under a five-hour window takes the slot as the steady
+    /// weekly slot, exactly as Claude's does (owner ruling 2026-12-08): the five-hour percentage
+    /// stays, and the countdown it replaces is what the slot reserves.
+    func testLimitAheadOfPaceTakesTheSlotOnCodex() {
         let s = snapshot(tool: .codex, used: 24, secondary: 88, secondaryResetDays: 3,
                          resetMinutes: 124)
         let amber = DisplayFormatter.toolMenuBar(tool: .codex, state: .limitAheadOfPace,
                                                  snapshot: s, forecast: nil, now: now)
-        XCTAssertEqual(amber.fullString, "CX 76% ↻2h04m")
-        XCTAssertEqual(
-            amber.fullString,
-            DisplayFormatter.toolMenuBar(tool: .codex, state: .healthy, snapshot: s,
-                                         forecast: nil, now: now).fullString)
+        XCTAssertEqual(amber.fullString, "CX 76% wk12%")
+        XCTAssertEqual(amber.timeSlotTone, .weekly)
+        XCTAssertEqual(amber.timeSlotReserve, ["↻4h59m", "wk50%", "↻2h04m"])
+        XCTAssertEqual(amber.percentText,
+                       DisplayFormatter.toolMenuBar(tool: .codex, state: .healthy, snapshot: s,
+                                                    forecast: nil, now: now).percentText)
     }
 
     /// **Red takes the bar** (REV-100 §2.1 / D-124 — STEP_210): the long limit's left percent and
@@ -549,10 +553,10 @@ final class DisplayFormatterV46Tests: XCTestCase {
         // §1.3 carries the pace condition, so the ◔ slot and the §2.2a verdict cannot disagree:
         // a 40-minute runway on an under-pace weekly window keeps the ↻ reset form.
         let resetMin = 6.0 * 24 * 60
-        let slot = DisplayFormatter.menuBarTimeSlot(
+        let slot = DisplayFormatter.menuBarSlot(
             state: .elevated,
             snapshot: snapshot(tool: .codex, used: 5, resetMinutes: resetMin, windowSeconds: 604_800),
-            forecast: forecast(tool: .codex, runway: 40), now: now)
+            forecast: forecast(tool: .codex, runway: 40), now: now).text
         XCTAssertEqual(slot, "↻6d", "under pace → reset countdown, never the runway slot")
     }
 

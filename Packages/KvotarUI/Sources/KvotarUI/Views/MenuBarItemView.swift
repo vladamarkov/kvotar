@@ -207,7 +207,8 @@ struct MenuBarLayers: View {
                         // Both-stacked: two ~9pt rows, a status dot each (§1.0).
                         VStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                MenuBarLineView(line: line, size: 9, dotDiameter: 5, motion: motion)
+                                MenuBarLineView(line: line, size: 9, dotDiameter: 5, motion: motion,
+                                                percentTemplates: lines.compactMap(\.fields?.percent))
                             }
                         }
                     }
@@ -245,6 +246,9 @@ struct MenuBarLineView: View {
     /// means "do not scale", which is every row.
     var minimumScale: CGFloat = 1
     var motion: MenuBarLayerMotion = .live(pulseDelay: 0)
+    /// The other rows' percentages, so the percentage column is as wide as the widest one shown
+    /// and a held `⚠wk 9%` does not push its slot past the peer row's.
+    var percentTemplates: [String] = []
 
     /// Reduced motion keeps the colour and drops the pulse (REV-97 §2.8): the reminder carries
     /// information, and the pulse only draws the eye to it.
@@ -268,11 +272,15 @@ struct MenuBarLineView: View {
                     .fill(Theme.menuBarStatus(dot))
                     .frame(width: dotDiameter, height: dotDiameter)
             }
-            Text(line.text)
-                .font(.system(size: size, weight: .regular).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(minimumScale)
-                .foregroundStyle(ink)
+            if !isReminding, let fields = line.fields {
+                columns(fields)
+            } else {
+                Text(line.text)
+                    .font(.system(size: size, weight: .regular).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(minimumScale)
+                    .foregroundStyle(ink)
+            }
             // §1.6 money glyph: the account's currency symbol appended after the string, in its own amber/red colour —
             // except inside a reminder, where the whole row takes the account colour (§2.1).
             if let moneyColour = Theme.money(line.glyph) {
@@ -289,6 +297,73 @@ struct MenuBarLineView: View {
         .accessibilityLabel(Text(line.accessibilityLabel))
         .onAppear { pulse() }
         .onChange(of: line.reminderIndex) { _, _ in pulse() }
+    }
+
+    private var font: Font { .system(size: size, weight: .regular).monospacedDigit() }
+
+    /// The steady string as three columns (owner ruling 2026-12-08): a prefix column as wide as
+    /// the wider of the two prefixes, a percentage column as wide as the widest of `100%` and
+    /// every displayed row's percentage, and the slot. In the stacked mode both rows therefore
+    /// start their percentages and their slots at the same x for any one-, two- or three-digit
+    /// percentage, and beside a held `⚠wk 9%` too. The slot column also reserves `slotReserve`,
+    /// so the item keeps one width from the countdown to the weekly slot and back.
+    @ViewBuilder
+    private func columns(_ fields: MenuBarRender.TextLine.Fields) -> some View {
+        HStack(spacing: size * 0.3) {
+            ZStack(alignment: .leading) {
+                ForEach(Self.prefixTemplates, id: \.self) { Text($0).font(font).hidden() }
+                Text(fields.prefix).font(font)
+            }
+            ZStack(alignment: .leading) {
+                ForEach(Self.distinct([Self.percentTemplate] + percentTemplates), id: \.self) {
+                    Text($0).font(font).hidden()
+                }
+                Text(fields.percent).font(font)
+            }
+            // The column stays while it has a width to keep, even with nothing in it — a
+            // five-hour window with no reset has no countdown to fall back to when a weekly
+            // slot clears, and the item must not narrow then.
+            if fields.slot != nil || !fields.slotReserve.isEmpty {
+                ZStack(alignment: .leading) {
+                    ForEach(Self.distinct(fields.slotReserve), id: \.self) { Text($0).font(font).hidden() }
+                    if let slot = fields.slot { slotText(slot, tone: fields.slotTone) }
+                }
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(minimumScale)
+        .foregroundStyle(Color.primary)
+    }
+
+    /// What the prefix and percentage columns reserve their widths against.
+    static let prefixTemplates = [Tool.claude.menuBarPrefix, Tool.codex.menuBarPrefix]
+    static let percentTemplate = "100%"
+
+    /// Width templates without repeats — `ForEach` needs unique identities, and two rows can
+    /// show the same percentage.
+    static func distinct(_ strings: [String]) -> [String] {
+        var seen: Set<String> = []
+        return strings.filter { seen.insert($0).inserted }
+    }
+
+    /// The slot's text. The steady weekly slot is amber and, while its onset pulse runs, dims
+    /// and returns on the reminder's floor and cycle — the text alone, never the dot or the
+    /// percentage. The opacity is read off the wall clock against the line's absolute end, so
+    /// a re-render mid-pulse lands on the same frame rather than starting over.
+    @ViewBuilder
+    private func slotText(_ slot: String, tone: MenuBarSlotTone) -> some View {
+        if tone == .weekly, case .live = motion, !reduceMotion, let until = line.pulseUntil,
+           until > Date() {
+            TimelineView(WeeklyPulseSchedule(until: until)) { context in
+                Text(slot).font(font)
+                    .foregroundStyle(Theme.menuBarStatus(.amber))
+                    .opacity(MenuBarReminder.weeklyPulseOpacity(
+                        at: context.date, until: until, reduceMotion: reduceMotion))
+            }
+        } else {
+            Text(slot).font(font)
+                .foregroundStyle(tone == .weekly ? Theme.menuBarStatus(.amber) : Color.primary)
+        }
     }
 
     /// Three opacity cycles at the top of each reminder, then still — **after** the fade (§2.4a).
@@ -317,6 +392,27 @@ struct MenuBarLineView: View {
             dimmed = true
         } completion: {
             dimmed = false
+        }
+    }
+}
+
+/// Frames for the steady weekly slot's onset pulse: about thirty a second until the pulse's
+/// absolute end, then one last frame at the end itself, and nothing after — so the timeline
+/// stops ticking on its own once the slot is still.
+struct WeeklyPulseSchedule: TimelineSchedule {
+    let until: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        let step: TimeInterval = mode == .lowFrequency ? 1 : 1.0 / 30
+        var next: Date? = startDate
+        return AnyIterator {
+            guard let current = next else { return nil }
+            if current >= until {
+                next = nil
+                return until
+            }
+            next = current.addingTimeInterval(step)
+            return current
         }
     }
 }

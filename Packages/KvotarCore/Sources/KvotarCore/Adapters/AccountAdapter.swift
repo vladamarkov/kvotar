@@ -675,12 +675,22 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// The tier rule, as one pure function of the two clocks (REV-96 §2.2). Extracted so the
     /// boundary tests can drive it directly and so both limits are classified by one ladder.
     ///
-    /// The order is the whole rule: **spent and nearly-spent are position tests and are
-    /// deliberately not pace-gated** — being past 90 % of a week sets the verdict whatever the
-    /// calendar says — while amber needs all three of a pace that lands past the projection
-    /// line, past the floor, and past the window's opening grace. That asymmetry is the At-risk
-    /// precedent (REV-65 §4): a gate that suppresses false alarms at a window's open must never
-    /// suppress a genuine late one.
+    /// The order is the whole rule: **spent is a position test**, and so is nearly-spent on the
+    /// monthly — being past 90 % of a month sets the verdict whatever the calendar says — while
+    /// amber needs all three of a pace that lands past the projection line, past the floor, and
+    /// past the window's opening grace. That asymmetry is the At-risk precedent (REV-65 §4): a
+    /// gate that suppresses false alarms at a window's open must never suppress a genuine late
+    /// one.
+    ///
+    /// **The secondary weekly's nearly-spent is pace-gated** (`paceGatedNearlySpent`, owner
+    /// ruling 2026-12-08): at or past the line *and* a week-to-date pace that projects past
+    /// 100 % by the reset. 9 % left with four days to go will run out early and is red; 9 % left
+    /// with three hours to go will not, and is calm — the popover still states the figure, but
+    /// nothing turns red and nothing is announced about a week that is about to refill. The
+    /// grace is not applied here: a weekly at 90 % in its first hours is the genuine late case
+    /// the asymmetry above protects, and only a period that has not started at all (no positive
+    /// elapsed time — an invalid or future anchor) is exempt from the pace test, because it has
+    /// no pace to test and the position stands.
     ///
     /// **Amber asks where the pace lands, not whether it is ahead** *(REV-98 §2.1 — STEP_200;
     /// supersedes REV-96 §2.2's bare `used > elapsed`)*. The same two clocks, divided rather than
@@ -690,10 +700,23 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// shape.
     public static func longLimitTier(
         usedPct: Double, elapsedPct: Double, spentByFlag: Bool,
-        nearlySpentPct: Double = StateEngine.longLimitNearlySpentPct
+        nearlySpentPct: Double = StateEngine.longLimitNearlySpentPct,
+        paceGatedNearlySpent: Bool = false
     ) -> LongLimitAssessment.Tier {
         if spentByFlag || usedPct >= 100 { return .spent }
-        if usedPct >= nearlySpentPct { return .nearlySpent }
+        if usedPct >= nearlySpentPct {
+            // Projection past 100 % is `used / elapsed × 100 > 100`, i.e. `used > elapsed`:
+            // compared directly, so neither a division by a near-zero elapsed time nor an IEEE
+            // artifact at the line (91 used at 91 % elapsed is exactly on pace, and calm) can
+            // decide it. An elapsed time that is not positive has no pace to read.
+            guard paceGatedNearlySpent, elapsedPct > 0 else { return .nearlySpent }
+            if usedPct * 100 > elapsedPct * StateEngine.longLimitNearlySpentProjectionPct {
+                return .nearlySpent
+            }
+            // Under the pace line the weekly falls through to the amber test below. It cannot
+            // qualify there — 110 % needs `used > elapsed` too — so it lands calm, which is the
+            // point: a weekly about to refill is not a warning.
+        }
         // The grace is time-shaped (§11.3): ~3.4 h into a week, ~14 h into a month. Any usage at
         // a period's open is "ahead of linear schedule", and a points slack would instead eat
         // genuine mid-period warnings. It also guarantees a non-zero divisor below.
@@ -723,7 +746,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             let elapsed = (Double(seconds) - reset.timeIntervalSince(now)) / Double(seconds) * 100
             out.append(LongLimitAssessment(
                 limit: .secondary,
-                tier: Self.longLimitTier(usedPct: used, elapsedPct: elapsed, spentByFlag: false),
+                tier: Self.longLimitTier(usedPct: used, elapsedPct: elapsed, spentByFlag: false,
+                                         paceGatedNearlySpent: true),
                 usedPct: used, elapsedPct: elapsed, resetsAt: reset, periodSeconds: seconds))
         }
         if let monthly = monthlyLimit, let used = monthly.usedPercentExact,

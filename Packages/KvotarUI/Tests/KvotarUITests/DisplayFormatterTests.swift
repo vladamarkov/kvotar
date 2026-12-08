@@ -644,8 +644,8 @@ final class DisplayFormatterTests: XCTestCase {
         // on a `go` account the low-allowance rule one line above already said.
         XCTAssertNil(x.header?.verdict)
         // The menu bar drops the countdown entirely rather than showing one that cannot count down.
-        XCTAssertNil(DisplayFormatter.menuBarTimeSlot(state: .healthy, snapshot: s,
-                                                     forecast: nil, now: now))
+        XCTAssertNil(DisplayFormatter.menuBarSlot(state: .healthy, snapshot: s,
+                                                  forecast: nil, now: now).text)
     }
 
     /// The Claude guard for the row above: a real window whose `resets_at` failed to parse also has

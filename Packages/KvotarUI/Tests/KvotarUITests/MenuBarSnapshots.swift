@@ -94,6 +94,7 @@ final class MenuBarSnapshots: XCTestCase {
             throw XCTSkip("set KVOTAR_SNAPSHOT_DIR to write menu-bar phase evidence")
         }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        writePairSnapshots(dir: dir)
 
         for fixture in LongLimitFixture.all + [.claudeFiveHourOutranksTheWeekly] {
             for (mode, render) in modes(fixture) {
@@ -133,6 +134,25 @@ final class MenuBarSnapshots: XCTestCase {
                          name: "\(fixture.name)-\(mode)-crossfade-mid\(dark ? "-dark" : "-light")",
                          dir: dir, dark: dark)
                 }
+            }
+        }
+    }
+
+    /// The paired frames (owner ruling 2026-12-08): both rows from fixtures, so the weekly slot's
+    /// colour and the two rows' columns can be looked at together, light and dark. Written by
+    /// the phase test above, under the same gate.
+    private func writePairSnapshots(dir: String) {
+        for pair in LongLimitFixture.pairs {
+            let render = DisplayFormatter.menuBarRender(mode: .bothStacked,
+                                                        claude: pair.claude.menuBar,
+                                                        codex: pair.codex.menuBar)
+            let reserved = MenuBarWidth.phaseRenders(render)
+                .map { ceil(NSHostingView(rootView: MenuBarItemView(render: $0)).fittingSize.width) }
+                .max() ?? 0
+            for dark in [false, true] {
+                snap(MenuBarItemView(render: render, layout: .drawing(width: reserved)),
+                     reservedWidth: reserved,
+                     name: "\(pair.name)\(dark ? "-dark" : "-light")", dir: dir, dark: dark)
             }
         }
     }

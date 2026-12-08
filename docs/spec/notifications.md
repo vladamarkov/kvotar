@@ -146,6 +146,13 @@ their own thresholds, is on [state](state.md#thresholds); the deltas and runway 
   or a relaunch. There is no per-window cap on purpose: the window bucket is five hours, and a
   weekly warning keyed to it would re-arm every few hours. While a five-hour red state holds the
   tool, there is no transition into Limit nearly spent; when that calms, the transition fires it.
+  On the secondary weekly the state needs a pace that runs out before the reset as well as 90 %
+  ([state](state.md#long-limits-as-states)), so 9 % left with three hours to go sends nothing; a
+  weekly that is red, calms as the week catches up, and runs ahead again before the same reset
+  sends one notice, not two, and so does one that goes stale and comes back.
+  (`WeeklyLadderTests.testNearlySpentOnceThroughRecoveryAndReEntryInOneWeek`,
+  `testNineLeftWithThreeHoursToGoSendsNothing`, `testAWeeklyCalmOnArrivalThatQualifiesLaterNotifies`,
+  `testAStaleGapAndAFreshReturnSendNoSecondAlert`)
   (`nearlySpentDecision`; `testNearlySpentFiresOncePerLimitInstance`,
   `testNearlySpentIsSilentAfterARelaunchInTheSameInstance`,
   `testNearlySpentFiresAgainOnTheNextInstance`, `testNearlySpentDoesNotRefireOnResetJitter`,
@@ -405,8 +412,8 @@ input for a seven-day primary is [forecast](forecast.md#the-pace-clock)'s.
 - `limit_nearly_spent` is decided on the poll signal at `weeklyPrimaryNearlySpentPct`, which is
   Bad timing's line (85 % used, 15 % left), once per instance under `nearly_spent.<tool>.primary`.
   There is no transition to ride, because Bad timing outranks Limit nearly spent on this shape.
-  Reason: the notice arrives with the red state. The secondary weekly keeps 90 %, where its own
-  red state is. (`testASevenDayPrimaryIsNearlySpentAtTheLineItsTabTurnsRedAt`,
+  Reason: the notice arrives with the red state. The secondary weekly keeps its own red line,
+  90 % and a pace past 100 %, where its own red state is. (`testASevenDayPrimaryIsNearlySpentAtTheLineItsTabTurnsRedAt`,
   `testNearlySpentOnASevenDayPrimaryFiresOncePerInstance`)
 - **Accepted:** this position test has no reset-distance gate, so in a week's last 90 minutes the
   notice can come without the red state.
