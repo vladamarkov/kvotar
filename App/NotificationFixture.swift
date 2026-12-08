@@ -17,13 +17,13 @@ enum NotificationFixture: String, CaseIterable {
     /// A weekly behind a five-hour window, off pace: `half`, then `quarter` on the same
     /// instance, then the same reading again, which sends nothing.
     case ladderSteps = "ladder-steps"
-    /// A weekly-only account whose first reading is 92 % used: nearly spent alone, once, with
-    /// no early step before or after it.
+    /// A weekly-only account whose first reading is 92 % used ahead of its pace: nearly spent
+    /// alone, once, with no early step before or after it.
     case weeklyOnlyNearlySpent = "weekly-only-nearly-spent"
-    /// A weekly-only account crossing 85 % used on pace: the state turns to Bad timing and
-    /// nearly spent is sent with it, in place of event 2 (STEP_238 — it used to send nothing
-    /// until 90 %).
-    case weeklyOnlyBadTiming = "weekly-only-bad-timing"
+    /// A weekly-only account at 85 % used and then 91 %, ahead of its pace both times: the
+    /// quarter step at 85 % (amber — the old Bad timing line is gone), then nearly spent at the
+    /// one weekly red line.
+    case weeklyOnlyRedLine = "weekly-only-red-line"
 
     static let environmentKey = "KVOTAR_NOTIFICATION_FIXTURE"
 
@@ -31,12 +31,10 @@ enum NotificationFixture: String, CaseIterable {
         ProcessInfo.processInfo.environment[environmentKey].flatMap(NotificationFixture.init)
     }
 
-    /// One poll's worth of input: the reading, the state it classifies as, and the state before
-    /// it where the frame is a transition (`nil` ⇒ no state change, as on a first evaluation).
+    /// One poll's worth of input: the reading. Its state is the production classifier's, run
+    /// in `play` — nothing here supplies a state by hand.
     struct Frame {
         let snapshot: QuotaSnapshot
-        let state: AppState
-        let previous: AppState?
     }
 
     func frames(now: Date) -> [Frame] {
@@ -50,20 +48,16 @@ enum NotificationFixture: String, CaseIterable {
                           primaryResetsAt: now.addingTimeInterval(3600),
                           primaryWindowSeconds: 18_000,
                           secondaryUsedPct: used, secondaryResetsAt: reset,
-                          rateLimitReached: false, extraUsage: .disabled),
-                      state: .healthy, previous: nil)
+                          rateLimitReached: false, extraUsage: .disabled))
             }
             return [reading(55), reading(78), reading(78)]
         case .weeklyOnlyNearlySpent:
-            let first = Frame(snapshot: Self.weeklyOnly(used: 92, elapsed: 0.6, now: now),
-                              state: .badTiming, previous: nil)
+            let first = Frame(snapshot: Self.weeklyOnly(used: 92, elapsed: 0.6, now: now))
             return [first, first]
-        case .weeklyOnlyBadTiming:
+        case .weeklyOnlyRedLine:
             return [
-                Frame(snapshot: Self.weeklyOnly(used: 70, elapsed: 0.8, now: now),
-                      state: .healthy, previous: nil),
-                Frame(snapshot: Self.weeklyOnly(used: 85, elapsed: 0.8, now: now),
-                      state: .badTiming, previous: .healthy),
+                Frame(snapshot: Self.weeklyOnly(used: 85, elapsed: 0.6, now: now)),
+                Frame(snapshot: Self.weeklyOnly(used: 91, elapsed: 0.6, now: now)),
             ]
         }
     }
@@ -80,33 +74,33 @@ enum NotificationFixture: String, CaseIterable {
     }
 
     /// Plays the frames `spacing` seconds apart, each as the cycle `PollCoordinator` runs after
-    /// a fresh poll: the state change, where the frame is one, and the poll signal together.
+    /// a fresh poll: a throwaway `StateEngine` (no store) classifies the reading, and its state
+    /// change, where there is one, goes to the engine with the poll signal.
     func play(presenter: NotificationPresenter, startDelay: TimeInterval = 10,
               spacing: TimeInterval = 20, now: Date = Date()) async {
         let engine = NotificationEngine(store: nil, presenter: presenter)
+        let states = StateEngine()
         let frames = frames(now: now)
         try? await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
         for (index, frame) in frames.enumerated() {
             if index > 0 { try? await Task.sleep(nanoseconds: UInt64(spacing * 1_000_000_000)) }
             let s = frame.snapshot
+            let forecast = Forecast(tool: s.tool, tier: .fullRunway, runwayMinutes: 600,
+                                    burnRatePerMin: 0.05, isEstimate: false, pollCount: 10)
+            let evaluation = await states.evaluate(StateInputs(
+                tool: s.tool, snapshot: s, health: .healthy, forecast: forecast,
+                trigger: .poll, now: now))
             Logger.info("Notification fixture", component: .notificationEngine,
                         metadata: ["name": rawValue, "frame": "\(index + 1)/\(frames.count)",
-                                   "tool": s.tool.rawValue, "state": frame.state.rawValue])
-            let change = frame.previous.map {
-                StateChange(tool: s.tool, previous: $0, new: frame.state,
-                            utilizationPct: s.primaryUsedPct, resetsAt: s.primaryResetsAt,
-                            primaryWindowSeconds: s.primaryWindowSeconds,
-                            isLowAllowanceShape: s.isLowAllowanceShape,
-                            blockEpisode: s.blockEpisode, longLimit: s.longLimit(now: now))
-            }
+                                   "tool": s.tool.rawValue, "state": evaluation.state.rawValue])
             let signal = NotificationSignal(
-                tool: s.tool, state: frame.state, utilizationPct: s.primaryUsedPct,
-                runwayMinutes: nil, resetsAt: s.primaryResetsAt,
+                tool: s.tool, state: evaluation.state, utilizationPct: s.primaryUsedPct,
+                runwayMinutes: forecast.runwayMinutes, resetsAt: s.primaryResetsAt,
                 primaryWindowSeconds: s.primaryWindowSeconds,
                 isLowAllowanceShape: s.isLowAllowanceShape,
                 blockEpisode: s.blockEpisode, longLimit: s.longLimit(now: now),
                 weekly: s.weeklyAssessment(now: now), now: now)
-            await engine.evaluateCycle(change: change, signal: signal, now: now)
+            await engine.evaluateCycle(change: evaluation.change, signal: signal, now: now)
         }
     }
 }
