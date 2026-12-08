@@ -614,7 +614,8 @@ public enum DisplayFormatter {
                 ? .claudeAppExpired : sourceFreeze(freezeReason, tool: .claude),
             otherLimits: otherLimitsSection(selection, tool: .claude, state: state,
                                             snapshot: rendered, sourceTag: quotaTag,
-                                            staleAsOf: staleAsOf, now: now),
+                                            staleAsOf: staleAsOf, readingAt: polledAt,
+                                            now: now),
             // The Usage breakdown section: the selected period's report, today's for the value
             // rows — never the window-anchored attribution above, whose population differs.
             localActivity: localActivitySection(tool: .claude, report: dailyReport,
@@ -747,7 +748,8 @@ public enum DisplayFormatter {
             windowGrain: windowGrain(seconds: snapshot?.primaryWindowSeconds),
             otherLimits: otherLimitsSection(selection, tool: .codex, state: state,
                                             snapshot: snapshot, sourceTag: quotaTag,
-                                            staleAsOf: staleAsOf, now: now),
+                                            staleAsOf: staleAsOf,
+                                            readingAt: staleAsOf ?? pollAsOf, now: now),
             localActivity: localActivitySection(tool: .codex, report: dailyReport,
                                                 attribution: localAttribution,
                                                 snapshot: snapshot, period: period,
@@ -1120,6 +1122,18 @@ public enum DisplayFormatter {
         }
     }
 
+    /// The same lead on a weekly-only plan, whose weekly is the seven-day primary: the state's
+    /// long-limit rank is about the primary itself (`rankedLongLimit`), so the header is about
+    /// the week. The menu bar keeps its ordinary string there; only the popover reads this.
+    static func primaryWeeklyLead(state: AppState, snapshot: QuotaSnapshot?,
+                                  now: Date) -> WeeklyLead? {
+        guard state == .limitNearlySpent || state == .limitAheadOfPace,
+              let snapshot, snapshot.primaryIsWeekly,
+              let ranked = snapshot.rankedLongLimit(now: assessedAt(now)),
+              ranked.limit == .primary else { return nil }
+        return ranked.tier >= .nearlySpent ? .nearlySpent : .aheadOfPace
+    }
+
     /// §1.3's urgency cap: a runway under this many minutes takes the bar's slot.
     static let urgentRunwayMinutes = 60.0
 
@@ -1156,6 +1170,9 @@ public enum DisplayFormatter {
     static func longLimitScopesPrimary(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                        selection: AccountLimitSelection) -> Bool {
         let rank = state == .limitNearlySpent || state == .limitAheadOfPace
+        // A weekly that leads — including a weekly-only plan's seven-day primary — is the limit
+        // the rank is about, so its colour is its own.
+        if case .weeklyLead = selection.heroReason { return false }
         let heroIsLongLimit = selection.hero?.id == .secondaryWindow
             || selection.hero?.id == .monthly
         return rank && !heroIsLongLimit
@@ -1206,11 +1223,14 @@ public enum DisplayFormatter {
         // five-hour window, and a weekly that is stopping the account, or about to, must not read
         // `No active session` or a monthly balance. A confirmed weekly block stays ahead of the
         // reconnecting and sign-in-expired lines too — a block cannot un-happen while you wait.
+        if case .weeklyLead(let lead) = selection.heroReason, lead != .blocked {
+            return weeklyLeadVerdict(lead, reset: selection.hero?.resetsAt, now: now)
+        }
+        // The weekly block's verdict follows the **identified** blocking limit, whichever hard
+        // block the engine named: with a monthly pool spent too, Spend control can be the state
+        // while the weekly is the limit that frees the account last — the bar's `⚠wk 0%`.
         if selection.hero?.id == .secondaryWindow {
-            if case .weeklyLead(let lead) = selection.heroReason, lead != .blocked {
-                return weeklyLeadVerdict(lead, snapshot: snapshot, now: now)
-            }
-            if case .blocked = selection.heroReason, state == .overQuota {
+            if case .blocked = selection.heroReason, state.isHardBlock {
                 return overQuotaVerdict(tool: tool, snapshot: snapshot, colour: colour,
                                         clock: reset.map { Fmt.clockDay($0, from: now) },
                                         countdown: reset.flatMap { Fmt.countdown(to: $0, from: now) },
@@ -1500,9 +1520,9 @@ public enum DisplayFormatter {
     /// the weekly's own tier — the hero's colour describes the hero — and its detail is the time
     /// to the weekly reset, in the display's time words (a countdown under 48 hours, whole days
     /// rounded up above).
-    static func weeklyLeadVerdict(_ lead: WeeklyLead, snapshot: QuotaSnapshot?,
+    static func weeklyLeadVerdict(_ lead: WeeklyLead, reset: Date?,
                                   now: Date) -> HeaderVerdict {
-        let line2 = snapshot?.secondaryResetsAt
+        let line2 = reset
             .flatMap { weeklyResetPhrase($0, now: now) }
             .map { "\($0) until the weekly reset" }
         switch lead {

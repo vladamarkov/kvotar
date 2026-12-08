@@ -236,16 +236,20 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     }
 
     /// The stale frame inside the same block: the block survives (quota cannot be un-spent), and
-    /// the tier suffixes do not — the `blocked by the` claim is withheld off a frozen reading
-    /// exactly as the tier word is.
+    /// the tier suffixes do not. Under a weekly block the `blocked by the weekly` mark survives
+    /// with it — the block is the one fact a frozen reading still knows.
     func testAStaleBlockKeepsTheBlockAndWithholdsTheTierWords() {
         let f = LongLimitFixture.claudeBlockStale
         XCTAssertNil(f.header?.longLimitStrip)
         for row in f.otherLimits?.rows ?? [] {
-            XCTAssertFalse(row.isBlocked, "a frozen reading must not assert unreachable quota")
             XCTAssertFalse(row.value.contains("· spent"))
             XCTAssertFalse(row.value.contains("· on pace"))
         }
+        // A confirmed **weekly** block survives the stale reading, and so does its effect on the
+        // five-hour row (owner ruling 2026-12-08): still muted and marked, never a green 100%.
+        let five = f.otherLimits?.rows.first { $0.id == .primaryWindow }
+        XCTAssertEqual(five?.isBlocked, true)
+        XCTAssertNil(five?.cue)
     }
 
     /// The hint under a block quotes **the blocking limit's** reset. The five-hour reset frees
@@ -439,6 +443,63 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         XCTAssertEqual(monthly?.isHighlighted, true)
         XCTAssertFalse(monthly?.value.contains("·") == true, monthly?.value ?? "—")
     }
+
+    /// **A second elevated limit has no strip, so it keeps the only verdict it has** (§2.5(c)).
+    /// The monthly is nearly reached and takes the strip; the weekly is running out early and is
+    /// named nowhere else on the screen. Dropping every suffix unconditionally would silence it.
+    /// The other order — a red weekly that leads, an amber monthly beside it — keeps the
+    /// monthly's suffix in its row the same way, with no strip under the weekly verdict.
+    ///
+    /// A monthly pool is *reached*, not spent — you do not spend a budget someone else set.
+    func testASecondElevatedLimitKeepsItsSuffix() {
+        let f = LongLimitFixture.claudeBothLimitsWarning
+        XCTAssertEqual(f.header?.longLimitStrip?.limitID, .monthly, "the worse tier takes the strip")
+
+        let weekly = try! XCTUnwrap((f.otherLimits?.rows ?? []).first { $0.id == .secondaryWindow })
+        XCTAssertFalse(weekly.isHighlighted)
+        XCTAssertTrue(weekly.value.hasSuffix("· runs out early"), weekly.value)
+
+        let monthly = try! XCTUnwrap((f.otherLimits?.rows ?? []).first { $0.id == .monthly })
+        XCTAssertTrue(monthly.isHighlighted)
+        XCTAssertFalse(monthly.value.contains("nearly reached"), monthly.value)
+
+        // The weekly-led order: the weekly is the hero, so the monthly is the second limit.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let s = QuotaSnapshot(
+            tool: .claude, primaryUsedPct: 30, primaryResetsAt: now.addingTimeInterval(7200),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 91,
+            secondaryResetsAt: now.addingTimeInterval(4 * 86_400),
+            rateLimitReached: false, extraUsage: .disabled,
+            monthlyLimit: MonthlyLimit(limitAmount: 40_000, usedAmount: 30_000,
+                                       remainingPercent: 25,
+                                       resetsAt: now.addingTimeInterval(15 * 86_400),
+                                       unit: .money(currency: "USD", exponent: 2)),
+            planType: "max")
+        let led = DisplayFormatter.claude(state: .limitNearlySpent, snapshot: s,
+                                          forecast: nil, now: now)
+        XCTAssertEqual(led.header?.limit?.id, .secondaryWindow)
+        XCTAssertNil(led.header?.longLimitStrip)
+        let second = try! XCTUnwrap((led.otherLimits?.rows ?? []).first { $0.id == .monthly })
+        XCTAssertFalse(second.isHighlighted)
+        XCTAssertTrue(second.value.hasSuffix("· runs out early"), second.value)
+    }
+
+    /// **`ahead of pace` reads as good news** (REV-98 §1 item 5, §2.5(b)). It was the one rung of
+    /// the ladder whose plain sense inverted its meaning, and it is gone from every surface a
+    /// reader sees — the weekly-led verdicts included. The rank's own name is deliberately
+    /// untouched (Baseline §13).
+    func testNoSurfaceSaysAheadOfPace() {
+        for f in LongLimitFixture.all + LongLimitFixture.outsideTheRankSet {
+            let strings = [f.header?.longLimitStrip?.text, f.header?.verdict?.line1,
+                           f.header?.verdict?.line2, f.claude.recommendation]
+                + (f.otherLimits?.rows ?? []).map(\.value)
+            for text in strings.compactMap({ $0 }) {
+                XCTAssertFalse(text.contains("ahead of pace"), "\(f.name): \(text)")
+            }
+        }
+    }
+
+    // MARK: One tier, one colour
 
     /// **The defect this step exists for.** The weekly row took its dot from `Fmt.thresholdDot`,
     /// a bare utilization threshold that calls 70 % amber and 52 % green, while the row's own
