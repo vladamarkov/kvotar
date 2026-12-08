@@ -530,7 +530,8 @@ final class WeeklySlotTests: XCTestCase {
     /// the classifier — a fixture cannot describe a state its inputs would never reach.
     func testEveryPairFrameStatesWhatItsNumbersClassifyAs() {
         for f in LongLimitFixture.pairFrames {
-            XCTAssertEqual(f.snapshot.longLimit(now: now)?.tier, f.expectedTier, f.name)
+            // The ranked assessment, which counts a weekly-only plan's seven-day primary too.
+            XCTAssertEqual(f.snapshot.rankedLongLimit(now: now)?.tier, f.expectedTier, f.name)
             let state = StateEngine.classify(
                 StateInputs(tool: f.tool, snapshot: f.snapshot, health: .healthy,
                             forecast: f.forecast ?? calmForecast, trigger: .poll, now: now),
@@ -549,6 +550,10 @@ final class WeeklySlotTests: XCTestCase {
             "pair-claude-nine-left-four-days": ["CL ⚠wk 9% ↻4d", "CX 7% ↻8m"],
             "pair-claude-nine-left-three-hours": ["CL 71% ↻3h46m", "CX 7% ↻8m"],
             "pair-claude-urgent-runway": ["CL 20% ◔~20m", "CX 76% wk30%"],
+            "pair-claude-weekly-block-no-five-hour": ["CL ⚠wk 0% ↻3d", "CX 7% ↻8m"],
+            "pair-codex-weekly-only-amber": ["CL 62% ↻1h52m", "CX 15% ↻39h00m"],
+            "pair-codex-weekly-only-red": ["CL 62% ↻1h52m", "CX 9% ↻4d"],
+            "pair-claude-stale-reading": ["CL 62%", "CX 7% ↻8m"],
         ]
         XCTAssertEqual(Set(expected.keys), Set(LongLimitFixture.pairs.map(\.name)))
         for pair in LongLimitFixture.pairs {

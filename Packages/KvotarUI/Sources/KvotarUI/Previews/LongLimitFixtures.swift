@@ -429,11 +429,55 @@ extension LongLimitFixture {
                            burnRatePerMin: 1, isEstimate: false, pollCount: 10),
         expectedTier: .aheadOfPace)
 
+    /// A weekly block over Claude's overnight shape — no five-hour reading at all. The bar
+    /// holds `⚠wk 0%`, the weekly leads the popover, and no `5-hour` row appears.
+    static let claudeWeeklySpentNoFiveHour = LongLimitFixture(
+        name: "claude-weekly-spent-no-five-hour", tool: .claude, state: .overQuota,
+        snapshot: QuotaSnapshot(tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil,
+                                primaryWindowSeconds: nil, secondaryUsedPct: 100,
+                                secondaryResetsAt: now.addingTimeInterval(days(3)),
+                                rateLimitReached: true, extraUsage: .disabled, source: .oauth,
+                                email: "owner@example.com", planType: "max"),
+        forecast: nil, expectedTier: .spent)
+
+    /// A weekly-only Codex plan ahead of its week: 85 % used with 39 hours to go projects to
+    /// 110.7 %, so it is amber by the one weekly rule. Its ordinary string stays.
+    static let codexWeeklyOnlyAmber = LongLimitFixture(
+        name: "codex-weekly-only-amber", tool: .codex, state: .limitAheadOfPace,
+        snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: 85,
+                                primaryResetsAt: now.addingTimeInterval(39 * 3600),
+                                primaryWindowSeconds: 7 * 86_400,
+                                secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                rateLimitReached: false, source: .appServerRPC,
+                                planType: "pro"),
+        forecast: steadyForecast(.codex), expectedTier: .aheadOfPace)
+
+    /// The same plan past the red line with four days to go: `CX 9% ↻4d`, red dot, ordinary
+    /// ink, no `⚠wk`.
+    static let codexWeeklyOnlyRed = LongLimitFixture(
+        name: "codex-weekly-only-red", tool: .codex, state: .limitNearlySpent,
+        snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: 91,
+                                primaryResetsAt: now.addingTimeInterval(days(4)),
+                                primaryWindowSeconds: 7 * 86_400,
+                                secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                rateLimitReached: false, source: .appServerRPC,
+                                planType: "pro"),
+        forecast: steadyForecast(.codex), expectedTier: .nearlySpent)
+
+    /// A stale reading: the last-known hero, `Last reading at …`, and the grey dated weekly row.
+    static let claudeStaleReading = LongLimitFixture(
+        name: "claude-stale-reading", tool: .claude, state: .healthy,
+        snapshot: weeklySnapshot(tool: .claude, primaryUsed: 38, weeklyUsed: 30,
+                                 weekElapsed: 0.4, primaryResetMinutes: 112, plan: "max"),
+        forecast: steadyForecast(.claude), staleAsOf: now.addingTimeInterval(-40 * 60),
+        expectedTier: .onPace)
+
     /// The frames only the pairs use. Each still states the rank and tier its numbers produce
     /// (`WeeklySlotTests`).
     static let pairFrames: [LongLimitFixture] = [
         claudeCalm, codexCalmFiveHour, codexWeeklyOnly, claudeNineLeftThreeHours,
-        claudeUrgentRunway,
+        claudeUrgentRunway, claudeWeeklySpentNoFiveHour, codexWeeklyOnlyAmber,
+        codexWeeklyOnlyRed, claudeStaleReading,
     ]
 
     /// The visual check's cases: each names both rows, and the popover follows them.
@@ -450,5 +494,13 @@ extension LongLimitFixture {
                              claude: claudeNineLeftThreeHours, codex: codexCalmFiveHour),
         LongLimitFixturePair(name: "pair-claude-urgent-runway",
                              claude: claudeUrgentRunway, codex: codexAheadOfPace),
+        LongLimitFixturePair(name: "pair-claude-weekly-block-no-five-hour",
+                             claude: claudeWeeklySpentNoFiveHour, codex: codexCalmFiveHour),
+        LongLimitFixturePair(name: "pair-codex-weekly-only-amber",
+                             claude: claudeCalm, codex: codexWeeklyOnlyAmber),
+        LongLimitFixturePair(name: "pair-codex-weekly-only-red",
+                             claude: claudeCalm, codex: codexWeeklyOnlyRed),
+        LongLimitFixturePair(name: "pair-claude-stale-reading",
+                             claude: claudeStaleReading, codex: codexCalmFiveHour),
     ]
 }
