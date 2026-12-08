@@ -329,6 +329,8 @@ public enum DisplayFormatter {
         // Who reminds is the state ranking, not a new predicate (§2.4). A block says its piece
         // through the steady string, and a five-hour warning outranks both long-limit ranks — in
         // both cases the limit stays in the reading and loses only its line.
+        // The held shape is `warningOwner`'s, so a red owner (or a block) silences the cycle;
+        // an amber monthly keeps its reminder beside the steady weekly slot.
         let reminds = (state == .limitNearlySpent || state == .limitAheadOfPace)
             && longLimitBlockShape(tool: tool, state: state, snapshot: snapshot, now: now) == nil
         // **The secondary weekly no longer reminds** (owner ruling 2026-12-08): ahead of its pace
@@ -364,6 +366,62 @@ public enum DisplayFormatter {
         "\(prefix) ⚠\(scope) \(Fmt.percent(leftPct))"
     }
 
+    /// **Which long limit owns the warning** — the one decision the menu bar, the popover's hero,
+    /// verdict and strip, the rows and the weekly hover all read (owner ruling 2026-12-08), so no
+    /// two surfaces can name different limits on one reading.
+    public enum WarningOwner: Equatable, Sendable {
+        /// A weekly or monthly limit is what stopped the account (its block episode).
+        case block(BlockEpisode.Limit)
+        /// The ranked long limit is red and the state is its rank (5b): the held `⚠wk 9%` /
+        /// `⚠mo 5%`, or a weekly-only plan's ordinary `CX 9% ↻4d`.
+        case red(LongLimitAssessment)
+        /// The ranked long limit is ahead of its pace and no five-hour red speaks over it.
+        case amber(LongLimitAssessment)
+
+        public var limit: BlockEpisode.Limit {
+            switch self {
+            case .block(let limit): return limit
+            case .red(let a), .amber(let a): return a.limit
+            }
+        }
+    }
+
+    /// The warning owner for one reading at one time. Read from the **assessments** — Core's one
+    /// ranking (`rankedLongLimit`: the secondary weekly, the monthly and a seven-day primary,
+    /// worst tier first, then the nearer reset) — and never from a state alone: a held rank
+    /// whose limits are all back on pace owns nothing, so a monthly rollover cannot hand its
+    /// held red to an on-pace week. Only the two warning tiers count; a spent limit outside a
+    /// block is not a state the engine produces. A five-hour red (At risk, Bad timing), a
+    /// five-hour block and the frozen states own the bar themselves.
+    static func warningOwner(state: AppState, snapshot: QuotaSnapshot?,
+                             now: Date) -> WarningOwner? {
+        guard let snapshot else { return nil }
+        switch state {
+        case .overQuota, .spendControl:
+            guard let limit = snapshot.blockEpisode?.limit, limit != .primary else { return nil }
+            return .block(limit)
+        case .atRisk, .badTiming, .nullWindow, .idleFallback:
+            return nil
+        default:
+            break
+        }
+        guard let ranked = rankedWarning(snapshot: snapshot, now: now) else { return nil }
+        switch ranked.tier {
+        case .nearlySpent where state == .limitNearlySpent: return .red(ranked)
+        case .aheadOfPace: return .amber(ranked)
+        default: return nil
+        }
+    }
+
+    /// The ranked long limit when it is in one of the two warning tiers — what `warningOwner`
+    /// gates by state, and what the monthly strip reads directly: the strip may still speak
+    /// under a five-hour red, which owns the bar but says nothing about the month.
+    static func rankedWarning(snapshot: QuotaSnapshot?, now: Date) -> LongLimitAssessment? {
+        guard let ranked = snapshot?.rankedLongLimit(now: now),
+              ranked.tier == .aheadOfPace || ranked.tier == .nearlySpent else { return nil }
+        return ranked
+    }
+
     /// The **held** menu-bar shape while a long limit is what stopped you (REV-97 §2.5 —
     /// STEP_198): `⚠wk 0%` + the blocking limit's own countdown, returned as the percent and slot
     /// halves of the ordinary string so `fullString` assembles it unchanged.
@@ -388,14 +446,16 @@ public enum DisplayFormatter {
     /// cycle with no predicate of its own; the cycle is amber's alone.
     static func longLimitBlockShape(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                     now: Date) -> (percentText: String, timeSlot: String?)? {
-        if state == .limitNearlySpent {
-            guard let lead = snapshot?.longLimitsRanked(now: now).first,
-                  lead.tier == .nearlySpent else { return nil }
+        let owner = warningOwner(state: state, snapshot: snapshot, now: now)
+        if case .red(let lead) = owner {
+            // A weekly-only plan's red weekly is its primary, already the main number: it keeps
+            // the ordinary `CX 9% ↻4d` string (owner ruling 2026-12-08), and no other limit
+            // takes the bar from it.
+            guard lead.limit != .primary else { return nil }
             let slot = Fmt.countdown(to: lead.resetsAt, from: now).map { "↻\($0)" }
             return ("⚠\(longLimitMenuBarScope(lead.limit)) \(Fmt.percent(lead.remainingPct))", slot)
         }
-        guard state == .overQuota || state == .spendControl,
-              let episode = snapshot?.blockEpisode, episode.limit != .primary else { return nil }
+        guard case .block = owner, let episode = snapshot?.blockEpisode else { return nil }
         let scope = longLimitMenuBarScope(episode.limit)
         // Not the assessment's `remainingPct`: a blocking limit is at its ceiling by definition,
         // and reading a percent back off a snapshot that may have been degraded or restored would
@@ -411,13 +471,11 @@ public enum DisplayFormatter {
     /// stopping the account, or about to, must not read `—— est` or a monthly balance then.
     static func weeklyOwnerShape(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                  now: Date) -> (percentText: String, timeSlot: String?)? {
-        switch state {
-        case .overQuota, .spendControl:
-            guard snapshot?.blockEpisode?.limit == .secondary else { return nil }
-        case .limitNearlySpent:
-            guard snapshot?.longLimitsRanked(now: now).first?.limit == .secondary else {
-                return nil
-            }
+        switch warningOwner(state: state, snapshot: snapshot, now: now) {
+        case .block(.secondary)?:
+            break
+        case .red(let lead)? where lead.limit == .secondary:
+            break
         default:
             return nil
         }
@@ -435,15 +493,9 @@ public enum DisplayFormatter {
     /// (`menuBarSlot`).
     static func steadyWeeklySlot(state: AppState, snapshot: QuotaSnapshot?,
                                  now: Date) -> String? {
-        guard let snapshot, snapshot.primaryUsedPct != nil else { return nil }
-        switch state {
-        case .atRisk, .badTiming, .overQuota, .spendControl, .nullWindow, .idleFallback:
-            return nil
-        default:
-            break
-        }
-        guard let weekly = snapshot.longLimit(.secondary, now: now),
-              weekly.tier == .aheadOfPace else { return nil }
+        guard let snapshot, snapshot.primaryUsedPct != nil,
+              case .amber(let weekly)? = warningOwner(state: state, snapshot: snapshot, now: now),
+              weekly.limit == .secondary else { return nil }
         return "wk\(Fmt.percent(weekly.remainingPct))"
     }
 
@@ -976,7 +1028,7 @@ public enum DisplayFormatter {
             // The hero and its meter are about the limit in the hero, so a long-limit rank does
             // not repaint them (REV-96 §5.7) — the same one test the verdict's colour takes.
             heroCue: heroColour(tool: tool, state: state, snapshot: snapshot,
-                                selection: selection, stale: stale),
+                                selection: selection, stale: stale, now: now),
             longLimitStrip: longLimitStrip(tool: tool, state: state, selection: selection,
                                            snapshot: snapshot, staleAsOf: staleAsOf, now: now))
     }
@@ -1105,13 +1157,14 @@ public enum DisplayFormatter {
     static func weeklyLead(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                            forecast: Forecast?, now: Date) -> WeeklyLead? {
         let at = assessedAt(now)
-        switch state {
-        case .overQuota, .spendControl:
-            return snapshot?.blockEpisode?.limit == .secondary ? .blocked : nil
-        case .limitNearlySpent:
-            return weeklyOwnerShape(tool: tool, state: state, snapshot: snapshot, now: at) != nil
-                ? .nearlySpent : nil
-        default:
+        switch warningOwner(state: state, snapshot: snapshot, now: at) {
+        case .block(.secondary)?:
+            return .blocked
+        case .red(let lead)? where lead.limit == .secondary:
+            return .nearlySpent
+        case .amber(let lead)? where lead.limit == .secondary:
+            // The amber lead is the `wk30%` slot's, which needs a five-hour reading, and an
+            // urgent five-hour runway takes that slot back, and with it the popover.
             guard steadyWeeklySlot(state: state, snapshot: snapshot, now: at) != nil else {
                 return nil
             }
@@ -1119,6 +1172,8 @@ public enum DisplayFormatter {
                                                     forecast: forecast, now: at),
                runway < urgentRunwayMinutes { return nil }
             return .aheadOfPace
+        default:
+            return nil
         }
     }
 
@@ -1127,11 +1182,11 @@ public enum DisplayFormatter {
     /// the week. The menu bar keeps its ordinary string there; only the popover reads this.
     static func primaryWeeklyLead(state: AppState, snapshot: QuotaSnapshot?,
                                   now: Date) -> WeeklyLead? {
-        guard state == .limitNearlySpent || state == .limitAheadOfPace,
-              let snapshot, snapshot.primaryIsWeekly,
-              let ranked = snapshot.rankedLongLimit(now: assessedAt(now)),
-              ranked.limit == .primary else { return nil }
-        return ranked.tier >= .nearlySpent ? .nearlySpent : .aheadOfPace
+        switch warningOwner(state: state, snapshot: snapshot, now: assessedAt(now)) {
+        case .red(let lead)? where lead.limit == .primary: return .nearlySpent
+        case .amber(let lead)? where lead.limit == .primary: return .aheadOfPace
+        default: return nil
+        }
     }
 
     /// §1.3's urgency cap: a runway under this many minutes takes the bar's slot.
@@ -1142,7 +1197,8 @@ public enum DisplayFormatter {
     /// (a confirmed block keeps its red); a five-hour hero under a long-limit rank keeps the
     /// five-hour's colour (`longLimitScopesPrimary`) — the rank is about another limit.
     static func heroColour(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
-                           selection: AccountLimitSelection, stale: Bool) -> StatusDot {
+                           selection: AccountLimitSelection, stale: Bool,
+                           now: Date) -> StatusDot {
         if stale, !state.isHardBlock { return .grey }
         if case .weeklyLead(let lead) = selection.heroReason {
             switch lead {
@@ -1150,8 +1206,22 @@ public enum DisplayFormatter {
             case .nearlySpent, .blocked: return .red
             }
         }
+        if let own = sevenDayPrimaryCue(snapshot: snapshot, selection: selection, now: now) {
+            return own
+        }
         return dot(for: longLimitScopesPrimary(tool: tool, state: state, snapshot: snapshot,
                                                selection: selection) ? .healthy : state)
+    }
+
+    /// A weekly-only plan's seven-day primary in the hero while **another** limit owns the warning
+    /// (a monthly pool ranked first): the hero still describes itself, so an amber or red week
+    /// keeps its own tier's colour rather than the five-hour green. `nil` everywhere else.
+    static func sevenDayPrimaryCue(snapshot: QuotaSnapshot?, selection: AccountLimitSelection,
+                                   now: Date) -> StatusDot? {
+        guard selection.hero?.id == .primaryWindow, let snapshot, snapshot.primaryIsWeekly,
+              let own = snapshot.primaryWeeklyAssessment(now: assessedAt(now)),
+              own.isElevated else { return nil }
+        return tieredCue(own, stale: false, fallback: .grey)
     }
 
     /// **True while a long-limit rank owns the colour and the primary window owns the header**
@@ -1215,7 +1285,9 @@ public enum DisplayFormatter {
         // places that are about the account rather than about the next five hours.
         let scopedToPrimary = longLimitScopesPrimary(tool: tool, state: state, snapshot: snapshot,
                                                      selection: selection)
-        let colour = dot(for: scopedToPrimary ? .healthy : state)
+        let colour = (stale ? nil
+                      : sevenDayPrimaryCue(snapshot: snapshot, selection: selection, now: now))
+            ?? dot(for: scopedToPrimary ? .healthy : state)
         let util = snapshot?.primaryUsedPct
         let reset = snapshot?.primaryResetsAt
         // **A weekly that leads the popover speaks first** (owner ruling 2026-12-08), ahead of

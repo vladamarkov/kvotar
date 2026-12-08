@@ -235,19 +235,19 @@ final class ExplanationRegistryTests: XCTestCase {
     /// The other two Codex grain cells fill from the same word and never leak a placeholder.
     func testCodexSecondaryAndWeeklyResetFillTheGrainPlaceholder() {
         let weekly = ExplanationRegistry.card(.secondaryWindow, tool: .codex, grain: "Weekly")!
-        XCTAssertTrue(weekly.contains("unless the Weekly is more urgent"))
+        XCTAssertTrue(weekly.contains("beside the Weekly;"))
         XCTAssertFalse(weekly.contains("[grain]"))
         let reset = ExplanationRegistry.card(.weeklyReset, tool: .codex, grain: "Monthly")!
         XCTAssertTrue(reset.contains("The Monthly window has its own"))
         XCTAssertFalse(reset.contains("[grain]"))
         // No reported width → the five-hour default, matching E-01.
         XCTAssertTrue(ExplanationRegistry.card(.secondaryWindow, tool: .codex)!
-            .contains("unless the 5-hour is more urgent"))
+            .contains("beside the 5-hour;"))
         XCTAssertTrue(ExplanationRegistry.card(.weeklyReset, tool: .codex)!
             .contains("The 5-hour window has its own"))
         // Claude's are fixed copy; the grain is ignored.
         XCTAssertTrue(ExplanationRegistry.card(.secondaryWindow, tool: .claude, grain: "Monthly")!
-            .contains("unless the 5-hour is more urgent"))
+            .contains("beside the 5-hour;"))
     }
 
     // MARK: E-09 — the state-aware source-tag card (rule 4)

@@ -102,8 +102,8 @@ extension DisplayFormatter {
     ///   a window at 70 % with ten minutes of runway is never green.
     /// - The reset comes first, measured: green — the banner's "fine", even at 88 % used with
     ///   thirty minutes to go and two hours of runway.
-    /// - Unknown (no burn measured yet): no green, since nothing says it has room; the threshold
-    ///   colour where that is a warning, neutral grey otherwise.
+    /// - Unknown (no burn measured yet): neutral grey — nothing says it has room or that it
+    ///   runs out, so the row claims neither, whatever its utilisation.
     ///
     /// A primary a day or wider has no assessment (it is not a five-hour window) and keeps the
     /// threshold dot.
@@ -113,7 +113,7 @@ extension DisplayFormatter {
         switch assessment.outlook {
         case .runsOutFirst: return threshold == .red ? .red : .amber
         case .resetComesFirst: return assessment.isFine ? .green : threshold
-        case .unknown: return threshold == .green ? .grey : threshold
+        case .unknown: return .grey
         }
     }
 
@@ -915,12 +915,14 @@ extension DisplayFormatter {
         // **The weekly has no strip any more** (owner ruling 2026-12-08): where it owns the
         // menu-bar warning it leads the popover and its verdict says it; under a five-hour hero
         // it is a coloured `OTHER LIMITS` row. The strip is the monthly's.
-        // A weekly that leads owns the header outright: a second warning limit (a monthly pool
-        // running ahead) keeps its tier word in its row, never a strip under the weekly verdict.
+        // The strip is the monthly's, and only while the monthly is **the** ranked warning — the
+        // same ranking `warningOwner` reads for the bar. A weekly (or a weekly-only plan's
+        // seven-day primary) ranked first owns the header, and a second warning limit beside it
+        // keeps its tier word in its row; it never gets a strip under the weekly verdict.
         if case .weeklyLead = selection.heroReason { return nil }
         guard !state.isHardBlock,
-              let assessment = snapshot.longLimit(.monthly, now: assessedAt(now)),
-              assessment.isElevated, assessment.tier != .spent else { return nil }
+              let assessment = rankedWarning(snapshot: snapshot, now: assessedAt(now)),
+              assessment.limit == .monthly else { return nil }
         let heroID: AccountLimitID = assessment.limit == .monthly ? .monthly : .secondaryWindow
         guard selection.hero?.id != heroID else { return nil }
 

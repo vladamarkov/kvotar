@@ -208,8 +208,7 @@ final class WeeklyLeadTests: XCTestCase {
             // names the five-hour's priority.
             XCTAssertEqual(weekly?.explanation, .secondaryWindow, "\(tool)")
             let card = ExplanationRegistry.card(.secondaryWindow, tool: tool) ?? ""
-            XCTAssertTrue(card.contains("it leads unless the"), card)
-            XCTAssertTrue(card.contains("is more urgent"), card)
+            XCTAssertTrue(card.contains("it leads while the menu bar shows it"), card)
         }
     }
 
@@ -223,6 +222,22 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(x.bar.dot, .amber, "the runway's ink is this dot's colour")
         XCTAssertEqual(x.header?.limit?.id, .primaryWindow)
         XCTAssertEqual(x.row(.secondaryWindow)?.cue, .amber)
+        assertWeeklyHoverTiesTheLeadToTheBar(x, tool: .claude)
+    }
+
+    /// The weekly row's hover under another warning owner: the card says the weekly leads while
+    /// the menu bar shows it — true here, where the bar shows something else — and makes no
+    /// claim about the five-hour being urgent.
+    private func assertWeeklyHoverTiesTheLeadToTheBar(_ x: Surfaces, tool: Tool,
+                                                      file: StaticString = #filePath,
+                                                      line: UInt = #line) {
+        XCTAssertFalse(x.bar.fullString.contains("wk"), x.bar.fullString, file: file, line: line)
+        XCTAssertEqual(x.row(.secondaryWindow)?.explanation, .secondaryWindow,
+                       file: file, line: line)
+        let card = ExplanationRegistry.card(.secondaryWindow, tool: tool) ?? ""
+        XCTAssertTrue(card.contains("it leads while the menu bar shows it"), card,
+                      file: file, line: line)
+        XCTAssertFalse(card.contains("urgent"), card, file: file, line: line)
     }
 
     /// The colour review's case: 70 % used, its reset 120 minutes out, a ten-minute runway,
@@ -247,6 +262,13 @@ final class WeeklyLeadTests: XCTestCase {
         let late = surfaces(reading(primaryUsed: 88, primaryResetMinutes: 30, weeklyUsed: 91),
                             state: .limitNearlySpent, forecast: forecast(runway: 120, burn: 0.1))
         XCTAssertEqual(late.row(.primaryWindow)?.cue, .green)
+        // The same 88 % with no measured runway: the outlook is unknown, so the row is
+        // neutral grey — not the threshold's red.
+        let lateUnmeasured = surfaces(reading(primaryUsed: 88, primaryResetMinutes: 30,
+                                              weeklyUsed: 91),
+                                      state: .limitNearlySpent,
+                                      forecast: forecast(runway: nil, burn: nil))
+        XCTAssertEqual(lateUnmeasured.row(.primaryWindow)?.cue, .grey)
         // No burn measured yet: nothing says it has room, so no green.
         let unmeasured = surfaces(reading(primaryUsed: 40, weeklyUsed: 91),
                                   state: .limitNearlySpent,
@@ -306,6 +328,92 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(x.header?.selection.heroReason, .stateWarning)
         XCTAssertTrue(x.header?.verdict?.line1.hasPrefix("Won't make it") == true,
                       x.header?.verdict?.line1 ?? "—")
+    }
+
+    // MARK: One warning owner
+
+    /// A Codex seven-day primary and a monthly pool, both red: the bar and the popover name
+    /// the same limit whichever reset is nearer. The weekly winning keeps its ordinary
+    /// `CX 9% ↻4d` and leads the popover with no strip; the monthly winning holds `⚠mo` and
+    /// takes the strip, while the week keeps its own red on the hero.
+    func testABarAndPopoverNameOneRedLimitWhicheverResetIsNearer() {
+        func codex(weekLeft: TimeInterval, monthLeft: TimeInterval) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: 91,
+                          primaryResetsAt: now.addingTimeInterval(weekLeft),
+                          primaryWindowSeconds: QuotaSnapshot.weeklyPrimarySeconds,
+                          secondaryUsedPct: nil, secondaryResetsAt: nil,
+                          rateLimitReached: false, extraUsage: nil,
+                          monthlyLimit: MonthlyLimit(limitAmount: 1_000, usedAmount: 950,
+                                                     remainingPercent: 5,
+                                                     resetsAt: now.addingTimeInterval(monthLeft),
+                                                     unit: .credits),
+                          planType: "pro")
+        }
+        let weekFirst = codex(weekLeft: 4 * day, monthLeft: 15 * day)
+        XCTAssertEqual(weekFirst.rankedLongLimit(now: now)?.limit, .primary)
+        let a = surfaces(weekFirst, state: .limitNearlySpent)
+        XCTAssertEqual(a.bar.fullString, "CX 9% ↻4d")
+        XCTAssertEqual(a.bar.percentTone, .plain)
+        XCTAssertEqual(a.header?.selection.heroReason, .weeklyLead(.nearlySpent))
+        XCTAssertEqual(a.header?.heroCue, .red)
+        XCTAssertNil(a.header?.longLimitStrip)
+        XCTAssertTrue(a.row(.monthly)?.value.contains("nearly reached") == true,
+                      a.row(.monthly)?.value ?? "—")
+
+        let monthFirst = codex(weekLeft: 6 * day, monthLeft: 3 * day)
+        XCTAssertEqual(monthFirst.rankedLongLimit(now: now)?.limit, .monthly)
+        XCTAssertEqual(monthFirst.primaryWeeklyAssessment(now: now)?.tier, .nearlySpent)
+        let b = surfaces(monthFirst, state: .limitNearlySpent)
+        XCTAssertTrue(b.bar.fullString.hasPrefix("CX ⚠mo 5%"), b.bar.fullString)
+        XCTAssertEqual(b.header?.longLimitStrip?.limitID, .monthly)
+        XCTAssertNotEqual(b.header?.selection.heroReason, .weeklyLead(.nearlySpent))
+        XCTAssertEqual(b.header?.heroCue, .red, "the week in the hero keeps its own red")
+    }
+
+    /// A monthly rollover under a held red: a seven-day primary at 20 % used with three days
+    /// left, beside a monthly pool at 95 % that refills. The production state engine holds the
+    /// monthly's red for its calmer polls, but every current limit is on pace — so nothing owns
+    /// a warning, and the popover never claims the on-pace week will run out.
+    func testAMonthlyRolloverHoldClaimsNoWeeklyWarning() async {
+        let engine = StateEngine()
+        let fc = forecast(.codex, runway: 600, burn: 0.05)
+        func frame(monthlyUsed: Double, monthLeft: TimeInterval, at t: Date) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: 20,
+                          primaryResetsAt: now.addingTimeInterval(3 * day),
+                          primaryWindowSeconds: QuotaSnapshot.weeklyPrimarySeconds,
+                          secondaryUsedPct: nil, secondaryResetsAt: nil,
+                          rateLimitReached: false, extraUsage: nil,
+                          monthlyLimit: MonthlyLimit(
+                            limitAmount: 1_000, usedAmount: 10 * monthlyUsed,
+                            remainingPercent: Int(100 - monthlyUsed),
+                            resetsAt: now.addingTimeInterval(monthLeft), unit: .credits),
+                          planType: "pro")
+        }
+        let frames = [frame(monthlyUsed: 95, monthLeft: 2 * 3600, at: now)]
+            + (1...3).map { _ in frame(monthlyUsed: 1, monthLeft: 30 * day, at: now) }
+        var held = 0
+        for (i, s) in frames.enumerated() {
+            let t = now.addingTimeInterval(Double(i) * 60)
+            let state = await engine.evaluate(StateInputs(
+                tool: .codex, snapshot: s, health: .healthy, forecast: fc,
+                trigger: .poll, now: t)).state
+            if i == 0 {
+                XCTAssertEqual(state, .limitNearlySpent, "the monthly is red")
+                continue
+            }
+            if state == .limitNearlySpent { held += 1 }
+            XCTAssertEqual(s.primaryWeeklyAssessment(now: t)?.tier, .onPace)
+            XCTAssertNil(DisplayFormatter.warningOwner(state: state, snapshot: s, now: t),
+                         "frame \(i): a held state alone owns nothing")
+            let c = DisplayFormatter.codex(state: state, snapshot: s, forecast: fc, now: t)
+            XCTAssertNotEqual(c.header?.verdict?.family, .weeklyWarning, "frame \(i)")
+            XCTAssertFalse(c.header?.verdict?.line1.contains("run out") == true,
+                           c.header?.verdict?.line1 ?? "—")
+            let bar = DisplayFormatter.toolMenuBar(tool: .codex, state: state, snapshot: s,
+                                                   forecast: fc, now: t)
+            XCTAssertFalse(bar.fullString.contains("⚠"), bar.fullString)
+        }
+        XCTAssertGreaterThan(held, 0, "the engine's hold is intact for this sequence")
     }
 
     // MARK: Blocks named by the identified limit
@@ -373,6 +481,7 @@ final class WeeklyLeadTests: XCTestCase {
         let b = surfaces(monthlyFirst, state: .limitNearlySpent)
         XCTAssertEqual(b.header?.limit?.id, .primaryWindow)
         XCTAssertEqual(b.header?.longLimitStrip?.limitID, .monthly)
+        assertWeeklyHoverTiesTheLeadToTheBar(b, tool: .claude)
     }
 
     /// At risk stays on a weekly-only plan, and its runway is drawn in the dot's red; no
@@ -470,8 +579,8 @@ final class WeeklyLeadTests: XCTestCase {
     func testTheWeeklyCardDescribesTheTwoWindowRule() {
         for tool in Tool.allCases {
             let card = ExplanationRegistry.card(.secondaryWindow, tool: tool) ?? ""
-            XCTAssertTrue(card.contains("you need room in both"), card)
-            XCTAssertTrue(card.contains("Ahead of pace or nearly spent, it leads unless"),
+            XCTAssertTrue(card.contains("both need room"), card)
+            XCTAssertTrue(card.contains("Running ahead or nearly spent, it leads while the menu bar shows it"),
                           card)
             XCTAssertTrue(card.contains("spent, it blocks"), card)
             XCTAssertFalse(card.contains("tighter one sets"), card)

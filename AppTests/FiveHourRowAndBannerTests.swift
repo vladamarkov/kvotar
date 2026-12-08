@@ -49,6 +49,14 @@ final class FiveHourRowAndBannerTests: XCTestCase {
         XCTAssertTrue(x.banner.hasSuffix("Your 5-hour window is fine."), x.banner)
     }
 
+    /// The same 88 % and thirty minutes with no measured runway: the outlook is unknown, so the
+    /// row is neutral grey — never the threshold's red — and the banner says nothing.
+    func testAnUnmeasuredWindowAtEightyEightIsNeutralNotRed() {
+        let x = both(reading(used: 88, resetMinutes: 30), nil)
+        XCTAssertEqual(x.row, .grey)
+        XCTAssertFalse(x.banner.contains("5-hour"), x.banner)
+    }
+
     /// 40 % used and no forecast yet: nothing says the window has room. The row is neutral, not
     /// green, and the banner says nothing about the five-hour window.
     func testAnUnknownOutlookIsNeutralAndSilent() {
