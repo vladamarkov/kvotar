@@ -23,7 +23,11 @@ has a row in *Known gaps* below, which a later agreed issue closes.
    2026-12-08 a secondary weekly's red also reads the pace (see the tiers below); a stale reading
    is not reassessed, the next fresh reading is assessed with the pace rule, and a red that
    returns in the same week sends no second alert
-   (`WeeklyLadderTests.testAStaleGapAndAFreshReturnSendNoSecondAlert`).
+   (`WeeklyLadderTests.testAStaleGapAndAFreshReturnSendNoSecondAlert`). **The newer weekly ruling
+   of 2026-12-08 (item 13b) narrows what a stale weekly shows:** the stale weekly row is grey, with
+   its last figure and the time it was read, and no tier word; only a confirmed block keeps its
+   red ([account summary](account-summary.md), [menu bar](menu-bar.md)). The state side of this
+   item is unchanged and still open.
 
 ## About this page
 
@@ -52,12 +56,12 @@ Once evaluated, a tool is in exactly one state, from `AppState`. The raw values 
 | 2 | Over quota (`over_quota`) | Primary at or over 100 %, secondary (weekly) at or over 100 %, or the provider's limit-reached flag | red |
 | — | *Low-allowance shape* | Codex only: Elevated at 60 % used or more, else Healthy (see below) | — |
 | 3 | At risk (`at_risk`) | Primary used ≥ 75 % **and** runway < 30 min | red |
-| 4 | Bad timing (`bad_timing`) | Primary used ≥ 85 % **and** the primary reset is ≥ 90 min away | red |
+| 4 | Bad timing (`bad_timing`) | Primary used ≥ 85 % **and** the primary reset is ≥ 90 min away; never on a seven-day primary | red |
 | 5 | Limit nearly spent (`limit_nearly_spent`) | The worst long limit is in the *nearly spent* tier | red |
 | 6 | Fast burn spike (`fast_burn_spike`) | Primary rose ≥ 20 points between two polls ≤ 5 min apart, the newer ≤ 5 min old | amber |
 | 7 | Off-machine burn (`off_machine_burn`) | Primary rose ≥ 2 points over the last two polls **and** local activity is confirmed idle | amber |
 | 8 | Multi-surface (`multi_surface`) | Codex only: two or more surfaces active now. Needs no primary window | amber |
-| 9 | Elevated (`elevated`) | Runway < minutes to the primary reset **and** the primary is over pace | amber |
+| 9 | Elevated (`elevated`) | Runway < minutes to the primary reset **and** the primary is over pace; never on a seven-day primary | amber |
 | 10 | Limit ahead of pace (`limit_ahead_of_pace`) | A primary window is populated **and** the worst long limit is in the *ahead of pace* tier | amber |
 | 11 | Healthy (`healthy`) | A primary used percentage exists and nothing above matched | green |
 | 12 | Null window (`null_window`) | No primary window (absent or expired — see [quota readings](quota-readings.md)) and nothing above matched | neutral |
@@ -82,6 +86,15 @@ five-hour red above a long-limit red, and a long-limit red above a five-hour amb
   monthly forecast (see [credits and monthly limits](credits-and-monthly-limits.md)). Two amber sources on one meter
   would disagree. That layout has no way to say *nearly spent*, so Limit nearly spent may pre-empt it.
   (`StateEngineTests.testMonthlyLayoutKeepsNullWindowAtAmberAndYieldsAtRed`)
+- **A seven-day primary is a weekly, judged by the one weekly rule** (maintainer ruling
+  2026-12-08). A weekly-only plan's primary window takes the long-limit tiers below exactly like
+  the secondary weekly: its red is Limit nearly spent, its amber Limit ahead of pace. Bad timing
+  is never a state there — "85 % with the reset ≥ 90 min away" is a predicament on five hours and
+  a mid-week Tuesday on seven days — and Elevated is replaced by the weekly amber, so one weekly
+  has one amber rule. At risk stays on every primary: a runway under half an hour is real on any
+  window. (`StateEngineTests.testASevenDayPrimaryTakesTheWeeklyTierInPlaceOfElevated`;
+  `WeeklyLadderTests.testBadTimingIsNotAStateOnASevenDayPrimary`;
+  `WeeklyRuleStateTests.testASevenDayPrimaryAtEightyFiveWithThirtyNineHoursLeftIsAmber`)
 - **Elevated is pace-gated; At risk and Fast burn are not.** Against a weekly window "runway <
   time to reset" is almost always true, so without the pace clock 5 % used classified Elevated
   for about a fifth of an evening. At risk and Fast burn stay ungated so a late-window burst is still
@@ -121,9 +134,8 @@ not measured optima.
 | `glyphDemotePolls` | 2 | Money-glyph hold (display-only) |
 | `cachedStateTTL`, `resetJitterTolerance` | defined in [quota readings](quota-readings.md) | When a reading is stale, when a window has expired |
 
-Three more constants sit in `StateEngine` but no state reads them: `weeklySecondNoticePct`,
-`weeklyPrimaryNearlySpentPct` (notification marks, [notifications](notifications.md)) and
-`modelWindowWarnLinePct` (85 %, where a per-model allowance becomes a model warning in the
+Two more constants sit in `StateEngine` but no state reads them: `weeklySecondNoticePct`
+(a notification mark, [notifications](notifications.md)) and `modelWindowWarnLinePct` (85 %, where a per-model allowance becomes a model warning in the
 [account summary](account-summary.md#model-warnings); it is never the hero, and it is
 deliberately not the long-limit red line, so moving one never moves the other).
 
@@ -163,10 +175,14 @@ Two subsets of states are named in code because other engines read them:
 
 ## Long limits as states
 
-A **long limit** is a secondary (weekly) window or a monthly pool. The primary window is never
-assessed as a long limit, even when it is seven days wide (a seven-day primary keeps the ordinary
-ranks; Bad timing is what turns it red). (`Adapters/AccountAdapter.swift`:
-`QuotaSnapshot.longLimitAssessments`; `LongLimitAssessmentTests.testTheLongPrimaryWindowIsNotTiered`)
+A **long limit** is a secondary (weekly) window or a monthly pool. **A seven-day primary is
+tiered the same way** since 2026-12-08 (`QuotaSnapshot.primaryWeeklyAssessment`), but it stays out
+of the long-limit list the strip, the rows and the monthly reminder read
+(`QuotaSnapshot.longLimitAssessments`, `longLimitsRanked`): it is the hero and the main number
+already. The state ranks the two together (`QuotaSnapshot.rankedLongLimit`), and the notifications
+read the weekly as either (`QuotaSnapshot.weeklyAssessment`). A low-allowance 30-day primary is
+never tiered. (`Adapters/AccountAdapter.swift`;
+`WeeklyLadderTests.testASevenDayPrimaryIsTieredExactlyLikeTheSecondaryWeekly`)
 
 Each long limit gets one of four tiers, tested in this order
 (`QuotaSnapshot.longLimitTier`, `State/LongLimitAssessment.swift`: `LongLimitAssessment.Tier`):
@@ -174,7 +190,7 @@ Each long limit gets one of four tiers, tested in this order
 | Tier | Rule | Becomes |
 |---|---|---|
 | spent | At or over 100 %, or the provider's flag (monthly) | Over quota / Spend control |
-| nearly spent | At or over 90 %; for the **secondary weekly** also a pace that runs out before the reset (`used ÷ elapsed × 100 > 100`) | Limit nearly spent |
+| nearly spent | At or over 90 %; for a **weekly** (secondary, or a seven-day primary) also a pace that runs out before the reset (`used ÷ elapsed × 100 > 100`) | Limit nearly spent |
 | ahead of pace | Past the 2 % grace, at least 50 % used, **and** `used ÷ elapsed × 100 > 110` | Limit ahead of pace |
 | on pace | None of the above | nothing |
 
@@ -201,13 +217,14 @@ Each long limit gets one of four tiers, tested in this order
   means nothing.
 - **One limit speaks: worst tier wins, then the nearer reset**, then the weekly before the monthly.
   State, display and the Limit nearly spent notification read this one ranking; the weekly
-  notification ladder reads the weekly on its own (`QuotaSnapshot.weeklyForNotifications`,
+  notification ladder reads the weekly on its own (`QuotaSnapshot.weeklyAssessment`,
   [notifications](notifications.md)).
-  (`QuotaSnapshot.longLimitsRanked`, `longLimit(now:)`)
+  (`QuotaSnapshot.longLimitsRanked`, `longLimit(now:)`, `rankedLongLimit(now:)`)
 - **A weekly with no reported width paces against seven days**; Codex reports one and paces
   against it. (`QuotaSnapshot.secondaryWindowFallbackSeconds`)
-- Long-limit ranks paint the tab and menu-bar dot but **not the five-hour verdict**, which stays a
-  sentence about the five-hour window. That is a display rule; see display semantics.
+- Long-limit ranks paint the tab and menu-bar dot. **Where the weekly owns the menu-bar warning,
+  it leads the popover** in its own colour; a five-hour hero under a long-limit rank keeps the
+  five-hour's own colour. That is a display rule; see [account summary](account-summary.md).
 
 **Rejected, don't re-propose:**
 
@@ -240,6 +257,14 @@ flapped. (`StateEngine.resolveHysteresis`)
 
 Adopted at once, without the hold:
 
+- **A weekly that has lost its warning** (maintainer ruling 2026-12-08). When the held state is
+  a long-limit rank that the weekly (secondary, or a seven-day primary) owned, and the weekly's
+  tier is now below it, the calmer candidate is adopted on the first poll — red to amber, amber
+  to calm, or straight to whatever other warning still applies. The dot and the weekly's words
+  clear together; a held red beside a plain five-hour row was the defect. The five-hour states
+  and a monthly rank keep the hold. (`StateEngine.weeklyLostWarning`;
+  `WeeklyRuleStateTests.testARedWeeklyClearsOnTheFirstCalmerPoll`,
+  `testAMonthlyKeepsTheHold`, `testAFiveHourWarningKeepsTheHold`)
 - **A window reset or a withdrawn window.** Every held verdict was measured against a window that
   no longer exists. (Detection of reset and withdrawal: [quota readings](quota-readings.md).)
 - **Any drop to Idle.** Lost data is not calming down; a warning must not freeze on dead data.

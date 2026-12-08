@@ -330,7 +330,7 @@ against a whole window also needs the calendar to agree.
 **Readers.** Elevated on [state](state.md#the-states) (`StateEngine.classify`); the exhaustion
 decision (`DisplayFormatter.exhaustionRunwayMinutes`); the verdict, its anatomy and the long-window
 hero ([account summary](account-summary.md), [explanations](explanations.md)); and the weekly notification ladder for a
-seven-day primary (`QuotaSnapshot.weeklyForNotifications`, [notifications](notifications.md)). Which
+seven-day primary (`QuotaSnapshot.weeklyAssessment`, [notifications](notifications.md)). Which
 states are pace-gated, and why, is on [state](state.md#the-states). State and display
 read this one derivation; never fork it.
 

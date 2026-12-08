@@ -54,10 +54,9 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
   test, the row colour thresholds — keeps the raw utilization.
 - **The word sits beside the number, not inside it.** The hero's caption says what the number is
   (`5-hour quota left`, `Weekly quota left`, `Monthly spend limit left`), and the number itself is
-  bare, equal to the menu bar digit for digit, except while the bar shows the red long-limit shape
-  (`⚠wk 9%`) or a reminder: those name the long limit while the hero stays on the primary. The
-  steady weekly slot (`CL 71% wk30%`) keeps the hero's number and adds the weekly's in the slot,
-  named. In a
+  bare. While the bar names the weekly (`⚠wk 9%`, `CL 71% wk30%`) the weekly leads the popover,
+  so the hero is the bar's named figure; a monthly reminder names the monthly while the hero stays
+  on the primary. In a
   long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). A per-model warning reads `⚠ <model> · 42% left`.
   `OTHER LIMITS` rows show a bare percent under the limit's name (`Weekly` · `70% · on pace`);
   nothing on those rows says "left" (see Known gaps).
@@ -110,7 +109,7 @@ unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExpe
 Tests: `ExplanationRegistryTests.testBridgeLineReadsLeftThenUsed`,
 `UserNotificationPresenterTests.testNoBodyContainsPercentUsed` and the `…SaysLeft` /
 `…SaysZeroLeft` tests, `StatusRenderTests.testHumanColumnPrintsRemaining`,
-`DisplayFormatterOtherLimitsTests.testNearlySpentWeeklyKeepsTheFiveHourHeroAndTakesAStrip` (caption,
+`DisplayFormatterOtherLimitsTests.testNearlySpentWeeklyLeadsThePopoverAndKeepsTheFiveHourAsARow` (caption,
 bare row value).
 
 ## Rounding and number forms
@@ -157,13 +156,18 @@ machine: which state applies is decided in [state](state.md).
   un-spend itself. A weekly block keeps `⚠wk 0%` in red also after its five-hour window has
   ended ([menu bar](menu-bar.md#stale-and-restored-readings)). (`DisplayFormatter.staleMenuBar`; the limit status is withheld as `unknown`,
   `AccountLimitSelectionTests.testStaleWithholdsStatusExceptTheKnownBlock`)
-- **Row value colours do not grey while stale.** A row's colour comes from its last used percent,
-  so a stale row at 90 % used stays red (see Known gaps).
+- **Row value colours do not grey while stale,** except the weekly's: a stale weekly row is grey
+  with its reading's time (`9% · at 9:15 pm`), and a stale hero is grey under `Last known …`
+  (maintainer ruling 2026-12-08; [account summary](account-summary.md)). Other rows keep their
+  colour from the last used percent (see Known gaps).
+- **Red text** belongs to the weekly's held menu-bar shapes alone (`⚠wk 9%`, `⚠wk 0%`); a runway
+  slot's text takes its dot's colour ([menu bar](menu-bar.md#the-time-slot)).
 - **Row dot thresholds** read utilization, not what is left: green below 60 % used, amber from 60 %
   to 85 % inclusive, red **above** 85 % (`Fmt.thresholdDot`). This one boundary paints every primary,
   weekly and per-model row dot and the low-allowance repaint. A weekly or monthly row takes its
   long-limit tier ([state](state.md)) instead when one is assessed and the reading is fresh
-  (`tieredCue`). Test: `DisplayFormatterTests.testQuotaThresholdDots` (85 amber, 86 red).
+  (`tieredCue`); the five-hour row is raised to amber at least while its burn runs it out before
+  its reset (`fiveHourCue`). Test: `DisplayFormatterTests.testQuotaThresholdDots` (85 amber, 86 red).
 - **Two display-only repaints.** On the low-allowance shape the menu-bar dot and the tab dot are
   repainted from the used percent by the same thresholds (`lowAllowanceRepaintPct`,
   `lowAllowanceDot`). On a monthly layout with a null window, the dot follows the monthly forecast
@@ -222,8 +226,9 @@ display follows one grammar, driven by the time the source last answered:
   popover is not wiped. (`DisplayFormatter.asOfStamp`)
 - **A stale menu bar** keeps the last percent, greys the dot and drops the time slot, because a
   cached countdown would lie. A stale monthly reading keeps its `↻Nd` slot (a calendar date does
-  not age). A stale block keeps red, the percent and which limit blocked, except a long-limit block
-  whose five-hour window has ended, which draws grey `—— est` ([menu bar](menu-bar.md#known-gaps)).
+  not age). A stale block keeps red, the percent and which limit blocked; a weekly block keeps
+  `⚠wk 0%` also after its five-hour window has ended
+  ([menu bar](menu-bar.md#stale-and-restored-readings)).
   (`DisplayFormatter.staleMenuBar`)
 - **An ended window never shows a countdown.** A reading whose reset has passed is shown as a null
   window. Display and state engine share one rule for this, so they cannot disagree.
@@ -335,7 +340,7 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 | `0% left` before the stop | Plain rounding prints `0%` above 99.5 % used while the limit is not reached | Decided 3: `<1%` until usage reaches 100 %, in `Fmt.remaining`, with tests |
 | Red row boundary: `>` or `≥` 85 | `Fmt.thresholdDot` turns red **above** 85 % used, matching the row-colour table in the record; the record for the low-allowance repaint says `≥ 85`. The one function paints every primary, weekly and per-model row dot and the low-allowance repaint | Keep `> 85` and correct the low-allowance wording. If `≥ 85` is wanted, change `thresholdDot` itself, never `lowAllowanceDot` alone, so the boundary stays single |
 | `OTHER LIMITS` rows never say "left" | The row reads `Weekly` · `70%`; the hero caption carries "left" but a row has no caption | Add `left` to the row value or the section label |
-| Stale rows keep their colour | `tieredCue` falls back to `thresholdDot` while stale, and the primary's cue is always `thresholdDot`, so a stale 90 %-used row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
+| Stale rows keep their colour | The weekly row greys while stale (2026-12-08); the five-hour and model rows still take their threshold dot, so a stale 90 %-used five-hour row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
 | Notification percent truncates | `coreBody` prints `100 − Int(utilization)`; the popover rounds `100 − utilization`. At 57.6 % used the alert says `43% left`, the menu bar `42%`. Visible only on fractional inputs (monthly meters, recomputed figures) | Use `Fmt.percentLeft` in `coreBody` |
 | Notification clock | `resetTime` uses the system short time style; `weekdayClock`, `Fmt.clock` and `CLIFormat.clock` use a 12-hour form | Decided 1: one formatter that follows the Mac's 12/24-hour setting on every human-facing surface; CLI JSON stays fixed |
 | Unknown reset in notifications | A missing reset prints `a few min` (`resetIn`) or `Resets at reset time.` (`resetTime`): an invented or empty claim | Drop the reset clause when the reset is unknown |

@@ -330,8 +330,9 @@ A short piece of advice, one to three sentences, in a tinted box with a warning 
    the state.
 3. **The state**, in the table below. Every other state — Elevated, Limit nearly spent, Limit
    ahead of pace, Healthy, Null window, Idle — has no box. Reason: the header already says what
-   those mean; a long-limit warning is said by the strip under the verdict, and a box repeating it
-   would be a third copy of one fact.
+   those mean; a weekly warning is said by the weekly leading the header (or its coloured row), a
+   monthly one by the strip under the verdict, and a box repeating it would be a third copy of one
+   fact.
 
 | State or condition | Tool | Severity | Copy |
 |---|---|---|---|
@@ -551,7 +552,8 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 - **Releasing a hover card when its row scrolls out of view.** Dropped once the card moved inside
   the scroll body: a card glued to its row cannot be left behind.
 - **An appearance picker.** The popover follows the Mac.
-- **A weekly-elevated recommendation.** Retired with that state; the long-limit strip says it.
+- **A weekly-elevated recommendation.** Retired with that state; a weekly that owns the menu-bar
+  warning now leads the header ([account summary](account-summary.md#which-limit-is-the-hero)).
 - **Always showing every core section with dashes.** A dogfooding rule (absence meant a bug); the
   current order shows a section only when it has something to say, except the header and the two
   local sections.
