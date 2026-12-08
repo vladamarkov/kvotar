@@ -1,0 +1,456 @@
+import XCTest
+import SwiftUI
+import AppKit
+import KvotarCore
+@testable import KvotarUI
+
+/// **The steady weekly slot** (owner ruling 2026-12-08): an amber secondary weekly shows
+/// `wk[left]%` in the reset slot, beside the five-hour percentage, for as long as it is amber.
+/// An urgent runway and a five-hour red take the slot back; a red weekly and a weekly block hold
+/// their own shape; the countdown returns when the warning clears. The text pulses once, for
+/// about ten seconds, when an episode known to be new begins.
+///
+/// Every reading here goes through the real classifier where the state is the question, so a
+/// slot that only appears under a hand-picked state would fail here rather than in the field.
+@MainActor
+final class WeeklySlotTests: XCTestCase {
+
+    private let now = LongLimitFixture.now
+    private let day: TimeInterval = 86_400
+
+    // MARK: Readings
+
+    /// A five-hour window at `primaryUsed`, under a weekly at `weeklyUsed` that resets in
+    /// `weekLeft` — both tools in their ordinary 5h + weekly shape.
+    private func reading(_ tool: Tool, primaryUsed: Double? = 29, weeklyUsed: Double,
+                         weekLeft: TimeInterval, primaryResetMinutes: Double = 226)
+        -> QuotaSnapshot {
+        QuotaSnapshot(tool: tool, primaryUsedPct: primaryUsed,
+                      primaryResetsAt: primaryUsed == nil
+                        ? nil : now.addingTimeInterval(primaryResetMinutes * 60),
+                      primaryWindowSeconds: 18_000,
+                      secondaryUsedPct: weeklyUsed,
+                      secondaryResetsAt: now.addingTimeInterval(weekLeft),
+                      secondaryWindowSeconds: tool == .codex ? Int(7 * day) : nil,
+                      rateLimitReached: false,
+                      extraUsage: tool == .claude ? .disabled : nil,
+                      source: tool == .claude ? .oauth : .appServerRPC,
+                      planType: tool == .claude ? "max" : "plus")
+    }
+
+    private var calmForecast: Forecast {
+        Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: 600, burnRatePerMin: 0.05,
+                 isEstimate: false, pollCount: 10)
+    }
+
+    private func classified(_ snapshot: QuotaSnapshot, forecast: Forecast? = nil) -> AppState {
+        StateEngine.classify(
+            StateInputs(tool: snapshot.tool, snapshot: snapshot, health: .healthy,
+                        forecast: forecast ?? calmForecast, trigger: .poll, now: now),
+            isStale: false)
+    }
+
+    private func bar(_ snapshot: QuotaSnapshot, forecast: Forecast? = nil)
+        -> (state: AppState, menu: ToolMenuBarDisplay) {
+        let state = classified(snapshot, forecast: forecast)
+        return (state, DisplayFormatter.toolMenuBar(tool: snapshot.tool, state: state,
+                                                    snapshot: snapshot,
+                                                    forecast: forecast ?? calmForecast, now: now))
+    }
+
+    // MARK: When the slot shows
+
+    /// **30 % left with four days to go is amber: the slot reads the weekly.** 30 % left with two
+    /// days to go is on its pace: the countdown. Both tools, on the classifier's own state.
+    func testThirtyLeftShowsTheWeeklyWithFourDaysToGoAndTheCountdownWithTwo() {
+        for tool in Tool.allCases {
+            let prefix = tool.menuBarPrefix
+            let amber = bar(reading(tool, weeklyUsed: 70, weekLeft: 4 * day))
+            XCTAssertEqual(amber.state, .limitAheadOfPace, "\(tool)")
+            XCTAssertEqual(amber.menu.fullString, "\(prefix) 71% wk30%", "\(tool)")
+            XCTAssertEqual(amber.menu.timeSlotTone, MenuBarSlotTone.weekly, "\(tool)")
+            XCTAssertEqual(amber.menu.timeSlotReserve, "↻3h46m", "\(tool)")
+            XCTAssertEqual(amber.menu.dot, .amber, "\(tool)")
+            XCTAssertTrue(amber.menu.reminders.isEmpty, "\(tool): the weekly reminds no more")
+
+            let calm = bar(reading(tool, weeklyUsed: 70, weekLeft: 2 * day))
+            XCTAssertEqual(calm.state, .healthy, "\(tool)")
+            XCTAssertEqual(calm.menu.fullString, "\(prefix) 71% ↻3h46m", "\(tool)")
+            XCTAssertEqual(calm.menu.timeSlotTone, MenuBarSlotTone.plain, "\(tool)")
+            XCTAssertNil(calm.menu.timeSlotReserve, "\(tool)")
+        }
+    }
+
+    /// **The red line reads the pace** (R4): 9 % left with four days to go is red and holds the
+    /// weekly's own shape; 9 % left with three hours to go is calm and shows the countdown —
+    /// not the weekly slot either, because the week has caught up with it.
+    func testNineLeftIsRedWithFourDaysToGoAndCalmWithThreeHours() {
+        for tool in Tool.allCases {
+            let prefix = tool.menuBarPrefix
+            let red = bar(reading(tool, weeklyUsed: 91, weekLeft: 4 * day))
+            XCTAssertEqual(red.state, .limitNearlySpent, "\(tool)")
+            XCTAssertEqual(red.menu.fullString, "\(prefix) ⚠wk 9% ↻4d", "\(tool)")
+            XCTAssertEqual(red.menu.dot, .red, "\(tool)")
+
+            let calm = bar(reading(tool, weeklyUsed: 91, weekLeft: 3 * 3600))
+            XCTAssertEqual(calm.state, .healthy, "\(tool)")
+            XCTAssertEqual(calm.menu.fullString, "\(prefix) 71% ↻3h46m", "\(tool)")
+            XCTAssertEqual(calm.menu.dot, .green, "\(tool)")
+        }
+    }
+
+    /// **A Codex weekly-only plan is untouched** (R5): its weekly is the primary window, so it
+    /// has no secondary to put in a slot and keeps the ordinary string.
+    func testACodexWeeklyOnlyPrimaryIsUntouched() {
+        let weeklyOnly = QuotaSnapshot(tool: .codex, primaryUsedPct: 70,
+                                       primaryResetsAt: now.addingTimeInterval(4 * day),
+                                       primaryWindowSeconds: Int(7 * day),
+                                       secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                       rateLimitReached: false, source: .appServerRPC,
+                                       planType: "free")
+        let (_, menu) = bar(weeklyOnly)
+        XCTAssertFalse(menu.fullString.contains("wk"), menu.fullString)
+        XCTAssertEqual(menu.timeSlotTone, MenuBarSlotTone.plain)
+        XCTAssertNil(menu.timeSlotReserve)
+    }
+
+    // MARK: What takes the slot back (R3, D1)
+
+    /// **An urgent runway takes the slot** (`◔~20m`, under an hour), and the weekly comes back
+    /// once the runway is no longer urgent. Through the classifier: whatever state a five-hour
+    /// window that runs out in twenty minutes earns, the runway must reach the bar.
+    func testAnUrgentRunwayTakesTheSlotAndTheWeeklyReturns() {
+        for tool in Tool.allCases {
+            let hot = reading(tool, primaryUsed: 80, weeklyUsed: 70, weekLeft: 4 * day,
+                              primaryResetMinutes: 120)
+            let urgent = Forecast(tool: tool, tier: .fullRunway, runwayMinutes: 20,
+                                  burnRatePerMin: 1, isEstimate: false, pollCount: 10)
+            let racing = bar(hot, forecast: urgent)
+            XCTAssertEqual(racing.menu.timeSlot, "◔~20m",
+                           "\(tool) in \(racing.state): \(racing.menu.fullString)")
+            XCTAssertEqual(racing.menu.timeSlotTone, MenuBarSlotTone.plain, "\(tool)")
+
+            let cooled = bar(reading(tool, weeklyUsed: 70, weekLeft: 4 * day))
+            XCTAssertEqual(cooled.menu.timeSlot, "wk30%", "\(tool)")
+        }
+    }
+
+    /// **A five-hour red takes priority** (R3): At risk and Bad timing are about the five-hour
+    /// window, and their countdown is the number that matters.
+    func testAFiveHourRedKeepsItsOwnSlot() {
+        for tool in Tool.allCases {
+            let s = reading(tool, weeklyUsed: 70, weekLeft: 4 * day)
+            for state in [AppState.atRisk, .badTiming] {
+                let menu = DisplayFormatter.toolMenuBar(tool: tool, state: state, snapshot: s,
+                                                        forecast: calmForecast, now: now)
+                XCTAssertNotEqual(menu.timeSlotTone, .weekly, "\(tool) \(state)")
+                XCTAssertFalse(menu.timeSlot?.hasPrefix("wk") == true, "\(tool) \(state)")
+            }
+        }
+    }
+
+    /// **A five-hour amber still shows the weekly slot** (D1): an elevated five-hour window
+    /// with no urgent runway changes the dot, not the slot.
+    func testAFiveHourAmberStillShowsTheWeeklySlot() {
+        for tool in Tool.allCases {
+            let s = reading(tool, weeklyUsed: 70, weekLeft: 4 * day)
+            for state in [AppState.elevated, .fastBurnSpike, .offMachineBurn, .multiSurface] {
+                let menu = DisplayFormatter.toolMenuBar(tool: tool, state: state, snapshot: s,
+                                                        forecast: calmForecast, now: now)
+                XCTAssertEqual(menu.timeSlot, "wk30%", "\(tool) \(state)")
+            }
+        }
+    }
+
+    // MARK: A weekly block (R3, M2)
+
+    /// **A weekly block holds `⚠wk 0%` and the weekly's reset**, before anything looks at the
+    /// five-hour window — with one, with none (Claude's ordinary overnight reading), and on a
+    /// stale render, where the countdown is withheld like every other stale-keep.
+    func testAWeeklyBlockHoldsWithOrWithoutAFiveHourWindow() {
+        for tool in Tool.allCases {
+            let prefix = tool.menuBarPrefix
+            for primary in [Double?(12), nil] {
+                let s = reading(tool, primaryUsed: primary, weeklyUsed: 100, weekLeft: 3 * day)
+                XCTAssertEqual(s.blockEpisode?.limit, .secondary)
+                let live = DisplayFormatter.toolMenuBar(tool: tool, state: .overQuota,
+                                                        snapshot: s, forecast: nil, now: now)
+                XCTAssertEqual(live.fullString, "\(prefix) ⚠wk 0% ↻3d",
+                               "\(tool) primary \(String(describing: primary))")
+                XCTAssertEqual(live.dot, .red)
+                let stale = DisplayFormatter.staleMenuBar(tool: tool, state: .overQuota,
+                                                          snapshot: s, now: now)
+                XCTAssertEqual(stale.fullString, "\(prefix) ⚠wk 0%",
+                               "\(tool) stale, primary \(String(describing: primary))")
+            }
+            // The block clears at the weekly reset: the next reading is ordinary again.
+            let after = bar(reading(tool, weeklyUsed: 2, weekLeft: 7 * day - 600))
+            XCTAssertEqual(after.menu.fullString, "\(prefix) 71% ↻3h46m", "\(tool)")
+        }
+    }
+
+    // MARK: Accessibility
+
+    /// VoiceOver hears the slot as the weekly limit, not as "wk".
+    func testTheLabelSaysWeekly() {
+        let menu = bar(reading(.claude, weeklyUsed: 70, weekLeft: 4 * day)).menu
+        let line = DisplayFormatter.menuBarRender(mode: .claudeOnly, claude: menu, codex: nil)
+            .lines[0]
+        XCTAssertEqual(line.accessibilityLabel, "Claude 71% weekly limit 30%, needs attention")
+    }
+
+    // MARK: The onset pulse (R2, D2, M6)
+
+    private func pulseUntil(_ vm: AppViewModel, _ tool: Tool = .claude) -> Date? {
+        vm.menuBarRender.lines.first { $0.text.hasPrefix(tool.menuBarPrefix) }?.pulseUntil
+    }
+
+    private func applyAmber(_ vm: AppViewModel, reset: TimeInterval = 4 * 86_400,
+                            tool: Tool = .claude) {
+        let s = reading(tool, weeklyUsed: 70, weekLeft: reset)
+        vm.apply(tool: tool, snapshot: s, forecast: calmForecast, state: classified(s), now: now)
+    }
+
+    private func storedEpisode(enteredAt: Date, reset: TimeInterval = 4 * 86_400,
+                               acknowledgedAt: Date? = nil, tool: Tool = .claude) -> String {
+        ReminderEpisode(tool: tool, limit: .secondary, tier: .aheadOfPace,
+                        enteredAt: enteredAt, tierAt: enteredAt,
+                        resetsAt: now.addingTimeInterval(reset),
+                        acknowledgedAt: acknowledgedAt).storedValue
+    }
+
+    /// **Seed before poll**: the stored rows were read and held nothing for this week, so the
+    /// first amber reading opens an episode known to be new and the slot pulses for ten
+    /// seconds from it — an absolute end that a later poll does not move.
+    func testANewEpisodeAfterTheReadPulsesToAnAbsoluteEnd() {
+        let vm = AppViewModel()
+        var clock = now
+        vm.clock = { clock }
+        vm.reminderEpisodesSeeded(tool: .claude)
+        applyAmber(vm)
+        let end = now.addingTimeInterval(MenuBarReminder.weeklyPulseSeconds)
+        XCTAssertEqual(pulseUntil(vm), end)
+        XCTAssertEqual(vm.menuBarRender.lines[0].text, "CL 71% wk30%")
+
+        clock = now.addingTimeInterval(5)
+        applyAmber(vm)
+        XCTAssertEqual(pulseUntil(vm), end, "a poll mid-pulse does not restart it")
+
+        clock = now.addingTimeInterval(11)
+        applyAmber(vm)
+        XCTAssertNil(pulseUntil(vm), "after its end the slot is still")
+        XCTAssertEqual(vm.menuBarRender.lines[0].text, "CL 71% wk30%", "and stays")
+    }
+
+    /// **Poll before seed**: the poll opens an episode, but until the stored rows are read it
+    /// may be one the read replaces with an older one — no pulse yet. The read finds nothing,
+    /// and the pulse starts for what is left of the ten seconds.
+    func testAPollBeforeTheReadWaitsForIt() {
+        let vm = AppViewModel()
+        var clock = now
+        vm.clock = { clock }
+        applyAmber(vm)
+        XCTAssertNil(pulseUntil(vm), "not known to be new yet")
+        clock = now.addingTimeInterval(3)
+        vm.reminderEpisodesSeeded(tool: .claude)
+        XCTAssertEqual(pulseUntil(vm), now.addingTimeInterval(MenuBarReminder.weeklyPulseSeconds))
+    }
+
+    /// **A relaunch within ten seconds does not replay the pulse** (D2): the stored row is this
+    /// same episode, opened by the last run, so it is not new — whichever of the read and the
+    /// poll lands first.
+    func testARelaunchWithinTenSecondsDoesNotPulse() {
+        let stored = storedEpisode(enteredAt: now.addingTimeInterval(-3))
+        // The read first…
+        let readFirst = AppViewModel()
+        readFirst.clock = { [now] in now }
+        readFirst.seedReminderEpisode(tool: .claude, limit: .secondary, storedValue: stored)
+        readFirst.reminderEpisodesSeeded(tool: .claude)
+        applyAmber(readFirst)
+        XCTAssertNil(pulseUntil(readFirst))
+        // …or the poll first.
+        let pollFirst = AppViewModel()
+        pollFirst.clock = { [now] in now }
+        applyAmber(pollFirst)
+        pollFirst.seedReminderEpisode(tool: .claude, limit: .secondary, storedValue: stored)
+        pollFirst.reminderEpisodesSeeded(tool: .claude)
+        XCTAssertNil(pulseUntil(pollFirst))
+        XCTAssertEqual(pollFirst.menuBarRender.lines[0].text, "CL 71% wk30%", "the slot holds")
+    }
+
+    /// **An acknowledged stored row stays still**, and a look mid-pulse stops the pulse and
+    /// leaves the slot (R2).
+    func testALookStopsThePulseAndLeavesTheSlot() {
+        let seeded = AppViewModel()
+        seeded.clock = { [now] in now }
+        seeded.seedReminderEpisode(
+            tool: .claude, limit: .secondary,
+            storedValue: storedEpisode(enteredAt: now.addingTimeInterval(-2),
+                                       acknowledgedAt: now.addingTimeInterval(-1)))
+        seeded.reminderEpisodesSeeded(tool: .claude)
+        applyAmber(seeded)
+        XCTAssertNil(pulseUntil(seeded))
+
+        let vm = AppViewModel()
+        vm.clock = { [now] in now.addingTimeInterval(2) }
+        vm.reminderEpisodesSeeded(tool: .claude)
+        applyAmber(vm)
+        XCTAssertNotNil(pulseUntil(vm))
+        vm.acknowledgeReminders()
+        XCTAssertNil(pulseUntil(vm), "the look stops the pulse")
+        XCTAssertEqual(vm.menuBarRender.lines[0].text, "CL 71% wk30%", "the slot stays")
+        XCTAssertEqual(vm.menuBarRender.lines[0].fields?.slotTone, .weekly)
+    }
+
+    /// **An account switch to an account whose weekly resets at the same instant** is not a
+    /// new episode for that account until its own stored rows say so: the switch forgets the
+    /// read, the incoming reading waits for it, and its stored row — the same week, opened
+    /// earlier — keeps it still.
+    func testAnAccountSwitchWithAMatchingResetDoesNotPulse() {
+        let a = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-a")
+        let b = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                      workspaceId: "workspace-synthetic-b")
+        let vm = AppViewModel()
+        vm.clock = { [now] in now }
+        vm.setAccount(tool: .codex, account: a)
+        vm.reminderEpisodesSeeded(tool: .codex)
+        func keyed(_ key: AccountKey) -> QuotaSnapshot {
+            let s = reading(.codex, weeklyUsed: 70, weekLeft: 4 * day)
+            return QuotaSnapshot(tool: .codex, primaryUsedPct: s.primaryUsedPct,
+                                 primaryResetsAt: s.primaryResetsAt,
+                                 primaryWindowSeconds: s.primaryWindowSeconds,
+                                 secondaryUsedPct: s.secondaryUsedPct,
+                                 secondaryResetsAt: s.secondaryResetsAt,
+                                 secondaryWindowSeconds: s.secondaryWindowSeconds,
+                                 rateLimitReached: false, source: .appServerRPC,
+                                 planType: "plus", accountKey: key)
+        }
+        let aReading = keyed(a)
+        vm.apply(tool: .codex, snapshot: aReading, forecast: calmForecast,
+                 state: classified(aReading), now: now)
+        XCTAssertNotNil(pulseUntil(vm, .codex), "A's new episode pulses")
+
+        vm.resetAccountDisplay(tool: .codex, account: b)
+        let bReading = keyed(b)
+        vm.apply(tool: .codex, snapshot: bReading, forecast: calmForecast,
+                 state: classified(bReading), now: now)
+        XCTAssertNil(pulseUntil(vm, .codex), "B's stored rows are not read yet")
+        vm.seedReminderEpisode(tool: .codex, limit: .secondary,
+                               storedValue: storedEpisode(enteredAt: now.addingTimeInterval(-3_600),
+                                                          tool: .codex))
+        vm.reminderEpisodesSeeded(tool: .codex)
+        XCTAssertNil(pulseUntil(vm, .codex), "B's episode is an hour old")
+        XCTAssertEqual(vm.menuBarRender.lines.first { $0.text.hasPrefix("CX") }?.text,
+                       "CX 71% wk30%")
+    }
+
+    /// **Reduce Motion drops the pulse** and keeps the slot and its colour: the opacity is
+    /// full at every instant of what would have been the pulse.
+    func testReduceMotionDropsThePulse() {
+        let until = now.addingTimeInterval(MenuBarReminder.weeklyPulseSeconds)
+        var dimmest = 1.0
+        for tenth in 0...100 {
+            let at = now.addingTimeInterval(Double(tenth) / 10)
+            XCTAssertEqual(MenuBarReminder.weeklyPulseOpacity(at: at, until: until,
+                                                               reduceMotion: true), 1)
+            dimmest = min(dimmest, MenuBarReminder.weeklyPulseOpacity(at: at, until: until,
+                                                                      reduceMotion: false))
+        }
+        XCTAssertLessThan(dimmest, 0.7, "without Reduce Motion it does pulse")
+        XCTAssertEqual(MenuBarReminder.weeklyPulseOpacity(at: until, until: until,
+                                                           reduceMotion: false), 1,
+                       "and ends at full opacity")
+    }
+
+    /// The monthly reminder is unchanged (M1): on the same tool it takes the row for its seven
+    /// seconds, and the steady weekly slot is what the row returns to.
+    func testAMonthlyReminderOverTheWeeklySlotReturnsToIt() {
+        let monthly = LongLimitFixture.monthlySnapshot(usedAmount: 3_150, monthElapsed: 0.4,
+                                                       primaryUsed: 29, weeklyUsed: 70)
+        let both = QuotaSnapshot(tool: .claude, primaryUsedPct: 29,
+                                 primaryResetsAt: now.addingTimeInterval(226 * 60),
+                                 primaryWindowSeconds: 18_000, secondaryUsedPct: 70,
+                                 secondaryResetsAt: now.addingTimeInterval(4 * day),
+                                 rateLimitReached: false, extraUsage: .disabled,
+                                 monthlyLimit: monthly.monthlyLimit, source: .oauth,
+                                 planType: "max")
+        let state = classified(both)
+        let menu = DisplayFormatter.toolMenuBar(tool: .claude, state: state, snapshot: both,
+                                                forecast: calmForecast, now: now)
+        XCTAssertEqual(menu.timeSlot, "wk30%", menu.fullString)
+        XCTAssertEqual(menu.reminders.count, 1, "the monthly still reminds")
+        XCTAssertTrue(menu.reminders[0].contains("⚠mo"), menu.reminders[0])
+        let render = DisplayFormatter.menuBarRender(mode: .claudeOnly, claude: menu, codex: nil)
+        XCTAssertTrue(render.showingReminder(0, on: 0).lines[0].text.contains("⚠mo"))
+        XCTAssertEqual(render.showingReminder(nil, on: 0).lines[0].text, "CL 71% wk30%")
+    }
+
+    // MARK: Width and columns (R5, M7)
+
+    private func width<V: View>(_ view: V) -> CGFloat {
+        ceil(NSHostingView(rootView: view).fittingSize.width)
+    }
+
+    private func reserved(_ render: MenuBarRender) -> CGFloat {
+        MenuBarWidth.phaseRenders(render).map { width(MenuBarItemView(render: $0)) }.max() ?? 0
+    }
+
+    /// **The pulse is a phase, not a state**: the steady form and the reserved width are the
+    /// same with it and without it, so its end does not move the item.
+    func testThePulseLeavesTheWidthAlone() {
+        let menu = bar(reading(.claude, weeklyUsed: 70, weekLeft: 4 * day)).menu
+        let render = DisplayFormatter.menuBarRender(mode: .bothStacked, claude: menu,
+                                                    codex: bar(reading(.codex, weeklyUsed: 10,
+                                                                       weekLeft: 4 * day)).menu)
+        let pulsing = render.pulsing(until: now.addingTimeInterval(9), on: 0)
+        XCTAssertEqual(MenuBarWidth.steadyForm(pulsing), MenuBarWidth.steadyForm(render))
+        XCTAssertEqual(reserved(pulsing), reserved(render))
+    }
+
+    /// The weekly slot reserves the countdown it replaced, so it is never narrower than the
+    /// row it took over.
+    func testTheWeeklySlotIsNeverNarrowerThanTheCountdown() {
+        for tool in Tool.allCases {
+            let amber = bar(reading(tool, weeklyUsed: 70, weekLeft: 4 * day)).menu
+            let calm = bar(reading(tool, weeklyUsed: 70, weekLeft: 2 * day)).menu
+            func single(_ m: ToolMenuBarDisplay) -> MenuBarRender {
+                DisplayFormatter.menuBarRender(mode: tool == .claude ? .claudeOnly : .codexOnly,
+                                               claude: tool == .claude ? m : nil,
+                                               codex: tool == .codex ? m : nil)
+            }
+            XCTAssertGreaterThanOrEqual(reserved(single(amber)), reserved(single(calm)), "\(tool)")
+        }
+    }
+
+    /// **Both rows start their percentages and their slots at the same x** for one-, two- and
+    /// three-digit percentages and either prefix: the row without its slot is the same width in
+    /// every case, so the slot column — which starts where that row ends — starts at one x.
+    func testColumnsLineUpForOneTwoAndThreeDigitPercentages() {
+        for size: CGFloat in [9, 11] {
+            var starts: Set<CGFloat> = []
+            var slotEnds: Set<CGFloat> = []
+            for prefix in ["CL", "CX"] {
+                for percent in ["5%", "58%", "100%"] {
+                    let bare = MenuBarRender.TextLine(
+                        steady: "\(prefix) \(percent)", dot: .green,
+                        fields: .init(prefix: prefix, percent: percent, slot: nil))
+                    starts.insert(width(MenuBarLineView(line: bare, size: size, dotDiameter: 5)))
+                    for slot in ["↻2h04m", "wk30%"] {
+                        let full = MenuBarRender.TextLine(
+                            steady: "\(prefix) \(percent) \(slot)", dot: .green,
+                            fields: .init(prefix: prefix, percent: percent, slot: slot,
+                                          slotTone: slot.hasPrefix("wk") ? .weekly : .plain,
+                                          slotReserve: slot.hasPrefix("wk") ? "↻2h04m" : nil))
+                        if slot.hasPrefix("↻") {
+                            slotEnds.insert(width(MenuBarLineView(line: full, size: size,
+                                                                  dotDiameter: 5)))
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(starts.count, 1, "\(size)pt: the slot column starts at \(starts)")
+            XCTAssertEqual(slotEnds.count, 1, "\(size)pt: the same slot ends at \(slotEnds)")
+        }
+    }
+}

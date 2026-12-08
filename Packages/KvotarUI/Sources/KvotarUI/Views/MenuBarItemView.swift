@@ -297,31 +297,41 @@ struct MenuBarLineView: View {
 
     private var font: Font { .system(size: size, weight: .regular).monospacedDigit() }
 
-    /// The steady string as three columns (owner ruling 2026-12-08): the prefix, a percentage
-    /// column at least as wide as `100%`, and the slot. In the stacked mode both rows therefore
-    /// start their percentages and their slots at the same x for any one-, two- or three-digit
-    /// percentage; a wider percent (a held `⚠wk 8%`) pushes its own slot along rather than
-    /// clipping. The slot column also reserves `slotReserve`, so the countdown a weekly slot
-    /// replaced fits back into the same width when the warning clears.
+    /// The steady string as three columns (owner ruling 2026-12-08): a prefix column as wide as
+    /// the wider of the two prefixes, a percentage column at least as wide as `100%`, and the
+    /// slot. In the stacked mode both rows therefore start their percentages and their slots at
+    /// the same x for any one-, two- or three-digit percentage; a wider percent (a held
+    /// `⚠wk 8%`) pushes its own slot along rather than clipping. The slot column also reserves
+    /// `slotReserve`, so the countdown a weekly slot replaced fits back into the same width when
+    /// the warning clears.
     @ViewBuilder
     private func columns(_ fields: MenuBarRender.TextLine.Fields) -> some View {
         HStack(spacing: size * 0.3) {
-            Text(fields.prefix).font(font).lineLimit(1)
             ZStack(alignment: .leading) {
-                Text("100%").font(font).lineLimit(1).hidden()
-                Text(fields.percent).font(font).lineLimit(1)
+                ForEach(Self.prefixTemplates, id: \.self) { Text($0).font(font).hidden() }
+                Text(fields.prefix).font(font)
+            }
+            ZStack(alignment: .leading) {
+                Text(Self.percentTemplate).font(font).hidden()
+                Text(fields.percent).font(font)
             }
             if let slot = fields.slot {
                 ZStack(alignment: .leading) {
                     if let reserve = fields.slotReserve {
-                        Text(reserve).font(font).lineLimit(1).hidden()
+                        Text(reserve).font(font).hidden()
                     }
                     slotText(slot, tone: fields.slotTone)
                 }
             }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(minimumScale)
         .foregroundStyle(Color.primary)
     }
+
+    /// What the prefix and percentage columns reserve their widths against.
+    static let prefixTemplates = [Tool.claude.menuBarPrefix, Tool.codex.menuBarPrefix]
+    static let percentTemplate = "100%"
 
     /// The slot's text. The steady weekly slot is amber and, while its onset pulse runs, dims
     /// and returns on the reminder's floor and cycle — the text alone, never the dot or the
@@ -332,13 +342,13 @@ struct MenuBarLineView: View {
         if tone == .weekly, case .live = motion, !reduceMotion, let until = line.pulseUntil,
            until > Date() {
             TimelineView(WeeklyPulseSchedule(until: until)) { context in
-                Text(slot).font(font).lineLimit(1)
+                Text(slot).font(font)
                     .foregroundStyle(Theme.menuBarStatus(.amber))
                     .opacity(MenuBarReminder.weeklyPulseOpacity(
                         at: context.date, until: until, reduceMotion: reduceMotion))
             }
         } else {
-            Text(slot).font(font).lineLimit(1)
+            Text(slot).font(font)
                 .foregroundStyle(tone == .weekly ? Theme.menuBarStatus(.amber) : Color.primary)
         }
     }
