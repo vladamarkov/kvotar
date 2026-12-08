@@ -5,6 +5,12 @@ the line of their change.
 
 ## Unreleased
 
+- A weekly limit running ahead of its week now stays in the menu bar as amber `wk30%` beside the
+  5-hour percentage, in place of the reset countdown, until it is back on pace; it pulses briefly
+  when the warning starts instead of flashing a reminder every minute. A weekly turns red, and
+  sends *weekly nearly spent*, only when 10% or less is left and the pace would use it up before
+  the reset, so 9% left a few hours before the reset no longer alarms. Both Claude and Codex.
+
 ## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
 
 - Kvotar follows a Claude account switch, such as moving to another organisation under the same

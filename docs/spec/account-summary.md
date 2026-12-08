@@ -42,7 +42,7 @@ What this page does **not** own:
 | The `Not seen locally` estimate itself | [Local usage](local-usage.md#the-elsewhere-estimate) |
 | Percent left, rounding, colours, unknown and stale wording, clocks and countdowns, the copy rule | [Display semantics](display-semantics.md) |
 | Not-started, expired and withdrawn windows; window names; rule W | [Quota readings](quota-readings.md) |
-| The menu-bar string, its runway slot and the long-limit reminder | [menu bar](menu-bar.md) |
+| The menu-bar string, its runway slot, the steady weekly slot and the long-limit reminder | [menu bar](menu-bar.md) |
 
 ## The seam with the popover frame
 
@@ -354,11 +354,12 @@ It shows only when all of these hold:
 - the reading is fresh (a tier from frozen data would be a confident claim);
 - there is no hard block (the blocking limit has the hero);
 - the worst long limit ([state](state.md#long-limits-as-states)) is *ahead of pace* or *nearly
-  spent*;
+  spent* — for the secondary weekly, nearly spent reads the pace, so 9 % left with three hours to
+  go has no red strip;
 - that limit is not already the hero.
 
 **Never two.** One limit speaks, by the ranking on [state](state.md#long-limits-as-states), shared
-with the state and the menu-bar reminder. A second elevated limit keeps its tier word in its `OTHER LIMITS` row
+with the state, the menu-bar reminder and the steady weekly slot. A second elevated limit keeps its tier word in its `OTHER LIMITS` row
 instead.
 
 | Tier | Colour | Text |

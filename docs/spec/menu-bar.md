@@ -1,6 +1,6 @@
 ---
-summary: The menu-bar item — the three display modes and their stored setting, the per-tool string and its shapes (steady, reminder, held), the under-60-minute runway slot, how the money glyph is drawn, the reserved width and the motion, and the amber reminder's schedule, episode and acknowledgement.
-read_when: Changing what the status item shows or how — MenuBarDisplayMode, ToolMenuBarDisplay, MenuBarRender, LongLimitReading, MenuBarWidth, MenuBarReminder, ReminderEpisode, MenuBarItemView; DisplayFormatter.loadingMenuBar, toolMenuBar, staleMenuBar, menuBarRender, longLimitReading, longLimitBlockShape, menuBarTimeSlot; Fmt.moneyGlyphSymbol or Fmt.compactReset; AppViewModel's reminder schedule (setMenuBarDisplayMode, syncReminderEpisodes, seedReminderEpisode, acknowledgeReminders, the reminder clock); MenuBarController.render or reservedWidth; the menu_bar_display_mode or reminder_episode.<tool>.<limit> settings; migration v21_retire_menu_bar_modes.
+summary: The menu-bar item — the three display modes and their stored setting, the per-tool string and its shapes (steady, steady weekly slot, reminder, held), the under-60-minute runway slot, the steady weekly slot and its onset pulse, how the money glyph is drawn, the columns, the reserved width and the motion, and the amber reminder's schedule, episode and acknowledgement.
+read_when: Changing what the status item shows or how — MenuBarDisplayMode, ToolMenuBarDisplay, MenuBarRender, LongLimitReading, MenuBarWidth, MenuBarReminder, ReminderEpisode, MenuBarItemView; MenuBarSlotTone; DisplayFormatter.loadingMenuBar, toolMenuBar, staleMenuBar, menuBarRender, longLimitReading, longLimitBlockShape, weeklyBlockShape, menuBarSlot, steadyWeeklySlot, menuBarTimeSlot; Fmt.moneyGlyphSymbol or Fmt.compactReset; AppViewModel's reminder schedule (setMenuBarDisplayMode, syncReminderEpisodes, seedReminderEpisode, reminderEpisodesSeeded, acknowledgeReminders, the reminder clock, the weekly pulse); MenuBarController.render or reservedWidth; the menu_bar_display_mode or reminder_episode.<tool>.<limit> settings; migration v21_retire_menu_bar_modes.
 ---
 
 # Menu bar
@@ -141,24 +141,27 @@ glyph are drawn as separate elements; the text between them is `ToolMenuBarDispl
 | Idle / fallback | No usable account reading | `CL –– est` |
 | No percent | Null window, a withdrawn not-started window, a stale reading whose window ended | `CX —— est` |
 | Steady | Every other live reading | `CL 38% ↻1h52m`, `CX 71% ◔~31m` |
+| Steady weekly slot | The secondary weekly is ahead of its pace; see [The steady weekly slot](#the-steady-weekly-slot) | `CL 71% wk30%` |
 | Monthly layout | A monthly limit owns the hero ([credits](credits-and-monthly-limits.md#dots-the-menu-bar-and-the-strip)) | `CX 52% ↻17d` |
 | Held block | Over quota or Spend control, and the block belongs to a weekly or monthly limit | `CL ⚠wk 0% ↻3d` |
 | Held *Limit nearly spent* | The state is Limit nearly spent | `CX ⚠wk 8% ↻2d` |
-| Reminder (a phase, not a steady shape) | Limit ahead of pace; see [The reminder](#the-amber-reminder) | `CL ⚠wk 43%` |
+| Reminder (a phase, not a steady shape) | The monthly is ahead of its pace; see [The reminder](#the-amber-reminder) | `CL ⚠mo 37%` |
 
 What each placeholder means is [display semantics'](display-semantics.md#unknown-missing-and-stale).
 
 ### The time slot
 
-`menuBarTimeSlot` picks one slot:
+`menuBarSlot` picks one slot:
 
 1. `◔~[n]m` when the exhaustion decision the popover verdict also reads
    (`exhaustionRunwayMinutes`) returns a runway **under 60 minutes**. The decision and its runway
    are [forecast's](forecast.md#runway); the 60-minute cut is this page's. Reason: the slot is for
    what deserves a glance now, and an hour's warning reads as a reset countdown anyway.
-2. Otherwise `↻[countdown]` to the five-hour reset, in
+2. Otherwise the [steady weekly slot](#the-steady-weekly-slot), `wk[left]%`, while the secondary
+   weekly is ahead of its pace.
+3. Otherwise `↻[countdown]` to the five-hour reset, in
    [display semantics'](display-semantics.md#time-and-reset-wording) units.
-3. No slot when neither is known.
+4. No slot when none is known.
 
 - **The bar and the verdict read one decision,** so a `◔` in the bar always has the verdict's
   exhaustion row behind it. Local token silence does not withdraw it: the quota is account-wide,
@@ -166,10 +169,50 @@ What each placeholder means is [display semantics'](display-semantics.md#unknown
   `testEstimateSurvivesGoingIdleAndIsWithdrawnByTheForecast`,
   `testLongRunwayKeepsTheResetSlotUnderAnExhaustionVerdict`)
 - **The long-limit ranks never show a runway.** The decision returns nothing for them, so an amber
-  long limit keeps `↻`. (`testLongLimitRankLeavesTheBarOnThePrimaryPercentWithNoRunway`)
+  long limit keeps its slot. (`testLongLimitRankLeavesTheBarOnThePrimaryPercentWithNoRunway`)
 - **The monthly layout** uses its own day slots, whose rule is
   [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-the-strip). It is drawn in the
   same slot.
+
+### The steady weekly slot
+
+The maintainer ruled on 2026-12-08: while the **secondary weekly** is ahead of its pace (the amber
+tier, by the unchanged rule in [state](state.md#long-limits-as-states)), the row keeps its five-hour
+percentage and puts what is left of the weekly in the slot: `CL 71% wk30%`. It holds there for as
+long as the weekly is amber, and the countdown returns when the warning clears. Reason: the
+seven-second reminder could pass unseen, and a reader glancing at the bar should see which limit
+is ahead of its week without waiting for a cycle.
+(`DisplayFormatter.steadyWeeklySlot`, `menuBarSlot`; tests
+`WeeklySlotTests.testThirtyLeftShowsTheWeeklyWithFourDaysToGoAndTheCountdownWithTwo`)
+
+- **Both tools.** Claude's weekly and a Codex weekly under a five-hour window. A Codex
+  weekly-only plan's weekly is its primary window and keeps the ordinary string.
+  (`testACodexWeeklyOnlyPrimaryIsUntouched`, `DisplayFormatterV46Tests.testLimitAheadOfPaceTakesTheSlotOnCodex`)
+- **What takes the slot back:** an urgent runway (`◔~20m`), and a five-hour red — At risk, Bad
+  timing, a five-hour block — whose countdown is the number that matters. A five-hour amber does
+  not: the dot changes and the weekly stays. A red weekly and a weekly block hold their own shapes
+  ([below](#the-held-shapes)). (`testAnUrgentRunwayTakesTheSlotAndTheWeeklyReturns`,
+  `testAFiveHourRedKeepsItsOwnSlot`, `testAFiveHourAmberStillShowsTheWeeklySlot`,
+  `testANonUrgentFiveHourKeepsTheWeeklySlot`)
+- **Colour:** the slot's text alone is amber; the prefix and the percentage keep the ordinary ink.
+- **Onset pulse:** the slot's text — never the dot or the percentage — dims to the reminder's
+  0.55 floor and back on its 1.6 s cycle, six times (about ten seconds), when a weekly episode
+  begins. The end is absolute, the episode's `enteredAt` plus the pulse, so a poll, a popover open
+  or a runway that takes and returns the slot cannot restart it. It plays only for an episode
+  **known to be new**: opened by a live reading in this run, after this account's stored episodes
+  were read (`AppViewModel.reminderEpisodesSeeded`, called after the launch read and after each
+  account switch's read). So a relaunch does not replay it, and neither does a switch to an
+  account whose stored episode is the same week. Opening the popover stops a running pulse and
+  leaves the slot. Reduce Motion drops the pulse. (`MenuBarReminder.weeklyPulseOpacity`,
+  `weeklyPulseSeconds`; `AppViewModel.weeklyPulseUntil`; `WeeklyPulseSchedule`; tests
+  `testANewEpisodeAfterTheReadPulsesToAnAbsoluteEnd`, `testAPollBeforeTheReadWaitsForIt`,
+  `testARelaunchWithinTenSecondsDoesNotPulse`, `testALookStopsThePulseAndLeavesTheSlot`,
+  `testAnAccountSwitchWithAMatchingResetDoesNotPulse`, `testReduceMotionDropsThePulse`)
+- **It reminds about nothing.** The secondary weekly no longer schedules reminders; its episode is
+  still kept, because it times the pulse and holds the acknowledgement. Arriving at the slot lands
+  at once, like the other steady shapes that remind about nothing.
+- **Spoken** as "weekly limit": `CL 71% wk30%` reads "Claude 71% weekly limit 30%".
+  (`testTheLabelSaysWeekly`)
 
 ### The held shapes
 
@@ -181,13 +224,19 @@ pulse, no cycle. (`DisplayFormatter.longLimitBlockShape`; tests
 
 - **Block:** in Over quota or Spend control whose [block episode](state.md#blocks-are-episodes)
   is a weekly or monthly limit, the string is `⚠wk 0%` or `⚠mo 0%` plus **that limit's own** reset
-  countdown. The percent is a fixed `0%`, never read back from a reading that may be degraded or
+  countdown. A **weekly** block is decided before anything looks at the five-hour window, so it
+  holds with no five-hour percent too (Claude's ordinary overnight reading); a monthly block on a
+  monthly-layout account keeps that layout's string. (`DisplayFormatter.weeklyBlockShape`; test
+  `WeeklySlotTests.testAWeeklyBlockHoldsWithOrWithoutAFiveHourWindow`) The percent is a fixed `0%`, never read back from a reading that may be degraded or
   restored. A five-hour block keeps the ordinary string (`CL 0% ↻48m`). Reason: during a weekly
   block the five-hour percent and reset are irrelevant or misleading; the reset that ends the block
   is the weekly's.
 - **Limit nearly spent:** the same shape with what is left of the worst long limit, and its own
   reset. Reason: in red, the long limit is what will stop you this week, so it stands in the bar
-  rather than in a seven-second reminder that may never be seen.
+  rather than in a seven-second reminder that may never be seen. For the secondary weekly, red
+  needs 10 % or less left **and** a pace that runs out before the reset ([state](state.md#long-limits-as-states)):
+  9 % left with four days to go holds `⚠wk 9% ↻4d`; 9 % left with three hours to go is calm and
+  shows the countdown. (`testNineLeftIsRedWithFourDaysToGoAndCalmWithThreeHours`)
 - `wk` names every non-monthly long limit, whatever its reported width; `mo` names the monthly.
   (`longLimitMenuBarScope`)
 - **A five-hour red speaks first.** At risk and Bad timing outrank both long-limit ranks
@@ -200,9 +249,9 @@ pulse, no cycle. (`DisplayFormatter.longLimitBlockShape`; tests
 
 A stale reading follows [display semantics](display-semantics.md#fresh-and-stale): the last
 percent, a grey dot, no time slot; a monthly keeps its `↻Nd`. A hard block keeps red, and a
-long-limit block keeps its name without the countdown: `CL ⚠wk 0%`, but only while the five-hour
-window under it has not ended; after that it reads grey `—— est` (see Known gaps). Reason: which limit blocked is
-not a countdown, and a spent limit cannot un-spend itself.
+long-limit block keeps its name without the countdown: `CL ⚠wk 0%`. A weekly block keeps it also
+after the five-hour window under it has ended. Reason: which limit blocked is not a countdown, and
+a spent limit cannot un-spend itself.
 (`DisplayFormatter.staleMenuBar`; tests `DisplayFormatterTests.testStaleMenuBarHardBlockKeepsRedDotAndPercent`,
 `testStaleMenuBarHardBlockWithExpiredWindowDegrades`, `DisplayFormatterMonthlyTests.testMonthlyStaleMenuBarE10`)
 
@@ -211,8 +260,10 @@ not a countdown, and a spent limit cannot un-spend itself.
 - A stale render draws **no money glyph** (Question 1).
 - **State's Decided 1** (a stale *Limit nearly spent* keeps its red,
   [state](state.md#decided)) is not followed yet. Today that state goes Idle when stale, so the bar
-  greys. When state follows the ruling, `staleMenuBar` must hold the nearly-spent shape too; it
-  handles only hard blocks today (see Known gaps).
+  greys, and this holds for a pace-gated weekly red as for any other: a stale reading is not
+  reassessed, and the next fresh reading is assessed with the pace rule, with no second alert for
+  the same week. `staleMenuBar` handles only hard blocks today (see Known gaps).
+  (`WeeklyLadderTests.testAStaleGapAndAFreshReturnSendNoSecondAlert`)
 
 ## The money glyph, drawn
 
@@ -236,9 +287,12 @@ When the glyph is armed or charging, and its hold, are
 
 ## The amber reminder
 
-While a tool's worst long limit is in the *ahead of pace* tier (state Limit ahead of pace), its row
-has **two phases**: the steady string, and for 7 seconds at a time a reminder naming the limit:
-`CL ⚠wk 43%` — provider, limit, what is left. No reset: it is drawn as one larger line, and a
+While a tool's **monthly** limit is in the *ahead of pace* tier, its row has **two phases**: the
+steady string, and for 7 seconds at a time a reminder naming the limit: `CL ⚠mo 37%` — provider,
+limit, what is left. The secondary weekly no longer reminds: since 2026-12-08 it holds the
+[steady weekly slot](#the-steady-weekly-slot) instead, and a monthly reminder over a weekly slot
+takes the row for its 7 seconds and returns to the slot.
+(`testAMonthlyReminderOverTheWeeklySlotReturnsToIt`) No reset: it is drawn as one larger line, and a
 headline with four things in it stops reading at a glance; the reset is in the popover.
 (`DisplayFormatter.longLimitReading`, `reminderString`; `MenuBarReminder`;
 tests `MenuBarRenderTests.testOnlyTheReminderLostItsReset`, `MenuBarReminderTests.testTheSevenSecondBoundary`)
@@ -266,6 +320,7 @@ Measured reminder-start to reminder-start from when the tier began (`tierAt`):
 
 - **Two warning limits alternate,** worst tier first, then the nearer reset. Reason: one ranking for
   state, display and this cycle (`QuotaSnapshot.longLimitsRanked`). (`testTwoWarningsAlternate`)
+  Since only the monthly reminds, the bar has one reminder at most; the schedule still supports two.
 - **Four unacknowledged days are 160 reminders.** The first hour is loud because one look ends it.
   (`MenuBarReminder.reminderCount`; `testFourDaysOfAmberIsOneHundredAndSixtyReminders`)
 - **The dot never decays.** Between reminders the account's colour stays on the dot; only how often
@@ -317,8 +372,8 @@ warning. (`Model/ReminderEpisode.swift`; `AppViewModel.syncReminderEpisodes`, `s
 ### Acknowledgement
 
 **Opening the popover or the app window acknowledges every live amber episode on both tools.**
-Acknowledged episodes schedule no more reminders; the dot, the tab dot and the popover's strip stay
-amber. A reminder already on screen ends at its own edge. An episode still waiting for its
+Acknowledged episodes schedule no more reminders and stop a running weekly pulse; the steady weekly
+slot, the dot, the tab dot and the popover's strip stay amber. A reminder already on screen ends at its own edge. An episode still waiting for its
 relaunch confirmation is acknowledged too, and an acknowledged episode earns no relaunch reminder.
 (`AppViewModel.acknowledgeReminders`, called from `PollCoordinator.popoverOpened`; tests
 `AppViewModelReminderScheduleTests.testOpeningThePopoverAcknowledgesBothTools`,
@@ -351,7 +406,7 @@ relaunch confirmation is acknowledged too, and an acknowledged episode earns no 
   The schedule does not move: the fade's tail belongs to the view.
   (`MenuBarCrossfade`; `MenuBarReminder.fades`; `testBothEdgesOfAReminderFade`, `testARecoveryFades`)
 - **Lands at once, no fade:** a confirmed block, a red long limit, a five-hour warning that
-  outranks the long limit, a missing or pending reading, a change in the number of rows, and an identical re-render. Reason: a
+  outranks the long limit, the steady weekly slot, a missing or pending reading, a change in the number of rows, and an identical re-render. Reason: a
   fade is a softening, and arriving at a block should not be soft.
   (`ToolMenuBarDisplay.transition`; `testTheThreeExemptionsLandAtOnce`, `testArrivingAtRedLandsAtOnce`,
   `testALineCountChangeDoesNotFade`, `testAnIdenticalRerenderDoesNotFade`)
@@ -372,7 +427,17 @@ its left. Digits are tabular. (`MenuBarController.render`, `reservedWidth`; `Men
 
 - **Reserved, not re-measured.** When the steady form of the render changes, the controller
   measures every phase the render can show (the steady form plus each line showing each of its
-  reminders, at most five) and keeps the widest. A phase edge re-measures nothing.
+  reminders, at most five) and keeps the widest. A phase edge re-measures nothing. The weekly
+  pulse is a phase too: it changes opacity, never text, and the steady form leaves it out.
+  (`testThePulseLeavesTheWidthAlone`)
+- **Columns.** The steady string is drawn as three columns: the prefix, sized to the wider of
+  `CL` and `CX`; the percentage, at least as wide as `100%`; and the slot. So in the stacked mode
+  both rows start their percentages and their slots at the same x for one-, two- and three-digit
+  percentages. A wider held percent (`⚠wk 9%`) pushes its own slot along rather than clipping. A
+  weekly slot also reserves the countdown it replaced, so it is never narrower than that row.
+  (`TextLine.Fields`; `MenuBarLineView.columns`; tests
+  `testColumnsLineUpForOneTwoAndThreeDigitPercentages`, `testThePairsRowsLineUp`,
+  `testTheWeeklySlotIsNeverNarrowerThanTheCountdown`)
   (`MenuBarWidth.phaseRenders`, `steadyForm`; tests `testTheReservedWidthIsIdenticalAcrossAPhaseEdge`,
   `testTheCandidateListIsEveryPhaseAndNothingMore`)
 - **The reminder costs nothing extra.** With no reset it is shorter than every string the bar
@@ -388,7 +453,8 @@ its left. Digits are tabular. (`MenuBarController.render`, `reservedWidth`; `Men
 
 | Constant | Value | Where |
 |---|---|---|
-| Runway slot cut | under 60 min | `DisplayFormatter.menuBarTimeSlot` |
+| Runway slot cut | under 60 min | `DisplayFormatter.menuBarSlot` |
+| Weekly onset pulse | floor 0.55, 1.6 s per cycle, 6 cycles (9.6 s) | `MenuBarReminder.weeklyPulseCycles`, `weeklyPulseSeconds` |
 | Reminder length | 7 s | `MenuBarReminder.reminderSeconds` |
 | Amber cadence | 60 s / 600 s / 3 600 s | `MenuBarReminder.amberCadence` |
 | Cadence phase edges | 3 600 s, 7 200 s after `tierAt` | `decayAfterSeconds`, `secondDecayAfterSeconds` |
@@ -405,14 +471,19 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
 
 ## Looking at it without a live warning
 
-- `KVOTAR_MENU_BAR_FIXTURE=<name>` forces one long-limit fixture onto the live item, read once at
-  launch, never stored: the forced tool writes no episode row. It also works in Release builds
-  (see Known gaps). (`AppViewModel.menuBarFixture`, `persistEpisode`; `Previews/LongLimitFixtures.swift`;
-  tests `testEveryFixtureNameResolvesAndAnUnknownOneDoesNot`, `testNoFixtureIsForcedByDefault`)
+- `KVOTAR_MENU_BAR_FIXTURE=<name>` forces one long-limit fixture onto the live item, or a
+  `pair-…` name forces both rows at once, and the popover follows the forced frames. Read once at
+  launch, never stored: a forced tool writes no episode row. It also works in Release builds
+  (see Known gaps). The pairs are the steady weekly slot's visual cases: `pair-claude-amber-over-codex-five-hour`,
+  `pair-codex-amber-under-claude`, `pair-claude-amber-over-codex-weekly-only`,
+  `pair-claude-nine-left-four-days`, `pair-claude-nine-left-three-hours`, `pair-claude-urgent-runway`.
+  (`AppViewModel.menuBarFixtures`, `persistEpisode`, `renderDisplay`; `Previews/LongLimitFixtures.swift`
+  (`LongLimitFixturePair`, `pairs`); tests `testEveryFixtureNameResolvesAndAnUnknownOneDoesNot`,
+  `testNoFixtureIsForcedByDefault`, `WeeklySlotTests.testThePairsDrawTheirCases`)
 - With debug logging on, every change to the bar while a row can remind writes one `Menu-bar phase`
   line (strings already on the bar, nothing else), plus `Menu-bar transition`, `Menu-bar reminders acknowledged` and
   `Menu-bar reminder clock stopped` lines. Logging itself is [diagnostics'](diagnostics.md).
-- `MenuBarSnapshots` writes PNGs of every phase when `KVOTAR_SNAPSHOT_DIR` is set.
+- `MenuBarSnapshots` writes PNGs of every phase, and of every pair, when `KVOTAR_SNAPSHOT_DIR` is set.
 
 ## Rejected alternatives
 
@@ -439,12 +510,11 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| A long-limit block with no five-hour percent | Both paths test for a missing five-hour percent before the block shape. Live: an Over quota reading with no primary percent reads `CX —— est` with a red dot. Stale: a weekly block whose five-hour window has expired keeps Over quota ([state](state.md#what-is-not-inferred-from-incomplete-evidence)), but `staleMenuBar` draws grey `CX —— est`, against [display semantics'](display-semantics.md#fresh-and-stale) "a stale block keeps red". The live case is likely: Claude's normal overnight reading is a null five-hour window with a live weekly; not yet observed. No test covers either; `testStaleMenuBarHardBlockWithExpiredWindowDegrades` pins only a five-hour-anchored block, and its comment ("the engine would never classify it") does not hold for a weekly anchor | Check `longLimitBlockShape` before the `——` test in `toolMenuBar` and `staleMenuBar`, with a test for each path; the existing test stays valid for a five-hour-anchored block |
 | Stale *Limit nearly spent* | [State Decided 1](state.md#decided) keeps it red while stale; `staleMenuBar` holds only hard blocks | In the agreed issue that closes state's row: keep the red `⚠wk [left]%` shape without a slot, with a test |
 | Money glyph dropped while stale | `staleMenuBar` takes no glyph, so the glyph vanishes on any stale render, including a hard block and the launch restore | Question 1 (kept for now) |
 | `◔~60m` | The cut tests the unrounded runway, then rounds, so 59.5 to 59.99 minutes prints `◔~60m` | Round before the test, or floor the printed minute |
 | Dormant `Fmt.compactReset` | No caller; three `DisplayFormatterWindowGrainTests` pin it | Decided 1: a later agreed issue deletes `Fmt.compactReset` and its three tests |
-| Menu-bar fixture works in Release builds | `AppViewModel.menuBarFixture` reads `KVOTAR_MENU_BAR_FIXTURE` with no `#if DEBUG`, so a shipped build will draw a fake long-limit warning when the variable is set | Gate it to Debug builds, as `AppDelegate` gates `KVOTAR_NOTIFICATION_FIXTURE` |
+| Menu-bar fixture works in Release builds | `AppViewModel.menuBarFixtures` reads `KVOTAR_MENU_BAR_FIXTURE` with no `#if DEBUG`, so a shipped build will draw a fake long-limit warning when the variable is set | Gate it to Debug builds, as `AppDelegate` gates `KVOTAR_NOTIFICATION_FIXTURE` |
 | Empty item for an undetected single tool | About 8 pt of clickable blank | Question 2 (decide later) |
 | Stale comments | `MenuBarDisplay.swift` (`TextLine` doc, `accessibilityLabel`), the variant-D comment in `MenuBarItemView` and `compactReset`'s doc say five seconds; `MenuBarLineView.pulse` says three cycles running past a five-second phase; `loadingMenuBar` and `staleMenuBar` mention a gauge track that no longer exists; `longLimitReading` still names a reached-monthly case that reminds in red; `menuBarTimeSlot`'s doc sits above `longLimitMenuBarScope`; `MenuBarDisplayMode.label`, `MenuBarController` and `AppDelegate` describe a Settings window that does not exist yet (planned, see [product scope Decided 1](product-scope.md#decided)); `PollCoordinator.popoverOpened`, `acknowledgeReminders` and `MenuBarController` call the app window the "quota window"; `testTheReminderIsStableBetweenPolls` speaks of the reminder's compact reset | Fix with the next change to each file |
 
@@ -453,12 +523,14 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
 - `Packages/KvotarUI/Sources/KvotarUI/Model/`: `MenuBarDisplay.swift`, `MenuBarWidth.swift`,
   `MenuBarReminder.swift`, `ReminderEpisode.swift`; `DisplayFormatter.swift` (`loadingMenuBar`,
   `toolMenuBar`, `staleMenuBar`, `menuBarRender`, `longLimitMenuBarScope`, `longLimitReading`,
-  `reminderString`, `longLimitBlockShape`, `menuBarTimeSlot`, `Fmt.moneyGlyphSymbol`,
+  `reminderString`, `longLimitBlockShape`, `weeklyBlockShape`, `steadyWeeklySlot`, `menuBarSlot`,
+  `menuBarTimeSlot`, `Fmt.moneyGlyphSymbol`,
   `Fmt.compactReset`).
 - `Packages/KvotarUI/Sources/KvotarUI/Views/MenuBarItemView.swift`, `Views/Theme.swift`
   (`menuBarStatus`, `money`), `Views/KvotarMarkView.swift`.
 - `Packages/KvotarUI/Sources/KvotarUI/ViewModel/AppViewModel.swift`: `setMenuBarDisplayMode`, the
-  reminder schedule, `seedReminderEpisode`, `acknowledgeReminders`, `menuBarFixture`.
+  reminder schedule, `seedReminderEpisode`, `reminderEpisodesSeeded`, `acknowledgeReminders`,
+  the weekly pulse, `menuBarFixtures`.
 - `App/MenuBarController.swift` (the status item, `render`, `reservedWidth`, not `contextMenu()`);
   `App/AppDelegate.swift` (the launch read of the mode, `onSelectMode`, the episode persist and
   seed); `App/PollCoordinator.swift` (`popoverOpened`).
@@ -467,7 +539,7 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
   (`v21_retire_menu_bar_modes`).
 - Tests in `Packages/KvotarUI/Tests/KvotarUITests/`: `MenuBarRenderTests`, `MenuBarWidthTests`,
   `MenuBarReminderTests`, `MenuBarMotionTests`, `MenuBarExhaustionAgreementTests`,
-  `AppViewModelReminderScheduleTests`, `LongLimitSurfaceAgreementTests`, `DisplayFormatterTests`
+  `AppViewModelReminderScheduleTests`, `LongLimitSurfaceAgreementTests`, `WeeklySlotTests`, `DisplayFormatterTests`
   (stale bar, money symbol), `DisplayFormatterMonthlyTests`, `DisplayFormatterWindowGrainTests`
   (`compactReset`), env-gated `MenuBarSnapshots`; in `Packages/KvotarCore/Tests/KvotarCoreTests/`:
   `SQLiteStoreTests.testV21RewritesRetiredMenuBarModes`.

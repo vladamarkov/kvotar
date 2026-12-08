@@ -55,7 +55,9 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
 - **The word sits beside the number, not inside it.** The hero's caption says what the number is
   (`5-hour quota left`, `Weekly quota left`, `Monthly spend limit left`), and the number itself is
   bare, equal to the menu bar digit for digit, except while the bar shows the red long-limit shape
-  (`⚠wk 9%`) or a reminder: those name the long limit while the hero stays on the primary. In a
+  (`⚠wk 9%`) or a reminder: those name the long limit while the hero stays on the primary. The
+  steady weekly slot (`CL 71% wk30%`) keeps the hero's number and adds the weekly's in the slot,
+  named. In a
   long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). A per-model warning reads `⚠ <model> · 42% left`.
   `OTHER LIMITS` rows show a bare percent under the limit's name (`Weekly` · `70% · on pace`);
   nothing on those rows says "left" (see Known gaps).
@@ -147,8 +149,8 @@ machine: which state applies is decided in [state](state.md).
 - **A stale status dot greys out, except a block.** On a stale reading (see
   [quota readings](quota-readings.md)) the menu-bar dot and the tab dot are grey, because a colour
   would claim a current status. A [hard block](state.md) keeps its red while stale: quota cannot
-  un-spend itself. One exception today: a long-limit block whose five-hour window has ended draws grey
-  `—— est` in the menu bar (a [menu bar](menu-bar.md#known-gaps) Known gap). (`DisplayFormatter.staleMenuBar`; the limit status is withheld as `unknown`,
+  un-spend itself. A weekly block keeps `⚠wk 0%` in red also after its five-hour window has
+  ended ([menu bar](menu-bar.md#stale-and-restored-readings)). (`DisplayFormatter.staleMenuBar`; the limit status is withheld as `unknown`,
   `AccountLimitSelectionTests.testStaleWithholdsStatusExceptTheKnownBlock`)
 - **Row value colours do not grey while stale.** A row's colour comes from its last used percent,
   so a stale row at 90 % used stays red (see Known gaps).
