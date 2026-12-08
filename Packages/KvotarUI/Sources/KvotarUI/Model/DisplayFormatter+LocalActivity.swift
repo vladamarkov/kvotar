@@ -239,7 +239,7 @@ extension DisplayFormatter {
     ///
     /// Codex only (`thisWeekStart`, Decided 32): a `Last week` that ends more than 60 s before
     /// `This week` starts also shows its dates, a gap being between them, its last date found as
-    /// for an assumed week.
+    /// for an assumed week. Any Codex week's last date is found that way, adjoining or not.
     static func shortWeekDates(period: LocalReportPeriod, assumed: Bool = false,
                                span interval: DateInterval?,
                                thisWeekStart: Date? = nil) -> String? {
@@ -253,7 +253,9 @@ extension DisplayFormatter {
         let start = interval.start
         let calendar = Calendar.current
         let last: Date
-        if assumed || gapped {
+        // Every Codex week (a saved report's dates included) and every assumed week take the
+        // half-open last day, so the title names the day of the last request the week counts.
+        if assumed || thisWeekStart != nil {
             let endDay = calendar.startOfDay(for: interval.end)
             last = max(start, interval.end > endDay
                 ? interval.end

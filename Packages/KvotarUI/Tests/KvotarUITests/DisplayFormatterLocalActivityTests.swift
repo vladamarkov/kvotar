@@ -668,6 +668,14 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         }
         XCTAssertEqual(dates(endingAt: local(2, 12)), "25 Nov–1 Dec")
         XCTAssertEqual(dates(endingAt: local(2, 12).addingTimeInterval(0.5)), "25 Nov–2 Dec")
+        // A short Codex week that adjoins: its end half a second after midnight on 2 Dec,
+        // this week from 00:00:01. A request at 00:00:00 belongs to it, so 2 Dec is its last
+        // date, as the product line's `week ending 2 Dec` says.
+        XCTAssertEqual(DisplayFormatter.shortWeekDates(
+            period: .lastWeek,
+            span: DateInterval(start: local(25, 11, 15, 41),
+                               end: local(2, 12).addingTimeInterval(0.5)),
+            thisWeekStart: local(2, 12).addingTimeInterval(1)), "25 Nov–2 Dec")
         // A week that adjoins (within 60 s) is not gapped: no dates.
         XCTAssertNil(DisplayFormatter.shortWeekDates(
             period: .lastWeek,

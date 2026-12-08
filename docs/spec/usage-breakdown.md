@@ -233,8 +233,9 @@ the rows of the chosen view.
   (`USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC`), the last date being the last day inside it:
   no record says the provider's window ran there. A Codex `Last week` that ends more than 60
   seconds before `This week` starts also shows its dates
-  (`USAGE BREAKDOWN · LAST WEEK · 25 NOV–2 DEC`), its last date found as for an assumed week:
-  a gap lies between the two weeks (Decided 32). The dates come from the account's windows, so
+  (`USAGE BREAKDOWN · LAST WEEK · 25 NOV–2 DEC`): a gap lies between the two weeks
+  (Decided 32). Every Codex `Last week` that shows dates, adjoining or not, finds its last
+  date as an assumed week does, so the title agrees with the product line's `week ending`. The dates come from the account's windows, so
   they stay when the local read fails. They are drawn quieter than the name: after it, with the
   ` · ` before them, a little smaller, in regular weight and the muted text colour, on the same
   baseline; the name keeps the title's style. VoiceOver reads the whole title, dates included.
@@ -932,7 +933,7 @@ Every step is built. The evidence rows are what is not known yet.
 | An early end seen late | An early end is the time of the poll that saw the next window. If the Mac was asleep, that is later than the real end, though never past the scheduled end | None planned; the project list for that week may include a little of the next window's work |
 | When a Codex period is final | One reply; both periods had `accounting_complete` true | Read again on a later day, with the maintainer's go |
 | The clock set back across an expiry | Once a window has expired and the reading's spans were resolved again, setting the system clock back before that expiry can show the window's step again while its span still says the figures are unavailable: the spans' validity has only an upper bound, and a clock change asks for reports with the spans held | None planned; the next successful poll resolves the reading's spans afresh |
-| A short `Last week` ending just after midnight | When a short recorded `Last week` (Claude's, or Codex's adjoining one) ends a fraction of a second after local midnight (say 00:00:00.5), a request at 00:00:00 belongs to it, but the title takes one whole second off the end and prints the day before as the last date | None planned; the query and the totals include the request, only the title's date range is one day short |
+| A short `Last week` ending just after midnight | When a short recorded Claude `Last week` ends a fraction of a second after local midnight (say 00:00:00.5), a request at 00:00:00 belongs to it, but the title takes one whole second off the end and prints the day before as the last date | None planned; the query and the totals include the request, only the title's date range is one day short |
 | A poll's stored week shown under the previous reading | If a poll updates the stored week while the previous reading is still on screen, an expiry or lookup retry can briefly show the updated week's projects under the previous reading, until the poll reaches the screen | None planned; the next read corrects it |
 | A recovered weekly lookup keeps the held report | When a weekly lookup recovers, a report already held for the same window can keep its previous totals, loading line or unavailable status | None planned; the next read corrects it |
 | A new reading expiring during the previous reading's lookup | If a new reading expires while the previous reading's span lookup is still running, its selected period can stay on the loading line | None planned; the next read corrects it |
