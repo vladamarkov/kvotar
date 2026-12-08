@@ -319,6 +319,8 @@ struct MenuBarLineView: View {
                     Text($0).font(font).hidden()
                 }
                 Text(fields.percent).font(font)
+                    .foregroundStyle(fields.percentTone == .alert
+                                     ? Theme.menuBarStatus(.red) : Color.primary)
             }
             // The column stays while it has a width to keep, even with nothing in it — a
             // five-hour window with no reset has no countdown to fall back to when a weekly
@@ -361,8 +363,17 @@ struct MenuBarLineView: View {
                         at: context.date, until: until, reduceMotion: reduceMotion))
             }
         } else {
-            Text(slot).font(font)
-                .foregroundStyle(tone == .weekly ? Theme.menuBarStatus(.amber) : Color.primary)
+            Text(slot).font(font).foregroundStyle(slotInk(tone))
+        }
+    }
+
+    /// The weekly slot is amber; the urgent runway takes its dot's colour (owner ruling
+    /// 2026-12-08); everything else is ordinary ink.
+    private func slotInk(_ tone: MenuBarSlotTone) -> Color {
+        switch tone {
+        case .weekly: return Theme.menuBarStatus(.amber)
+        case .runway: return line.dot.map(Theme.menuBarStatus) ?? Color.primary
+        case .plain: return Color.primary
         }
     }
 

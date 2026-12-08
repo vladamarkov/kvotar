@@ -330,8 +330,9 @@ final class MenuBarReminderTests: XCTestCase {
         XCTAssertEqual(f.menuBar.longLimits.statuses.map(\.limit), [.secondary])
         XCTAssertEqual(f.menuBar.longLimits.statuses.first?.tier, .nearlySpent)
         // The popover still says the weekly is nearly spent — the bar is quiet about it, not the
-        // app (the implication rule, PATTERNS: a reminder implies a strip, never the converse).
-        XCTAssertEqual(f.header?.longLimitStrip?.cue, .red)
+        // app: the five-hour leads, and the weekly's row underneath is red.
+        XCTAssertEqual(f.otherLimits?.rows.first { $0.id == .secondaryWindow }?.cue, .red)
+        XCTAssertNil(f.header?.longLimitStrip, "the weekly has a row, not a strip")
     }
 
     /// A confirmed block says its piece through the steady string and keeps the limit, so the

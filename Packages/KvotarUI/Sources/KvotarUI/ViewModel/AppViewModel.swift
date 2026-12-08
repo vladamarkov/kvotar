@@ -371,7 +371,8 @@ public final class AppViewModel: ObservableObject {
                                  attribution: localAttribution, offMachine: offMachine,
                                  fastBurnDelta: fastBurnDelta, lastActiveWindow: lastActiveWindow,
                                  monthlyAttribution: monthlyAttribution,
-                                 monthlyRatePerHour: monthlyRatePerHour, localDay: localDay)
+                                 monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                                 assessedAt: now)
         renderDisplay(tool: tool, now: now)
         switch tool {
         case .claude: claudeMenu = menu
@@ -825,7 +826,7 @@ public final class AppViewModel: ObservableObject {
     /// idle/undetected (`lastRender` cleared) or when the (degraded) window is null.
     func shownUtilization(for tool: Tool, now: Date) -> Double? {
         switch lastRender[tool] {
-        case .live(let snapshot, _, _, _, _, _, _, _, _, _), .cached(let snapshot, _, _, _, _):
+        case .live(let snapshot, _, _, _, _, _, _, _, _, _, _), .cached(let snapshot, _, _, _, _):
             return snapshot.degradingExpiredWindows(now: now).primaryUsedPct
         case nil:
             return nil
@@ -839,7 +840,7 @@ public final class AppViewModel: ObservableObject {
         -> (snapshot: QuotaSnapshot, attribution: LocalAttribution?, offMachinePct: Double?,
             stale: Bool)? {
         switch lastRender[tool] {
-        case .live(let snapshot, _, _, let attribution, let offMachine, _, _, _, _, _):
+        case .live(let snapshot, _, _, let attribution, let offMachine, _, _, _, _, _, _):
             // The §2.4 row's number, on the same gate the row uses (`hasUsage`); nil otherwise.
             let off = offMachine.flatMap { $0.hasUsage ? $0.offMachinePct : nil }
             return (snapshot.degradingExpiredWindows(now: now), attribution, off, false)
@@ -859,7 +860,7 @@ public final class AppViewModel: ObservableObject {
         -> (forecast: Forecast?, attribution: LocalAttribution?, monthly: MonthlyAttribution?,
             monthlyRatePerHour: Double?)? {
         switch lastRender[tool] {
-        case .live(_, let forecast, _, let attribution, _, _, _, let monthly, let rate, _):
+        case .live(_, let forecast, _, let attribution, _, _, _, let monthly, let rate, _, _):
             return (forecast, attribution, monthly, rate)
         case .cached(_, _, let attribution, _, _):
             // A stale render holds no forecast (it answers "now") and no fresh monthly rate; the
@@ -894,35 +895,38 @@ public final class AppViewModel: ObservableObject {
         }
         switch render {
         case let .live(snapshot, forecast, state, attribution, offMachine, fastBurnDelta,
-                       lastActiveWindow, monthlyAttribution, monthlyRatePerHour, localDay):
+                       lastActiveWindow, monthlyAttribution, monthlyRatePerHour, localDay,
+                       assessedAt):
             let pollAsOf = lastSuccessfulPollAt[tool]
-            switch tool {
-            case .claude:
-                claudeState = DisplayFormatter.claude(
-                    state: state, snapshot: snapshot,
-                    forecast: claudeAppConnection?.isHistorical == true ? nil : forecast,
-                    localAttribution: attribution, offMachine: offMachine,
-                    fastBurnDelta: fastBurnDelta,
-                    staleAsOf: claudeAppConnection?.isHistorical == true ? pollAsOf : nil,
-                    pollAsOf: pollAsOf,
-                    lastActiveWindow: lastActiveWindow,
-                    monthlyAttribution: monthlyAttribution,
-                    monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
-                    periodReports: shownPeriodReports(.claude),
-                    view: pickedView, productsEnabled: productsEnabled,
-                    connection: claudeAppConnection, now: now)
-            case .codex:
-                codexState = DisplayFormatter.codex(
-                    state: state, snapshot: snapshot, forecast: forecast,
-                    localAttribution: attribution, offMachine: offMachine,
-                    fastBurnDelta: fastBurnDelta, pollAsOf: pollAsOf,
-                    lastActiveWindow: lastActiveWindow,
-                    monthlyAttribution: monthlyAttribution,
-                    monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
-                    periodReports: shownPeriodReports(.codex),
-                    view: pickedView, productsEnabled: productsEnabled, now: now)
+            DisplayFormatter.$assessmentTime.withValue(assessedAt) {
+                switch tool {
+                case .claude:
+                    claudeState = DisplayFormatter.claude(
+                        state: state, snapshot: snapshot,
+                        forecast: claudeAppConnection?.isHistorical == true ? nil : forecast,
+                        localAttribution: attribution, offMachine: offMachine,
+                        fastBurnDelta: fastBurnDelta,
+                        staleAsOf: claudeAppConnection?.isHistorical == true ? pollAsOf : nil,
+                        pollAsOf: pollAsOf,
+                        lastActiveWindow: lastActiveWindow,
+                        monthlyAttribution: monthlyAttribution,
+                        monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                        dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
+                        periodReports: shownPeriodReports(.claude),
+                        view: pickedView, productsEnabled: productsEnabled,
+                        connection: claudeAppConnection, now: now)
+                case .codex:
+                    codexState = DisplayFormatter.codex(
+                        state: state, snapshot: snapshot, forecast: forecast,
+                        localAttribution: attribution, offMachine: offMachine,
+                        fastBurnDelta: fastBurnDelta, pollAsOf: pollAsOf,
+                        lastActiveWindow: lastActiveWindow,
+                        monthlyAttribution: monthlyAttribution,
+                        monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                        dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
+                        periodReports: shownPeriodReports(.codex),
+                        view: pickedView, productsEnabled: productsEnabled, now: now)
+                }
             }
         case let .cached(snapshot, state, attribution, asOf, freezeReason):
             switch tool {
@@ -1284,7 +1288,7 @@ public final class AppViewModel: ObservableObject {
 
     private func renderIsCurrentAccount(_ tool: Tool) -> Bool {
         switch lastRender[tool] {
-        case .live(let snapshot, _, _, _, _, _, _, _, _, _):
+        case .live(let snapshot, _, _, _, _, _, _, _, _, _, _):
             return snapshot.accountKey == accountKeys[tool]
         case .cached(let snapshot, _, _, _, _):
             return snapshot.accountKey == accountKeys[tool]
@@ -1328,7 +1332,13 @@ private enum LastRender {
               // REV-48 — STEP_67); nil except on a monthly layout, either tool. The Claude
               // formatter consumes them (STEP_66); the Codex one accepts and ignores until STEP_68.
               monthlyAttribution: MonthlyAttribution?, monthlyRatePerHour: Double?,
-              localDay: LocalDayGrain?)
+              localDay: LocalDayGrain?,
+              // The evaluation's time — the one the state and the menu bar were decided at. A
+              // freshness tick re-renders the popover with a later `now` for its countdowns and
+              // stamps, and assesses the long limits and the five-hour window at this one, so the
+              // popover cannot clear (or raise) a weekly warning before the bar and the dot do
+              // (owner ruling 2026-12-08).
+              assessedAt: Date)
     // `freezeReason` (REV-37 — STEP_41) is the adapter's `AdapterHealth` at the moment the stale
     // render was applied; the formatter forks the null-window verdict on it (a `.rateLimited`
     // freeze reads "Reconnecting…", not the idle "No active session"). nil on a launch restore.

@@ -81,9 +81,21 @@ public enum LongLimitReading: Sendable, Equatable {
 /// - `weekly`: the **steady weekly slot** `wk30%` — a secondary weekly ahead of its pace, drawn in
 ///   amber in place of the five-hour countdown for as long as the warning lasts (owner ruling
 ///   2026-12-08). The five-hour countdown is still one click away in the popover.
+/// - `runway`: the urgent runway `◔~20m`, drawn in its tool's dot colour — red or amber — so
+///   the text says what the dot says (owner ruling 2026-12-08).
 public enum MenuBarSlotTone: Sendable, Equatable {
     case plain
     case weekly
+    case runway
+}
+
+/// The percentage's ink (owner ruling 2026-12-08). Red text belongs to the weekly's held shapes
+/// alone — `⚠wk 9%` and `⚠wk 0%` — so the colour of the words means "this week is nearly or
+/// wholly gone". Every other percentage, the monthly's `⚠mo` and a weekly-only plan's own
+/// `CX 9%` included, keeps ordinary ink; the dot carries the tier.
+public enum MenuBarPercentTone: Sendable, Equatable {
+    case plain
+    case alert
 }
 
 /// Menu-bar presentation for a single tool. Pure formatted values — no logic (Baseline §14).
@@ -117,6 +129,8 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     public let longLimits: LongLimitReading
     /// What the time slot says — `.weekly` for the steady weekly slot, `.plain` otherwise.
     public let timeSlotTone: MenuBarSlotTone
+    /// The percentage's ink — `.alert` (red) on the weekly's held shapes only.
+    public let percentTone: MenuBarPercentTone
     /// The strings the slot column reserves its width against besides its own: on a reading whose
     /// weekly could take the slot, the widest countdown and the widest weekly slot, on **both**
     /// sides of the warning, so the item keeps one width from the countdown to the weekly slot
@@ -155,7 +169,8 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     public init(prefix: String, dot: StatusDot, percentText: String, timeSlot: String?,
                 glyph: MoneyGlyph = .none, moneySymbol: String = "$",
                 longLimits: LongLimitReading = .unknown,
-                timeSlotTone: MenuBarSlotTone = .plain, timeSlotReserve: [String] = []) {
+                timeSlotTone: MenuBarSlotTone = .plain, timeSlotReserve: [String] = [],
+                percentTone: MenuBarPercentTone = .plain) {
         self.prefix = prefix
         self.dot = dot
         self.percentText = percentText
@@ -164,6 +179,7 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
         self.moneySymbol = moneySymbol
         self.longLimits = longLimits
         self.timeSlotTone = timeSlotTone
+        self.percentTone = percentTone
         self.timeSlotReserve = timeSlotReserve
     }
 
@@ -208,16 +224,19 @@ public struct MenuBarRender: Sendable, Equatable {
             public let percent: String
             public let slot: String?
             public let slotTone: MenuBarSlotTone
+            public let percentTone: MenuBarPercentTone
             /// The strings the slot column reserves its width against besides its own
             /// (`ToolMenuBarDisplay.timeSlotReserve`).
             public let slotReserve: [String]
 
             public init(prefix: String, percent: String, slot: String?,
-                        slotTone: MenuBarSlotTone = .plain, slotReserve: [String] = []) {
+                        slotTone: MenuBarSlotTone = .plain, slotReserve: [String] = [],
+                        percentTone: MenuBarPercentTone = .plain) {
                 self.prefix = prefix
                 self.percent = percent
                 self.slot = slot
                 self.slotTone = slotTone
+                self.percentTone = percentTone
                 self.slotReserve = slotReserve
             }
         }

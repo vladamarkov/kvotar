@@ -685,12 +685,21 @@ public enum ExplanationRegistry {
 
     /// Fill the bridge line. `nil` utilization (a null / unknown window) drops it like any live
     /// line — the card shows its concept text alone.
-    public static func bridgeLine(utilization: Double?) -> ExplanationLive {
+    public static func bridgeLine(utilization: Double?, asOf: String? = nil) -> ExplanationLive {
         guard let utilization else { return .dropped(.noWindow) }
-        return .shown(bridgeTemplate
+        let figures = bridgeTemplate
             .replacingOccurrences(of: "[left]", with: Fmt.percentNumber(Fmt.remaining(utilization)))
-            .replacingOccurrences(of: "[used]", with: Fmt.percentNumber(utilization)))
+            .replacingOccurrences(of: "[used]", with: Fmt.percentNumber(utilization))
+        // A stale row's figures are dated (owner ruling 2026-12-08): the card says when the
+        // numbers were true, and nothing about now.
+        guard let asOf else { return .shown(figures) }
+        return .shown(datedBridgeTemplate
+            .replacingOccurrences(of: "[figures]", with: figures)
+            .replacingOccurrences(of: "[t]", with: asOf))
     }
+
+    /// The stale form of the bridge line: the last figures and the time they were read.
+    public static let datedBridgeTemplate = "[figures] · at [t]"
 
     // MARK: Source-tag card (rule 4 — the one state-aware entry)
 

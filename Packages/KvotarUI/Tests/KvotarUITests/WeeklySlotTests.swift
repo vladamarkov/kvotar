@@ -150,7 +150,8 @@ final class WeeklySlotTests: XCTestCase {
             let racing = bar(hot, forecast: urgent)
             XCTAssertEqual(racing.menu.timeSlot, "◔~20m",
                            "\(tool) in \(racing.state): \(racing.menu.fullString)")
-            XCTAssertEqual(racing.menu.timeSlotTone, MenuBarSlotTone.plain, "\(tool)")
+            XCTAssertEqual(racing.menu.timeSlotTone, MenuBarSlotTone.runway,
+                           "\(tool): the runway is drawn in its dot's colour")
 
             XCTAssertEqual(racing.state, .atRisk, "\(tool)")
             XCTAssertEqual(racing.menu.dot, .red, "\(tool)")
@@ -637,9 +638,9 @@ final class WeeklySlotTests: XCTestCase {
     // MARK: The surfaces at 9 % left
 
     /// **The popover agrees with the bar at 9 % left** on both tools. Four days to go: the bar
-    /// holds the red weekly, the hero and its green verdict stay on the five-hour window and
-    /// still state its reset, the strip names the weekly, and the weekly row's hover says it is
-    /// past the line *and* ahead of the week. Three hours to go: the bar shows the countdown, no
+    /// holds the red weekly, and the popover leads with it (owner ruling 2026-12-08) — the hero
+    /// is the weekly in red, its hover says it is past the line *and* ahead of the week, and the
+    /// five-hour is a row with its own figure and reset. Three hours to go: the bar shows the countdown, no
     /// strip, the weekly row reads `on pace`, and nothing says nearly spent.
     func testThePopoverAgreesWithTheBarAtNineLeft() {
         for tool in Tool.allCases {
@@ -658,20 +659,23 @@ final class WeeklySlotTests: XCTestCase {
                                                    forecast: calmForecast, now: now)
                     header = c.header; rows = c.otherLimits?.rows ?? []
                 }
-                return (menu, header, rows.first { $0.label == "Weekly" })
+                return (menu, header, rows.first { $0.label == "Weekly" }
+                    ?? rows.first { $0.id == .primaryWindow })
             }
             let (redBar, redHeader, redRow) = surfaces(4 * day)
             XCTAssertEqual(redBar.fullString, "\(tool.menuBarPrefix) ⚠wk 9% ↻4d", "\(tool)")
-            XCTAssertEqual(redHeader?.heroText, "71%", "\(tool): the hero stays the five-hour")
-            XCTAssertEqual(redHeader?.verdict?.colour, .green, "\(tool)")
-            XCTAssertTrue(redHeader?.verdict?.line2?.contains("3h46m") == true,
-                          "\(tool): the five-hour reset is still reachable")
-            XCTAssertEqual(redHeader?.longLimitStrip?.text,
-                           "Weekly nearly spent — 9% left for 4 days, resets \(Fmt.monthDay(now.addingTimeInterval(4 * day)))",
-                           "\(tool)")
-            XCTAssertEqual(redRow?.explanationLive?.text,
+            XCTAssertEqual(redHeader?.heroText, "9%", "\(tool): the weekly leads")
+            XCTAssertEqual(redHeader?.limitCaption, "Weekly quota left", "\(tool)")
+            XCTAssertEqual(redHeader?.verdict?.colour, .red, "\(tool)")
+            XCTAssertEqual(redHeader?.verdict?.line2, "4 days until the weekly reset", "\(tool)")
+            XCTAssertNil(redHeader?.longLimitStrip, "\(tool)")
+            XCTAssertEqual(redHeader?.heroLive?.text,
                            "*At 91%, past the 90% line and ahead of the week — 43% of it gone.*",
                            "\(tool)")
+            XCTAssertEqual(redRow?.id, .primaryWindow, "\(tool)")
+            XCTAssertEqual(redRow?.value, "71%", "\(tool)")
+            XCTAssertTrue(redRow?.reset?.contains("resets") == true,
+                          "\(tool): the five-hour reset is still reachable")
 
             let (calmBar, calmHeader, calmRow) = surfaces(3 * 3600)
             XCTAssertEqual(calmBar.fullString, "\(tool.menuBarPrefix) 71% ↻3h46m", "\(tool)")

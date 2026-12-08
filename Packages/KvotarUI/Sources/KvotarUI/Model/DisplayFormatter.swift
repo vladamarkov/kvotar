@@ -13,6 +13,20 @@ import KvotarCore
 /// deferred), but their formatting is handled for completeness.
 public enum DisplayFormatter {
 
+    // MARK: Assessment time (owner ruling 2026-12-08)
+
+    /// The instant the long limits and the five-hour window are **assessed** at, when it is not
+    /// the render's own `now`: the time of the evaluation the state and the menu bar were
+    /// decided at. `AppViewModel` sets it around a live popover render, so a popover opened (or
+    /// ticking) between two polls reads the same tiers as the bar and the dot it sits under —
+    /// a weekly that crosses back onto its pace clears on the next poll, everywhere at once,
+    /// rather than in the popover first. Countdowns and freshness stamps keep reading `now`.
+    @TaskLocal static var assessmentTime: Date?
+
+    /// `assessmentTime`, or `now` where no evaluation time is set (the menu bar, which is built
+    /// at the evaluation itself, and every test that does not set one).
+    static func assessedAt(_ now: Date) -> Date { assessmentTime ?? now }
+
     // MARK: State → dot / phase
 
     /// The status-dot colour for a semantic state (UI Spec §1.2). Null-window is `neutral`
@@ -91,7 +105,8 @@ public enum DisplayFormatter {
                     prefix: tool.menuBarPrefix, dot: dot, percentText: block.percentText,
                     timeSlot: block.timeSlot, glyph: glyph, moneySymbol: moneySymbol,
                     longLimits: longLimitReading(tool: tool, state: state, snapshot: snapshot,
-                                                 now: now))
+                                                 now: now),
+                    percentTone: .alert)
             }
             if let monthly = monthlyLayoutLimit(snapshot),
                let usedPct = monthly.usedPercentExact {
@@ -128,10 +143,14 @@ public enum DisplayFormatter {
             let reading = longLimitReading(tool: tool, state: state, snapshot: snapshot, now: now)
             if let block = longLimitBlockShape(tool: tool, state: state, snapshot: snapshot,
                                                now: now) {
+                // Red ink for the weekly's held shape only (`⚠wk 9%`, `⚠wk 0%` — owner ruling
+                // 2026-12-08); the monthly's `⚠mo` keeps ordinary ink.
+                let weekly = block.percentText.hasPrefix("⚠\(longLimitMenuBarScope(.secondary))")
                 return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: repaintDot ?? dot,
                                           percentText: block.percentText,
                                           timeSlot: block.timeSlot, glyph: glyph,
-                                          moneySymbol: moneySymbol, longLimits: reading)
+                                          moneySymbol: moneySymbol, longLimits: reading,
+                                          percentTone: weekly ? .alert : .plain)
             }
             // Otherwise the ordinary string, plus whatever reminders this account owes (§2.1).
             // The slot is the urgent runway, else the steady weekly slot, else the five-hour
@@ -164,7 +183,8 @@ public enum DisplayFormatter {
         if state.isHardBlock,
            let block = weeklyOwnerShape(tool: tool, state: state, snapshot: degraded, now: now) {
             return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
-                                      percentText: block.percentText, timeSlot: nil)
+                                      percentText: block.percentText, timeSlot: nil,
+                                      percentTone: .alert)
         }
         let percent = degraded?.primaryUsedPct.map(Fmt.percentLeft)
         // E10 (locked 2026-07-16, P1-15): the stale-monthly row keeps its percent (a D-35 lower
@@ -193,8 +213,10 @@ public enum DisplayFormatter {
             // survives the staleness that takes the time slot.
             if let block = longLimitBlockShape(tool: tool, state: state, snapshot: degraded,
                                                now: now) {
+                let weekly = block.percentText.hasPrefix("⚠\(longLimitMenuBarScope(.secondary))")
                 return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
-                                          percentText: block.percentText, timeSlot: nil)
+                                          percentText: block.percentText, timeSlot: nil,
+                                          percentTone: weekly ? .alert : .plain)
             }
             return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
                                       percentText: percent, timeSlot: nil)
@@ -224,7 +246,8 @@ public enum DisplayFormatter {
                                    transition: d.transition,
                                    fields: .init(prefix: d.prefix, percent: d.percentText,
                                                  slot: d.timeSlot, slotTone: d.timeSlotTone,
-                                                 slotReserve: d.timeSlotReserve))
+                                                 slotReserve: d.timeSlotReserve,
+                                                 percentTone: d.percentTone))
         }
 
         func singleToolLine(_ display: ToolMenuBarDisplay?) -> [MenuBarRender.TextLine] {
@@ -436,7 +459,8 @@ public enum DisplayFormatter {
             ? weeklySlotReserve + [countdown].compactMap { $0 } : []
         if let runway = urgentRunwaySlot(state: state, snapshot: snapshot, forecast: forecast,
                                          now: now) {
-            return (runway, .plain, reserve)
+            // The runway is drawn in its tool's dot colour (owner ruling 2026-12-08).
+            return (runway, .runway, reserve)
         }
         if let weekly = steadyWeeklySlot(state: state, snapshot: snapshot, now: now) {
             return (weekly, .weekly, reserve)
@@ -459,7 +483,7 @@ public enum DisplayFormatter {
                                          forecast: Forecast?, now: Date) -> String? {
         guard let runway = exhaustionRunwayMinutes(state: state, snapshot: snapshot,
                                                    forecast: forecast, now: now),
-              runway < 60 else { return nil }
+              runway < urgentRunwayMinutes else { return nil }
         return "◔~\(Int(runway.rounded()))m"
     }
 
@@ -919,10 +943,17 @@ public enum DisplayFormatter {
                            monthlyHero: monthlyHero, stale: stale, now: now)
                 : (hero?.id == .monthly
                     ? (stale ? .dropped(.monthlyLayout)
-                             : longLimitCardLive(snapshot?.longLimit(.monthly, now: now),
+                             : longLimitCardLive(snapshot?.longLimit(.monthly,
+                                                                     now: assessedAt(now)),
                                                  tool: tool, snapshot: snapshot, now: now)
                                  ?? .dropped(.monthlyLayout))
-                    : .dropped(.noRunway)),
+                    // A weekly hero explains its own tier, the sentence its row carried.
+                    : (hero?.id == .secondaryWindow && !stale
+                        ? longLimitCardLive(snapshot?.longLimit(.secondary,
+                                                                now: assessedAt(now)),
+                                            tool: tool, snapshot: snapshot, now: now)
+                            ?? .dropped(.noRunway)
+                        : .dropped(.noRunway))),
             // E-01 again — the caption and the primary quota row are the same element, so they
             // share the one derivation rather than each computing a start (Baseline §19).
             windowScopeLive: heroIsPrimary ? primaryWindowLive(snapshot: snapshot, now: now) : nil,
@@ -930,7 +961,7 @@ public enum DisplayFormatter {
             // opens with what is left and what is used whenever a percent is on screen.
             heroBridge: ExplanationRegistry.bridgeLine(utilization: heroSource),
             selection: selection,
-            limitCaption: limitCaption(hero),
+            limitCaption: limitCaption(hero, stale: stale && !state.isHardBlock),
             accountBurn: accountBurn,
             modelWarnings: modelLimitWarnings(selection, now: now),
             // The reset the D-58 caption used to own, now a line of its own under the verdict —
@@ -942,8 +973,8 @@ public enum DisplayFormatter {
             sourceTag: sourceTag,
             // The hero and its meter are about the limit in the hero, so a long-limit rank does
             // not repaint them (REV-96 §5.7) — the same one test the verdict's colour takes.
-            heroCue: dot(for: longLimitScopesPrimary(tool: tool, state: state, snapshot: snapshot,
-                                                     selection: selection) ? .healthy : state),
+            heroCue: heroColour(tool: tool, state: state, snapshot: snapshot,
+                                selection: selection, stale: stale),
             longLimitStrip: longLimitStrip(tool: tool, state: state, selection: selection,
                                            snapshot: snapshot, staleAsOf: staleAsOf, now: now))
     }
@@ -1022,6 +1053,21 @@ public enum DisplayFormatter {
     /// threshold for what deserves the slot, not part of deciding that exhaustion is happening.
     static func exhaustionRunwayMinutes(state: AppState, snapshot: QuotaSnapshot?,
                                         forecast: Forecast?, now: Date) -> Double? {
+        // The exhaustion arm is the primary series' and renders only under a primary hero — a
+        // weekly that leads the popover must never sit over a five-hour runway (Baseline §15.2).
+        // `weeklyLead` is the one place the popover's lead is decided, and it reads the arm
+        // below without going through hero selection, so neither calls back into the other.
+        guard let runway = primaryExhaustionRunway(state: state, snapshot: snapshot,
+                                                   forecast: forecast, now: now),
+              weeklyLead(tool: snapshot?.tool ?? .claude, state: state, snapshot: snapshot,
+                         forecast: forecast, now: now) == nil else { return nil }
+        return runway
+    }
+
+    /// The pre-emption list and the arm's own test, without the question of which limit leads
+    /// — what `weeklyLead` reads to decide whether an urgent runway keeps the five-hour on top.
+    private static func primaryExhaustionRunway(state: AppState, snapshot: QuotaSnapshot?,
+                                                forecast: Forecast?, now: Date) -> Double? {
         let util = snapshot?.primaryUsedPct
         if monthlyLayoutLimit(snapshot) != nil { return nil }
         if state == .spendControl { return nil }
@@ -1029,21 +1075,69 @@ public enum DisplayFormatter {
         if state == .idleFallback { return nil }
         if state == .overQuota || (util ?? 0) >= 100 { return nil }
         // The long-limit ranks say nothing about the five-hour window's runway, so they never
-        // select the exhaustion row (REV-96 §2.4 — the strip carries the long limit instead).
+        // select the exhaustion row (REV-96 §2.4).
         if state == .limitNearlySpent || state == .limitAheadOfPace { return nil }
         if snapshot?.isLowAllowanceShape == true { return nil }
-        // STEP_176: the exhaustion arm is the primary series' and renders only under a primary
-        // hero — a promoted weekly/model/monthly hero must never sit over a five-hour runway
-        // (Baseline §15.2). Generalises the `.weeklyElevated` line above; under the state-first
-        // rule a promotion happens only when the primary is calm, so this changes no live case
-        // and exists so the two surfaces stay level by construction.
-        if selectLimit(tool: snapshot?.tool ?? .claude, state: state, snapshot: snapshot,
-                       forecast: forecast, now: now).hero?.id != .primaryWindow { return nil }
-        guard let runway = forecast?.runwayMinutes, runway > 0,
-              let minutesToReset = snapshot?.primaryResetsAt.map({ $0.timeIntervalSince(now) / 60 }),
-              minutesToReset > 0, runway < minutesToReset,
-              snapshot?.paceExceeded(now: now) == true else { return nil }
-        return runway
+        // The arm itself is Core's (`exhaustionBeforeReset`), the same derivation the five-hour
+        // assessment behind the `5-hour` row and the weekly notice reads.
+        return snapshot?.exhaustionBeforeReset(forecast: forecast, now: now)
+    }
+
+    /// Why the **weekly** leads the popover, when it does (owner ruling 2026-12-08): the popover
+    /// opens on the limit that owns the menu-bar warning.
+    public enum WeeklyLead: Hashable, Sendable {
+        /// The steady amber `wk30%` slot is showing.
+        case aheadOfPace
+        /// The held red `⚠wk 9%` is showing.
+        case nearlySpent
+        /// The weekly is what stopped the account (`⚠wk 0%`).
+        case blocked
+    }
+
+    /// Whether the secondary weekly owns the menu-bar warning, and so leads the popover: its held
+    /// block or red shape is the bar's string, or its steady amber slot is the bar's slot (an
+    /// urgent five-hour runway takes that slot back, and with it the popover). A five-hour red
+    /// state never reaches here with a weekly lead — At risk and Bad timing hide the amber slot,
+    /// and they outrank the weekly's red. `nil` for a weekly-only plan, whose weekly is the
+    /// primary and the hero already, and on a stale render, which has no live owner.
+    static func weeklyLead(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                           forecast: Forecast?, now: Date) -> WeeklyLead? {
+        let at = assessedAt(now)
+        switch state {
+        case .overQuota, .spendControl:
+            return snapshot?.blockEpisode?.limit == .secondary ? .blocked : nil
+        case .limitNearlySpent:
+            return weeklyOwnerShape(tool: tool, state: state, snapshot: snapshot, now: at) != nil
+                ? .nearlySpent : nil
+        default:
+            guard steadyWeeklySlot(state: state, snapshot: snapshot, now: at) != nil else {
+                return nil
+            }
+            if let runway = primaryExhaustionRunway(state: state, snapshot: snapshot,
+                                                    forecast: forecast, now: at),
+               runway < urgentRunwayMinutes { return nil }
+            return .aheadOfPace
+        }
+    }
+
+    /// §1.3's urgency cap: a runway under this many minutes takes the bar's slot.
+    static let urgentRunwayMinutes = 60.0
+
+    /// **The hero's colour describes the hero limit, and only it** (owner ruling 2026-12-08).
+    /// A weekly that leads paints the number and meter in its own tier; a stale hero is neutral
+    /// (a confirmed block keeps its red); a five-hour hero under a long-limit rank keeps the
+    /// five-hour's colour (`longLimitScopesPrimary`) — the rank is about another limit.
+    static func heroColour(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                           selection: AccountLimitSelection, stale: Bool) -> StatusDot {
+        if stale, !state.isHardBlock { return .grey }
+        if case .weeklyLead(let lead) = selection.heroReason {
+            switch lead {
+            case .aheadOfPace: return .amber
+            case .nearlySpent, .blocked: return .red
+            }
+        }
+        return dot(for: longLimitScopesPrimary(tool: tool, state: state, snapshot: snapshot,
+                                               selection: selection) ? .healthy : state)
     }
 
     /// **True while a long-limit rank owns the colour and the primary window owns the header**
@@ -1107,6 +1201,45 @@ public enum DisplayFormatter {
         let colour = dot(for: scopedToPrimary ? .healthy : state)
         let util = snapshot?.primaryUsedPct
         let reset = snapshot?.primaryResetsAt
+        // **A weekly that leads the popover speaks first** (owner ruling 2026-12-08), ahead of
+        // the monthly layout and the null five-hour window: Claude's overnight reading has no
+        // five-hour window, and a weekly that is stopping the account, or about to, must not read
+        // `No active session` or a monthly balance. A confirmed weekly block stays ahead of the
+        // reconnecting and sign-in-expired lines too — a block cannot un-happen while you wait.
+        if selection.hero?.id == .secondaryWindow {
+            if case .weeklyLead(let lead) = selection.heroReason, lead != .blocked {
+                return weeklyLeadVerdict(lead, snapshot: snapshot, now: now)
+            }
+            if case .blocked = selection.heroReason, state == .overQuota {
+                return overQuotaVerdict(tool: tool, snapshot: snapshot, colour: colour,
+                                        clock: reset.map { Fmt.clockDay($0, from: now) },
+                                        countdown: reset.flatMap { Fmt.countdown(to: $0, from: now) },
+                                        stale: stale, now: now)
+                    .tagged(.overQuota)
+            }
+        }
+        // **The stale header says when it last knew, and nothing about now** (owner ruling
+        // 2026-12-08): `Last reading at 9:15 pm.` over `Waiting for a fresh reading`, in neutral
+        // ink, with no forecast. The more specific conditions keep their own lines — an expired
+        // sign-in and a reconnecting source say what is wrong, a confirmed block (above, and the
+        // over-quota branch below) still says it is a block — and the monthly layout keeps its
+        // D-35 stale grammar.
+        if stale, let staleAsOf, selection.hero?.usedPercent != nil,
+           selection.hero?.id == .primaryWindow || selection.hero?.id == .secondaryWindow,
+           !state.isHardBlock, monthlyLayoutLimit(snapshot) == nil,
+           !verdictRemovedAsNotStarted(snapshot: snapshot, selection: selection) {
+            if case .credentialExpired = freezeReason {
+                return HeaderVerdict(line1: claudeExpiredLine(snapshot),
+                                     colour: .grey, line2: "—", family: .signInExpired)
+            }
+            if case .rateLimited = freezeReason {
+                return HeaderVerdict(line1: "Reconnecting…", colour: .grey, line2: "—",
+                                     family: .reconnecting)
+            }
+            return HeaderVerdict(
+                line1: "Last reading at \(Fmt.clockPastInSentence(staleAsOf, from: now)).",
+                colour: .grey, line2: "Waiting for a fresh reading", family: .unknown)
+        }
         let clock = reset.map { Fmt.clockDay($0, from: now) }
         let countdown = reset.flatMap { Fmt.countdown(to: $0, from: now) }
         // E-08's cards are prose, so they take the **spaced** countdown the anatomy uses (§5.3) —
@@ -1363,6 +1496,30 @@ public enum DisplayFormatter {
                              detailLive: detail(.nothingBurning, missing: .noBurn))
     }
 
+    /// The verdict of a weekly that leads the popover (owner ruling 2026-12-08). Its colour is
+    /// the weekly's own tier — the hero's colour describes the hero — and its detail is the time
+    /// to the weekly reset, in the display's time words (a countdown under 48 hours, whole days
+    /// rounded up above).
+    static func weeklyLeadVerdict(_ lead: WeeklyLead, snapshot: QuotaSnapshot?,
+                                  now: Date) -> HeaderVerdict {
+        let line2 = snapshot?.secondaryResetsAt
+            .flatMap { weeklyResetPhrase($0, now: now) }
+            .map { "\($0) until the weekly reset" }
+        switch lead {
+        case .aheadOfPace:
+            return HeaderVerdict(line1: "At this week’s pace, it will run out before reset.",
+                                 colour: .amber, line2: line2, family: .weeklyWarning)
+        case .nearlySpent, .blocked:
+            return HeaderVerdict(line1: "Nearly spent. At this week’s pace, it will run out early.",
+                                 colour: .red, line2: line2, family: .weeklyWarning)
+        }
+    }
+
+    /// `3 days` / `14h 5m` — how far a weekly's reset is, in the display's one time grammar.
+    static func weeklyResetPhrase(_ reset: Date, now: Date) -> String? {
+        Fmt.daysLong(reset, from: now) ?? Fmt.countdown(to: reset, from: now, spaced: true)
+    }
+
     /// Over-quota verdict + detail (Baseline §7.1 / UI Spec §2.2a). The **blocked** row is the
     /// merged D-31 template (STEP_39): §7.1 cases 2 and 3, any measured > 100 without credits,
     /// and every Codex over-quota read one advisory string — "Stopped — quota returns at [t]" —
@@ -1385,7 +1542,6 @@ public enum DisplayFormatter {
         // tester's block that clock was three days early.
         let episode = snapshot?.blockEpisode
         let blockingIsSecondary = episode?.limit == .secondary
-        let bothWindowsSpent = blockingIsSecondary && (snapshot?.primaryUsedPct ?? 0) >= 100
         // The blocking limit's own reset — a weekly's is days out, so it is named as a date.
         let blockClock: String? = blockingIsSecondary
             ? snapshot?.secondaryResetsAt.map(Fmt.monthDay) : clock
@@ -1397,25 +1553,19 @@ public enum DisplayFormatter {
             // No known reset time (rare: block flag with a null window) → degrade gracefully,
             // never fabricate a clock.
             let line1: String
-            if bothWindowsSpent {
-                line1 = blockClock.map { "Stopped — both windows spent, resets \($0)" }
-                    ?? "Stopped — both windows spent"
-            } else if blockingIsSecondary {
-                line1 = blockClock.map { "Stopped — weekly spent, resets \($0)" }
-                    ?? "Stopped — weekly spent"
+            if blockingIsSecondary {
+                // The weekly leads the popover in its block (owner ruling 2026-12-08), so its
+                // line is about the weekly alone; the five-hour row underneath carries its own
+                // figure and reset, marked blocked by the weekly.
+                line1 = "Weekly quota exhausted."
             } else {
                 line1 = clock.map { "Stopped — quota returns at \($0)" }
                     ?? "Stopped — new requests blocked"
             }
             var tokens = ["blocked"]
-            if bothWindowsSpent {
-                // Both clocks, so the two can be compared — the five-hour frees nothing while the
-                // weekly holds, and that is the whole point of naming them together.
-                if let clock { tokens.append("5-hour resets \(clock)") }
-                if let blockClock { tokens.append("weekly \(blockClock)") }
-                if let blockCountdown { tokens.append("in \(blockCountdown)") }
-            } else if blockingIsSecondary {
-                if let blockCountdown { tokens.append("in \(blockCountdown)") }
+            if blockingIsSecondary {
+                let phrase = episode.flatMap { weeklyResetPhrase($0.limitResetsAt, now: now) }
+                tokens = [phrase.map { "Resets in \($0)" } ?? "—"]
             } else {
                 if let clock { tokens.append("resets \(clock)") }
                 if let countdown { tokens.append("in \(countdown)") }

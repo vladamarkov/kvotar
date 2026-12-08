@@ -155,6 +155,9 @@ public enum HeroReason: Hashable, Sendable {
     case stateWarning
     /// A more urgent non-primary limit was promoted over a calm primary.
     case promoted
+    /// The secondary weekly owns the menu-bar warning, so it leads the popover (owner ruling
+    /// 2026-12-08).
+    case weeklyLead(DisplayFormatter.WeeklyLead)
     /// No warning: the populated primary.
     case primaryDefault
     /// No warning and no primary: the weekly.
@@ -314,6 +317,9 @@ public struct OtherLimitRow: Sendable, Equatable {
     /// which of three rows it meant. Never set in a block — there the blocking limit has the hero,
     /// and nothing in this section is the thing being talked about.
     public let isHighlighted: Bool
+    /// True on a stale weekly row (owner ruling 2026-12-08): the last figure, dated, in muted
+    /// ink, with a grey dot and no tier word.
+    public let isStale: Bool
 
     public init(id: AccountLimitID, label: String, value: String, cue: StatusDot?,
                 detail: String? = nil, reset: String?, resetAccessibilityText: String? = nil,
@@ -323,7 +329,8 @@ public struct OtherLimitRow: Sendable, Equatable {
                 explanationBridge: ExplanationLive? = nil,
                 resetExplanation: ExplanationElement? = nil,
                 isBlocked: Bool = false,
-                isHighlighted: Bool = false) {
+                isHighlighted: Bool = false,
+                isStale: Bool = false) {
         self.id = id
         self.label = label
         self.value = value
@@ -338,6 +345,7 @@ public struct OtherLimitRow: Sendable, Equatable {
         self.resetExplanation = resetExplanation
         self.isBlocked = isBlocked
         self.isHighlighted = isHighlighted
+        self.isStale = isStale
     }
 }
 

@@ -36,38 +36,33 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
 
     // MARK: Same-limit identity
 
-    /// **REV-96 §2.4 (STEP_194) replaces the weekly promotion with a strip.** A nearly-spent
-    /// weekly no longer takes the header: the five-hour number the reader is spending against
-    /// keeps it, its verdict is scoped to say so, and the weekly speaks in one red line under it.
-    func testNearlySpentWeeklyKeepsTheFiveHourHeroAndTakesAStrip() {
+    /// **A red weekly leads the popover** (owner ruling 2026-12-08): the weekly is the hero in
+    /// its own red, its verdict is about the week, there is no strip, and the five-hour stays a
+    /// row with its percentage, its own colour and its reset.
+    func testNearlySpentWeeklyLeadsThePopoverAndKeepsTheFiveHourAsARow() {
         let s = snapshot(used: 0, weekly: 91)
         let header = DisplayFormatter.header(tool: .claude, state: .limitNearlySpent, snapshot: s,
                                              forecast: forecast(), now: now)
-        XCTAssertEqual(header.limit?.id, .primaryWindow)
-        XCTAssertEqual(header.heroText, "100%", "the number is the five-hour's, whole")
-        XCTAssertEqual(header.limitCaption, "5-hour quota left")
-        XCTAssertEqual(header.heroExplanation, .heroPercent)
-        XCTAssertEqual(header.verdict?.line1, "Safe at this pace — 5-hour reset comes first",
-                       "scoped, so it cannot be read as *you are fine*")
-        XCTAssertEqual(header.verdict?.colour, .green,
-                       "a weekly rank must not paint a sentence about the five-hour window red")
-        let strip = try! XCTUnwrap(header.longLimitStrip)
-        XCTAssertEqual(strip.limitID, .secondaryWindow)
-        XCTAssertEqual(strip.cue, .red)
-        XCTAssertEqual(strip.text, "Weekly nearly spent — 9% left for 5 days, resets "
-                       + Fmt.monthDay(now.addingTimeInterval(5 * 86_400)))
-        // The weekly sits in Other Limits with its place in the week — and **without** the tier
-        // word, because the strip four lines above it is about this row (REV-98 §2.5(c)).
+        XCTAssertEqual(header.limit?.id, .secondaryWindow)
+        XCTAssertEqual(header.heroText, "9%")
+        XCTAssertEqual(header.limitCaption, "Weekly quota left")
+        XCTAssertEqual(header.heroExplanation, .secondaryWindow)
+        XCTAssertEqual(header.verdict?.line1,
+                       "Nearly spent. At this week’s pace, it will run out early.")
+        XCTAssertEqual(header.verdict?.line2, "5 days until the weekly reset")
+        XCTAssertEqual(header.verdict?.colour, .red)
+        XCTAssertEqual(header.heroCue, .red, "the hero's colour is the hero limit's")
+        XCTAssertNil(header.longLimitStrip, "the weekly's verdict is the hero's; no strip")
+        XCTAssertTrue(header.heroDetails.isEmpty, "the reset is in the verdict's detail, once")
         let state = DisplayFormatter.claude(state: .limitNearlySpent, snapshot: s,
                                             forecast: forecast(),
                                             localAttribution: nil, now: now)
-        XCTAssertEqual(state.otherLimits?.rows.map(\.id), [.secondaryWindow])
-        XCTAssertEqual(state.otherLimits?.rows[0].value, "9%")
-        XCTAssertEqual(state.otherLimits?.rows[0].isHighlighted, true)
-        XCTAssertEqual(state.otherLimits?.rows[0].cue, .red, "the row takes the strip's tier")
-        XCTAssertEqual(state.otherLimits?.rows[0].reset,
-                       "resets \(Fmt.monthDay(now.addingTimeInterval(5 * 86_400))) · day 3 of 7")
-        XCTAssertEqual(state.otherLimits?.rows[0].explanation, .secondaryWindow)
+        XCTAssertEqual(state.otherLimits?.rows.map(\.id), [.primaryWindow])
+        let row = try! XCTUnwrap(state.otherLimits?.rows.first)
+        XCTAssertEqual(row.label, "5-hour")
+        XCTAssertEqual(row.value, "100%")
+        XCTAssertEqual(row.cue, .green)
+        XCTAssertEqual(row.reset, "resets \(Fmt.clockDay(s.primaryResetsAt!, from: now))")
     }
 
     func testPrimaryHeroIsUnchangedFromBeforeAndListsTheWeekly() {
