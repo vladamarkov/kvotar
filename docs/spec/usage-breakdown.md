@@ -912,6 +912,7 @@ Every step is built. The evidence rows are what is not known yet.
 | Gap | Today | Proposed fix |
 |---|---|---|
 | One real Codex history read | The maintainer's authorised live read on 2026-12-07 returned 200 and saved two periods, and the meter did not change. Under the adjoining rule `Last week` showed the assumed week; since step G it is OpenAI's own previous week, from that saved reply, which has been checked on fixtures with the real gapped shape only. The reply's period id field (`id`, else `period_id`) and its time format are still read leniently | Look at the running build: `Last week` should be 25 Nov 15:41 → 2 Dec 15:41 with the product switch, and no request on later eligible cycles |
+| The seven-day cutoff read before the attempt is spent | The history check takes the time once, before it reads the store; if `Last week` ages out in the seconds between that check and the day's attempt being reserved, one request can still go out for a week that has just turned seven days old | None planned: it is late, not wrong, and a recheck would add shared timing state |
 | An old complete week can persist for the whole current window | If the Mac missed the week after it (no record) and only an older report is saved, the newest known week is the older one; if it is complete the gate is closed and nothing discovers the newer week until this week ends. Its title shows its dates, so it never passes as the week just before this one | A discovery request with its own cadence, as its own item |
 | A refusal lifted only by a change seen while running | A 401 or 403 stops the read for that account until Kvotar, while running, sees the sign-in file change and then proves the account, also when the refusal was kept from before a relaunch; a sign-in changed while Kvotar was closed is not seen | None planned; Codex's own token renewal is such a change |
 | A linked sign-in gets no history | When `~/.codex/auth.json` or the Codex home folder is a link, its continuity cannot be checked by `stat`, so that account's finished weeks are never read | None planned; Codex writes a plain file |
@@ -1240,8 +1241,11 @@ Step G:
   `testWhatIsMissingAcrossAGap`, `testWhatIsMissing`;
   `ProductSplitResolutionTests.testAGappedCodexWeekIsOpenAIsWeek`,
   `testAGappedCodexWeekNeedsNoCurrentRecord`, `testAnUnfinishedRecordNeverDisplacesAFinishedWeek`,
-  `testACodexWeekCutShortEndsAtOpenAIsEnd`, `testAGappedClaudeWeekStaysAssumed`;
-  `LocalPeriodReportTests.testACodexReportEndingInsideThisWeekIsClampedSoARequestCountsOnce`.
+  `testACodexWeekCutShortEndsAtOpenAIsEnd`, `testAGappedClaudeWeekStaysAssumed`,
+  `testASavedReportWhoseDatesRunBackwardsIsKnownButAssumed`,
+  `testASavedReportInsideThisWeeksFirstMinuteIsThisWeeks`;
+  `LocalPeriodReportTests.testACodexReportEndingInsideThisWeekIsClampedSoARequestCountsOnce`,
+  `testACodexRecordEndingInsideThisWeekNeverCountsARequestTwice`.
 - One unit on screen: `PollCoordinator.keepingCodexLastWeek` at a windows-only refresh, the
   retry handing the span over with the products (`AppViewModel.applyProducts(…, spans:)`).
   Tests `PollCoordinatorCodexHistoryTests.testAFirstSaveUnderAnAssumedWeekShowsWithTheNextReading`,
