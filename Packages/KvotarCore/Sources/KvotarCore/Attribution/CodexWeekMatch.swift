@@ -91,8 +91,8 @@ public enum CodexWeekMatch {
     ///    and whose scheduled reset is more than 60 s before the current window's (`current`'s,
     ///    else `readingReset`). A saved week that is week-wide, has an end at most 60 s past
     ///    `thisWeekStart`, and matches no record, or only a non-current record that is not a
-    ///    candidate and belongs to an earlier week (its reset more than 60 s before the current
-    ///    window's); one that matches a candidate record is that record's week. With no
+    ///    candidate and belongs to an earlier week (its reset more than 60 s before
+    ///    `readingReset`); one that matches a candidate record is that record's week. With no
     ///    `thisWeekStart`, records only.
     /// 2. The newest by end wins: a record's end (observed, else scheduled), a saved week's
     ///    `ends_at`.
@@ -140,15 +140,15 @@ public enum CodexWeekMatch {
                       let scheduled = report.scheduledEnd else { continue }
                 let close = records.filter { isNear(scheduled, $0) }
                 // A report matching an eligible record is that record's week; one matching the
-                // current record, or any record of the current reset (a restored poll finds no
-                // linked current record), is this week's; one near two records claims nothing.
+                // current record, or any record within 60 s of the reading's own reset (a
+                // restored poll finds no linked current record), is this week's; one near two records claims nothing.
                 // One whose only match is an earlier week's record that has not finished (its
                 // replacement's write was lost) is taken on its own dates, so that record never
                 // hides it; it keeps that record, so two such reports stay ambiguous.
                 if let only = close.first {
                     let onlyReset = only.scheduledResetExact ?? only.scheduledResetAt
                     guard close.count == 1, only.id != current?.id,
-                          onlyReset < currentReset.addingTimeInterval(-tolerance),
+                          onlyReset < readingReset.addingTimeInterval(-tolerance),
                           !eligible.contains(only.id) else { continue }
                 }
                 candidates.append(.report(report, end: end, of: close.first))

@@ -256,6 +256,15 @@ final class CodexWeekMatchTests: XCTestCase {
                                 end: thisStart.addingTimeInterval(20))
         let choice = choose(current: nil, records: [currentRecord], reports: [straddling])
         XCTAssertEqual(choice, .none)
+        // With the current record found: the poll reports 08:52:00, the current record keeps
+        // 08:52:55, and the report's only matching record ends at 08:51:20 with no observed end.
+        // Measured from the reading, that record is 40 s away, so it is this week's too.
+        let found = record(21, reset: thisReset.addingTimeInterval(55))
+        let near = record(22, reset: thisReset.addingTimeInterval(-40))
+        let oneMinute = report("near", start: thisStart.addingTimeInterval(-40),
+                               end: thisStart.addingTimeInterval(20))
+        XCTAssertEqual(choose(current: found, records: [found, near], reports: [oneMinute]),
+                       .none)
         // Days apart, the lost write's record does not hide the report (the failed-write case).
         let replaced = record(14, reset: d("2026-12-09T16:00:00Z"))
         let early = report("replaced", start: d("2026-12-02T16:00:00Z"),
