@@ -46,7 +46,7 @@ public enum DisplayFormatter {
 
     /// The one-tool menu-bar slot for a classified state. *(D-113 — STEP_172: the `localActive`
     /// parameter is gone. The §1.3 runway slot no longer asks whether tokens are flowing locally;
-    /// it reads the popover's own exhaustion decision — see `menuBarTimeSlot`.)*
+    /// it reads the popover's own exhaustion decision — see `menuBarSlot`.)*
     public static func toolMenuBar(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                    forecast: Forecast?,
                                    glyph: MoneyGlyph = .none,
@@ -79,12 +79,13 @@ public enum DisplayFormatter {
             // Both tools since STEP_47 (REV-40/D-36): purely data-driven — Codex
             // `individualLimit` and the Claude Enterprise spend meter ride one grammar
             // (`CL 58% ↻16d`); the E8 clause was authored per-layout, not per-tool.
-            // **A weekly block holds the bar whatever the five-hour window is doing** (owner
-            // ruling 2026-12-08). Claude's ordinary overnight reading is a null five-hour window
-            // under a live weekly, so testing for a missing five-hour percent first drew
-            // `—— est` over a weekly that is stopping the account. Only the weekly's own block is
-            // taken first: a monthly block on the monthly layout keeps that layout's string.
-            if let block = weeklyBlockShape(tool: tool, state: state, snapshot: snapshot,
+            // **A weekly that owns the warning holds the bar whatever the five-hour window is
+            // doing** (owner ruling 2026-12-08) — a weekly block, or a red weekly. Claude's
+            // ordinary overnight reading is a null five-hour window under a live weekly, so
+            // testing for a missing five-hour percent first drew `—— est`, or the monthly
+            // layout's balance, over a weekly that is stopping the account. Only the weekly is
+            // taken first: a monthly block or a red monthly keeps the monthly layout's string.
+            if let block = weeklyOwnerShape(tool: tool, state: state, snapshot: snapshot,
                                             now: now) {
                 return ToolMenuBarDisplay(
                     prefix: tool.menuBarPrefix, dot: dot, percentText: block.percentText,
@@ -154,6 +155,14 @@ public enum DisplayFormatter {
                                     snapshot: QuotaSnapshot?,
                                     now: Date = Date()) -> ToolMenuBarDisplay {
         let degraded = degradeExpiredWindows(snapshot, now: now)
+        // A weekly block keeps its shape while stale even when the five-hour window under it
+        // has ended, and over a monthly pool (owner ruling 2026-12-08): the block is the
+        // weekly's, and its reset is still ahead or the degradation above would have removed it.
+        // Name only, like every other stale-keep — a cached countdown would lie.
+        if let block = weeklyOwnerShape(tool: tool, state: state, snapshot: degraded, now: now) {
+            return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
+                                      percentText: block.percentText, timeSlot: nil)
+        }
         let percent = degraded?.primaryUsedPct.map(Fmt.percentLeft)
         // E10 (locked 2026-07-16, P1-15): the stale-monthly row keeps its percent (a D-35 lower
         // bound — monthly quota is monotone for the whole period) *and* its `↻Nd` reset slot
@@ -172,14 +181,6 @@ public enum DisplayFormatter {
             }
             return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: .grey,
                                       percentText: Fmt.percentLeft(usedPct), timeSlot: slot)
-        }
-        // A weekly block keeps its shape while stale even when the five-hour window under it
-        // has ended (owner ruling 2026-12-08): the block is the weekly's, and its reset is still
-        // ahead or the degradation above would have removed it. Name only, like every other
-        // stale-keep — a cached countdown would lie.
-        if let block = weeklyBlockShape(tool: tool, state: state, snapshot: degraded, now: now) {
-            return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
-                                      percentText: block.percentText, timeSlot: nil)
         }
         if state.isHardBlock, let percent {
             // A long-limit block keeps saying *which* limit while the reading behind it ages
@@ -377,12 +378,23 @@ public enum DisplayFormatter {
         return ("⚠\(scope) 0%", slot)
     }
 
-    /// `longLimitBlockShape` for a confirmed **weekly** block only — the one the live and stale
-    /// menu-bar paths take before they look at the five-hour window at all.
-    static func weeklyBlockShape(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+    /// `longLimitBlockShape` where the **secondary weekly** owns the bar — a confirmed weekly
+    /// block, or a red weekly that leads the ranking — the one the live and stale menu-bar paths
+    /// take before they look at the five-hour window or the monthly layout at all. Claude's
+    /// ordinary reading after five idle hours has no five-hour window, and a weekly that is
+    /// stopping the account, or about to, must not read `—— est` or a monthly balance then.
+    static func weeklyOwnerShape(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                  now: Date) -> (percentText: String, timeSlot: String?)? {
-        guard state == .overQuota || state == .spendControl,
-              snapshot?.blockEpisode?.limit == .secondary else { return nil }
+        switch state {
+        case .overQuota, .spendControl:
+            guard snapshot?.blockEpisode?.limit == .secondary else { return nil }
+        case .limitNearlySpent:
+            guard snapshot?.longLimitsRanked(now: now).first?.limit == .secondary else {
+                return nil
+            }
+        default:
+            return nil
+        }
         return longLimitBlockShape(tool: tool, state: state, snapshot: snapshot, now: now)
     }
 
@@ -410,19 +422,34 @@ public enum DisplayFormatter {
     }
 
     /// The steady row's slot and what it is saying: the urgent runway `◔~[n]m` while it
-    /// matters, else the steady weekly slot, else the five-hour countdown. A weekly slot carries
-    /// the countdown it stands in for, so the item reserves the wider of the two.
+    /// matters, else the steady weekly slot, else the five-hour countdown. On a reading whose
+    /// weekly could take the slot, every one of them reserves the same templates — the widest
+    /// five-hour countdown and the widest weekly slot — plus the countdown itself, so the item
+    /// is one width before the warning, during it and after it.
     static func menuBarSlot(state: AppState, snapshot: QuotaSnapshot?, forecast: Forecast?,
-                            now: Date) -> (text: String?, tone: MenuBarSlotTone, reserve: String?) {
+                            now: Date) -> (text: String?, tone: MenuBarSlotTone, reserve: [String]) {
+        let countdown = resetCountdownSlot(snapshot: snapshot, now: now)
+        let reserve = weeklySlotCanShow(snapshot: snapshot, now: now)
+            ? weeklySlotReserve + [countdown].compactMap { $0 } : []
         if let runway = urgentRunwaySlot(state: state, snapshot: snapshot, forecast: forecast,
                                          now: now) {
-            return (runway, .plain, nil)
+            return (runway, .plain, reserve)
         }
-        let countdown = resetCountdownSlot(snapshot: snapshot, now: now)
         if let weekly = steadyWeeklySlot(state: state, snapshot: snapshot, now: now) {
-            return (weekly, .weekly, countdown)
+            return (weekly, .weekly, reserve)
         }
-        return (countdown, .plain, nil)
+        return (countdown, .plain, reserve)
+    }
+
+    /// What a slot that can turn into the weekly slot reserves: a five-hour window's widest
+    /// countdown and the widest weekly slot — at most half the week is left when it shows.
+    static let weeklySlotReserve = ["↻4h59m", "wk50%"]
+
+    /// Whether this reading's slot could ever be the steady weekly slot: a five-hour percent over
+    /// a secondary weekly that is assessed.
+    private static func weeklySlotCanShow(snapshot: QuotaSnapshot?, now: Date) -> Bool {
+        guard let snapshot, snapshot.primaryUsedPct != nil else { return false }
+        return snapshot.longLimit(.secondary, now: now) != nil
     }
 
     private static func urgentRunwaySlot(state: AppState, snapshot: QuotaSnapshot?,
@@ -437,18 +464,6 @@ public enum DisplayFormatter {
         guard let reset = snapshot?.primaryResetsAt,
               let cd = Fmt.countdown(to: reset, from: now) else { return nil }
         return "↻\(cd)"
-    }
-
-    static func menuBarTimeSlot(state: AppState, snapshot: QuotaSnapshot?, forecast: Forecast?,
-                                now: Date) -> String? {
-        if let runway = exhaustionRunwayMinutes(state: state, snapshot: snapshot,
-                                                forecast: forecast, now: now), runway < 60 {
-            return "◔~\(Int(runway.rounded()))m"
-        }
-        if let reset = snapshot?.primaryResetsAt, let cd = Fmt.countdown(to: reset, from: now) {
-            return "↻\(cd)"
-        }
-        return nil
     }
 
     // MARK: Popover — Claude (UI Spec Part 1 §2)
@@ -969,7 +984,7 @@ public enum DisplayFormatter {
     /// separately and disagreed in the field: 2026-09-08, Claude at 5% left with an 11-minute
     /// runway and a reset 64 minutes out rendered `Won't make it — you'll be blocked in ~11m` in
     /// the popover and `CL 5% ↻1h04m` in the bar, because the bar demanded recent local tokens
-    /// on top (retired here — see `menuBarTimeSlot`) and did not require a positive runway.
+    /// on top (retired here — see `menuBarSlot`) and did not require a positive runway.
     ///
     /// Two parts, in `headerVerdict`'s own order. **Pre-emption** — the states whose branch owns
     /// the header *above* the exhaustion arm; there they have already returned, so the guards are
