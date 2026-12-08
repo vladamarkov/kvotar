@@ -209,7 +209,7 @@ public enum ExplanationRegistry {
             return filled(codexPrimaryWindowTemplate, grain: grain)
 
         case (.secondaryWindow, .claude):
-            return "**Weekly window.** A second, longer quota on top of the 5-hour one. You need room in both; the tighter one sets the verdict and the colour."
+            return "**Weekly window.** A second quota over the 5-hour one; you need room in both. Ahead of pace or nearly spent, it leads the popover; spent, it blocks."
         case (.secondaryWindow, .codex):
             return filled(codexSecondaryWindowTemplate, grain: grain)
 
@@ -343,7 +343,7 @@ public enum ExplanationRegistry {
 
     /// The Codex E-02 cell with its `[grain]` placeholder intact.
     static let codexSecondaryWindowTemplate =
-        "**Weekly window.** A second, longer quota on top of the [grain] one. You need room in both; the tighter one sets the verdict and the colour."
+        "**Weekly window.** A second quota over the [grain] one; you need room in both. Ahead of pace or nearly spent, it leads the popover; spent, it blocks."
 
     /// The Codex E-14 cell with its `[grain]` placeholder intact.
     static let codexWeeklyResetTemplate =

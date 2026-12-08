@@ -366,7 +366,12 @@ extension DisplayFormatter {
             hero = nil
             reason = .none
         }
-        let others = all.filter { $0.id != hero?.id }
+        // A five-hour slot with no reading is the `——` placeholder of a hero, never a row: when
+        // the weekly leads or blocks over Claude's overnight shape, an absent five-hour reading
+        // creates no `5-hour —` line underneath (owner ruling 2026-12-08).
+        let others = all.filter {
+            $0.id != hero?.id && !($0.id == .primaryWindow && $0.usedPercent == nil)
+        }
         return AccountLimitSelection(hero: hero, heroReason: reason, others: others)
     }
 
