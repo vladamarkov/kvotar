@@ -14,14 +14,15 @@ final class UserNotificationPresenterTests: XCTestCase {
                           credits: Decimal? = nil, limitCents: Int? = nil,
                           currency: String? = nil,
                           episode: BlockEpisode? = nil,
-                          longLimit: LongLimitAssessment? = nil) -> NotificationDecision {
+                          longLimit: LongLimitAssessment? = nil,
+                          fiveHour: FiveHourAssessment? = nil) -> NotificationDecision {
         NotificationDecision(tool: tool, eventType: event, windowStart: 1_756_000_000,
                              copyVariant: variant, utilizationPct: util, runwayMinutes: runway,
                              resetsAt: resetsAt, primaryWindowSeconds: nil, deltaPct: delta,
                              model: nil, project: nil, surfaces: surfaces,
                              extraUsageUsedCredits: credits, extraUsageMonthlyLimit: limitCents,
                              extraUsageCurrency: currency,
-                             blockEpisode: episode, longLimit: longLimit)
+                             blockEpisode: episode, longLimit: longLimit, fiveHour: fiveHour)
     }
 
     private func title(_ d: NotificationDecision) -> String {
@@ -289,19 +290,41 @@ final class UserNotificationPresenterTests: XCTestCase {
 
     // MARK: Event 9 — Limit nearly spent (UI Spec §4.1 event 9)
 
+    /// A five-hour window whose own clocks say its reset comes first.
+    private func fiveHour(_ outlook: FiveHourAssessment.Outlook, used: Double = 36,
+                          runway: Double? = nil) -> FiveHourAssessment {
+        FiveHourAssessment(usedPct: used, resetsAt: Date().addingTimeInterval(120 * 60),
+                           runwayMinutes: runway, outlook: outlook)
+    }
+
     func testNearlySpentWeeklyNamesWhatIsLeftAndHowLongTheWeekHasToRun() {
-        let d = decision(.limitNearlySpent, util: 36, longLimit: weekly(.nearlySpent))
+        let d = decision(.limitNearlySpent, util: 36, longLimit: weekly(.nearlySpent),
+                         fiveHour: fiveHour(.resetComesFirst))
         XCTAssertEqual(title(d), "Claude weekly nearly spent")
         let b = body(d)
         XCTAssertTrue(b.hasPrefix("8% of the weekly left, with 3 days until it resets "), b)
         XCTAssertTrue(b.hasSuffix("Your 5-hour window is fine."), b)
     }
 
-    /// The reassurance is dropped when it would be false — a reader at risk on both clocks must
-    /// not be told the short one is fine.
-    func testNearlySpentDropsTheReassuranceWhenTheFiveHourIsAlsoHot() {
-        let d = decision(.limitNearlySpent, util: 95, longLimit: weekly(.nearlySpent))
+    /// The reassurance is dropped when it would be false — the case the colour review found:
+    /// 70 % used, its reset 120 minutes out and a ten-minute runway. Under the old "under 90 %
+    /// used" test it read *fine*.
+    func testNearlySpentDropsTheReassuranceWhenTheFiveHourRunsOutFirst() {
+        let d = decision(.limitNearlySpent, util: 70, longLimit: weekly(.nearlySpent),
+                         fiveHour: fiveHour(.runsOutFirst, used: 70, runway: 10))
         XCTAssertFalse(body(d).contains("5-hour window is fine"), body(d))
+        let hot = decision(.limitNearlySpent, util: 95, longLimit: weekly(.nearlySpent),
+                           fiveHour: fiveHour(.unknown, used: 95))
+        XCTAssertFalse(body(hot).contains("5-hour window is fine"), body(hot))
+    }
+
+    /// No burn measured yet: nothing says the window is fine, so nothing is said.
+    func testNearlySpentSaysNothingAboutTheFiveHourWithoutEvidence() {
+        let d = decision(.limitNearlySpent, util: 20, longLimit: weekly(.nearlySpent),
+                         fiveHour: fiveHour(.unknown, used: 20))
+        XCTAssertFalse(body(d).contains("5-hour"), body(d))
+        let none = decision(.limitNearlySpent, util: 20, longLimit: weekly(.nearlySpent))
+        XCTAssertFalse(body(none).contains("5-hour"), body(none))
     }
 
     func testNearlySpentMonthlyNamesTheAmountAndWhoCanRaiseIt() {
@@ -342,7 +365,8 @@ final class UserNotificationPresenterTests: XCTestCase {
                                        periodSeconds: 7 * 86_400)
         // Even with a calm utilization on the decision, the sentence must not appear.
         for util in [92.0, 10.0] {
-            let d = decision(.limitNearlySpent, tool: .codex, util: util, longLimit: only)
+            let d = decision(.limitNearlySpent, tool: .codex, util: util, longLimit: only,
+                             fiveHour: fiveHour(.resetComesFirst))
             XCTAssertEqual(title(d), "Codex weekly nearly spent")
             let b = body(d)
             XCTAssertTrue(b.hasPrefix("8% of the weekly left, with 3 days until it resets "), b)

@@ -505,7 +505,7 @@ public actor NotificationEngine {
             tool: change.tool, eventType: .limitNearlySpent, windowStart: windowStart,
             copyVariant: limit.limit.rawValue,
             utilizationPct: change.utilizationPct, resetsAt: limit.resetsAt,
-            project: signal?.project, longLimit: limit)
+            project: signal?.project, longLimit: limit, fiveHour: change.fiveHour)
     }
 
     /// The per-(tool, limit) nearly-spent keys (§17.1 `nearly_spent.<tool>.<limit>`), mirrored in
@@ -694,7 +694,7 @@ public actor NotificationEngine {
             extraUsageCurrency: change.extraUsageCurrency,
             extraUsageCurrencyExponent: change.extraUsageCurrencyExponent,
             blockEpisode: blockEpisode,
-            longLimit: longLimit)
+            longLimit: longLimit, fiveHour: change.fiveHour)
     }
 
     // MARK: Path 2 — signal / re-arm (Baseline §13.2)

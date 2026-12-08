@@ -308,7 +308,9 @@ public actor StateEngine {
             extraUsageCurrency: degraded?.extraUsage?.currency,
             extraUsageCurrencyExponent: degraded?.extraUsage?.currencyExponent,
             blockEpisode: episode,
-            longLimit: degraded?.rankedLongLimit(now: inputs.now))
+            longLimit: degraded?.rankedLongLimit(now: inputs.now),
+            fiveHour: FiveHourAssessment.assess(snapshot: degraded, forecast: inputs.forecast,
+                                                now: inputs.now))
         Logger.debug("Transition: \(effectivePrevious.rawValue)→\(newState.rawValue)",
                      component: .stateEngine,
                      metadata: ["tool": tool.rawValue,
