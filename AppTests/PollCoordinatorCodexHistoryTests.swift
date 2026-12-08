@@ -493,6 +493,8 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertEqual(network.historyRequests, 1)
         network.script(.answer(200, [:], historyBody()))
         coordinator.clock = { start.addingTimeInterval(7 * 86_400 + 3600) }
+        // A week later the reading carries the next week, as it would.
+        network.usage = usageReply(reset: weeklyReset.addingTimeInterval(604_800))
         _ = await coordinator.codexCycleForTesting()
         XCTAssertEqual(network.historyRequests, 2)
     }
@@ -528,6 +530,9 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
             let fresh = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter())
             fresh.historyJitter = { jitter }
             fresh.clock = { Date().addingTimeInterval(header == nil ? 6 * 86_400 : 3 * 86_400) }
+            // Six days on, the reading carries the next week, as it would.
+            network.usage = usageReply(reset: header == nil
+                ? weeklyReset.addingTimeInterval(604_800) : weeklyReset)
             try await store.writeSetting(key: "poll_cooldown_until.codex", value: nil)
             network.script(.answer(429, header.map { ["Retry-After": $0] } ?? [:], "{}"))
             let start = Date()
