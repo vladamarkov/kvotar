@@ -87,7 +87,7 @@ public enum CodexWeekMatch {
     /// Picks Codex's `Last week` from one store read.
     ///
     /// 1. Candidates. A record other than `current` that has finished (an observed end, or a
-    ///    scheduled reset at or before `now` and not after `thisWeekStart` by more than 60 s)
+    ///    scheduled reset at or before both `now` and `thisWeekStart`)
     ///    and whose scheduled reset is more than 60 s before the current window's (`current`'s,
     ///    else `readingReset`). A saved week that is week-wide, has an end at most 60 s past
     ///    `thisWeekStart`, and matches no record; one that matches a record is that record's
@@ -119,10 +119,10 @@ public enum CodexWeekMatch {
             guard record.id != current?.id else { return nil }
             let reset = record.scheduledResetExact ?? record.scheduledResetAt
             guard reset < currentReset.addingTimeInterval(-tolerance) else { return nil }
+            // A scheduled end counts only on the previous side of the boundary (exact
+            // adjacency included), so the record's end never runs into `This week`.
             let finished = record.observedEndAt != nil
-                || (reset <= now && thisWeekStart.map {
-                    reset <= $0.addingTimeInterval(tolerance)
-                } ?? true)
+                || (reset <= now && thisWeekStart.map { reset <= $0 } ?? true)
             return finished ? .record(record) : nil
         }
         if let thisWeekStart {

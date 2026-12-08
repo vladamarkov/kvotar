@@ -527,8 +527,9 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   one store read of the account's records and saved weeks, whatever the gap before `This week`
   (`CodexWeekMatch.lastWeek`):
   - **Candidates.** A record other than the current one that has finished (an observed end, or
-    a scheduled reset that has passed and is not after `This week`'s start by more than 60
-    seconds) and whose scheduled reset is more than 60 seconds before the current window's. A
+    a scheduled reset that has passed and is not after `This week`'s start: exact adjacency
+    counts, a reset even a second into `This week` does not, so no request counts in both
+    weeks) and whose scheduled reset is more than 60 seconds before the current window's. A
     saved week that is a week wide, ends at most 60 seconds after `This week`'s start, and
     matches no record; one that matches a record is that record's week.
   - **The newest by end wins:** a record's end (observed, else scheduled), a saved week's own

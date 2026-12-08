@@ -292,6 +292,48 @@ final class LocalPeriodReportTests: XCTestCase {
         XCTAssertEqual(thisTokens, 1_000)
     }
 
+    /// The recorded counterpart: a previous record whose scheduled reset (no observed end) is
+    /// 40 s after this week's start has not finished on the previous side of the boundary, so
+    /// it is not `Last week`; a request in that overlap counts once, in `This week`.
+    func testACodexRecordEndingInsideThisWeekNeverCountsARequestTwice() async throws {
+        let account = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                            workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let thisStart = d("2026-12-03T08:52:00Z")
+        var overlap = TokenEvent(tool: .codex, sessionId: "s-overlap", project: "/u/proj-a",
+                                 model: "gpt-synthetic", surfaceBucket: "cli",
+                                 startedAt: d("2026-12-03T08:52:20Z"), inputTokens: 1_000,
+                                 outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0,
+                                 recordedAt: d("2026-12-03T08:52:20Z"), dedupKey: "overlap")
+        overlap.accountKey = account
+        let store = try await makeStore([overlap])
+        func reading(reset: Date) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: 12,
+                          primaryResetsAt: d("2026-12-08T14:00:00Z"),
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: 30,
+                          secondaryResetsAt: reset, secondaryWindowSeconds: 604_800,
+                          rateLimitReached: false, accountKey: account)
+        }
+        _ = try await store.writePoll(snapshot: reading(reset: d("2026-12-03T08:52:40Z")),
+                                      now: d("2026-11-28T12:00:00Z"))
+        let current = reading(reset: thisStart.addingTimeInterval(week))
+        _ = try await store.writePoll(snapshot: current, now: d("2026-12-03T09:00:00Z"))
+        let now = d("2026-12-08T12:00:00Z")
+        let spans = await LocalReportPeriod.resolveReading(
+            snapshot: current, polledAt: now, restored: false, store: store, now: now,
+            calendar: utc).spans
+        let last = try XCTUnwrap(spans[.lastWeek]?.interval)
+        let this = try XCTUnwrap(LocalReportPeriod.thisWeek.readInterval(
+            try XCTUnwrap(spans[.thisWeek]), now: now))
+        func tokens(_ period: LocalReportPeriod, _ interval: DateInterval) async throws -> Int {
+            try await reader(store).report(tool: .codex, period: period, interval: interval,
+                                           readAt: now, account: nil, owner: nil).totalTokens
+        }
+        let lastTokens = try await tokens(.lastWeek, last)
+        let thisTokens = try await tokens(.thisWeek, this)
+        XCTAssertEqual(lastTokens + thisTokens, 1_000, "counted once")
+        XCTAssertEqual(thisTokens, 1_000)
+    }
+
     // MARK: - This week from the live reading
 
     /// Reset on Mon 16 Nov 09:00, so the reset less seven days is Mon 9 Nov 09:00.
