@@ -1290,13 +1290,14 @@ final class PollCoordinator {
         historyAcceptance = (due, ticket.revocation)
         await beforeHistoryAcceptForTesting?()
         // An advertised hold is saved by the accepting write itself, so it outlives a quit
-        // before the bookkeeping: the same deadline the policy sets below, on a copy.
+        // before the bookkeeping: the same deadline the policy sets below, on a copy, rounded up
+        // to the whole second, so a relaunch never ends the hold before this process would.
         var holdSetting: (key: String, value: String)?
         if case .rateLimited(let seconds?) = fetch.outcome, seconds > 0 {
             var trial = backoff[.codex]!
             _ = trial.rateLimited(retryAfter: seconds, now: arrivedAt)
             holdSetting = trial.holdUntil.map {
-                (Self.cooldownKey(.codex), String(Int($0.timeIntervalSince1970)))
+                (Self.cooldownKey(.codex), String(Int($0.timeIntervalSince1970.rounded(.up))))
             }
         }
         // The poll's time travels into the transaction, which refuses to commit after it.

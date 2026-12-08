@@ -1605,6 +1605,40 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         let after = try await savedWeeks()
         XCTAssertEqual(after, before, "the saved week is kept")
     }
+
+    /// A refusal that arrives late in a second (about .9): the saved deadline is never earlier
+    /// than the running hold's, so a relaunch restores a hold that ends no sooner.
+    func testARestoredHoldNeverEndsBeforeTheRunningOne() async throws {
+        try await recordPreviousWeek()
+        network.script(.hold(429, ["Retry-After": "300"], "{}"))
+        let cycle = Task { await self.coordinator.codexCycleForTesting(interval: 1) }
+        let arrived = await until { self.network.hasArrived }
+        XCTAssertTrue(arrived)
+        // Released at a fraction of 0.85 to 0.95 of a second.
+        while true {
+            let fraction = Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1)
+            if fraction >= 0.85, fraction < 0.95 { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        network.release()
+        _ = await cycle.value
+        let runningEnd = Date().addingTimeInterval(
+            coordinator.holdRemainingForTesting(tool: .codex))
+        let fraction = runningEnd.timeIntervalSince1970.truncatingRemainder(dividingBy: 1)
+        XCTAssertGreaterThan(fraction, 0.5, "the running hold ends late in a second")
+        let saved = try await store.readSetting(key: "poll_cooldown_until.codex")
+        let epoch = try XCTUnwrap(saved.flatMap(TimeInterval.init))
+        XCTAssertGreaterThanOrEqual(epoch, runningEnd.timeIntervalSince1970 - 0.01)
+
+        let relaunched = makeCoordinator(viewModel: AppViewModel(), adapter: makeAdapter())
+        await relaunched.restoreForTesting()
+        let restoredEnd = Date().addingTimeInterval(
+            relaunched.holdRemainingForTesting(tool: .codex))
+        XCTAssertGreaterThanOrEqual(restoredEnd.timeIntervalSince1970,
+                                    runningEnd.timeIntervalSince1970 - 0.01,
+                                    "the restored hold ends no sooner than the running one")
+        await awaitHealthRow()
+    }
 }
 
 /// Answers a history request with 200 and then one byte every half second, for a minute, until
