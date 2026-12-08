@@ -676,6 +676,24 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             span: DateInterval(start: local(25, 11, 15, 41),
                                end: local(2, 12).addingTimeInterval(0.5)),
             thisWeekStart: local(2, 12).addingTimeInterval(1)), "25 Nov–2 Dec")
+        // The same held short week while `This week`'s lookup has failed: the title still
+        // ends on 2 Dec, the last day being Codex's whether or not this week's start is known.
+        // Claude's short week keeps its own rule (one second off: 1 Dec).
+        func held(_ tool: Tool) -> String? {
+            DisplayFormatter.localActivitySection(
+                tool: tool, report: nil, attribution: nil, snapshot: snapshot(tool: tool),
+                period: .lastWeek,
+                periodReports: PeriodReports(entries: [:], reading: ReadingSpans(
+                    reading: 1,
+                    spans: [.lastWeek: .interval(DateInterval(
+                                start: local(25, 11, 15, 41),
+                                end: local(2, 12).addingTimeInterval(0.5))),
+                            .thisWeek: .lookupFailed],
+                    validUntil: nil)),
+                now: now).titleDates
+        }
+        XCTAssertEqual(held(.codex), "25 NOV–2 DEC")
+        XCTAssertEqual(held(.claude), "25 NOV–1 DEC")
         // A week that adjoins (within 60 s) is not gapped: no dates.
         XCTAssertNil(DisplayFormatter.shortWeekDates(
             period: .lastWeek,

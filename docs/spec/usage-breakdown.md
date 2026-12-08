@@ -234,8 +234,12 @@ the rows of the chosen view.
   no record says the provider's window ran there. A Codex `Last week` that ends more than 60
   seconds before `This week` starts also shows its dates
   (`USAGE BREAKDOWN · LAST WEEK · 25 NOV–2 DEC`): a gap lies between the two weeks
-  (Decided 32). Every Codex `Last week` that shows dates, adjoining or not, finds its last
-  date as an assumed week does, so the title agrees with the product line's `week ending`. The dates come from the account's windows, so
+  (Decided 32). Every Codex `Last week` that shows dates, adjoining or not and whether or not
+  `This week`'s start is known, finds its last date as an assumed week does: the title's last
+  date is the last day the week counts a request on. The product line's `week ending` is the
+  provider's end date as it stands, so for a week that ends exactly at local midnight the
+  title ends on the day before while `week ending` names the midnight's day; otherwise the
+  two agree. The dates come from the account's windows, so
   they stay when the local read fails. They are drawn quieter than the name: after it, with the
   ` · ` before them, a little smaller, in regular weight and the muted text colour, on the same
   baseline; the name keeps the title's style. VoiceOver reads the whole title, dates included.
@@ -1259,6 +1263,6 @@ Step G:
   `testWithNoCurrentRecordACompleteRecordedWeekAsksNothing`,
   `testTwoReportOnlyWinnersWithinAMinuteAskNothing`,
   `testTwoReportsMatchingTheWinningRecordAskNothing`.
-- The title: `DisplayFormatter.shortWeekDates(period:assumed:span:thisWeekStart:)`, passed
+- The title: `DisplayFormatter.shortWeekDates(period:assumed:span:tool:thisWeekStart:)`, passed
   `This week`'s start for Codex only. Test
   `DisplayFormatterLocalActivityTests.testAGappedCodexLastWeekShowsItsDates`.

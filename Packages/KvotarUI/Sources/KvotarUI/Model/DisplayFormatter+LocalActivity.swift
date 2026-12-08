@@ -185,6 +185,7 @@ extension DisplayFormatter {
                                            DateInterval(start: $0.dayStart,
                                                         end: max($0.dayStart, $0.readUntil))
                                        },
+                                       tool: tool,
                                        thisWeekStart: tool == .codex
                                            ? periodReports.currentSpan(.thisWeek, at: now)?
                                                .interval?.start
@@ -237,11 +238,12 @@ extension DisplayFormatter {
     /// part of that day is inside the span, the day before when the end is exactly at midnight.
     /// A recorded short week takes one second off its end (a Known gap).
     ///
-    /// Codex only (`thisWeekStart`, Decided 32): a `Last week` that ends more than 60 s before
-    /// `This week` starts also shows its dates, a gap being between them, its last date found as
-    /// for an assumed week. Any Codex week's last date is found that way, adjoining or not.
+    /// Codex only (Decided 32): a `Last week` that ends more than 60 s before `This week`
+    /// starts (`thisWeekStart`, used only to see the gap) also shows its dates. Any Codex week's
+    /// last date (`tool`) is found as for an assumed week, adjoining or not, and whether or not
+    /// `This week`'s start is known.
     static func shortWeekDates(period: LocalReportPeriod, assumed: Bool = false,
-                               span interval: DateInterval?,
+                               span interval: DateInterval?, tool: Tool? = nil,
                                thisWeekStart: Date? = nil) -> String? {
         guard period == .lastWeek, let interval else { return nil }
         let gapped = thisWeekStart.map {
@@ -255,7 +257,7 @@ extension DisplayFormatter {
         let last: Date
         // Every Codex week (a saved report's dates included) and every assumed week take the
         // half-open last day, so the title names the day of the last request the week counts.
-        if assumed || thisWeekStart != nil {
+        if assumed || tool == .codex || thisWeekStart != nil {
             let endDay = calendar.startOfDay(for: interval.end)
             last = max(start, interval.end > endDay
                 ? interval.end
