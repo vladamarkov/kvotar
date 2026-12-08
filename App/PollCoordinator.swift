@@ -533,6 +533,8 @@ final class PollCoordinator {
     /// Ends the sleeper right after its deadline is settled, so a test records the next poll's
     /// time without waiting for it. Tests only.
     var skipSleepAfterHistoryForTesting = false
+    /// History steps started and not yet finished, their bookkeeping included. Tests only.
+    private(set) var historyStepsRunningForTesting = 0
     /// Runs inside the history step just before the attempt is reserved. Tests only.
     var beforeHistoryReserveForTesting: (@MainActor () async -> Void)?
 
@@ -1210,6 +1212,8 @@ final class PollCoordinator {
     private func runHistoryStep(gate sampled: CodexHistoryGate, account: AccountKey,
                                 snapshot: QuotaSnapshot, due: Date,
                                 publish: @escaping @Sendable (Date) -> Void) async -> Date? {
+        historyStepsRunningForTesting += 1
+        defer { historyStepsRunningForTesting -= 1 }
         guard let codexHistory, let store else { return nil }
         var gate = sampled
         let proof = gate.identified ? await codexHistory.historyBindingProof(for: account) : nil

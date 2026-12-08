@@ -1133,17 +1133,28 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
 
     /// Lets a history 429's bookkeeping finish before the test ends: the writer hold released,
     /// the health row written.
-    private func awaitHealthRow() async {
-        await settleWrites()
-        for _ in 0..<250 {
-            let rows = try? await store.withPool { pool in
-                try pool.read { db in
-                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_health_events") ?? 0
-                }
-            }
-            if (rows ?? 0) > 0 { break }
+    /// Fails the test when a step is still running after `seconds`.
+    private func awaitHistorySteps(_ coordinator: PollCoordinator, within seconds: Double = 30,
+                                   file: StaticString = #filePath, line: UInt = #line) async {
+        let end = Date().addingTimeInterval(seconds)
+        while coordinator.historyStepsRunningForTesting > 0, Date() < end {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
+        XCTAssertEqual(coordinator.historyStepsRunningForTesting, 0,
+                       "the history step did not finish", file: file, line: line)
+    }
+
+    /// Releases the writer holds, awaits the history step itself to its end, and requires its
+    /// health row: a missing row fails the test.
+    private func awaitHealthRow(file: StaticString = #filePath, line: UInt = #line) async {
+        await settleWrites()
+        await awaitHistorySteps(coordinator, file: file, line: line)
+        let rows = try? await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_health_events") ?? 0
+            }
+        }
+        XCTAssertGreaterThan(rows ?? 0, 0, "no health row", file: file, line: line)
         await settleWrites()
     }
 
