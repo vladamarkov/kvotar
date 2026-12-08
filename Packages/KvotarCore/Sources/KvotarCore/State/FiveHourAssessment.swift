@@ -8,10 +8,10 @@ import Foundation
 /// the popover) and the weekly notification's "Your 5-hour window is fine" clause. They used to
 /// decide separately — the row by a fixed threshold, the notification by "under 90 % used" — and
 /// could tell a reader at 70 % used with a ten-minute runway that the window was fine.
-public struct FiveHourAssessment: Sendable, Equatable {
+public struct FiveHourAssessment: Sendable, Hashable {
 
     /// What the short window's own clocks say about the time to its reset.
-    public enum Outlook: Sendable, Equatable {
+    public enum Outlook: Sendable, Hashable {
         /// The burn runs the window out before it resets (`exhaustionRunwayMinutes`' arm: a
         /// positive runway, a future reset, the runway shorter, and the pace clock firing).
         case runsOutFirst

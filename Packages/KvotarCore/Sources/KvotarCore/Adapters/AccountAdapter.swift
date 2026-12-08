@@ -1279,7 +1279,7 @@ public struct PrepaidCredits: Sendable, Equatable {
 /// limits are provider credits; Claude Enterprise monthly spend is money in minor units
 /// (`amount_minor` + `exponent`, §8.0.4 — `6916` at exponent 2 = $69.16). The amounts stay
 /// raw in the model; only the display divides by `10^exponent` (STEP_47).
-public enum QuotaUnit: Sendable, Equatable {
+public enum QuotaUnit: Sendable, Hashable {
     case credits
     case money(currency: String, exponent: Int)
 }

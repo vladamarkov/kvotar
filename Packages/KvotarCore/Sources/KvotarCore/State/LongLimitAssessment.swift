@@ -13,7 +13,7 @@ import Foundation
 /// days left and 85 % with three hours left rendered identically — and a weekly at 100 % rendered
 /// *amber*, with no notification, unless the provider happened to raise its block flag. The
 /// tester's Codex weekly sat spent for three days under that rule.
-public struct LongLimitAssessment: Sendable, Equatable {
+public struct LongLimitAssessment: Sendable, Hashable {
 
     /// The four tiers (REV-96 §2.2). Ordered so a worse tier compares greater — the selection
     /// rule is "worst tier wins", and `Comparable` is what makes that one `max(by:)`.

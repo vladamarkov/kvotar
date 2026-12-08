@@ -173,6 +173,10 @@ public struct AccountLimitSelection: Hashable, Sendable {
     public let hero: AccountLimitCandidate?
     public let heroReason: HeroReason
     public let others: [AccountLimitCandidate]
+    /// The reading's one display decision (`DisplayDecision`) the selection was made from —
+    /// carried so the header, its verdict and strip, and the rows read it rather than deciding
+    /// again. `nil` only on hand-built selections (previews, tests).
+    public let decision: DisplayDecision?
 
     /// True only when the hero is the primary window — the one series `ForecastEngine` measures
     /// (Baseline §15.2). A secondary or model hero inherits no burn and no runway.
@@ -181,10 +185,11 @@ public struct AccountLimitSelection: Hashable, Sendable {
     public static let empty = AccountLimitSelection(hero: nil, heroReason: .none, others: [])
 
     public init(hero: AccountLimitCandidate?, heroReason: HeroReason,
-                others: [AccountLimitCandidate]) {
+                others: [AccountLimitCandidate], decision: DisplayDecision? = nil) {
         self.hero = hero
         self.heroReason = heroReason
         self.others = others
+        self.decision = decision
     }
 }
 
