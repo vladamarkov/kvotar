@@ -1,6 +1,6 @@
 ---
 summary: How Kvotar reads Codex quota — finding and starting the local `codex app-server`, the `wham/usage` web fallback, what is sent with the token, which payload fields become a reading, the placeholder-reset rule and exactly when its drift clause applies, model allowances, how plan_type strings (Free, Go, Plus, Pro, Enterprise, Business) are read, and whose account a reading belongs to: the identity fields, the proof rule and the restarts of the app-server child.
-read_when: Changing CodexAccountAdapter (normalize, isUnanchoredWindow, isUnanchoredCandidate, recordRawAnchor, anchorDriftTolerance, additionalLimits, the monthly supplement, applyUsageLimitedSignal), CodexRPCClient or CodexProcessTransportLive (launch arguments, initialize, restarts, timeouts), CodexWhamHTTPClient or CodexURLSessionFetcher (headers, status mapping), CodexRPCResponses or CodexWhamResponses (decoding), the owner of a reading (readChild, webOwner, noteOwner, CodexSignInFile, the child's restart rules), CodexBinaryCandidates or DefaultCodexBinaryLocator, or any code that reads a Codex plan_type.
+read_when: Changing CodexAccountAdapter (normalize, isUnanchoredWindow, isUnanchoredCandidate, recordRawAnchor, anchorDriftTolerance, additionalLimits, the monthly supplement, applyUsageLimitedSignal), CodexRPCClient or CodexProcessTransportLive (launch arguments, initialize, restarts, timeouts), CodexWhamHTTPClient or CodexURLSessionFetcher (headers, status mapping, the weekly history request), CodexRPCResponses or CodexWhamResponses (decoding), the owner of a reading (readChild, webOwner, noteOwner, CodexSignInFile, the child's restart rules), CodexBinaryCandidates or DefaultCodexBinaryLocator, or any code that reads a Codex plan_type.
 ---
 
 # Codex account
@@ -164,6 +164,53 @@ tests `testPoll429UsesRetryAfter`, `testExpiredToken401`).
 **`X-RateLimit-Limit`, `-Remaining` and `-Reset`** are read from the web response when present,
 carried on the reading and stored with the poll. Absent headers are fine. (`parseRateLimitHeaders`; test
 `testRateLimitHeadersCaptured`)
+
+## The weekly history request
+
+One more web request, for the usage breakdown's finished weeks only
+([usage breakdown](usage-breakdown.md#codexs-weekly-history), which owns when it is asked, what
+is saved and what is shown): `GET https://chatgpt.com/backend-api/wham/usage/plan_limit_history?days=7`
+with `Authorization: Bearer <access token>`, `ChatGPT-Account-Id: <workspace>` and
+`User-Agent: Kvotar/<version>`. No body, no cookie, nothing cached, and **no redirect is
+followed**: a 3xx reply is a failure. It has its own fetcher, which the diagnostics capture
+wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `historyURL`,
+`CodexURLSessionFetcher.noRedirects()`, `CodexAdapterComposition.webClient`; tests
+`CodexHistoryRequestTests.testAnEligibleHistoryRequestIsOneGetToOneAddress`,
+`testARedirectIsNotFollowedAndCountsAsAFailure`, `testAHistoryReplyIsNeverCaptured`)
+
+- **It is built from the binding alone.** The adapter keeps, in memory only, the proof of its
+  last accepted reading (`CodexHistoryBinding`): the account key, the workspace the sign-in
+  file named, the fingerprint of that file and a serial. It is set only by an identified
+  reading of a file that names a workspace: on the app-server path from the file that passed
+  the owner checks, on the web path only when the fingerprint of the read that supplied the
+  request's bearer (`CodexWhamResult.sentFingerprint`) equals the adapter's reads before and
+  after the call. It is cleared when a poll starts. (`CodexAccountAdapter`; tests
+  `testTheWebReadingIsBoundToTheTokenItSent`, `testNoWorkspaceInTheFileGivesNoBinding`,
+  `testANewPollClearsTheBinding`)
+- **One read of the sign-in file supplies the token.** Its fingerprint and workspace must be the
+  binding's, or nothing is sent; the same read records the file's identity
+  (`CodexSignInIdentity`: the file's device, inode, size, modification and change time by
+  `fstat` of the descriptor its bytes came from, which `lstat` of the path must match, and the
+  Codex home folder's device and inode; never its timestamps). A sign-in path or Codex home
+  that is a link has no identity, so the reading gets no binding and no request is made. After the reply the file is read again: a changed
+  fingerprint discards it. The identity is compared again inside the store's accepting write
+  (`CodexHistoryFetch.stillValid`). (`CodexAuthFileReader.signInRead()`, `identityNow()`; tests
+  `testASecondSignInInTheSameWorkspaceGetsNoRequest`,
+  `testAFileChangedDuringTheRequestSavesNothing`,
+  `testASwitchThereAndBackFailsTheIdentityCheck`, `testASignOutFailsTheIdentityCheck`)
+- **Status:** 2xx decodes; 401 and 403 are a refusal; 404 is "no report"; 429 keeps
+  `Retry-After` as sent, an absent header staying absent; a 3xx, a 5xx, any other status, a
+  timeout and a body that is not a JSON object are failures with a fixed category. The log line
+  holds the status, the category and counts, never an id, a figure or a member name.
+  (`historyOutcome`; test `testStatusesMapToOutcomes`)
+- **The decode is lenient.** Every field is optional and each period decodes on its own; a
+  period with no usable id is dropped. The id is `id`, else `period_id`; times are ISO-8601 with
+  or without a fraction, or unix seconds. Only the total and the `surface` group are read.
+  (`CodexPlanLimitHistory`; tests `testTheDecodeIsLenientAndReadsOnlyTheSurfaceGroup`,
+  `testEveryFieldAbsentInTurn`)
+- **The coordinator sees a serial, never the token, the workspace or the fingerprint**
+  (`CodexHistoryReading`: `historyBindingSerial(for:)`, `fetchWeeklyHistory(serial:)`, and
+  `signInChanges()`, how many times this process saw the sign-in file change between polls).
 
 ## From payload to reading
 
@@ -429,6 +476,7 @@ Code that reads the plan:
 | One email in two workspaces on the same plan reads alike | The switch line and History name an account by email and plan only | Proposal: add the workspace name, which `account/read` already returns (`account.workspaceName`), to the account name |
 | Only the signed-in workspace is read | One login's other workspace is read only after a switch in Codex | Proposal, its own decision: read the other workspace live under the same login (`ChatGPT-Account-Id`), with a shared request budget, and a refusal there never marking the live login signed out |
 | Stale code comments | `CodexRPCClient.ClientError.unavailable` promises a "Codex Desktop not installed" UI (withdrawn, never built). `CodexRPCClient.init` says one fresh restart attempt after the cooldown (the count resets). `CodexWhamSeams` says the headers serve "proactive slowdown" (deleted). `normalize(account:rateLimits:)` calls Enterprise the only validated plan | Fix with the next change to each file |
+| The weekly history request is unproven live | Built on invented fixtures; the reply's id field and time format are read leniently | One authorised live read on the maintainer's account |
 
 ## Code and tests
 
@@ -440,6 +488,7 @@ Code that reads the plan:
 | App-server client, handshake, restarts, timeouts | `Packages/CodexAdapter/Sources/CodexAdapter/CodexRPCClient.swift`, `CodexRPCSeams.swift` (locator), `CodexProcessTransportLive.swift` (launch arguments) |
 | Payload shapes and the decoding rule | `Packages/CodexAdapter/Sources/CodexAdapter/CodexRPCResponses.swift`, `CodexWhamResponses.swift` |
 | Web request and status mapping | `Packages/CodexAdapter/Sources/CodexAdapter/CodexWhamHTTPClient.swift`, `CodexHTTPFetcher.swift` |
+| The weekly history request, its decode and the binding | `CodexWhamHTTPClient.fetchPlanLimitHistory`, `CodexPlanLimitHistory.swift`, `CodexHistoryBinding` in `CodexWhamSeams.swift`, `CodexHistoryReading` in `CodexAccountAdapter.swift`, `CodexAdapterComposition.swift` |
 | Binary candidates | `Packages/KvotarCore/Sources/KvotarCore/Adapters/CodexBinaryCandidates.swift` |
 | Wiring (bundle lookup, capture, adapter) | `App/AppDelegate.swift` |
-| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`; fixtures in `TestFixtures/` |
+| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`, `CodexHistoryRequestTests`; fixtures in `TestFixtures/` |

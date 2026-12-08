@@ -1,4 +1,5 @@
 import SwiftUI
+import KvotarCore
 
 /// Codex tab body (UI Spec §REV92) — the twin of the Claude tab plus the two Codex-only notes
 /// and the Enterprise credits/spend card. Pure rendering.
@@ -9,6 +10,13 @@ struct CodexPopoverContent: View {
     var onDismissDeltaLine: () -> Void = {}
     /// Opens History at this provider's own local day, on the project breakdown.
     var onOpenProjects: () -> Void = {}
+    /// The reader picked another Usage breakdown period.
+    var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
+    /// The reader picked a view on the `By product | By project` switch.
+    var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
+    /// The in-place expansion of the hidden projects, and the click that opens it.
+    var projectsExpanded: Bool = false
+    var onExpandProjects: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -63,7 +71,11 @@ struct CodexPopoverContent: View {
                     OtherLimitsSectionView(section: otherLimits)
                 }
                 if let local = state.localActivity {
-                    LocalActivitySectionView(section: local, onOpenProjects: onOpenProjects)
+                    LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
+                                             onOpenProjects: onOpenProjects,
+                                             onExpandProjects: onExpandProjects,
+                                             onSelectPeriod: onSelectPeriod,
+                                             onSelectView: onSelectView)
                     LocalValueSectionView(section: local)
                 }
                 if let credits = state.creditsSpend {

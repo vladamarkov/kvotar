@@ -99,6 +99,17 @@ what the user sees is [display semantics](display-semantics.md).
   `wham/usage`: when the app-server path fails, or to fill in a missing monthly limit.
   (`CodexWhamHTTPClient.fetchUsage`; `CodexAccountAdapter.fetchViaWham`,
   `supplementMonthlyLimitIfNeeded`) When each leg runs is for the codex-account page.
+- **The same token on the weekly history request.** At most once a day the usage breakdown's
+  history request sends it to `wham/usage/plan_limit_history`, read fresh from the file in the
+  same way, never refreshed, never followed through a redirect
+  ([codex account](codex-account.md#the-weekly-history-request)). That read also records where
+  the file is (`CodexSignInIdentity`: the file's device, inode, size, modification and change
+  time, and the Codex home folder's device and inode only, never its times), held in memory
+  only, never stored or logged, so a rename or rewrite there and back is seen. A sign-in file or
+  Codex home that is a link gets no history request at all; the check is repeated right before
+  the day's attempt is reserved. A whole Codex home moved away and back with its files untouched
+  is accepted: the file is the same file, so the data is that account's
+  ([decision 0006](../decisions/0006-accounts.md)). (`CodexAuthFileReader.signInRead()`)
 - **The file's state on every poll.** Around every poll, app-server polls included, the adapter
   reads `auth.json` passively to learn whose sign-in it holds ([decision 0006](../decisions/0006-accounts.md)):
   its state (`CodexSignInFile`: absent, unreadable, malformed, or present with `tokens.account_id`

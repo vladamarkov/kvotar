@@ -1315,6 +1315,138 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "28", Int(Date().timeIntervalSince1970)])
         }
+
+        // v29: the record of weekly windows and Claude's saved split (docs/spec/usage-breakdown.md,
+        // "Weeks and their two ends" and "Claude's saved split"). Three new tables, all owned by
+        // the exact account: `weekly_windows.account_key` is NOT NULL and is never
+        // `unidentified`, and the other two belong to a window, so no table holds a row with no
+        // proven owner. Additive: nothing existing is changed.
+        //
+        // `weekly_windows` is one row per account and weekly window, for both tools. It keeps
+        // observations only: the resets the provider reported (the earliest and the maximum of
+        // one window's jitter), its start when a valid split supplied one, its width when
+        // reported, when the window was first and last seen, the last weekly meter reading with
+        // its time, and the moment Kvotar saw it replaced before its scheduled reset. The start
+        // is derived on read when the provider sent none. `last_sighting_seq` orders the
+        // account's sightings when two share a second. Every time is a whole second, the unit
+        // belonging and freshness compare in; the start and the latest reset are also kept exact
+        // (`*_exact`, real seconds) for the bound of a report of that week.
+        //
+        // `weekly_window_polls` links each `poll_snapshots` row that resolved to a window to that
+        // window, so the window of whichever poll the launch restore picks is found again,
+        // although the restored reading carries only the steadied reset. One row per poll, not
+        // one per window: a clock moved back makes the restore's order (time, then id) differ
+        // from the order of sightings. Retention deletes a link with its poll row.
+        //
+        // `claude_weekly_split_rows` is the latest valid split of one window, one row per
+        // product in the provider's order, with the split's own header (the provider's start
+        // and as-of, Kvotar's read time, the weekly used percent of the same reply) repeated on
+        // each row. A new valid split replaces the window's rows in the poll's transaction.
+        migrator.registerMigration("v29_weekly_windows_and_claude_split") { db in
+            try db.create(table: "weekly_windows") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("tool", .text).notNull()
+                t.column("account_key", .text).notNull()
+                t.column("scheduled_reset_at", .integer).notNull()
+                t.column("earliest_reset_at", .integer).notNull()
+                t.column("provider_started_at", .integer)
+                t.column("window_seconds", .integer)
+                t.column("first_seen_at", .integer).notNull()
+                t.column("last_seen_at", .integer).notNull()
+                t.column("last_sighting_seq", .integer).notNull()
+                t.column("last_used_pct", .real)
+                t.column("last_used_at", .integer)
+                t.column("observed_end_at", .integer)
+                // The supplied start and the latest reported reset with their fraction, written
+                // beside their whole-second twins; read only for a period's bound.
+                t.column("provider_started_at_exact", .real)
+                t.column("scheduled_reset_at_exact", .real)
+            }
+            try db.create(
+                index: "weekly_windows_tool_account_reset",
+                on: "weekly_windows",
+                columns: ["tool", "account_key", "scheduled_reset_at"])
+            try db.create(table: "weekly_window_polls") { t in
+                t.primaryKey("poll_id", .integer)
+                t.column("window_id", .integer).notNull()
+                    .references("weekly_windows", onDelete: .cascade)
+            }
+            try db.create(table: "claude_weekly_split_rows") { t in
+                t.column("window_id", .integer).notNull()
+                    .references("weekly_windows", onDelete: .cascade)
+                t.column("position", .integer).notNull()
+                t.column("product_key", .text)
+                t.column("display_name", .text)
+                t.column("percent_of_limit", .real)
+                t.column("percent_of_usage", .real)
+                t.column("window_started_at", .integer)
+                t.column("as_of", .integer)
+                t.column("read_at", .integer).notNull()
+                t.column("weekly_used_pct", .real)
+                t.primaryKey(["window_id", "position"])
+                t.check(sql: "product_key IS NOT NULL OR display_name IS NOT NULL")
+            }
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "29", Int(Date().timeIntervalSince1970)])
+        }
+
+        // v30: Codex's finished weeks by product (docs/spec/usage-breakdown.md, "Codex's weekly
+        // history"). Three new tables, all owned by an exact identified account; additive, v29
+        // and everything before it unchanged. No table holds a token, an email, a workspace id or
+        // the reply itself.
+        //
+        // `codex_week_reports` is one row per account and finished week, keyed by OpenAI's own id
+        // for the period: the plan, the start, end and length, the total in basis points
+        // (NULL when OpenAI sent none: unavailable, never zero), whether a `surface` group came at
+        // all, the reply's `data_as_of`, `approximate` and `coverage_complete`, the period's
+        // `accounting_complete`, and when Kvotar read it. The provider's times keep their
+        // fraction (real seconds).
+        //
+        // `codex_week_report_rows` holds the `surface` rows of one week, by position in OpenAI's
+        // order, so a reloaded week draws them in that order. A newer revision of an unfinished
+        // week replaces the week and its rows in one transaction.
+        //
+        // `codex_history_accounts` is one row per account: when Kvotar last asked (written before
+        // the request is sent), until when OpenAI's "no report" holds, and whether the request
+        // was refused for that sign-in.
+        migrator.registerMigration("v30_codex_week_reports") { db in
+            try db.create(table: "codex_week_reports") { t in
+                t.column("account_key", .text).notNull()
+                t.column("period_id", .text).notNull()
+                t.column("plan", .text)
+                t.column("starts_at", .double)
+                t.column("ends_at", .double)
+                t.column("window_seconds", .integer)
+                t.column("used_basis_points", .double)
+                t.column("has_surface_group", .integer).notNull()
+                t.column("accounting_complete", .integer)
+                t.column("data_as_of", .double)
+                t.column("approximate", .integer)
+                t.column("coverage_complete", .integer)
+                t.column("read_at", .double).notNull()
+                t.primaryKey(["account_key", "period_id"])
+            }
+            try db.create(table: "codex_week_report_rows") { t in
+                t.column("account_key", .text).notNull()
+                t.column("period_id", .text).notNull()
+                t.column("position", .integer).notNull()
+                t.column("product_key", .text).notNull()
+                t.column("basis_points", .double)
+                t.primaryKey(["account_key", "period_id", "position"])
+                t.foreignKey(["account_key", "period_id"], references: "codex_week_reports",
+                             columns: ["account_key", "period_id"], onDelete: .cascade)
+            }
+            try db.create(table: "codex_history_accounts") { t in
+                t.primaryKey("account_key", .text)
+                t.column("last_attempt_at", .integer)
+                t.column("no_report_until", .integer)
+                t.column("refused", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "30", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

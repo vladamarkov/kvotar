@@ -1,7 +1,8 @@
 import Foundation
 
-/// One tool's observed local work on this Mac for the current local calendar day, midnight to the
-/// read instant (STEP_177 — REV-92 / Baseline §15.2 "Daily local report"). Every figure comes
+/// One tool's observed local work on this Mac over one period: today, midnight to the read
+/// instant (STEP_177 — REV-92 / Baseline §15.2 "Daily local report"), or any other period of the
+/// Usage breakdown section (`LocalReportPeriod`), start included, end excluded. Every figure comes
 /// from **one** bounded read of `local_usage_events ⋈ local_sessions`, so the totals reconcile
 /// by construction: `totalTokens` is the sum of every project row (hidden and `(no project)`
 /// included), each project's tokens are the sum of its model rows (`Unknown model` included),
@@ -11,11 +12,17 @@ import Foundation
 /// stored local events carry a tool identity, not an account identity (REV-92 §3).
 public struct DailyLocalReport: Sendable, Equatable {
     public let tool: Tool
-    /// Local midnight — the population's lower bound.
+    /// The period's start — the population's lower bound. Local midnight for today.
     public let dayStart: Date
-    /// The read instant — the population's upper bound (half-open), and the collection stamp
-    /// the display ages against. A future-dated event never lands inside it.
+    /// The period's end — the population's upper bound (half-open). For a period still open, as
+    /// today is, the read instant and the collection stamp the display ages against; a
+    /// future-dated event never lands inside it. For a finished week, the week's end.
     public let readUntil: Date
+    /// When the read was made. Equal to `readUntil` for an open period; later for a finished one.
+    public let readAt: Date
+    /// Which report this is, set by the reader; `nil` on a report built by hand. A failed read
+    /// keeps a report only for the same identity (`LocalReportRetention`).
+    public let identity: LocalReportIdentity?
     /// Displayed tokens (`DisplayedTokens`, per-tool rule) over the whole population.
     public let totalTokens: Int
     /// Distinct sessions (Claude) / threads (Codex) with a token-bearing event inside the day.
@@ -40,10 +47,13 @@ public struct DailyLocalReport: Sendable, Equatable {
 
     public init(tool: Tool, dayStart: Date, readUntil: Date, totalTokens: Int, sessionCount: Int,
                 cacheHitRatio: Double?, projects: [Project], lastEventAt: Date?, value: Double,
-                surfaces: [Surface] = []) {
+                surfaces: [Surface] = [], readAt: Date? = nil,
+                identity: LocalReportIdentity? = nil) {
         self.tool = tool
         self.dayStart = dayStart
         self.readUntil = readUntil
+        self.readAt = readAt ?? readUntil
+        self.identity = identity
         self.totalTokens = totalTokens
         self.sessionCount = sessionCount
         self.cacheHitRatio = cacheHitRatio
@@ -147,6 +157,75 @@ public struct DailyLocalReport: Sendable, Equatable {
         }
         return Selection(rows: rows, mostRecentIndex: mostRecentIndex,
                          moreCount: projects.count - rows.count)
+    }
+
+    /// The project rows of a period (docs/spec/usage-breakdown.md, "By project"): the top
+    /// `limit` projects by tokens, the count of the rest, and the project with the newest request
+    /// with its rank in the whole list. The newest project is never added to the rows: the
+    /// recency marker sits on it only when it is among them.
+    public struct PeriodSelection: Sendable, Equatable {
+        public let rows: [Project]
+        /// Projects left out of `rows` — the `N more projects` count, `(no project)` included.
+        public let moreCount: Int
+        /// The project with the newest request; `nil` when there are none.
+        public let newest: Project?
+        /// `newest`'s zero-based rank among all projects.
+        public let newestRank: Int?
+        /// `newest`'s index in `rows`, when it is one of them.
+        public let newestIndexInRows: Int?
+
+        public init(rows: [Project], moreCount: Int, newest: Project?, newestRank: Int?,
+                    newestIndexInRows: Int?) {
+            self.rows = rows
+            self.moreCount = moreCount
+            self.newest = newest
+            self.newestRank = newestRank
+            self.newestIndexInRows = newestIndexInRows
+        }
+    }
+
+    /// Selects the first `limit` of `projects` (already ranked: tokens descending, then name,
+    /// `(no project)` last on a tie) and finds the newest project. Equal recency goes to the
+    /// higher-ranked project, as in `selection(limit:)`.
+    public func periodSelection(limit: Int = 5) -> PeriodSelection {
+        let rows = Array(projects.prefix(max(0, limit)))
+        let rank = newestProjectIndex
+        return PeriodSelection(
+            rows: rows, moreCount: projects.count - rows.count,
+            newest: rank.map { projects[$0] }, newestRank: rank,
+            newestIndexInRows: rank.flatMap { $0 < rows.count ? $0 : nil })
+    }
+
+    /// The index of the project with the newest event; an earlier rank wins a tie.
+    private var newestProjectIndex: Int? {
+        projects.indices.max(by: { a, b in
+            let (pa, pb) = (projects[a], projects[b])
+            if pa.latestEventAt != pb.latestEventAt { return pa.latestEventAt < pb.latestEventAt }
+            return a > b   // earlier rank wins a tie, so the max is the lower index
+        })
+    }
+}
+
+/// Which local report a report is: the tool, the tool's live account, the session filter, the
+/// period and the period's start. Two reports with the same identity describe the same period of
+/// the same account, a later one only reaching further; a new day, five-hour window, week or
+/// billing cycle has a new start and so is another report.
+public struct LocalReportIdentity: Sendable, Hashable {
+    public let tool: Tool
+    /// The tool's live account as the attribution engine knows it; `nil` when none is tracked.
+    public let account: AccountKey?
+    /// Whose sessions the report reads (`AccountKey.localOwner`); `nil` reads every session.
+    public let owner: LocalOwner?
+    public let period: LocalReportPeriod
+    public let start: Date
+
+    public init(tool: Tool, account: AccountKey?, owner: LocalOwner?, period: LocalReportPeriod,
+                start: Date) {
+        self.tool = tool
+        self.account = account
+        self.owner = owner
+        self.period = period
+        self.start = start
     }
 }
 

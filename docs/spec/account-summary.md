@@ -36,10 +36,10 @@ What this page does **not** own:
 |---|---|
 | The popover frame: tabs, phases, section order, the recommendation, the Codex notes card, local activity, sizing | [popover](popover.md) |
 | Hover cards on every element, the verdict's anatomy (click to pin), the "since you last looked" line. Their view code sits in `HeaderSectionView` (the peek and pin state, `VerdictAnatomyView`) | [explanations](explanations.md) |
-| The monthly verdict family, the monthly meta line, the monthly strip's amounts, the monthly header facts, the organization credits line | [Credits and monthly limits](credits-and-monthly-limits.md#the-monthly-layout) |
+| The monthly verdict family, the monthly meta line, the monthly strip's amounts, the monthly burn fact, the organization credits line | [Credits and monthly limits](credits-and-monthly-limits.md#the-monthly-layout) |
 | States, ranks, the long-limit tiers, hard blocks, block episodes, the model-warning constant | [State](state.md) |
 | Burn, runway, the pace clock and the exhaustion data | [Forecast](forecast.md) |
-| The `Not seen locally` estimate itself | [Local usage](local-usage.md#the-elsewhere-estimate) |
+| The Elsewhere estimate, now the `Elsewhere` row of the usage breakdown | [Usage breakdown](usage-breakdown.md#the-elsewhere-row); its arithmetic [local usage](local-usage.md#the-elsewhere-estimate) |
 | Percent left, rounding, colours, unknown and stale wording, clocks and countdowns, the copy rule | [Display semantics](display-semantics.md) |
 | Not-started, expired and withdrawn windows; window names; rule W | [Quota readings](quota-readings.md) |
 | The menu-bar string, its runway slot and the long-limit reminder | [menu bar](menu-bar.md) |
@@ -47,7 +47,7 @@ What this page does **not** own:
 ## The seam with the popover frame
 
 **One selection per render.** `claude()` and `codex()` build one `AccountLimitSelection` and hand
-it to the header, its two facts and `OTHER LIMITS`. All three read it, so they cannot name
+it to the header, its burn fact and `OTHER LIMITS`. All three read it, so they cannot name
 different limits. The hero and the `OTHER LIMITS` rows are two parts of one result: every limit is
 either the hero or a row, exactly once. (`DisplayFormatter.claude`, `codex`;
 `AccountLimitSelection.others`; test
@@ -286,18 +286,18 @@ starts `resets in`, so rewording that prefix changes it too. (`OnboardingView`: 
 
 ## Header facts
 
-Two label-and-value rows under the model warnings: `Quota burn` and `Not seen locally`. Each
-belongs to the interval it was measured on. (`headerFacts`, `HeaderFact`)
+One label-and-value row under the model warnings: `Quota burn`. It belongs to the interval it
+was measured on. (`headerFacts`, `HeaderFact`) The header says nothing about where usage came
+from: the Elsewhere estimate is the `Elsewhere` row of the
+[usage breakdown](usage-breakdown.md#the-elsewhere-row).
 
-**On a monthly hero** both facts are the meter's own, in its units
-([credits](credits-and-monthly-limits.md#header-facts-on-a-monthly-hero)). **Otherwise both facts
-are the primary window's, whoever the hero is**, and need a primary used percent; without one
-neither shows.
+**On a monthly hero** the fact is the meter's own, in its units
+([credits](credits-and-monthly-limits.md#header-facts-on-a-monthly-hero)). **Otherwise it is the
+primary window's, whoever the hero is**, and needs a primary used percent; without one it does
+not show.
 
-- **They name their interval when it is not the hero's:** `Quota burn · 5-hour`,
-  `Not seen locally · 5-hour` (the not-seen label lowercases the interval: `· weekly`). A
-  five-hour figure must never read as a weekly one. With no named width the labels say
-  `Quota burn · Window` and `Not seen locally · window`. (tests
+- **It names its interval when it is not the hero's:** `Quota burn · 5-hour`. A five-hour figure
+  must never read as a weekly one. With no named width the label says `Quota burn · Window`. (tests
   `DisplayFormatterOtherLimitsTests.testHeaderFactsAreLabelledWithThePrimaryIntervalUnderABlockingWeeklyHero`,
   `testHeaderFactsUnderThePrimaryHeroUseTheSpecLabels`)
 - **Hidden, unknown and shown are three different things.** A fact that does not apply is hidden;
@@ -328,17 +328,7 @@ Otherwise the row is hidden, never dashed. (`burnHasDisplayEvidence`; tests
   "since you last looked" line. (`burnTier`, `burnTierThresholds`; tests
   `testFiveHourTiersAreUnchanged`, `testWeeklyBands`)
 
-**`Not seen locally`** is the [Elsewhere estimate](local-usage.md#the-elsewhere-estimate) for the
-window:
-
-| Case | Shows |
-|---|---|
-| A positive estimate | `≈12% (est.)`; `<1% (est.)` when it rounds to zero |
-| A measured zero, or an estimate with no usage behind it | Hidden |
-| Stale, or no estimate | `—` |
-| The idle recap of the last window | Hidden (there is no live window) |
-
-**On the Codex low-allowance shape both facts are hidden:** no rate can be stated there
+**On the Codex low-allowance shape the fact is hidden:** no rate can be stated there
 ([state](state.md#what-is-not-inferred-from-incomplete-evidence)). (tests
 `testUnknownBurnIsUnknownAndLowAllowanceIsInapplicable`, `testStaleFactsAreUnknownNotStale`,
 `DisplayFormatterLowAllowanceTests.testBurnFactIsNotRenderedOnTheShape`)

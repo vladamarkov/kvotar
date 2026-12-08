@@ -72,13 +72,26 @@ public struct LabeledRow: Sendable, Equatable {
         self.explanationGroupedByAccount = explanationGroupedByAccount
     }
 
-    /// The row's card text: the one place both the popover (`RowView`) and the explanation
-    /// snapshot take it from, so the card shown and the card recorded cannot differ. Nil on an
-    /// untagged row.
+    /// The row's card as it is drawn, top to bottom: the concept text, then the live line
+    /// (`explanationLive`, in its own secondary style, drawn by the card view between the two),
+    /// then the closing line: the account-grouping sentence on an identified account's summary
+    /// (E-23), last. The one place both the popover (`RowView`) and the explanation snapshot take
+    /// the card from. Nil on an untagged row.
+    public func explanationCardParts(tool: Tool, grain: String?)
+        -> (body: String, closing: String?)? {
+        guard let explanation,
+              let body = ExplanationRegistry.card(explanation, tool: tool, grain: grain)
+        else { return nil }
+        let closing = explanationGroupedByAccount
+            ? ExplanationRegistry.accountGroupingSentence(tool: tool) : nil
+        return (body, closing)
+    }
+
+    /// The card's text as the explanation snapshot records it: the concept and the closing line
+    /// (`explanationCardParts`); the live line is recorded beside it, as it is drawn beside it.
     public func explanationCard(tool: Tool, grain: String?) -> String? {
-        explanation.flatMap {
-            ExplanationRegistry.card($0, tool: tool, grain: grain,
-                                     groupedByAccount: explanationGroupedByAccount)
+        explanationCardParts(tool: tool, grain: grain).map { parts in
+            parts.closing.map { parts.body + " " + $0 } ?? parts.body
         }
     }
 }
@@ -252,8 +265,6 @@ public struct HeaderSection: Sendable {
     /// `Quota burn` → `[tier] · [rate]` — the primary series' rate, or the monthly
     /// meter's; labelled with its interval when the hero is a different limit. `nil` = hidden.
     public let accountBurn: HeaderFact?
-    /// `Not seen locally · ≈[amount] (est.)` — the existing Elsewhere estimate, same scoping.
-    public let notSeenLocally: HeaderFact?
     /// Fresh model-scoped warnings, rendered below the account summary without changing its
     /// verdict, colour, recommendation, or forecast.
     public let modelWarnings: [ModelLimitWarning]
@@ -287,7 +298,6 @@ public struct HeaderSection: Sendable {
                 selection: AccountLimitSelection = .empty,
                 limitCaption: String? = nil,
                 accountBurn: HeaderFact? = nil,
-                notSeenLocally: HeaderFact? = nil,
                 modelWarnings: [ModelLimitWarning] = [],
                 heroDetails: [DetailLine] = [],
                 sourceTag: SourceTag? = nil,
@@ -310,7 +320,6 @@ public struct HeaderSection: Sendable {
         self.limit = selection.hero
         self.limitCaption = limitCaption
         self.accountBurn = accountBurn
-        self.notSeenLocally = notSeenLocally
         self.modelWarnings = modelWarnings
         self.heroDetails = heroDetails
         self.sourceTag = sourceTag

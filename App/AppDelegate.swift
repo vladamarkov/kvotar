@@ -541,9 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let claudeFetcher: HTTPFetcher = diagnostics.map {
             CapturingHTTPFetcher(wrapping: URLSessionFetcher(), sink: $0)
         } ?? URLSessionFetcher()
-        let codexWham: CodexHTTPFetcher = diagnostics.map {
-            CapturingCodexHTTPFetcher(wrapping: CodexURLSessionFetcher(), sink: $0)
-        } ?? CodexURLSessionFetcher()
+        let codexWham = CodexAdapterComposition.webClient(diagnostics: diagnostics)
         let codeProvider = KeychainTokenProvider()
         let claudeResolver = ClaudeSourceResolver(
             code: codeProvider, fetcher: claudeFetcher, detector: claudeAppDetector,
@@ -559,13 +557,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let coordinator = PollCoordinator(
             viewModel: viewModel, store: store, presenter: presenter,
             claude: claudeAdapter,
-            codex: CodexAccountAdapter(rpc: codexRPC, wham: CodexWhamHTTPClient(fetcher: codexWham),
+            codex: CodexAccountAdapter(rpc: codexRPC, wham: codexWham,
                                        auth: CodexAuthFileReader()),
             codexRPC: codexRPC,
             diagnostics: diagnostics)
         self.coordinator = coordinator
         // First-run "Re-check" button → force an immediate re-poll of that tool (STEP_30).
         viewModel.onRecheck = { [weak coordinator] tool in coordinator?.recheck(tool: tool) }
+        // A Usage breakdown period other than today was picked → read its local report.
+        viewModel.onRequestPeriodReport = { [weak coordinator] tool, period in
+            coordinator?.refreshPeriodReport(tool, period, reason: "period")
+        }
+        // The spans of a reading on screen expired (a window passed its reset) → resolve again.
+        viewModel.onReadingSpansExpired = { [weak coordinator] tool, reading in
+            coordinator?.refreshReadingSpans(tool, reading: reading)
+        }
         viewModel.onConnectClaudeApp = { [weak coordinator] in
             Task { await coordinator?.connectClaudeApp() }
         }

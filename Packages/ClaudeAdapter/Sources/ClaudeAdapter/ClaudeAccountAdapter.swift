@@ -444,6 +444,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                         metadata: ["count": "\(scoped.unnamed)"])
         }
 
+        // The split by product, after the windows and from the same body; it cannot change them.
+        let weeklySplit = Self.weeklySplit(from: usage)
+
         guard generation == sourceGeneration else {
             throw AccountAdapterError.credentialUnreadable("connection changed during poll")
         }
@@ -471,7 +474,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             nullWindowSource: usage.fiveHour == nil ? .provider : nil,
             email: owner.email,
             planType: planType,
-            accountKey: owner.owner
+            accountKey: owner.owner,
+            weeklySplit: weeklySplit,
+            // The weekly reset as reported, for the record of weekly windows only: it groups a
+            // window's jitter itself, and the steadied value above can hide a reported one.
+            reportedSecondaryResetsAt: parsedSecondaryReset
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,
@@ -483,6 +490,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                             : (primaryReset == nil ? "not-started" : "open"),
                         "weekly": (usage.sevenDay?.utilization).map { "\(Int($0))%" } ?? "—",
                         // STEP_134 — one token per scoped weekly limit, e.g. `Fable:10%`.
+                        "split_rows": weeklySplit.map { "\($0.rows.count)" } ?? "none",
                         "scoped": scoped.limits.isEmpty ? "none" : scoped.limits.map {
                             "\($0.name ?? "?"):\($0.usedPercent.map { "\(Int($0))%" } ?? "—")"
                         }.joined(separator: ","),
@@ -522,8 +530,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     /// fetcher.
     ///
     /// **A scoped limit with no model name is skipped, never drawn under a placeholder label.**
-    /// `scope.surface` exists in the payload and is null in every capture, so a surface-scoped
-    /// entry is a shape nobody here has seen — it goes in the skipped count and is logged, the
+    /// `scope.surface` exists in the payload but is not decoded, so an entry scoped by surface
+    /// rather than by model has no name here — it goes in the skipped count and is logged, the
     /// bucket-and-monitor idiom this project already applies to unknown Codex originators. The
     /// alternative (a row reading `Model limit  8%`) states a fact about a limit we cannot name.
     ///
@@ -550,6 +558,32 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 primaryWindowSeconds: 7 * 86_400))
         }
         return (limits, unnamed)
+    }
+
+    /// The weekly split by product from `seven_day_breakdown` (docs/spec/usage-breakdown.md).
+    /// `nil` when the reply has none or no row names a product (a row with neither a key nor a
+    /// display name is dropped). Each header date is read on its own: one that cannot be parsed
+    /// becomes `nil`, with a log line, and the split keeps its rows and the other date. Whether
+    /// it belongs to the reply's weekly window is decided where it is saved, on the dates that
+    /// survived.
+    static func weeklySplit(from usage: ClaudeUsageResponse) -> WeeklySplit? {
+        guard let breakdown = usage.sevenDayBreakdown else { return nil }
+        let rows = breakdown.rows.compactMap {
+            WeeklySplit.Row(key: $0.key, displayName: $0.displayName,
+                            percentOfLimit: $0.percentOfLimit, percentOfUsage: $0.percent)
+        }
+        guard !rows.isEmpty else { return nil }
+        let start = breakdown.windowStartedAt.flatMap(Self.parseTimestamp)
+        let asOf = breakdown.asOf.flatMap(Self.parseTimestamp)
+        var unreadable: [String] = []
+        if breakdown.windowStartedAt != nil, start == nil { unreadable.append("window_started_at") }
+        if breakdown.asOf != nil, asOf == nil { unreadable.append("as_of") }
+        if !unreadable.isEmpty {
+            Logger.info("Claude weekly split date unparseable — read as missing",
+                        component: .claudeAccountAdapter,
+                        metadata: ["fields": unreadable.joined(separator: ",")])
+        }
+        return WeeklySplit(rows: rows, windowStartedAt: start, asOf: asOf)
     }
 
     /// Per-window `resets_at` parsing: nil window or null `resets_at` is the null-window shape

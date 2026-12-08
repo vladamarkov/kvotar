@@ -376,6 +376,10 @@ public enum DisplayFormatter {
                               monthlyRatePerHour: Double? = nil,
                               localDay: LocalDayGrain? = nil,
                               dailyReport: DailyLocalReportState? = nil,
+                              period: LocalReportPeriod? = nil,
+                              periodReports: PeriodReports = .empty,
+                              view: LocalActivitySection.View? = nil,
+                              productsEnabled: Bool = true,
                               connection: ClaudeAppConnection? = nil,
                               now: Date = Date()) -> ClaudeDisplayState {
         // Stale render (STEP_32, §9.3): cached/restored data keeps showing with a grey dot and an
@@ -449,15 +453,13 @@ public enum DisplayFormatter {
         let rec = recommendation(tool: .claude, state: state, snapshot: rendered,
                                  forecast: forecast, attribution: localAttribution,
                                  fastBurnDelta: fastBurnDelta, now: now)
-        // STEP_176: one selection per render — the header, its two facts and Other Limits all
-        // read it, so the four cannot name different limits.
+        // STEP_176: one selection per render — the header, its burn fact, Other Limits and the
+        // Usage breakdown's opening step all read it, so none can name a different limit.
         let selection = selectLimit(tool: .claude, state: state, snapshot: rendered,
                                     forecast: forecast, staleAsOf: staleAsOf, now: now)
-        let facts = headerFacts(tool: .claude, selection: selection, snapshot: rendered,
-                                forecast: forecast, offMachine: offMachine,
-                                monthlyRatePerHour: monthlyRatePerHour,
-                                monthlyAttribution: monthlyAttribution, staleAsOf: staleAsOf,
-                                retrospective: idleLastWindow != nil, now: now)
+        let burnFact = headerFacts(tool: .claude, selection: selection, snapshot: rendered,
+                                   forecast: forecast, monthlyRatePerHour: monthlyRatePerHour,
+                                   staleAsOf: staleAsOf, now: now)
         let sourceName = snapshot?.source == .claudeApp ? "Source: Claude app"
             : (snapshot?.source == .oauth ? "Source: Claude Code" : "Source: Claude account")
         let quotaTag = sourceTag(base: sourceName + (connection?.isHistorical == true ? " · historical reading" : ""), asOf: pollAsOf,
@@ -466,8 +468,8 @@ public enum DisplayFormatter {
             dot: dot, phase: .content,
             header: header(tool: .claude, state: state, snapshot: rendered, forecast: forecast,
                            staleAsOf: staleAsOf, nullWindowObsolete: nullWindowObsolete,
-                           freezeReason: freezeReason, accountBurn: facts.burn,
-                           notSeenLocally: facts.notSeen, selection: selection,
+                           freezeReason: freezeReason, accountBurn: burnFact,
+                           selection: selection,
                            sourceTag: quotaTag, now: now),
             creditsCard: creditsCard(snapshot: rendered, forecast: forecast,
                                      pollAsOf: pollAsOf, staleAsOf: staleAsOf, now: now),
@@ -479,11 +481,19 @@ public enum DisplayFormatter {
             otherLimits: otherLimitsSection(selection, tool: .claude, state: state,
                                             snapshot: rendered, sourceTag: quotaTag,
                                             staleAsOf: staleAsOf, now: now),
-            // STEP_177: the daily local section, read from the retained report — never from
-            // the window-anchored attribution above, whose population is a different span.
+            // The Usage breakdown section: the selected period's report, today's for the value
+            // rows — never the window-anchored attribution above, whose population differs.
             localActivity: localActivitySection(tool: .claude, report: dailyReport,
                                                 attribution: localAttribution,
-                                                snapshot: rendered, now: now))
+                                                snapshot: rendered, period: period,
+                                                selection: selection,
+                                                periodReports: periodReports,
+                                                offMachine: offMachine,
+                                                monthlyAttribution: monthlyAttribution,
+                                                staleAsOf: staleAsOf,
+                                                retrospective: idleLastWindow != nil,
+                                                view: view, productsEnabled: productsEnabled,
+                                                now: now))
     }
 
     // MARK: Popover — Codex (UI Spec Part 2 §2)
@@ -504,6 +514,10 @@ public enum DisplayFormatter {
                              monthlyRatePerHour: Double? = nil,
                              localDay: LocalDayGrain? = nil,
                              dailyReport: DailyLocalReportState? = nil,
+                             period: LocalReportPeriod? = nil,
+                             periodReports: PeriodReports = .empty,
+                             view: LocalActivitySection.View? = nil,
+                             productsEnabled: Bool = true,
                              now: Date = Date()) -> CodexDisplayState {
         // Stale render + always-show: same rules as the Claude tab (STEP_32; REV-33 for the
         // hard-block red dot).
@@ -562,19 +576,17 @@ public enum DisplayFormatter {
         // STEP_176: one selection per render (see `claude()`).
         let selection = selectLimit(tool: .codex, state: state, snapshot: snapshot,
                                     forecast: forecast, staleAsOf: staleAsOf, now: now)
-        let facts = headerFacts(tool: .codex, selection: selection, snapshot: snapshot,
-                                forecast: forecast, offMachine: offMachine,
-                                monthlyRatePerHour: monthlyRatePerHour,
-                                monthlyAttribution: monthlyAttribution, staleAsOf: staleAsOf,
-                                retrospective: idleLastWindow != nil, now: now)
+        let burnFact = headerFacts(tool: .codex, selection: selection, snapshot: snapshot,
+                                   forecast: forecast, monthlyRatePerHour: monthlyRatePerHour,
+                                   staleAsOf: staleAsOf, now: now)
         let quotaTag = sourceTag(base: codexQuotaSourceBase(snapshot?.source),
                                  asOf: pollAsOf, staleAsOf: staleAsOf, now: now)
         return CodexDisplayState(
             dot: dot, phase: .content,
             header: header(tool: .codex, state: state, snapshot: snapshot, forecast: forecast,
                            staleAsOf: staleAsOf, nullWindowObsolete: expiredOnStale,
-                           freezeReason: freezeReason, accountBurn: facts.burn,
-                           notSeenLocally: facts.notSeen, selection: selection,
+                           freezeReason: freezeReason, accountBurn: burnFact,
+                           selection: selection,
                            sourceTag: quotaTag, now: now),
             // The tier note + upgrade link (D-61 — REV-59 §7, STEP_89). Gated here rather than in
             // the view, which Claude shares: the shape test belongs in the one place that already
@@ -604,7 +616,15 @@ public enum DisplayFormatter {
                                             staleAsOf: staleAsOf, now: now),
             localActivity: localActivitySection(tool: .codex, report: dailyReport,
                                                 attribution: localAttribution,
-                                                snapshot: snapshot, now: now))
+                                                snapshot: snapshot, period: period,
+                                                selection: selection,
+                                                periodReports: periodReports,
+                                                offMachine: offMachine,
+                                                monthlyAttribution: monthlyAttribution,
+                                                staleAsOf: staleAsOf,
+                                                retrospective: idleLastWindow != nil,
+                                                view: view, productsEnabled: productsEnabled,
+                                                now: now))
     }
 
     /// The freeze reason the source-tag hover card may name (UI Spec Part 3 §5.2 rule 4 —
@@ -710,7 +730,7 @@ public enum DisplayFormatter {
     static func header(tool: Tool, state: AppState, snapshot: QuotaSnapshot?, forecast: Forecast?,
                        staleAsOf: Date? = nil, nullWindowObsolete: Bool = false,
                        freezeReason: AdapterHealth? = nil,
-                       accountBurn: HeaderFact? = nil, notSeenLocally: HeaderFact? = nil,
+                       accountBurn: HeaderFact? = nil,
                        selection providedSelection: AccountLimitSelection? = nil,
                        sourceTag: SourceTag? = nil,
                        now: Date) -> HeaderSection {
@@ -802,7 +822,6 @@ public enum DisplayFormatter {
             selection: selection,
             limitCaption: limitCaption(hero),
             accountBurn: accountBurn,
-            notSeenLocally: notSeenLocally,
             modelWarnings: modelLimitWarnings(selection, now: now),
             // The reset the D-58 caption used to own, now a line of its own under the verdict —
             // still stated exactly once (REV-66 / D-70), and now stated under a promoted hero too,
@@ -1888,33 +1907,6 @@ public enum DisplayFormatter {
         return rows
     }
 
-
-    /// E-07's live line: the subtraction the concept text only describes, with the user's own
-    /// numbers — the flagship of REV-75/D-89.
-    ///
-    /// **Dropped whenever the window's unattributed slice rounds above zero** (user ruling,
-    /// 2026-08-22). The sentence reads "the account says [total]% used, this Mac explains
-    /// ≈[local]%, so ≈[off]% came from elsewhere" — a *subtraction* — and the three shares
-    /// reconcile to the total only once the residual is gone (REV-56/D-52: the residual is the
-    /// span the app was quit for, never guessed into either bucket). Printing all three anyway
-    /// would put arithmetic on screen that the reader can check and find short, which is the one
-    /// thing a card in the verdict tier must not do (§5.2 rule 7). Concept text alone is the
-    /// honest render, and rule 4 already says a dropped line leaves no trace.
-    static func offMachineLive(_ split: WindowAttribution?, tool: Tool) -> ExplanationLive {
-        guard let split, split.hasUsage else { return .dropped(.noAttribution) }
-        guard Int(split.unattributedPct.rounded()) == 0 else { return .dropped(.noAttribution) }
-        guard Int(split.offMachinePct.rounded()) > 0 else {
-            // The row reads "none this window" — its own variant, not a drop.
-            return ExplanationRegistry.liveLine(.offMachine, variant: .none, tool: tool,
-                                                missing: .noAttribution)
-        }
-        return ExplanationRegistry.liveLine(
-            .offMachine, variant: .live, tool: tool,
-            values: ["total": Fmt.percentNumber(split.totalUsedPct),
-                     "local": Fmt.percentNumber(split.localPct),
-                     "off": Fmt.percentNumber(split.offMachinePct)],
-            missing: .noAttribution)
-    }
 
     /// The monthly-layout burn pill (REV-47 §2.2) — **break-even anchored**, so it is
     /// unit-agnostic: `r = liveRate ÷ (remaining ÷ hours-to-reset)`, where 1.0 is exactly the

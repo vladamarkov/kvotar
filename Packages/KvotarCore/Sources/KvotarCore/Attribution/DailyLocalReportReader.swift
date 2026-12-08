@@ -2,7 +2,7 @@ import Foundation
 
 /// Builds a `DailyLocalReport` from one bounded store read (STEP_177 — REV-92 / Baseline §15.2).
 /// Pure over its inputs: the clock and calendar are injected, the population is
-/// `LocalDayPolicy.population`, and every rule it applies already exists elsewhere —
+/// `LocalDayPolicy.population` for today and the caller's interval for any other period, and every rule it applies already exists elsewhere —
 /// `ProjectGrouping.canonical` (one row per stored folder), `DisplayedTokens`, `CacheHit`
 /// and the engine's own per-model pricing. **Throws** on a store failure: unlike
 /// `HistoryReportReader`, which collapses a failed query to an empty section, this report must
@@ -16,20 +16,56 @@ public struct DailyLocalReportReader: Sendable {
         self.valueEngine = valueEngine
     }
 
+    /// Today's report: the `today` period over `LocalDayPolicy.population`, read at `now`.
     /// `owner`: whose sessions the day holds, as `AccountKey.localOwner` decides it; left out,
-    /// every session of the tool.
-    public func report(tool: Tool, now: Date, calendar: Calendar,
+    /// every session of the tool. `account` names the live account in the report's identity.
+    /// The same entry point as any other period, so the two ways to ask for today cannot differ.
+    public func report(tool: Tool, now: Date, calendar: Calendar, account: AccountKey? = nil,
                        owner: LocalOwner? = nil) async throws -> DailyLocalReport {
-        let population = LocalDayPolicy.population(now: now, calendar: calendar)
-        let read = try await store.dailyLocalRead(tool: tool, since: population.start,
-                                                  until: population.end, owner: owner)
-        return await Self.fold(tool: tool, read: read,
-                               population: population, valueEngine: valueEngine)
+        try await report(tool: tool, period: .today,
+                         interval: LocalDayPolicy.population(now: now, calendar: calendar),
+                         readAt: now, account: account, owner: owner)
+    }
+
+    /// The report of `period` over `interval`, start included, end excluded
+    /// (`LocalReportPeriod.interval`), read at `readAt`. The same read and fold for every period.
+    ///
+    /// Requests are stored to the whole second, and the store compares whole seconds:
+    /// - **Today** keeps the cutoff it has always had: both bounds go to the store as they are
+    ///   and the store cuts each to its second (local midnight is a whole second; a read at
+    ///   12:00:00.5 leaves out a request stored at 12:00:00). Today's figures, and today's value
+    ///   from the same report, stay as they were, whichever entry point asked.
+    /// - **Every other period** has each bound rounded up: a request at second `s` is in
+    ///   `[start, end)` exactly when `s >= ceil(start)` and `s < ceil(end)`, so a bound with a
+    ///   fraction (a provider's start, a read instant) never counts the second before it or
+    ///   drops the second inside it.
+    public func report(tool: Tool, period: LocalReportPeriod, interval: DateInterval,
+                       readAt: Date, account: AccountKey?,
+                       owner: LocalOwner?) async throws -> DailyLocalReport {
+        let (since, until) = Self.storeBounds(period: period, interval: interval)
+        let read = try await store.dailyLocalRead(tool: tool, since: since, until: until,
+                                                  owner: owner)
+        let identity = LocalReportIdentity(tool: tool, account: account, owner: owner,
+                                           period: period, start: interval.start)
+        return await Self.fold(tool: tool, read: read, population: interval,
+                               valueEngine: valueEngine, readAt: readAt, identity: identity)
+    }
+
+    /// The bounds `period` hands the store for `interval`: unchanged for today, each rounded up
+    /// to the whole second otherwise.
+    static func storeBounds(period: LocalReportPeriod,
+                            interval: DateInterval) -> (since: Date, until: Date) {
+        guard period != .today else { return (interval.start, interval.end) }
+        func ceiling(_ date: Date) -> Date {
+            Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.up))
+        }
+        return (ceiling(interval.start), ceiling(interval.end))
     }
 
     /// The grouping and arithmetic, separated from the I/O so a fixture can drive it directly.
     static func fold(tool: Tool, read: SQLiteStore.DailyLocalRead,
-                     population: DateInterval, valueEngine: EstimatedValueEngine) async
+                     population: DateInterval, valueEngine: EstimatedValueEngine,
+                     readAt: Date? = nil, identity: LocalReportIdentity? = nil) async
         -> DailyLocalReport {
         // Group cells by canonical project, then by model, merging every token column so the
         // non-project folders sharing a model fold into one model row.
@@ -81,7 +117,9 @@ public struct DailyLocalReportReader: Sendable {
             projects: projects,
             lastEventAt: read.rows.map(\.latestEventAt).max(),
             value: projects.reduce(0) { $0 + $1.value },
-            surfaces: surfaces(tool: tool, rows: read.surfaces))
+            surfaces: surfaces(tool: tool, rows: read.surfaces),
+            readAt: readAt,
+            identity: identity)
     }
 
     /// The day's work split by local app (STEP_197) — the same events `projects` sums, cut a

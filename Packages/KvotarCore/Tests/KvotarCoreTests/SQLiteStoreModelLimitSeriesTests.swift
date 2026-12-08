@@ -152,7 +152,7 @@ final class SQLiteStoreModelLimitSeriesTests: XCTestCase {
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM quota_series"), 1)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM model_limit_series"), 0)
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "28")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "30")
         }
     }
 

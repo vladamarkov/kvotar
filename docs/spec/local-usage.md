@@ -1,6 +1,6 @@
 ---
 summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are, the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, which account a session belongs to and the one-time pass that gives past sessions their account, the Elsewhere estimate and the data behind today's local report.
-read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
+read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy, LocalReportPeriod, LocalReportRetention), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
 ---
 
 # Local usage
@@ -735,9 +735,33 @@ clean intervals is [polling](polling.md#extra-polls)'s; the monthly split is
 
 ## Today's local report
 
-The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalReport`,
-`DailyLocalReportReader`, `SQLiteStore.dailyLocalRead`):
+The data behind the popover's [Usage breakdown](usage-breakdown.md) section and its value rows
+(`DailyLocalReport`, `DailyLocalReportReader`, `SQLiteStore.dailyLocalRead`):
 
+- **A report is read for a period:** from its start (included) to its end (excluded), with one
+  query shape for every period. Today is one such period; it is read at every daily refresh and
+  alone feeds the value rows. The period the [Usage breakdown](usage-breakdown.md#by-project)
+  shows, when it is not `Today`, is read when it is picked and at the same refreshes
+  (`PollCoordinator.refreshPeriodReport`). The other periods (`5-hour`, `This week`, `Last week`,
+  `This month`) and their spans come from `LocalReportPeriod` and, for the reading on screen,
+  `LocalReportPeriod.span` (tests `LocalPeriodSpanTests`); a period with no start (an unstarted five-hour window, no weekly window,
+  no monthly limit) is not read, and an end before its start reads
+  nothing. Each report names which report it is (tool, live account, owner filter, period and
+  start) and when it was read: for today the read time is the end; for a finished week it is
+  later. (`LocalReportPeriod`, `LocalReportIdentity`; tests `LocalReportPeriodTests`,
+  `LocalPeriodReportTests.testRequestAtStartCountsAndAtEndDoesNot`,
+  `testTodayThroughThePeriodPathEqualsTodaysReport`)
+- **This week and last week** come from the record of weekly windows
+  ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)): `Last week` from the
+  previous week, Claude's adjoining record, start to end (observed when cut short, scheduled
+  otherwise), Codex's newest finished week by record or OpenAI's report; with none, the seven
+  days before `This week`'s start; `This
+  week` from the current record's start, or, for an account with no record (the unidentified
+  account included), from the live reading (`QuotaSnapshot.liveWeeklyStart(polledAt:)`): the
+  provider's start when the reading's split passes the checks one reading can make, judged at
+  that reading's poll time, otherwise the reset less the width. (tests
+  `LocalPeriodReportTests.testLastWeek…`, `testThisWeek…`;
+  `LocalReportPeriodTests.testLiveWeeklyStart…`)
 - **The day is [local midnight, now).** Calendar arithmetic only, never `+ 86,400 s`, so the
   23-hour and 25-hour days and a time-zone change are right; a request dated in the future is left
   out. (`LocalDayPolicy`; tests `LocalDayPolicyTests`)
@@ -766,32 +790,92 @@ The data behind the popover's `LOCAL ACTIVITY · TODAY` section (`DailyLocalRepo
 - **Apps:** a helper's tokens go to the app that spawned it (Codex: through its session's
   originator; Claude: `Claude Code`); a request without a bucket is `Unknown`. (tests
   `testCodexHelperThreadsCountInsideTheAppThatSpawnedThem`, `testClaudeHelpersFoldIntoClaudeCode`)
-- **Shown rows:** the top two projects by tokens, plus the project with the newest request if it is
-  not among them; the rest is a count. Equal tokens sort by name; equal recency goes to the
-  higher-ranked project. (tests `testSelectionOneTwoThreeAndMany`,
-  `testEqualRecencyBreaksByRankAndEqualTokensByName`)
+- **The older selection** (`DailyLocalReport.selection`): the top two projects by tokens, plus the
+  project with the newest request if it is not among them. The popover no longer draws it.
+  (tests `testSelectionOneTwoThreeAndMany`, `testEqualRecencyBreaksByRankAndEqualTokensByName`)
+- **The five-project selection,** which the Usage breakdown draws in every period: the top five projects by tokens and
+  the count of the rest, `(no project)` included; the project with the newest request, with its
+  rank in the whole list, marked only when it is among the five and never added to them. Equal
+  recency goes to the higher-ranked project. (`DailyLocalReport.periodSelection`; tests
+  `LocalPeriodReportTests.testNewestProjectKeepsItsTrueRankWhenSixth`,
+  `testNewestAmongTopFiveIsMarkedInRows`, `testEqualRecencyGoesToTheHigherRank`)
 - **A failed read is never an empty day.** The reader throws; the last good report is kept and
   shown with its date. (tests `testFailedReadThrowsInsteadOfReturningZeros`,
-  `testReportStateExposesRetainedReportOnFailure`)
+  `testReportStateExposesRetainedReportOnFailure`) For a period, an earlier report is kept only
+  when its identity is the one asked for: the same tool, live account, owner filter, period and
+  start. A new day, five-hour window, week or billing cycle has a new start and keeps nothing.
+  (`LocalReportRetention`; tests `LocalReportRetentionTests`) A period's earlier report is also
+  kept only when the span it was read for names the window asked for, the end of a finished
+  week included, and it keeps that span: a `Last week` whose end has since moved keeps none of
+  the old totals. The coordinator applies this rule to
+  today's report too, on top of its account-switch rules: a failed first read after midnight keeps
+  nothing of yesterday, and a today read that started before midnight and finishes after it is
+  neither shown nor allowed to keep yesterday's report: today is read again. Until that read
+  lands, a report of another day is not drawn: `Today` shows loading and its value row no
+  figure. A period's finished
+  read is handed over only while the span it was read for is the one the reading on screen
+  resolved its period to; each reading's spans are resolved for that reading alone, after its
+  poll's write attempt ([usage breakdown](usage-breakdown.md#the-section)). A read for another
+  reading's span is dropped and the period is read again. Every hand-over renders at its own
+  time.
+  A request for the same window during a read waits for it, and the finished result is handed
+  over before that request runs. (tests
+  `PollCoordinatorAccountSwitchTests.testTodaysFailureRetainsOnlyTheSameDay`,
+  `testAPeriodsFailureRetainsOnlyTheSameWindow`,
+  `testARequestForTheSameWindowStillPublishesThenReadsAgain`,
+  `testAReadOfAWeekThatEndedMeanwhileIsNeverHandedOver`,
+  `testTheHandOverDecidesOnTheReadingAsItIsAfterTheRecheck`,
+  `testATodayReadHeldAcrossMidnightIsNotHandedOver`,
+  `testAResetMovedWithinTheJitterAfterTheRecheckIsNeverHandedOver`,
+  `testAFailedWriteThenASuccessfulRetryNeverDrawsTheWeekendProject`,
+  `testAFailedLastWeekReadNeverKeepsTotalsOfAnotherEnd`,
+  `testTodaysCachedReportIsNotDrawnAfterMidnight`, `testAnUnstartedFiveHourIsNotRead`)
+- **Every period reads the sessions [Sessions by account](#sessions-by-account) gives the live
+  account,** with the same owner filter as today's report. An identified account leaves out the
+  sessions tagged to another account (and its first identified account also reads the sessions
+  with no owner once the pass is complete); the "account not identified" mode and a tool with no
+  account proven yet read every session of the tool. (test
+  `AttributionEngineTests.testPeriodReportReadsOnlyTheLiveAccountsSessions`)
+- **A bound with a fraction** (a provider's start, a read instant) is rounded up to the whole
+  second before the read, because requests are stored to the second: a request at second `s` is
+  in the period exactly when `s` is at or after the start and before the end. **Today is the
+  exception:** it keeps the cutoff it always had, local midnight and `now` each cut to its
+  second, so a read at 12:00:00.5 leaves out a request stored at 12:00:00. The rule follows the
+  period, not the entry point: today asked for as today's report or as the `Today` period reads
+  the same bounds and gives the same figures, and today's value comes from that same report.
+  (`DailyLocalReportReader.storeBounds`; tests
+  `LocalPeriodReportTests.testFractionalBoundsCountTheSecondInsideAndNotTheOneBefore`,
+  `testOnlyTodayKeepsItsBoundsAsTheyAre`, `testTodayThroughThePeriodPathEqualsTodaysReport`)
+  A week read from the record takes its bound from the exact start or reset kept beside the
+  whole second, so it counts the same requests as a week read from the live reading. A record row
+  without the exact value keeps its whole-second start: up to one second earlier than the
+  provider's own when that carried a fraction. (tests
+  `testAFractionalProviderStartCountsFromTheNextWholeSecond`,
+  `testAMissingStartWithAFractionalResetCountsTheSameThroughRecordAndReading`,
+  `testAnExactLegacyStartKeepsTheRequestAtItsSecond`)
 - **When it is read:** at launch; after every poll, whatever its outcome; when the popover
   opens; on a meaningful local change; after each tool's backfill and again after the repairs;
   after each session-owner pass, also while it runs (the loading state; see
   [Sessions by account](#sessions-by-account)); at an account switch;
-  2 seconds after local midnight; on wake; when the time zone or clock changes. One read per tool
-  at a time; a request during a read runs once after it. A read is local only and never causes a
-  poll. (`PollCoordinator.refreshDailyReports`, `pollOnce`)
+  2 seconds after local midnight; on wake; when the time zone or clock changes. Today's read and
+  each other period's read are independent: one read at a time per tool for today, and one per
+  tool and period for the others (the period on screen is read with every daily refresh and when
+  it is picked); a request during a read runs once after it. A read is local only and never
+  causes a poll. (`PollCoordinator.refreshDailyReports`, `refreshPeriodReport`, `pollOnce`)
 
 What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
 `DisplayFormatterLocalActivityTests`):
 
-- The summary names the collector (`Claude Code` or `Codex`), not "all local apps", and gives the
-  day's tokens and sessions or threads. On a day with nothing it says so instead of printing zeros.
-- Codex lists the day's apps only when there are two or more; Claude never does.
-- For an identified account of either tool the section's hover card ends with
+- The summary row reads `On this Mac` and gives the period's tokens and sessions or threads. A
+  period with nothing says so instead of printing zeros.
+- Codex lists the apps only on `5-hour` and `Today`, and only when there are two or more; Claude
+  never does.
+- For an identified account of either tool the summary's hover card ends with
   `Activity is grouped by Claude account.` or `Activity is grouped by Codex account.`
   ([explanations](explanations.md)).
 - The recent rate shows only while the figures it came from are under 2 minutes old; otherwise `—`.
-- The source tag dates the newest request today: how fresh the evidence is, not whether the read
+- There is no source tag on screen: the summary's card carries the age of the newest request in
+  the period, before the grouping sentence, as how fresh the evidence is, not whether the read
   worked.
 - The value rows are [estimated value](estimated-value.md)'s.
 
@@ -895,7 +979,10 @@ Code:
 - Parsing: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/` (`ClaudeJSONLParser.swift`,
   `ClaudeLocalAdapter.swift`); `Packages/CodexAdapter/Sources/CodexAdapter/`
   (`CodexJSONLParser.swift`, `CodexLocalAdapter.swift`, `CodexSQLiteMetadataReader.swift`).
-- Figures: `Packages/KvotarCore/Sources/KvotarCore/Attribution/`,
+- Figures: `Packages/KvotarCore/Sources/KvotarCore/Attribution/` (the period rule, identity and
+  retention in `LocalReportPeriod.swift`, `DailyLocalReport.swift`, `LocalReportRetention.swift`),
+  `QuotaSnapshot.liveWeeklyStart(polledAt:)` in
+  `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift`,
   `Packages/KvotarCore/Sources/KvotarCore/History/ProjectGrouping.swift`,
   `Packages/KvotarCore/Sources/KvotarCore/Forecast/OffMachineEstimator.swift`.
 - Storage: `Packages/KvotarCore/Sources/KvotarCore/Storage/` (`SQLiteStore+TokenEvents.swift`,
@@ -910,7 +997,8 @@ Tests:
 - `Packages/KvotarCore/Tests/KvotarCoreTests/`: `JSONLDirectoryWatcherTests`,
   `JSONLBackfillReaderTests`, `BurnTierTrackerTests`, `AttributionEngineTests`,
   `SurfaceWorkSplitTests`, `OffMachineEstimatorTests`, `DailyLocalReportReaderTests`,
-  `LocalDayPolicyTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
+  `LocalDayPolicyTests`, `LocalPeriodReportTests`, `LocalReportPeriodTests`,
+  `LocalReportRetentionTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
   `HistoryReportReaderAccountTests`.
 - `AppTests/PollCoordinatorAccountSwitchTests.swift`: the pass, late daily reports, local signals
   across a switch. `AppTests/PollCoordinatorClaudeAccountTests.swift`: the same for Claude, and the

@@ -684,68 +684,71 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertEqual(x.header?.accountBurn?.value, "Mid · 1.9% / min")
     }
 
-    // MARK: The header's two facts (STEP_178 — the retired burn card's quantities)
+    // MARK: The burn fact and the Elsewhere row
     //
-    // `Local source` (E-06) left the popover with the card: what ran locally is now the
-    // `LOCAL ACTIVITY · TODAY` section's own story, and a per-surface roll-call above the
-    // account meter was the twin D-67 already deleted once. The two quantities that answer
-    // *how fast* and *how much wasn't mine* survive, one compact line each.
+    // *How fast* stays a header line (STEP_178). *How much wasn't mine* left the header for the
+    // `Elsewhere` row at the foot of the Usage breakdown section, shown in the period of the
+    // window it measures (docs/spec/usage-breakdown.md, "The Elsewhere row"). On this five-hour
+    // shape (the width reported, as Claude's adapter does) the section opens on `5-hour`, where
+    // the row lives.
 
     func testBurnFactIsHiddenDuringColdStart() {
         // No account rate yet (cold start / post-gap buffer clear): omit the optional fact.
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: Forecast(tool: .claude, tier: .fullRunway,
                                                            runwayMinutes: nil, burnRatePerMin: nil,
                                                            isEstimate: false, pollCount: 1),
                                         localAttribution: attribution(), now: now)
         XCTAssertNil(c.header?.accountBurn)
-        XCTAssertEqual(c.header?.notSeenLocally?.value, "—")
+        XCTAssertEqual(c.localActivity?.elsewhere?.value, "—")
     }
 
-    func testNotSeenLocallyWhileLocalIsActive() {
+    func testElsewhereWhileLocalIsActive() {
         // REV-28: the cumulative Elsewhere share stays visible even while local is active — the
         // value is points-of-quota, so it ties to the header %.
         let wa = WindowAttribution(offMachinePct: 10, localPct: 4, unattributedPct: 0, totalUsedPct: 14)
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 1.4),
                                         localAttribution: attribution(), offMachine: wa, now: now)
-        XCTAssertEqual(c.header?.notSeenLocally?.label, "Not seen locally")
-        XCTAssertEqual(c.header?.notSeenLocally?.value, "≈10% (est.)")
+        XCTAssertEqual(c.localActivity?.period, .fiveHour)
+        XCTAssertEqual(c.localActivity?.elsewhere?.value, "≈10% of limit (est.)")
     }
 
-    func testNotSeenLocallyWhileLocalIsIdle() {
+    func testElsewhereWhileLocalIsIdle() {
         let wa = WindowAttribution(offMachinePct: 30, localPct: 0, unattributedPct: 0, totalUsedPct: 30)
-        let c = DisplayFormatter.claude(state: .offMachineBurn, snapshot: snapshot(used: 72),
+        let c = DisplayFormatter.claude(state: .offMachineBurn, snapshot: snapshot(used: 72, windowSeconds: 18_000),
                                         forecast: forecast(burn: 1.2),
                                         localAttribution: attribution(tokPerMin: nil),
                                         offMachine: wa, now: now)
-        XCTAssertEqual(c.header?.notSeenLocally?.value, "≈30% (est.)")
+        XCTAssertEqual(c.localActivity?.elsewhere?.value, "≈30% of limit (est.)")
     }
 
-    func testNotSeenLocallyIsHiddenWhenZeroThisWindow() {
+    func testElsewhereIsHiddenWhenZeroThisWindow() {
         // Window observed but nothing elsewhere accumulated → a supported zero, not unknown.
         let wa = WindowAttribution(offMachinePct: 0, localPct: 5, unattributedPct: 0, totalUsedPct: 5)
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 0.5),
                                         localAttribution: attribution(), offMachine: wa, now: now)
-        XCTAssertNil(c.header?.notSeenLocally)
+        XCTAssertNil(c.localActivity?.elsewhere)
     }
 
-    func testNotSeenLocallyBoundsASmallPositiveInsteadOfRoundingToZero() {
+    func testElsewhereBoundsASmallPositiveInsteadOfRoundingToZero() {
         let wa = WindowAttribution(offMachinePct: 0.4, localPct: 5,
                                    unattributedPct: 0, totalUsedPct: 5.4)
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 0.5),
                                         localAttribution: attribution(), offMachine: wa, now: now)
-        XCTAssertEqual(c.header?.notSeenLocally?.value, "<1% (est.)")
+        XCTAssertEqual(c.localActivity?.elsewhere?.value, "<1% of limit (est.)")
     }
 
-    func testNotSeenLocallyIsUnknownWithoutAWindowAttribution() {
-        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(),
+    func testElsewhereIsUnknownWithoutAWindowAttribution() {
+        let c = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(windowSeconds: 18_000),
                                         forecast: forecast(burn: 0.5),
                                         localAttribution: attribution(), offMachine: nil, now: now)
-        XCTAssertEqual(c.header?.notSeenLocally?.value, "—")
-        XCTAssertEqual(c.header?.notSeenLocally?.availability, .unknown)
+        XCTAssertEqual(c.localActivity?.elsewhere?.value, "—")
+        XCTAssertEqual(c.localActivity?.elsewhere?.card,
+                       "**Elsewhere.** Kvotar doesn't have a current estimate for this window.")
+        XCTAssertNil(c.localActivity?.elsewhere?.live)
     }
 
     // MARK: Reset formatting
@@ -877,7 +880,7 @@ final class DisplayFormatterTests: XCTestCase {
         // Since STEP_178 the local section is **always** the local calendar day — no window
         // anchor, no confidence fork, no automatic yesterday (REV-92 §2.4). The window-grain
         // confidence question the old title answered no longer arises.
-        XCTAssertEqual(LocalActivitySection.title, "LOCAL ACTIVITY · TODAY")
+        XCTAssertEqual(cx.localActivity?.title, "USAGE BREAKDOWN · TODAY")
         XCTAssertNotNil(cx.localActivity)
     }
 
@@ -904,16 +907,15 @@ final class DisplayFormatterTests: XCTestCase {
                       "no sub-buckets → no model group")
     }
 
-    /// `Not seen locally` on the Codex tab reads exactly as it does on Claude — one grammar,
-    /// both tools (STEP_178; the burn card that used to carry it is gone).
-    func testCodexNotSeenLocally() {
+    /// `Elsewhere` on the Codex tab reads exactly as it does on Claude — one grammar, both tools.
+    func testCodexElsewhere() {
         let wa = WindowAttribution(offMachinePct: 5, localPct: 15, unattributedPct: 0, totalUsedPct: 20)
         let cx = DisplayFormatter.codex(state: .offMachineBurn, snapshot: snapshotCodex(),
                                         forecast: forecast(tool: .codex, burn: 2.0),
                                         localAttribution: attribution(surface: "Desktop", cacheHit: nil,
                                                                       tokPerMin: nil),
                                         offMachine: wa, now: now)
-        XCTAssertEqual(cx.header?.notSeenLocally?.value, "≈5% (est.)")
+        XCTAssertEqual(cx.localActivity?.elsewhere?.value, "≈5% of limit (est.)")
     }
 
     // MARK: STEP_27 — §2.6/§2.8 recommendation templates
@@ -1762,7 +1764,17 @@ final class DisplayFormatterExplanationTagTests: XCTestCase {
             XCTAssertEqual(state?.heroExplanation, .monthlyUsed, "\(tool)")
             XCTAssertEqual(state?.heroDetails.map(\.explanation), [.monthlyPace], "\(tool)")
             XCTAssertEqual(state?.accountBurn?.explanation, .spendRate, "\(tool)")
-            XCTAssertEqual(state?.notSeenLocally?.explanation, .monthlyOffMachine, "\(tool)")
+        }
+        for tool in [Tool.claude, .codex] {
+            let section = tool == .claude
+                ? DisplayFormatter.claude(state: .nullWindow, snapshot: monthlySnapshot(tool: tool),
+                                          forecast: nil, monthlyAttribution: monthlySplit(),
+                                          now: now).localActivity
+                : DisplayFormatter.codex(state: .nullWindow, snapshot: monthlySnapshot(tool: tool),
+                                         forecast: nil, monthlyAttribution: monthlySplit(),
+                                         now: now).localActivity
+            XCTAssertEqual(section?.period, .thisMonth, "\(tool)")
+            XCTAssertEqual(section?.elsewhere?.explanation, .monthlyOffMachine, "\(tool)")
         }
     }
 
@@ -1973,33 +1985,24 @@ final class DisplayFormatterExplanationTagTests: XCTestCase {
         XCTAssertEqual(stale.heroLive, .dropped(.stale))
     }
 
-    /// E-07 — the flagship subtraction, and the one case it refuses to print.
-    func testOffMachineLiveShowsTheSubtractionOnlyWhenItReconciles() {
+    /// E-07 — the concept card and one live line naming the window the estimate measures. The
+    /// old subtraction sentence is retired with the header fact.
+    func testElsewhereCarriesTheConceptCardAndNamesItsWindow() {
         let clean = WindowAttribution(offMachinePct: 1, localPct: 26, unattributedPct: 0,
                                       totalUsedPct: 27)
-        XCTAssertEqual(DisplayFormatter.offMachineLive(clean, tool: .claude).text,
-                       "*The account says 27% used, this Mac explains ≈26%, so ≈1% came from elsewhere.*")
-        // A residual the app cannot attribute (REV-56/D-52) breaks the sentence's arithmetic on
-        // screen — the line goes, the concept card stays.
-        let residual = WindowAttribution(offMachinePct: 4, localPct: 20, unattributedPct: 3,
-                                         totalUsedPct: 27)
-        XCTAssertEqual(DisplayFormatter.offMachineLive(residual, tool: .claude),
-                       .dropped(.noAttribution))
-        let allLocal = WindowAttribution(offMachinePct: 0, localPct: 27, unattributedPct: 0,
-                                         totalUsedPct: 27)
-        XCTAssertEqual(DisplayFormatter.offMachineLive(allLocal, tool: .claude).text,
-                       "*This window, everything the account shows is explained by this Mac.*")
-        XCTAssertEqual(DisplayFormatter.offMachineLive(nil, tool: .claude),
-                       .dropped(.noAttribution))
-        // The quantity is the header's `Not seen locally` line since STEP_178, and on a monthly
-        // meter it is the meter's own amount rather than a window share.
-        let windowed = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(tool: .claude),
+        let windowed = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(tool: .claude, windowSeconds: 18_000),
                                                forecast: nil, offMachine: clean, now: now)
-        XCTAssertEqual(windowed.header?.notSeenLocally?.value, "≈1% (est.)")
+        let row = try! XCTUnwrap(windowed.localActivity?.elsewhere)
+        XCTAssertEqual(row.value, "≈1% of limit (est.)")
+        XCTAssertEqual(row.explanation, .offMachine)
+        XCTAssertEqual(row.card, ExplanationRegistry.card(.offMachine, tool: .claude))
+        XCTAssertEqual(row.live, "*Estimate · of the 5-hour limit*")
+        // On a monthly meter the row is the meter's own amount, under `This month`, with E-19.
         let monthly = DisplayFormatter.claude(state: .nullWindow,
                                               snapshot: monthlySnapshot(tool: .claude),
                                               forecast: nil, offMachine: clean, now: now)
-        XCTAssertEqual(monthly.header?.notSeenLocally?.intervalLabel, "Monthly")
+        XCTAssertEqual(monthly.localActivity?.period, .thisMonth)
+        XCTAssertEqual(monthly.localActivity?.elsewhere?.explanation, .monthlyOffMachine)
     }
 
     /// E-08 is the whole card, one per family — and **nil** on every inert line 2, so STEP_133

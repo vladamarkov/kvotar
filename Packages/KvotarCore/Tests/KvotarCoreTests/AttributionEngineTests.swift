@@ -758,6 +758,74 @@ final class AttributionEngineTests: XCTestCase {
         }
     }
 
+    /// A request of `account` in `project` on `model`, `daysAgo` days before `end`.
+    private func periodEvent(_ tool: Tool, session: String, project: String, model: String,
+                             tokens: Int, account: AccountKey?, daysAgo: Double,
+                             end: Date) -> TokenEvent {
+        let at = end.addingTimeInterval(-daysAgo * 86_400)
+        var event = TokenEvent(tool: tool, sessionId: session, project: project, model: model,
+                               surfaceBucket: session.hasPrefix("b") ? "Codex Desktop" : "Codex CLI",
+                               startedAt: at, inputTokens: tokens, outputTokens: 0,
+                               cacheCreationTokens: 0, cacheReadTokens: 0, recordedAt: at,
+                               dedupKey: session)
+        event.accountKey = account
+        return event
+    }
+
+    /// A week-long period through the engine reads only the live account's sessions: another
+    /// account's session, with its own tokens, project and model, changes no total, row, model
+    /// row, session count or surface.
+    func testPeriodReportReadsOnlyTheLiveAccountsSessions() async throws {
+        for tool in Tool.allCases {
+            let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
+            let engine = AttributionEngine(store: store, claude: FakeLocalAdapter(),
+                                           codex: FakeLocalAdapter(), bundle: try pricingBundle())
+            await engine.start()
+            let accountA = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                 workspaceId: "00000000-0000-4000-8000-0000000000a1")
+            let accountB = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                 workspaceId: "00000000-0000-4000-8000-0000000000b2")
+            let end = Date(timeIntervalSince1970: 1_794_304_800)   // invented, mid-November 2026
+            let week = DateInterval(start: end.addingTimeInterval(-7 * 86_400), end: end)
+            try await store.writeTokenEvents([
+                periodEvent(tool, session: "a-1", project: "/u/mine", model: "claude-sonnet-4-6",
+                            tokens: 500, account: accountA, daysAgo: 5, end: end),
+                periodEvent(tool, session: "a-2", project: "/u/mine", model: "claude-sonnet-4-6",
+                            tokens: 300, account: accountA, daysAgo: 1, end: end),
+                periodEvent(tool, session: "b-1", project: "/u/theirs", model: "gpt-5.5",
+                            tokens: 90_000, account: accountB, daysAgo: 3, end: end),
+                periodEvent(tool, session: "u-1", project: "/u/untagged", model: "gpt-5.5",
+                            tokens: 7_000, account: nil, daysAgo: 2, end: end),
+            ])
+
+            await engine.setLiveAccount(tool: tool, account: accountA, firstAccount: false)
+            let r = try await engine.periodReport(for: tool, period: .thisWeek, interval: week,
+                                                  now: end)
+            XCTAssertEqual(r.totalTokens, 800)
+            XCTAssertEqual(r.sessionCount, 2)
+            XCTAssertEqual(r.projects.map(\.name), ["/u/mine"])
+            XCTAssertEqual(r.projects.first?.models.map(\.model), ["claude-sonnet-4-6"],
+                           "model rows are returned outside today too")
+            XCTAssertEqual(r.projects.first?.models.map(\.tokens), [800])
+            XCTAssertEqual(r.surfaces.map(\.bucket), ["Codex CLI"])
+            XCTAssertEqual(r.identity, LocalReportIdentity(tool: tool, account: accountA,
+                                                           owner: .only(accountA),
+                                                           period: .thisWeek, start: week.start))
+
+            // The first account, with the past sessions' owners assigned, also reads the
+            // sessions that name no account, and still never B's.
+            await engine.setSessionOwnersAssigned(tool: tool)
+            await engine.setLiveAccount(tool: tool, account: accountA, firstAccount: true)
+            let withUnowned = try await engine.periodReport(for: tool, period: .thisWeek,
+                                                            interval: week, now: end)
+            XCTAssertEqual(withUnowned.totalTokens, 7_800)
+            XCTAssertEqual(withUnowned.sessionCount, 3)
+            XCTAssertEqual(withUnowned.projects.map(\.name), ["/u/untagged", "/u/mine"])
+            XCTAssertEqual(withUnowned.identity?.owner, .withUnowned(accountA))
+            await engine.stop()
+        }
+    }
+
     /// The first identified account: a session with no tag is its own in the popover totals,
     /// the estimated value, the daily report and liveness; another account's is not. The second
     /// account reads its own only, and the first again after A → B → A.

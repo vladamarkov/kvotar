@@ -280,13 +280,12 @@ struct HeaderSectionView: View {
                     .help(warning.resetAccessibilityText ?? warning.detail)
                 }
 
-                // `Quota burn` → `Low · 0.9%/min` and `Not seen locally` → `≈10% (est.)`
-                // — one compact line each, each naming its own interval when that is not the
-                // hero's (Baseline §15.2). An `.inapplicable` fact is hidden, not dashed; the
-                // cards are the burn card's own, which is where they went when it was retired.
+                // `Quota burn` → `Low · 0.9%/min` — one compact line, naming its own interval
+                // when that is not the hero's (Baseline §15.2). An `.inapplicable` fact is hidden,
+                // not dashed. Where usage came from is not the header's: the Elsewhere estimate is
+                // a row of the Usage breakdown section.
                 VStack(alignment: .leading, spacing: 3) {
                     headerFactLine(header.accountBurn)
-                    headerFactLine(header.notSeenLocally)
                 }
 
                 if let tag = header.sourceTag {

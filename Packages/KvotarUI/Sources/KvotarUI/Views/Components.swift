@@ -62,17 +62,21 @@ struct RowView: View {
     var body: some View {
         RowContent(row: row, font: font)
             .explainable(row.explanation ?? .heroPercent, site: row.label,
-                         body: cardBody, live: row.explanationLive?.text,
-                         bridge: row.explanationBridge?.text)
+                         body: card?.body, live: card?.live, closing: card?.closing,
+                         bridge: card?.bridge)
     }
 
-    private var cardBody: String? { Self.cardBody(row: row, context: explanation) }
+    private var card: ExplanationCardContent? { Self.card(row: row, context: explanation) }
 
-    /// The card this row shows: the row's own (`LabeledRow.explanationCard`), the text the
-    /// explanation snapshot records too. None where there is no explanation context.
-    static func cardBody(row: LabeledRow, context: ExplanationContext?) -> String? {
-        guard let context else { return nil }
-        return row.explanationCard(tool: context.tool, grain: context.grain)
+    /// The card this row shows, as drawn: the row's own parts (`LabeledRow.explanationCardParts`),
+    /// its live line and its bridge. None where there is no explanation context.
+    static func card(row: LabeledRow, context: ExplanationContext?) -> ExplanationCardContent? {
+        guard let context,
+              let parts = row.explanationCardParts(tool: context.tool, grain: context.grain)
+        else { return nil }
+        return ExplanationCardContent(body: parts.body, live: row.explanationLive?.text,
+                                      bridge: row.explanationBridge?.text,
+                                      closing: parts.closing)
     }
 }
 
