@@ -394,10 +394,11 @@ Rules:
   cards leave out the sentence that would name the time. The time Kvotar received the reply is
   never shown. The times use the popover's own clock style (Decided 30).
 - **The total is the provider's weekly percent,** from the reading for a live split and from
-  the saved split's own reply for a saved one, never a sum of rows. A split that came with no
-  weekly percent keeps its rows, its bar and the switch, with no total line and no total card.
-  Codex's total is OpenAI's `used_basis_points` over 100, and its end is OpenAI's own `ends_at`;
-  a Codex week with no total keeps its rows and the switch the same way.
+  the saved split's own reply for a saved one, never a sum of rows. A Claude split that came
+  with no weekly percent keeps its rows, its bar and the switch, with no total line and no total
+  card. Codex's total is OpenAI's `used_basis_points` over 100, and its end is OpenAI's own
+  `ends_at`; a Codex week with no total has no rows and no switch, only
+  `No breakdown for last week.` ([When there is no split](#when-there-is-no-split)).
 - **Each row's value comes from its own input:** no figure reads `— not reported`; a figure
   that is not finite or is negative reads `—`, with no card and no bar segment; a figure that
   rounds to zero reads `<1%` when it or the row's usage share is above zero, `0%` otherwise;
@@ -415,6 +416,7 @@ One line above the project list says so. It never prints zeros.
 | Claude, `This week`, no split in the reading and none saved for this window | `No product breakdown available for this week.` |
 | Claude, `Last week`, nothing saved | `No saved breakdown for last week.` |
 | Codex, `Last week`, a recorded week that no report matches | `No breakdown for last week.`, with no link |
+| Codex, `Last week`, the matched week has no total or no `surface` group | `No breakdown for last week.`, with no link |
 
 - **A period that has a split shows no such line** when the reader chooses `By project`.
 - **The line is for a known week with no split only.** A split that could not be read, a reset
@@ -492,7 +494,11 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   sighting says nothing about when the old one ended.
 - **A window's start** is the provider's own start where it sends one, otherwise the scheduled
   reset less the width, with seven days for a secondary window that reports none. A window the
-  provider has not started yet is not recorded until it starts.
+  provider has not started yet is not recorded until it starts. A Claude split that the same
+  store read refuses (its start is another recorded window's, say) supplies no start: with no
+  record of the window yet, `This week` starts at the reset less the width, and an assumed
+  `Last week` ends there
+  (`ProductSplitResolutionTests.testAFailedFirstWriteStillRefusesAStoredWeeksStart`).
 - **`Last week` is the newest recorded window before the current one, when the two adjoin:**
   its scheduled end is not earlier than the current window's start, within 60 seconds.
 - **With no adjoining record, `Last week` is assumed:** the seven days that end where
@@ -614,7 +620,9 @@ workspace. A check of the workspace alone would save their history under the fir
   saved period awaits revision. An ambiguous match closes the gate first, also for a recent
   unfinished period. With no adjoining previous record, a saved week closes it when its reported
   end is within 60 seconds of this week's start as the screen takes it: the recorded start
-  first, the live reading's only without a record.
+  first, the live reading's only without a record. The reading is taken as the screen takes it:
+  a weekly window whose reset passed more than 60 seconds ago is dropped, so it asks for nothing
+  and the day's attempt stays unspent.
 - **Only after a successful ordinary reading,** scheduled by the poll coordinator. The ordinary
   reading comes first: the attempt is skipped on a busy cycle (the first successful poll of a
   launch, a poll that activated an account, a poll whose wait the reset-boundary check
@@ -640,7 +648,7 @@ workspace. A check of the workspace alone would save their history under the fir
 |---|---|
 | 401 or 403 | This optional read stops for that sign-in. No immediate second attempt. The ordinary reading is not marked signed out |
 | 404 | "No report for this account". Remembered for seven days |
-| 429 | The ordinary reading on screen stays. A non-zero `Retry-After` starts Codex's shared wait and hold at the refusal ([polling](polling.md#when-a-poll-is-refused-http-429)); zero or none waits 120 seconds plus up to 5 seconds of jitter, with the refused-recently floor and no stored hold. A health row with endpoint `wham_plan_limit_history` and no headers or body records it |
+| 429 | The ordinary reading on screen stays. A non-zero `Retry-After` starts Codex's shared wait and hold at the refusal ([polling](polling.md#when-a-poll-is-refused-http-429)), and the accepting write saves the hold's deadline itself, so a quit before the health row keeps it; zero or none waits 120 seconds plus up to 5 seconds of jitter, with the refused-recently floor and no stored hold. A health row with endpoint `wham_plan_limit_history` and no headers or body records it |
 | A timeout, a 5xx, a body that does not decode | The last good saved report stays |
 
 A refusal of this read never changes the account's meter: the last ordinary reading keeps its
@@ -847,12 +855,13 @@ Every step is built. The evidence rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| No real Codex history read yet | Every Codex history test runs on invented fixtures; the reply's period id field (`id`, else `period_id`) and its time format are read leniently | One authorised live read on the maintainer's account |
+| One real Codex history read, on an assumed week | The maintainer's authorised live read on 2026-12-07 returned 200 and saved two periods, and the meter did not change. `Last week` showed the assumed week's dated project view, because no previous window was recorded yet. The matched `Last week` product view has been checked on fixtures only. The reply's period id field (`id`, else `period_id`) and its time format are still read leniently | Look at the matched view after the next weekly reset, once a previous window is recorded |
 | A refusal lifted only by a change seen while running | A 401 or 403 stops the read for that account until Kvotar, while running, sees the sign-in file change and then proves the account, also when the refusal was kept from before a relaunch; a sign-in changed while Kvotar was closed is not seen | None planned; Codex's own token renewal is such a change |
 | A linked sign-in gets no history | When `~/.codex/auth.json` or the Codex home folder is a link, its continuity cannot be checked by `stat`, so that account's finished weeks are never read | None planned; Codex writes a plain file |
 | The history refusal record end to end | The coordinator test checks a history 429's health row by its endpoint only; its empty header and body fields, and the refusal in an exported fixture, are not checked through the app | A test over the actual history row and a fixture export |
 | An unfinished saved week through a failed request | The store test of a timeout and a bad body starts from a complete saved week; an unfinished one through a timeout, a 5xx and a bad body is not tested | A store test from an unfinished week |
 | Replacing one period reads every saved week | The accepting write loads all of an account's saved weeks and rows to find the one period it replaces, so its cost grows with the kept history | A lookup by period id |
+| An ordinary read loads every saved Codex week | Each weekly reading of an identified Codex account loads all of that account's saved weeks, their product rows and its recorded weekly windows, also with product views off; the history check reads them once more before the day's attempt. The cost grows with the kept history; no latency was measured | Read only the weeks near the window being matched |
 | The accepting write crossing its deadline mid-transaction | The store test covers a write that starts late; the rollback for one that starts in time and crosses the deadline while it runs is not exercised | A fixture that blocks inside the transaction |
 | A rename of the very same file back | The rename test writes a fresh copy of A's bytes; moving the original file aside and renaming that same inode back is not exercised (it would keep its identity, and its bytes are A's) | A fixture that renames the same inode back |
 | The loop's busy rule is tested indirectly | Most coordinator tests drive one cycle through a test entry that takes the busy flag from the caller. The real-loop tests pass through the first-success exclusion (the first poll sends no request), but the activation and reset-boundary exclusions are checked only by reading the code | A real-loop test for each |

@@ -198,6 +198,7 @@ final class DisplayFormatterProductViewTests: XCTestCase {
         }
         wait(for: [done], timeout: 5)
         XCTAssertEqual(results.count, 2, "filling or drawing did not return")
+        guard results.count == 2 else { return }
         // The same cards for an ordinary name, to compare the rest of each card with.
         let plainNotReported = try! XCTUnwrap(rows(section(live([row("Plain", limit: nil)])))[0].card)
         let plainShare = try! XCTUnwrap(rows(section(live([row("Plain", limit: 0, share: 12)])))[0].card)
