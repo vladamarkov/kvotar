@@ -19,6 +19,10 @@ extension AppViewModel {
         // The controller refreshes freshness *after* choosing the tab; render first so the family
         // and pill read from the same instant as the degraded window.
         renderDisplay(tool: tool, now: now)
+        // A forced diagnostics frame is not a look at the account: its header is the fixture's
+        // and its reading is the real one, so the pair would be saved as a comparison that never
+        // happened.
+        guard forcedFixtures[tool] == nil else { return }
         guard let inputs = snapshotInputs(for: tool, now: now) else { return }
         // Mid-switch the tab can still draw the previous account's reading while the key already
         // names the new one. That render is not a look at the new account: nothing is saved and

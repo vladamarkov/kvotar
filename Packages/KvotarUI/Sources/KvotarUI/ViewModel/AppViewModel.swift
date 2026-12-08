@@ -709,7 +709,7 @@ public final class AppViewModel: ObservableObject {
     func renderDisplay(tool: Tool, now: Date) {
         // The diagnostics override draws the popover from the same frame as the row, so the
         // look it exists for sees one reading on both surfaces.
-        if let fixture = Self.menuBarFixtures[tool] {
+        if let fixture = forcedFixtures[tool] {
             switch tool {
             case .claude: claudeState = fixture.claude
             case .codex:  codexState = fixture.codex
@@ -1003,7 +1003,7 @@ public final class AppViewModel: ObservableObject {
     /// leave a fabricated red episode behind for the next launch to restore. The other tool's
     /// rows are untouched — only the forced one is silent.
     private func persistEpisode(tool: Tool, limit: BlockEpisode.Limit, value: String?) {
-        guard Self.menuBarFixtures[tool] == nil else { return }
+        guard forcedFixtures[tool] == nil else { return }
         onPersistReminderEpisode?(tool, limit, value)
     }
 
@@ -1099,7 +1099,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
-        if let fixture = Self.menuBarFixtures[tool] { return fixture.menuBar }
+        if let fixture = forcedFixtures[tool] { return fixture.menuBar }
         return tool == .claude ? claudeMenu : codexMenu
     }
 
@@ -1109,6 +1109,10 @@ public final class AppViewModel: ObservableObject {
     /// `KVOTAR_MAX_POPOVER_HEIGHT` precedent). The owner's own account has never reached the
     /// nearly-spent line, so without this the shipped colour and pulse could only ever be looked
     /// at in a PNG.
+    /// What this view model draws in place of the real readings — `menuBarFixtures` in the app,
+    /// set directly by tests. A forced tool persists nothing: no episode row, no last look.
+    var forcedFixtures: [Tool: LongLimitFixture] = AppViewModel.menuBarFixtures
+
     static let menuBarFixtures: [Tool: LongLimitFixture] = {
         guard let name = ProcessInfo.processInfo.environment["KVOTAR_MENU_BAR_FIXTURE"],
               !name.isEmpty else { return [:] }
