@@ -257,7 +257,7 @@ extension DisplayFormatter {
         let last: Date
         // Every Codex week (a saved report's dates included) and every assumed week take the
         // half-open last day, so the title names the day of the last request the week counts.
-        if assumed || tool == .codex || thisWeekStart != nil {
+        if assumed || tool == .codex {
             let endDay = calendar.startOfDay(for: interval.end)
             last = max(start, interval.end > endDay
                 ? interval.end

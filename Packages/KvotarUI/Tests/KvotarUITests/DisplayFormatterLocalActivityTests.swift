@@ -664,7 +664,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         func dates(endingAt end: Date) -> String? {
             DisplayFormatter.shortWeekDates(
                 period: .lastWeek, span: DateInterval(start: local(25, 11, 15, 41), end: end),
-                thisWeekStart: thisWeek.start)
+                tool: .codex, thisWeekStart: thisWeek.start)
         }
         XCTAssertEqual(dates(endingAt: local(2, 12)), "25 Nov–1 Dec")
         XCTAssertEqual(dates(endingAt: local(2, 12).addingTimeInterval(0.5)), "25 Nov–2 Dec")
@@ -675,7 +675,7 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             period: .lastWeek,
             span: DateInterval(start: local(25, 11, 15, 41),
                                end: local(2, 12).addingTimeInterval(0.5)),
-            thisWeekStart: local(2, 12).addingTimeInterval(1)), "25 Nov–2 Dec")
+            tool: .codex, thisWeekStart: local(2, 12).addingTimeInterval(1)), "25 Nov–2 Dec")
         // The same held short week while `This week`'s lookup has failed: the title still
         // ends on 2 Dec, the last day being Codex's whether or not this week's start is known.
         // Claude's short week keeps its own rule (one second off: 1 Dec).
@@ -694,12 +694,18 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         }
         XCTAssertEqual(held(.codex), "25 NOV–2 DEC")
         XCTAssertEqual(held(.claude), "25 NOV–1 DEC")
+        // The start alone never picks the last day: Claude given one keeps its own rule.
+        XCTAssertEqual(DisplayFormatter.shortWeekDates(
+            period: .lastWeek,
+            span: DateInterval(start: local(25, 11, 15, 41),
+                               end: local(2, 12).addingTimeInterval(0.5)),
+            tool: .claude, thisWeekStart: local(2, 12).addingTimeInterval(1)), "25 Nov–1 Dec")
         // A week that adjoins (within 60 s) is not gapped: no dates.
         XCTAssertNil(DisplayFormatter.shortWeekDates(
             period: .lastWeek,
             span: DateInterval(start: thisWeek.start.addingTimeInterval(-7 * 86_400 - 60),
                                end: thisWeek.start.addingTimeInterval(-60)),
-            thisWeekStart: thisWeek.start))
+            tool: .codex, thisWeekStart: thisWeek.start))
     }
 
     /// On `This month` the cycle line is the account's: it stays when nothing was recorded here
