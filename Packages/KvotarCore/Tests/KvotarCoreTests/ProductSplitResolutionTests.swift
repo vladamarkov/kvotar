@@ -635,6 +635,42 @@ final class ProductSplitResolutionTests: XCTestCase {
         XCTAssertEqual(resolved.spans[.lastWeek],
                        .interval(DateInterval(start: w2Start, end: w2End)))
         XCTAssertEqual(resolved.products[.lastWeek]?.split, .codexWeek(.init(report: w2)))
+
+        // OpenAI then reports the replaced period, started 2 Dec 16:00 and ended early on 3 Dec
+        // at 08:00. Its scheduled end matches only the unfinished record, so it is taken on its
+        // own dates: it is the previous week, with its products, and nothing more is asked.
+        let replaced = CodexWeekReport(
+            periodId: "period-replaced", plan: "plus", startsAt: d("2026-12-02T16:00:00Z"),
+            endsAt: d("2026-12-03T08:00:00Z"), windowSeconds: 604_800, usedBasisPoints: 800,
+            hasSurfaceGroup: true, rows: [.init(key: "cli", basisPoints: 800)],
+            accountingComplete: true, dataAsOf: d("2026-12-04T12:30:00Z"), approximate: true,
+            coverageComplete: true, readAt: d("2026-12-04T12:30:00Z"))
+        try await saveCodex([replaced], at: d("2026-12-04T12:30:00Z"))
+        let later = await resolveCodexReading(codexReading(reset: thisReset),
+                                              polledAt: "2026-12-04T13:00:00Z", bound: true)
+        XCTAssertEqual(later.spans[.lastWeek],
+                       .interval(DateInterval(start: d("2026-12-02T16:00:00Z"),
+                                              end: d("2026-12-03T08:00:00Z"))))
+        XCTAssertEqual(later.products[.lastWeek]?.split, .codexWeek(.init(report: replaced)))
+        let need = try await codexNeed(codexReading(reset: thisReset),
+                                       polledAt: "2026-12-04T13:00:00Z")
+        XCTAssertEqual(need, .nothingMissing, "no request")
+    }
+
+    /// What the history gate decides for `snapshot`, through the same evidence read and choice.
+    private func codexNeed(_ snapshot: QuotaSnapshot,
+                           polledAt iso: String) async throws -> CodexWeekMatch.Need {
+        let found = try await store.weeklyProductEvidence(
+            tool: .codex, account: codexAccount, reading: snapshot, restored: false,
+            polledAt: d(iso))
+        let evidence = try XCTUnwrap(found)
+        guard case .chosen(let choice)? = LocalReportPeriod.codexLastWeek(
+                  snapshot: snapshot, polledAt: d(iso), evidence: evidence, now: d(iso)),
+              case .read(let reports, let records) = evidence.codexReports else {
+            XCTFail("no choice")
+            return .ambiguous
+        }
+        return CodexWeekMatch.need(choice: choice, reports: reports, records: records, now: d(iso))
     }
 
     /// A week cut short ends where OpenAI says it ended.

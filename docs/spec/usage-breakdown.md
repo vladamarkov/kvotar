@@ -531,7 +531,10 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
     counts, a reset even a second into `This week` does not, so no request counts in both
     weeks) and whose scheduled reset is more than 60 seconds before the current window's. A
     saved week that is a week wide, ends at most 60 seconds after `This week`'s start, and
-    matches no record; one that matches a record is that record's week.
+    matches no record; one that matches a candidate record is that record's week, and one that
+    matches the current record is this week's. A saved week whose only match is a record that
+    has not finished (its replacement's write was lost, so no end was observed) is taken on its
+    own dates, so that record never hides OpenAI's report of the week.
   - **The newest by end wins:** a record's end (observed, else scheduled), a saved week's own
     `ends_at`.
   - **Ambiguity counts only at the winner:** another candidate ending within 60 seconds of it,

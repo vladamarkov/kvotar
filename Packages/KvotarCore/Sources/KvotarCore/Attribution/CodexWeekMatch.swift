@@ -90,8 +90,9 @@ public enum CodexWeekMatch {
     ///    scheduled reset at or before both `now` and `thisWeekStart`)
     ///    and whose scheduled reset is more than 60 s before the current window's (`current`'s,
     ///    else `readingReset`). A saved week that is week-wide, has an end at most 60 s past
-    ///    `thisWeekStart`, and matches no record; one that matches a record is that record's
-    ///    week. With no `thisWeekStart`, records only.
+    ///    `thisWeekStart`, and matches no record, or only a non-current record that is not a
+    ///    candidate; one that matches a candidate record is that record's week. With no
+    ///    `thisWeekStart`, records only.
     /// 2. The newest by end wins: a record's end (observed, else scheduled), a saved week's
     ///    `ends_at`.
     /// 3. Another candidate ending within 60 s of the winner, or two saved weeks matching the
@@ -126,11 +127,23 @@ public enum CodexWeekMatch {
             return finished ? .record(record) : nil
         }
         if let thisWeekStart {
+            let eligible = Set(candidates.compactMap { candidate -> Int64? in
+                if case .record(let record) = candidate { return record.id }
+                return nil
+            })
             for report in reports where report.isWeekWide {
                 guard let end = report.endsAt,
                       end <= thisWeekStart.addingTimeInterval(tolerance),
-                      let scheduled = report.scheduledEnd,
-                      !records.contains(where: { isNear(scheduled, $0) }) else { continue }
+                      let scheduled = report.scheduledEnd else { continue }
+                let close = records.filter { isNear(scheduled, $0) }
+                // A report matching an eligible record is that record's week; one matching the
+                // current record is this week's; one near two records claims nothing. One whose
+                // only match is a record that has not finished (its replacement's write was
+                // lost) is taken on its own dates, so that record never hides it.
+                if let only = close.first {
+                    guard close.count == 1, only.id != current?.id,
+                          !eligible.contains(only.id) else { continue }
+                }
                 candidates.append(.report(report, end: end))
             }
         }
