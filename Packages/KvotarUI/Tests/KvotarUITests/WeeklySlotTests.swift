@@ -81,7 +81,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    /// **The red line reads the pace** (R4): 9 % left with four days to go is red and holds the
+    /// **The red line reads the pace**: 9 % left with four days to go is red and holds the
     /// weekly's own shape; 9 % left with three hours to go is calm and shows the countdown —
     /// not the weekly slot either, because the week has caught up with it.
     func testNineLeftIsRedWithFourDaysToGoAndCalmWithThreeHours() {
@@ -99,7 +99,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    /// **A Codex weekly-only plan is untouched** (R5): its weekly is the primary window, so it
+    /// **A Codex weekly-only plan is untouched**: its weekly is the primary window, so it
     /// has no secondary to put in a slot and keeps the ordinary string.
     func testACodexWeeklyOnlyPrimaryIsUntouched() {
         let weeklyOnly = QuotaSnapshot(tool: .codex, primaryUsedPct: 70,
@@ -114,7 +114,7 @@ final class WeeklySlotTests: XCTestCase {
         XCTAssertNil(menu.timeSlotReserve)
     }
 
-    // MARK: What takes the slot back (R3, D1)
+    // MARK: What takes the slot back
 
     /// **An urgent runway takes the slot** (`◔~20m`, under an hour), and the weekly comes back
     /// once the runway is no longer urgent. Through the classifier: whatever state a five-hour
@@ -138,7 +138,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    /// **The runway decision is the existing one** (M4): a short estimate whose reset comes
+    /// **The runway decision is the existing one**: a short estimate whose reset comes
     /// first is not a runway, and a non-urgent five-hour amber is not either — both keep the
     /// weekly slot, on the state the classifier gives them, and the popover agrees on the dot.
     func testANonUrgentFiveHourKeepsTheWeeklySlot() {
@@ -166,7 +166,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    /// **A five-hour red takes priority** (R3): At risk and Bad timing are about the five-hour
+    /// **A five-hour red takes priority**: At risk and Bad timing are about the five-hour
     /// window, and their countdown is the number that matters.
     func testAFiveHourRedKeepsItsOwnSlot() {
         for tool in Tool.allCases {
@@ -180,7 +180,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    /// **A five-hour amber still shows the weekly slot** (D1): an elevated five-hour window
+    /// **A five-hour amber still shows the weekly slot**: an elevated five-hour window
     /// with no urgent runway changes the dot, not the slot.
     func testAFiveHourAmberStillShowsTheWeeklySlot() {
         for tool in Tool.allCases {
@@ -193,7 +193,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    // MARK: A weekly block (R3, M2)
+    // MARK: A weekly block
 
     /// **A weekly block holds `⚠wk 0%` and the weekly's reset**, before anything looks at the
     /// five-hour window — with one, with none (Claude's ordinary overnight reading), and on a
@@ -230,7 +230,7 @@ final class WeeklySlotTests: XCTestCase {
         XCTAssertEqual(line.accessibilityLabel, "Claude 71% weekly limit 30%, needs attention")
     }
 
-    // MARK: The onset pulse (R2, D2, M6)
+    // MARK: The onset pulse
 
     private func pulseUntil(_ vm: AppViewModel, _ tool: Tool = .claude) -> Date? {
         vm.menuBarRender.lines.first { $0.text.hasPrefix(tool.menuBarPrefix) }?.pulseUntil
@@ -287,7 +287,7 @@ final class WeeklySlotTests: XCTestCase {
         XCTAssertEqual(pulseUntil(vm), now.addingTimeInterval(MenuBarReminder.weeklyPulseSeconds))
     }
 
-    /// **A relaunch within ten seconds does not replay the pulse** (D2): the stored row is this
+    /// **A relaunch within ten seconds does not replay the pulse**: the stored row is this
     /// same episode, opened by the last run, so it is not new — whichever of the read and the
     /// poll lands first.
     func testARelaunchWithinTenSecondsDoesNotPulse() {
@@ -310,7 +310,7 @@ final class WeeklySlotTests: XCTestCase {
     }
 
     /// **An acknowledged stored row stays still**, and a look mid-pulse stops the pulse and
-    /// leaves the slot (R2).
+    /// leaves the slot.
     func testALookStopsThePulseAndLeavesTheSlot() {
         let seeded = AppViewModel()
         seeded.clock = { [now] in now }
@@ -394,7 +394,7 @@ final class WeeklySlotTests: XCTestCase {
                        "and ends at full opacity")
     }
 
-    /// The monthly reminder is unchanged (M1): on the same tool it takes the row for its seven
+    /// The monthly reminder is unchanged: on the same tool it takes the row for its seven
     /// seconds, and the steady weekly slot is what the row returns to.
     func testAMonthlyReminderOverTheWeeklySlotReturnsToIt() {
         let monthly = LongLimitFixture.monthlySnapshot(usedAmount: 3_150, monthElapsed: 0.4,
@@ -417,7 +417,7 @@ final class WeeklySlotTests: XCTestCase {
         XCTAssertEqual(render.showingReminder(nil, on: 0).lines[0].text, "CL 71% wk30%")
     }
 
-    // MARK: Width and columns (R5, M7)
+    // MARK: Width and columns
 
     private func width<V: View>(_ view: V) -> CGFloat {
         ceil(NSHostingView(rootView: view).fittingSize.width)
@@ -485,7 +485,7 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
-    // MARK: The paired fixtures (M7)
+    // MARK: The paired fixtures
 
     /// Every frame the pairs use states the rank and the tier its own numbers produce, through
     /// the classifier — a fixture cannot describe a state its inputs would never reach.

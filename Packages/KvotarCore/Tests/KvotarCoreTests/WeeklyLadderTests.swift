@@ -634,7 +634,7 @@ final class WeeklyLadderTests: XCTestCase {
         }
     }
 
-    /// **No second alert going stale and back** (known gap M3: no new stale policy). A red
+    /// **No second alert going stale and back.** A red
     /// weekly notifies once; the reading then ages through a gap and comes back fresh, still red
     /// on its pace, in the same week — and nothing more is sent.
     func testAStaleGapAndAFreshReturnSendNoSecondAlert() async throws {

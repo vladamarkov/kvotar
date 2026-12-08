@@ -412,7 +412,7 @@ extension LongLimitFixture {
         forecast: steadyForecast(.codex), expectedTier: nil)
 
     /// 9 % left with three hours to go: the week has caught up with the usage, so the line is
-    /// calm and the countdown shows (R4).
+    /// calm and the countdown shows.
     static let claudeNineLeftThreeHours = LongLimitFixture(
         name: "claude-nine-left-three-hours", tool: .claude, state: .healthy,
         snapshot: weeklySnapshot(tool: .claude, primaryUsed: 29, weeklyUsed: 91,
@@ -420,7 +420,7 @@ extension LongLimitFixture {
         forecast: steadyForecast(.claude), expectedTier: .onPace)
 
     /// An amber weekly under a five-hour window that runs out in twenty minutes: At risk, and
-    /// the runway takes the slot (R3).
+    /// the runway takes the slot.
     static let claudeUrgentRunway = LongLimitFixture(
         name: "claude-urgent-runway", tool: .claude, state: .atRisk,
         snapshot: weeklySnapshot(tool: .claude, primaryUsed: 80, weeklyUsed: 70,
