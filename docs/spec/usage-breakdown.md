@@ -11,8 +11,9 @@ None.
 
 ## Decided
 
-The maintainer ruled on items 1 to 12 on 2026-12-06 and on items 13 to 22 on 2026-12-07. **All six
-steps, A to F, are built,** on one branch, in the steps of [How it lands](#how-it-lands).
+The maintainer ruled on items 1 to 12 on 2026-12-06, on items 13 to 22 on 2026-12-07, and on
+item 32 on 2026-12-08. **All seven steps, A to G, are built,** on one branch, in the steps of
+[How it lands](#how-it-lands).
 
 1. **The section is titled `Usage breakdown` and leads with the product.** It replaces
    `LOCAL ACTIVITY · TODAY`. A layout in two sub-sections, "On this Mac" and "Other activity",
@@ -96,6 +97,17 @@ steps, A to F, are built,** on one branch, in the steps of [How it lands](#how-i
     `This week` shows projects only, and a saved report that matches no recorded window is kept
     and not shown. Reason: the link served a rare case at the cost of a whole screen; it can come
     back as its own item. Decided 11 stays true.
+32. **Codex's `Last week` is the previous week as OpenAI defines it** (maintainer,
+    2026-12-08): the newest finished week Kvotar knows of, from its own record of weekly
+    windows or from OpenAI's saved report, even when a gap separates it from `This week`.
+    Its projects are counted over that week's own dates, and the view switch appears when
+    OpenAI's saved report covers it. With neither a record nor a report of it, the assumed
+    seven days stay. Claude is unchanged. Reason: a Codex week starts at the first use
+    after the previous one ends, so its weeks rarely adjoin; under the adjoining rule the
+    finished-week view practically never appeared, the assumed dates named a week OpenAI
+    never had, and the history request was asked for every day. This replaces, for Codex,
+    the adjoining rule in [Weeks and their two ends](#weeks-and-their-two-ends), Decided 23,
+    and the clause of Decided 31 that a report matching no recorded window is not shown.
 
 Defaults taken while building step E, where the rules above were silent:
 
@@ -130,7 +142,9 @@ Defaults taken while building step F, where the rules above were silent:
   shows `Last week` as projects with no switch and no line, until a proven reading publishes.
 - **A saved week is shown from the next published reading.** A history save never reaches the
   reading on screen: a product retry is not started, or is dropped, once a history outcome is
-  being written or was written since that reading was published.
+  being written or was written since that reading was published. Since step G this holds for
+  Codex's `Last week` as a whole: its dates, projects and figures change together, with the
+  next published reading.
 - **A Codex week whose total is missing, or with no `surface` group,** reads
   `No breakdown for last week.`, with no rows and no switch (`ProductSplit.codexLastWeek`).
 - **The Codex total's dates are dates only:** `week ending 11 Nov`, `with data up to 12 Nov`
@@ -206,7 +220,7 @@ the rows of the chosen view.
 | `5-hour` | The reading carries a five-hour window, started or not: a primary that reports a five-hour width. A primary with no reported width is not one (the header names it `Window`) | From the window's start to now. A window that has not started has no start: nothing is queried, and the view shows the nothing-recorded line with no Elsewhere row |
 | `Today` | Always | Local midnight to now ([local usage](local-usage.md#todays-local-report)) |
 | `This week` | The reading carries a weekly window | From the weekly window's start to now |
-| `Last week` | The reading carries a weekly window | The weekly window before it, from its start to its end; with no adjoining record of it, the seven days that end where `This week` starts ([Weeks and their two ends](#weeks-and-their-two-ends)) |
+| `Last week` | The reading carries a weekly window | The weekly window before it, from its start to its end; with no adjoining record of it, the seven days that end where `This week` starts ([Weeks and their two ends](#weeks-and-their-two-ends)); Codex: the newest finished week Kvotar knows of (Decided 32) |
 | `This month` | The reading carries a monthly limit ([credits](credits-and-monthly-limits.md#which-account-shows-what)) | From the cycle's start to now |
 
 - **A Team seat with windows and a spend cap has no `This month` step.** Its cap is the
@@ -217,7 +231,10 @@ the rows of the chosen view.
   weekly window was shorter than seven days (`USAGE BREAKDOWN · LAST WEEK · 3–4 NOV`). An
   assumed `Last week` always shows its dates, in the same format
   (`USAGE BREAKDOWN · LAST WEEK · 27 NOV–4 DEC`), the last date being the last day inside it:
-  no record says the provider's window ran there. The dates come from the account's windows, so
+  no record says the provider's window ran there. A Codex `Last week` that ends more than 60
+  seconds before `This week` starts also shows its dates
+  (`USAGE BREAKDOWN · LAST WEEK · 25 NOV–2 DEC`), its last date found as for an assumed week:
+  a gap lies between the two weeks (Decided 32). The dates come from the account's windows, so
   they stay when the local read fails. They are drawn quieter than the name: after it, with the
   ` · ` before them, a little smaller, in regular weight and the muted text colour, on the same
   baseline; the name keeps the title's style. VoiceOver reads the whole title, dates included.
@@ -237,7 +254,10 @@ the rows of the chosen view.
   what the resolver found: a span (an assumed `Last week` included), not started, bounds nobody
   can know, or a failed lookup (unavailable figures). A failed lookup is not retried on its own: it is retried at the
   next read request (a poll, a pick, a refresh), and the period is read again only once its
-  span is known.
+  span is known. Codex's `Last week` is one unit, its span and its products (Decided 32): a
+  windows-only refresh reads no saved week, so it keeps the pair the reading holds when the
+  refresh is delivered, until the weekly window expires; a failed lookup is recovered by the
+  product retry at the next read request, which hands span and products over together.
 - **A redraw belongs to the reading it was made for.** A redraw from the reading on screen (a
   local change, a failed poll's stale card) that finds another reading on screen when it is
   ready is dropped: an older reading never comes back over a newer one, and never with the
@@ -383,7 +403,7 @@ Rules:
   card carries no `N% left · N% used` bridge line.
 - **Claude's `This week` shows the live split, or the saved one for the same window** when the
   reading carries none. Codex's `This week` has no product view (Decided 28); its `Last week`
-  shows the finished week OpenAI reported for that window, matched by
+  shows the finished week OpenAI reported for the week `Last week` names (Decided 32), found by
   [Weeks and their two ends](#weeks-and-their-two-ends), only for a reading proven in this
   launch.
 - **A saved split is labelled by when it was reported, never as the week's final figure.** The
@@ -448,7 +468,8 @@ One line above the project list says so. It never prints zeros.
 - **Codex's `This week` has no line** (Decided 28): projects only, no link, no switch.
 - **Codex's `Last week` line has no link** (Decided 31).
 - **An assumed `Last week` has no product view.** The product view for `Last week` needs a real
-  saved record of that window; a week assumed with no adjoining record
+  saved record of that window; a week assumed with no adjoining record (Codex: with no known
+  previous week, or one whose saved report has no usable dates)
   ([Weeks and their two ends](#weeks-and-their-two-ends)) shows projects only.
 - **Nothing is backfilled.** Kvotar keeps a Claude split from the day the build that saves it
   first runs; an earlier week has none.
@@ -499,9 +520,32 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   record of the window yet, `This week` starts at the reset less the width, and an assumed
   `Last week` ends there
   (`ProductSplitResolutionTests.testAFailedFirstWriteStillRefusesAStoredWeeksStart`).
-- **`Last week` is the newest recorded window before the current one, when the two adjoin:**
-  its scheduled end is not earlier than the current window's start, within 60 seconds.
-- **With no adjoining record, `Last week` is assumed:** the seven days that end where
+- **Claude: `Last week` is the newest recorded window before the current one, when the two
+  adjoin:** its scheduled end is not earlier than the current window's start, within 60
+  seconds.
+- **Codex: `Last week` is the newest finished week Kvotar knows of** (Decided 32), chosen from
+  one store read of the account's records and saved weeks, whatever the gap before `This week`
+  (`CodexWeekMatch.lastWeek`):
+  - **Candidates.** A record other than the current one that has finished (an observed end, or
+    a scheduled reset that has passed and is not after `This week`'s start by more than 60
+    seconds) and whose scheduled reset is more than 60 seconds before the current window's. A
+    saved week that is a week wide, ends at most 60 seconds after `This week`'s start, and
+    matches no record; one that matches a record is that record's week.
+  - **The newest by end wins:** a record's end (observed, else scheduled), a saved week's own
+    `ends_at`.
+  - **Ambiguity counts only at the winner:** another candidate ending within 60 seconds of it,
+    or two saved weeks matching the winning record, gives the assumed week, projects only, and
+    nothing asked. An older tie below a clear winner does not matter.
+  - **Bounds.** A record's own, with its matched saved week. A saved week alone: its start to
+    its end, the end clamped to `This week`'s start, so a request in the overlap counts in
+    `This week` only. A saved week with no start, or with a start not before that clamped end,
+    gives the assumed seven days with no products, but it is a known week: a complete one
+    closes the history gate. A week cut short ends at OpenAI's end, and its title shows the
+    dates.
+  - **The record is read for dates whether or not the reading is bound;** products need a
+    binding.
+- **With no adjoining record (Codex: no known previous week, or one with no usable dates),
+  `Last week` is assumed:** the seven days that end where
   `This week` starts, `[start − 7 days, start)`, where `start` is the one `This week` uses for
   that reading (the record's start when there is a record, the live start otherwise). Seven days
   is 7 × 86,400 seconds, the same arithmetic as a window's width, not calendar days. This covers
@@ -531,8 +575,9 @@ row at the foot of the project view: a hatched chip, `Elsewhere`, and the value.
   allowance, the same width, and a scheduled reset within 60 seconds of exactly one recorded
   window ([quota readings](quota-readings.md#resets) owns the tolerance). The match uses the
   scheduled end; the project list uses the window's end.
-- **A report that matches no recorded window, or an older one, is kept and not shown**
-  (Decided 31).
+- **Claude's weeks have no saved report. A Codex report shown on its own is the newest finished
+  week** (Decided 32); any other report that matches no recorded window, or an older one, is
+  kept and not shown.
 
 ## Claude's saved split
 
@@ -616,13 +661,18 @@ workspace. A check of the workspace alone would save their history under the fir
 
 - **At most one attempt per eligible account per 24 hours.** The attempt is recorded, with the
   account's key, before the request is sent, so a relaunch after a failure cannot repeat it.
-- **Only while something is missing:** the previous weekly window has no saved report, or a
-  saved period awaits revision. An ambiguous match closes the gate first, also for a recent
-  unfinished period. With no adjoining previous record, a saved week closes it when its reported
-  end is within 60 seconds of this week's start as the screen takes it: the recorded start
-  first, the live reading's only without a record. The reading is taken as the screen takes it:
-  a weekly window whose reset passed more than 60 seconds ago is dropped, so it asks for nothing
-  and the day's attempt stays unspent.
+- **Only while something is missing,** judged on the same choice of `Last week` the screen
+  makes ([Weeks and their two ends](#weeks-and-their-two-ends)), in this order: an unfinished
+  saved period that ended at most seven days ago and is near two recorded windows closes the
+  gate; an ambiguous choice closes it; any other unfinished saved period that ended at most
+  seven days ago asks; then `Last week` itself: a complete report closes the gate, a missing or
+  unfinished one asks until seven days after the week's chosen end (the record's when it is
+  recorded), and no longer. Nothing known at all asks. `This week`'s start is the screen's: the
+  recorded start first, the live reading's only without a record. The reading is taken as the
+  screen takes it: a weekly window whose reset passed more than 60 seconds ago is dropped, so it
+  asks for nothing and the day's attempt stays unspent. A closed gate logs
+  `Codex history not asked` with its own reason: `nothing_missing` only for a saved complete
+  week, `aged_out`, `ambiguous`, `evidence_unread` or `no_weekly_window` otherwise.
 - **Only after a successful ordinary reading,** scheduled by the poll coordinator. The ordinary
   reading comes first: the attempt is skipped on a busy cycle (the first successful poll of a
   launch, a poll that activated an account, a poll whose wait the reset-boundary check
@@ -814,6 +864,7 @@ command-line tool, and its JSON output does not change.
 | **D** | Built: the section, its period switch and the project view in every period; the Elsewhere row moved out of the header | [popover](popover.md), [account summary](account-summary.md), [credits and monthly limits](credits-and-monthly-limits.md), [explanations](explanations.md), [display semantics](display-semantics.md), [product scope](product-scope.md), `PATTERNS.md` |
 | **E** | Built: Claude's product view, the view switch, the no-split lines, the hover cards, the off switch | [explanations](explanations.md), [display semantics](display-semantics.md), [storage](storage.md) |
 | **F** | Built: the Codex history read and the finished-week view | [Codex account](codex-account.md), [polling](polling.md), [credentials](credentials.md), [diagnostics](diagnostics.md), [storage](storage.md), [decision 0006](../decisions/0006-accounts.md), `docs/credentials-and-privacy.md`, `docs/safety-checks.md`, `README.md` |
+| **G** | Built: Codex's `Last week` is the newest finished week Kvotar knows of (Decided 32), for the screen and the history gate alike; no migration | This page, [local usage](local-usage.md) |
 
 The user-facing network list in `docs/credentials-and-privacy.md` and `README.md` states what the
 app does today, so it gained the new request in step F, with the code.
@@ -855,7 +906,8 @@ Every step is built. The evidence rows are what is not known yet.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| One real Codex history read, on an assumed week | The maintainer's authorised live read on 2026-12-07 returned 200 and saved two periods, and the meter did not change. `Last week` showed the assumed week's dated project view, because no previous window was recorded yet. The matched `Last week` product view has been checked on fixtures only. The reply's period id field (`id`, else `period_id`) and its time format are still read leniently | Look at the matched view after the next weekly reset, once a previous window is recorded |
+| One real Codex history read | The maintainer's authorised live read on 2026-12-07 returned 200 and saved two periods, and the meter did not change. Under the adjoining rule `Last week` showed the assumed week; since step G it is OpenAI's own previous week, from that saved reply, which has been checked on fixtures with the real gapped shape only. The reply's period id field (`id`, else `period_id`) and its time format are still read leniently | Look at the running build: `Last week` should be 25 Nov 15:41 → 2 Dec 15:41 with the product switch, and no request on later eligible cycles |
+| An old complete week can persist for the whole current window | If the Mac missed the week after it (no record) and only an older report is saved, the newest known week is the older one; if it is complete the gate is closed and nothing discovers the newer week until this week ends. Its title shows its dates, so it never passes as the week just before this one | A discovery request with its own cadence, as its own item |
 | A refusal lifted only by a change seen while running | A 401 or 403 stops the read for that account until Kvotar, while running, sees the sign-in file change and then proves the account, also when the refusal was kept from before a relaunch; a sign-in changed while Kvotar was closed is not seen | None planned; Codex's own token renewal is such a change |
 | A linked sign-in gets no history | When `~/.codex/auth.json` or the Codex home folder is a link, its continuity cannot be checked by `stat`, so that account's finished weeks are never read | None planned; Codex writes a plain file |
 | The history refusal record end to end | The coordinator test checks a history 429's health row by its endpoint only; its empty header and body fields, and the refusal in an exported fixture, are not checked through the app | A test over the actual history row and a fixture export |
@@ -876,21 +928,21 @@ Every step is built. The evidence rows are what is not known yet.
 | An early end seen late | An early end is the time of the poll that saw the next window. If the Mac was asleep, that is later than the real end, though never past the scheduled end | None planned; the project list for that week may include a little of the next window's work |
 | When a Codex period is final | One reply; both periods had `accounting_complete` true | Read again on a later day, with the maintainer's go |
 | The clock set back across an expiry | Once a window has expired and the reading's spans were resolved again, setting the system clock back before that expiry can show the window's step again while its span still says the figures are unavailable: the spans' validity has only an upper bound, and a clock change asks for reports with the spans held | None planned; the next successful poll resolves the reading's spans afresh |
-| A short `Last week` ending just after midnight | When a short `Last week` ends a fraction of a second after local midnight (say 00:00:00.5), a request at 00:00:00 belongs to it, but the title takes one whole second off the end and prints the day before as the last date | None planned; the query and the totals include the request, only the title's date range is one day short |
+| A short `Last week` ending just after midnight | When a short recorded `Last week` (Claude's, or Codex's adjoining one) ends a fraction of a second after local midnight (say 00:00:00.5), a request at 00:00:00 belongs to it, but the title takes one whole second off the end and prints the day before as the last date | None planned; the query and the totals include the request, only the title's date range is one day short |
 | A poll's stored week shown under the previous reading | If a poll updates the stored week while the previous reading is still on screen, an expiry or lookup retry can briefly show the updated week's projects under the previous reading, until the poll reaches the screen | None planned; the next read corrects it |
 | A recovered weekly lookup keeps the held report | When a weekly lookup recovers, a report already held for the same window can keep its previous totals, loading line or unavailable status | None planned; the next read corrects it |
 | A new reading expiring during the previous reading's lookup | If a new reading expires while the previous reading's span lookup is still running, its selected period can stay on the loading line | None planned; the next read corrects it |
-| An assumed `Last week` after an early end | When the provider ended the previous window early, the real window started less than seven days before `This week`, so the assumed week also takes in the end of the window before it | None planned; the recorded bounds are used once an adjoining previous record exists |
-| An assumed `Last week` before a window that starts at first use | A window that starts at the first request after a quiet spell leaves a gap after the previous window; the assumed week covers that gap and, by its length, the end of an earlier window. After a quiet spell of eight days or more, the whole assumed week falls in the gap and overlaps no earlier window | None planned; the recorded bounds are used once an adjoining previous record exists |
+| An assumed `Last week` after an early end | Claude, and Codex with no known previous week: when the provider ended the previous window early, the real window started less than seven days before `This week`, so the assumed week also takes in the end of the window before it | None planned; the recorded bounds are used once an adjoining previous record exists |
+| An assumed `Last week` before a window that starts at first use | Codex with no known previous week (Decided 32): a window that starts at the first request after a quiet spell leaves a gap after the previous window; the assumed week covers that gap and, by its length, the end of an earlier window. After a quiet spell of eight days or more, the whole assumed week falls in the gap and overlaps no earlier window | None planned; the recorded bounds are used once an adjoining previous record exists |
 | Today's failure stamped just before midnight with no database | With the database unavailable, if local midnight falls between stamping Today's failure and drawing it, Today can briefly show the loading line | None planned; the midnight refresh restores the unavailable line |
 | The product figures rest on undocumented fields | Claude's `seven_day_breakdown` is not a documented field; its shape or meaning can change without notice | The off switch ([The off switch](#the-off-switch)) |
 | A split around a reset for an account that is not identified | Such an account has no record to check a split against, so a split still describing the old week could show under `This week` until the provider's next reply | None planned until a reset is observed (see "Claude's split around a weekly reset") |
 | The view switch at a window expiry | When a window expires, the switch and the product view disappear until the reading's spans are resolved again | None planned; the resolution follows at once |
 | A setting change waits for a read | The off switch takes effect at the next poll of either tool, when the popover opens, or at the next period pick that requests a report, wake, calendar change or midnight read; nothing watches the database | None planned; no relaunch is needed |
 | The off switch is a raw `sqlite3` line | The setting has no menu item; the documented line is the one agreed way around the app's audited settings write, and writes its own audit row | A menu item or a command, as a backlog item if wanted |
-| A product retry and a span refresh at one popover open | When reopening the popover starts both a successful product retry and a span refresh for the same reading, the refresh can put its earlier empty result back, leaving projects visible until the next external read (`App/PollCoordinator.swift`, `retryProductsIfNeeded` and `refreshReadingSpans`) | None planned in step E; the next read request resolves it |
+| A product retry and a span refresh at one popover open | When reopening the popover starts both a successful product retry and a span refresh for the same reading, the refresh can put its earlier empty result back, leaving projects visible until the next external read (`App/PollCoordinator.swift`, `retryProductsIfNeeded` and `refreshReadingSpans`). Codex's `Last week` is not affected: the refresh takes the pair the reading holds when it is delivered (step G) | None planned in step E; the next read request resolves it |
 | A setting change drawn one step late | If the hidden setting changes between polls, an open or a completed poll can briefly draw with the previous setting before the asynchronous setting read updates both tabs (`App/PollCoordinator.swift`, `refreshProductsSetting`) | None planned in step E; the read that follows draws both tabs right |
-| A week whose products stopped fitting at a refresh | When a refresh of the reading's spans finds a week's evidence changed (another account, window, or recorded status), that week shows projects only | The next read request or poll resolves it again |
+| A week whose products stopped fitting at a refresh | When a refresh of the reading's spans finds a week's evidence changed (another account, window, or recorded status), that week shows projects only. Codex's `Last week` is not affected: a refresh keeps the pair the reading holds (Decided 32) | The next read request or poll resolves it again |
 | The incoming reading drawn before its spans | At launch or just after an account switch, a local activity update can briefly draw the incoming quota reading before its period spans arrive; the selected window shows the loading line until the poll hands its spans over | None planned; the next read corrects it |
 
 ## Code and tests
@@ -1132,7 +1184,8 @@ Step F:
   (`beginHistoryAttempt`, `acceptHistory` with its `CodexHistoryTicket` and
   `CodexHistoryRevocation`, `codexWeekReports`, `clearHistoryRefusal`); `CodexWeekReport`,
   `CodexHistoryOutcome`. Tests `SQLiteStoreCodexWeeksTests`.
-- Matching and the gate: `CodexWeekMatch.report(for:among:records:)`, `missing(...)`,
+- Matching and the gate: `CodexWeekMatch.report(for:among:records:)`, `missing(...)` (since
+  step G `need(...)`, below),
   `CodexHistoryGate`; `ProductSplit.codexWeek` and `ProductSplit.codexLastWeek`, resolved for a
   bound reading only (`LocalReportPeriod.resolveReading(…, codexBound:)`). Tests
   `CodexWeekMatchTests` (among them `testAnAmbiguousMatchAsksForNothingEvenWhenUnfinished`),
@@ -1165,3 +1218,36 @@ Step F:
   (`ProductViewPreviewFixture.codex`, also in the composition snapshots),
   `AppViewModelExplanationSnapshotTests.testACodexWeekRecordsItsElementsWithoutNamesOrFigures`,
   `ExplanationRegistryTests`.
+
+Step G:
+
+- The choice: `CodexWeekMatch.lastWeek(current:readingReset:records:reports:thisWeekStart:now:)`
+  returns `LastWeekChoice` (`week(LastWeek)` with its bounds, record, saved week and end,
+  `none`, `ambiguous`); `CodexWeekMatch.need(choice:reports:records:now:)` says why the gate is
+  open or closed (`Need.logReason`). `LocalReportPeriod.codexLastWeek(snapshot:polledAt:evidence:now:)`
+  builds the choice from one evidence read, for the spans (`weekSpan`), the products
+  (`ProductSplit.resolve(…, codexLast:)`, `ProductEvidence.Window.report` for a week known only
+  from OpenAI) and the coordinator's `historyMissing`. `LocalReportPeriod.span(…)` for the two
+  weeks goes through `resolveReading`, so there is one week rule. Tests
+  `CodexWeekMatchTests.testLastWeekIsTheNewestFinishedWeek`,
+  `testAnUnfinishedRecordIsNotAPreviousWeek`, `testAmbiguityCountsOnlyAtTheWinner`,
+  `testANewestReportWithNoStartIsAssumedButKnown`, `testAReportsDatesMustFitAfterClamping`,
+  `testWhatIsMissingAcrossAGap`, `testWhatIsMissing`;
+  `ProductSplitResolutionTests.testAGappedCodexWeekIsOpenAIsWeek`,
+  `testAGappedCodexWeekNeedsNoCurrentRecord`, `testAnUnfinishedRecordNeverDisplacesAFinishedWeek`,
+  `testACodexWeekCutShortEndsAtOpenAIsEnd`, `testAGappedClaudeWeekStaysAssumed`;
+  `LocalPeriodReportTests.testACodexReportEndingInsideThisWeekIsClampedSoARequestCountsOnce`.
+- One unit on screen: `PollCoordinator.keepingCodexLastWeek` at a windows-only refresh, the
+  retry handing the span over with the products (`AppViewModel.applyProducts(…, spans:)`).
+  Tests `PollCoordinatorCodexHistoryTests.testAFirstSaveUnderAnAssumedWeekShowsWithTheNextReading`,
+  `testARevisedWeekKeepsItsDatesProjectsAndFiguresUntilTheNextReading`,
+  `testAFailedCodexLastWeekLookupRecoversAsOneUnit`.
+- The gate on the real shape: `PollCoordinatorCodexHistoryTests.testAGappedPreviousWeekShowsOpenAIsWeekAndAsksNothingMore`,
+  `testAMissingReportIsAskedForOnTheFirstLaterCycle`,
+  `testAMissingReportIsAskedForOnTheSecondLaterCycle`,
+  `testWithNoCurrentRecordACompleteRecordedWeekAsksNothing`,
+  `testTwoReportOnlyWinnersWithinAMinuteAskNothing`,
+  `testTwoReportsMatchingTheWinningRecordAskNothing`.
+- The title: `DisplayFormatter.shortWeekDates(period:assumed:span:thisWeekStart:)`, passed
+  `This week`'s start for Codex only. Test
+  `DisplayFormatterLocalActivityTests.testAGappedCodexLastWeekShowsItsDates`.
