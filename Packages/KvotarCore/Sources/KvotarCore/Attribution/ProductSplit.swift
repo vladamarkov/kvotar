@@ -10,7 +10,7 @@ public enum ProductSplit: Sendable, Equatable {
     /// The split saved for the week's window: `This week` when the reading carries none that
     /// fits, `Last week` always.
     case saved(Saved)
-    /// Codex's `Last week`: the saved finished week that matches the adjoining recorded window,
+    /// Codex's `Last week`: the saved finished week of the week `Last week` names (Decided 32),
     /// with figures (a total and a `surface` group).
     case codexWeek(CodexWeek)
     /// The week is known and has no split: nothing in the reading and nothing saved.
@@ -113,6 +113,8 @@ public struct ProductEvidence: Sendable, Equatable {
     public enum Window: Sendable, Equatable {
         /// A recorded window, by its record's id.
         case record(Int64)
+        /// Codex: a week known only from OpenAI's saved week, by OpenAI's period id.
+        case report(String)
         /// No record: the reading's own weekly reset.
         case reading(Date)
         /// No weekly window at all.
@@ -186,15 +188,18 @@ extension ProductSplit {
     /// `assumedWeek` for an assumed week. Codex has no split in this version: its recorded
     /// weeks are `none`, so it gets its line.
     ///
-    /// Codex: `This week` is `none` (no product line, Decided 28). `Last week`, a recorded week,
-    /// shows a saved finished week only for a reading bound to a proven sign-in (`codexBound`);
-    /// unbound, it is `unavailable(.notBound)`: projects, no switch, no line. Bound: the saved
-    /// week that matches the adjoining record (`CodexWeekMatch`) with figures; `none` (its line)
-    /// when none matches or the matched one has no total or no `surface` group; `nil` when the
+    /// Codex: `This week` is `none` (no product line, Decided 28). `Last week` is the week
+    /// `codexLast` chose (Decided 32). No known week, an ambiguous choice, or a week with no
+    /// dates of its own is `assumedWeek`, whatever the binding. Otherwise it shows a saved
+    /// finished week only for a reading bound to a proven sign-in (`codexBound`); unbound, it is
+    /// `unavailable(.notBound)`: projects, no switch, no line. Bound: the week's saved report
+    /// with figures; `none` (its line) when it has none or the report has no total or no
+    /// `surface` group. Saved weeks that could not be read are a failed read; `nil` when the
     /// read was made without rows.
     public static func resolve(_ period: LocalReportPeriod, snapshot: QuotaSnapshot?,
                                polledAt: Date?, read: WeeklyEvidenceRead,
-                               codexBound: Bool = false) -> ProductResult? {
+                               codexBound: Bool = false,
+                               codexLast: CodexLastWeekRead? = nil) -> ProductResult? {
         guard weeks.contains(period) else { return nil }
         let account = snapshot?.accountKey
         func result(_ split: ProductSplit, _ window: ProductEvidence.Window,
@@ -230,6 +235,22 @@ extension ProductSplit {
         case .read(nil):
             return result(.unavailable(.unknownBounds), .none, recorded: false)
         case .read(let evidence?):
+            if period == .lastWeek, !claude, let codexLast {
+                switch codexLast {
+                case .notRead: return nil
+                case .failed: return result(.unavailable(.readFailed), readingWindow, recorded: false)
+                case .chosen(let choice):
+                    guard case .week(let week) = choice, case .interval = week.bounds else {
+                        return result(.assumedWeek, readingWindow, recorded: false)
+                    }
+                    let window = codexWindow(week) ?? readingWindow
+                    guard codexBound else {
+                        return result(.unavailable(.notBound), window, recorded: true)
+                    }
+                    return result(codexLastWeek(week.report.map { .matched($0) } ?? .noReport),
+                                  window, recorded: true)
+                }
+            }
             switch (period, evidence.current) {
             case (.thisWeek, .ambiguous):
                 return result(.unavailable(.ambiguousReset), readingWindow, recorded: false)
@@ -300,7 +321,8 @@ extension ProductSplit {
     /// The evidence `resolve` gives `period`'s result, worked out from the windows alone, so a
     /// refresh that read no split row can tell whether a week's products still fit.
     public static func evidence(_ period: LocalReportPeriod, snapshot: QuotaSnapshot?,
-                                read: WeeklyEvidenceRead) -> ProductEvidence? {
+                                read: WeeklyEvidenceRead,
+                                codexLast: CodexLastWeekRead? = nil) -> ProductEvidence? {
         guard weeks.contains(period) else { return nil }
         let account = snapshot?.accountKey
         guard let weekly = snapshot?.weeklyWindow else {
@@ -312,10 +334,21 @@ extension ProductSplit {
         guard let evidence else {
             return ProductEvidence(account: account, window: .none, recorded: false)
         }
+        if period == .lastWeek, let codexLast {
+            guard case .chosen(.week(let week)) = codexLast, case .interval = week.bounds,
+                  let window = codexWindow(week) else { return readingWindow }
+            return ProductEvidence(account: account, window: window, recorded: true)
+        }
         let record = period == .thisWeek ? evidence.current.record
             : (evidence.current.record == nil ? nil : evidence.previous)
         return record.map { ProductEvidence(account: account, window: .record($0.id),
                                             recorded: true) } ?? readingWindow
+    }
+
+    /// The window a chosen Codex week names: its record, else OpenAI's period.
+    private static func codexWindow(_ week: CodexWeekMatch.LastWeek) -> ProductEvidence.Window? {
+        if let record = week.record { return .record(record.id) }
+        return week.report.map { .report($0.periodId) }
     }
 
     private static func live(_ split: WeeklySplit, weekly: WeeklyWindowReading,

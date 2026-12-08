@@ -48,43 +48,179 @@ public enum CodexWeekMatch {
         return abs(end.timeIntervalSince(reset)) <= tolerance
     }
 
-    /// Whether the history request has something to ask for, from the reading's weekly
-    /// evidence. With an adjoining previous record: no saved week matches it, or the matched one
-    /// is unfinished. With none: no saved week whose end, as OpenAI reported it, is within 60
-    /// seconds of `thisWeekStart`. In both cases, also any saved week that is unfinished and
-    /// ended at most seven days before `now`. An ambiguous match asks for nothing, checked
-    /// first: the previous record's match, and any such unfinished week whose scheduled end is
-    /// within 60 seconds of more than one recorded window. A failed or ambiguous lookup never
-    /// reaches here. `thisWeekStart` is the boundary the screen uses: the current record's own
-    /// start first, the live reading's otherwise.
-    public static func missing(previous: SQLiteStore.WeeklyWindowRecord?,
-                               reports: [CodexWeekReport],
-                               records: [SQLiteStore.WeeklyWindowRecord],
-                               thisWeekStart: Date?, now: Date) -> Bool {
-        let previousMatch = previous.map { report(for: $0, among: reports, records: records) }
-        if previousMatch == .ambiguous { return false }
+    /// The previous Codex week as OpenAI defines it (Decided 32): the newest finished week Kvotar
+    /// knows of, from its record of weekly windows or OpenAI's saved weeks, whatever the gap
+    /// before `This week`. Returned with its bounds and its saved week together, so the screen
+    /// and the history gate rest on the same choice.
+    public struct LastWeek: Sendable, Equatable {
+        public enum Bounds: Sendable, Equatable {
+            /// The week's own dates.
+            case interval(DateInterval)
+            /// No usable dates (a saved week with no start, or dates that do not fit before
+            /// `This week`): the seven days before `This week`, with no products.
+            case assumed
+        }
+        public let bounds: Bounds
+        /// The recorded window, when the week is one.
+        public let record: SQLiteStore.WeeklyWindowRecord?
+        /// The saved week that is this week's report, when there is one.
+        public let report: CodexWeekReport?
+        /// The end the week was ranked by, and the one its age is counted from.
+        public let end: Date
+
+        public init(bounds: Bounds, record: SQLiteStore.WeeklyWindowRecord?,
+                    report: CodexWeekReport?, end: Date) {
+            self.bounds = bounds
+            self.record = record
+            self.report = report
+            self.end = end
+        }
+    }
+
+    /// Which week `Last week` is: one week, none known, or two weeks that could each be it.
+    public enum LastWeekChoice: Sendable, Equatable {
+        case week(LastWeek)
+        case none
+        case ambiguous
+    }
+
+    /// Picks Codex's `Last week` from one store read.
+    ///
+    /// 1. Candidates. A record other than `current` that has finished (an observed end, or a
+    ///    scheduled reset at or before `now` and not after `thisWeekStart` by more than 60 s)
+    ///    and whose scheduled reset is more than 60 s before the current window's (`current`'s,
+    ///    else `readingReset`). A saved week that is week-wide, has an end at most 60 s past
+    ///    `thisWeekStart`, and matches no record; one that matches a record is that record's
+    ///    week. With no `thisWeekStart`, records only.
+    /// 2. The newest by end wins: a record's end (observed, else scheduled), a saved week's
+    ///    `ends_at`.
+    /// 3. Another candidate ending within 60 s of the winner, or two saved weeks matching the
+    ///    winning record, make the choice ambiguous. An older tie does not matter.
+    /// 4. A record's bounds are its own, with its matched saved week. A saved week's are its
+    ///    start to its end, the end clamped to `thisWeekStart` so no request counts in both
+    ///    weeks; with no start, or a start not before that end, they are assumed.
+    public static func lastWeek(current: SQLiteStore.WeeklyWindowRecord?, readingReset: Date,
+                                records: [SQLiteStore.WeeklyWindowRecord],
+                                reports: [CodexWeekReport], thisWeekStart: Date?,
+                                now: Date) -> LastWeekChoice {
+        enum Candidate {
+            case record(SQLiteStore.WeeklyWindowRecord)
+            case report(CodexWeekReport, end: Date)
+            var end: Date {
+                switch self {
+                case .record(let record): return record.end
+                case .report(_, let end): return end
+                }
+            }
+        }
+        let currentReset = current.map { $0.scheduledResetExact ?? $0.scheduledResetAt }
+            ?? readingReset
+        var candidates: [Candidate] = records.compactMap { record in
+            guard record.id != current?.id else { return nil }
+            let reset = record.scheduledResetExact ?? record.scheduledResetAt
+            guard reset < currentReset.addingTimeInterval(-tolerance) else { return nil }
+            let finished = record.observedEndAt != nil
+                || (reset <= now && thisWeekStart.map {
+                    reset <= $0.addingTimeInterval(tolerance)
+                } ?? true)
+            return finished ? .record(record) : nil
+        }
+        if let thisWeekStart {
+            for report in reports where report.isWeekWide {
+                guard let end = report.endsAt,
+                      end <= thisWeekStart.addingTimeInterval(tolerance),
+                      let scheduled = report.scheduledEnd,
+                      !records.contains(where: { isNear(scheduled, $0) }) else { continue }
+                candidates.append(.report(report, end: end))
+            }
+        }
+        guard let winner = candidates.max(by: { $0.end < $1.end }) else { return .none }
+        let ties = candidates.filter {
+            abs($0.end.timeIntervalSince(winner.end)) <= tolerance
+        }
+        guard ties.count == 1 else { return .ambiguous }
+        switch winner {
+        case .record(let record):
+            let report: CodexWeekReport?
+            switch self.report(for: record, among: reports, records: records) {
+            case .matched(let matched): report = matched
+            case .noReport: report = nil
+            case .ambiguous: return .ambiguous
+            }
+            return .week(LastWeek(bounds: .interval(DateInterval(
+                                      start: record.periodStart,
+                                      end: max(record.periodStart, record.periodEnd))),
+                                  record: record, report: report, end: record.end))
+        case .report(let report, let end):
+            var bounds = LastWeek.Bounds.assumed
+            if let start = report.startsAt, let thisWeekStart {
+                let clamped = min(end, thisWeekStart)
+                if start < clamped { bounds = .interval(DateInterval(start: start, end: clamped)) }
+            }
+            return .week(LastWeek(bounds: bounds, record: nil, report: report, end: end))
+        }
+    }
+
+    /// Why the history request has, or has not, something to ask for.
+    public enum Need: Sendable, Equatable {
+        /// Something is missing: ask.
+        case missing
+        /// `Last week`'s saved week is complete and nothing else awaits revision.
+        case nothingMissing
+        /// A match or the choice of `Last week` is ambiguous: nothing is claimed or asked.
+        case ambiguous
+        /// `Last week` ended more than seven days ago without a complete report.
+        case agedOut
+
+        /// The reason the log names when nothing is asked; `nil` when something is missing.
+        public var logReason: String? {
+            switch self {
+            case .missing: return nil
+            case .nothingMissing: return "nothing_missing"
+            case .ambiguous: return "ambiguous"
+            case .agedOut: return "aged_out"
+            }
+        }
+    }
+
+    /// Whether the history request has something to ask for, from the same choice the screen
+    /// uses (`lastWeek`), in this order: an unfinished saved week ended at most seven days before
+    /// `now` whose scheduled end is near two records vetoes; an ambiguous choice asks for
+    /// nothing; any other unfinished saved week ended at most seven days ago asks; then `Last
+    /// week` itself: a complete report closes the gate, a missing or unfinished one asks until
+    /// seven days after the week's chosen end. Nothing known at all asks. A failed or ambiguous
+    /// lookup never reaches here.
+    public static func need(choice: LastWeekChoice, reports: [CodexWeekReport],
+                            records: [SQLiteStore.WeeklyWindowRecord], now: Date) -> Need {
+        let week = 7 * 86_400.0
         let awaiting = reports.filter { report in
             guard !report.isComplete, let end = report.endsAt else { return false }
-            return now.timeIntervalSince(end) <= 7 * 86_400
+            return now.timeIntervalSince(end) <= week
         }
         let awaitingAmbiguous = awaiting.contains { report in
             guard report.isWeekWide, let end = report.scheduledEnd else { return false }
             return records.filter { isNear(end, $0) }.count > 1
         }
-        if awaitingAmbiguous { return false }
-        if !awaiting.isEmpty { return true }
-        if let previousMatch {
-            switch previousMatch {
-            case .noReport: return true
-            case .ambiguous: return false
-            case .matched(let report): return !report.isComplete
+        if awaitingAmbiguous { return .ambiguous }
+        switch choice {
+        case .ambiguous:
+            return .ambiguous
+        case .none:
+            return .missing
+        case .week(let last):
+            // The selected week's own report is judged once below, by the week's chosen end.
+            if awaiting.contains(where: { $0.periodId != last.report?.periodId }) {
+                return .missing
             }
+            if last.report?.isComplete == true { return .nothingMissing }
+            return now.timeIntervalSince(last.end) <= week ? .missing : .agedOut
         }
-        guard let thisWeekStart else { return false }
-        return !reports.contains { report in
-            guard let end = report.endsAt else { return false }
-            return abs(end.timeIntervalSince(thisWeekStart)) <= tolerance
-        }
+    }
+
+    /// `need(…) == .missing`.
+    public static func missing(choice: LastWeekChoice, reports: [CodexWeekReport],
+                               records: [SQLiteStore.WeeklyWindowRecord], now: Date) -> Bool {
+        need(choice: choice, reports: reports, records: records, now: now) == .missing
     }
 }
 

@@ -552,4 +552,120 @@ final class ProductSplitResolutionTests: XCTestCase {
         XCTAssertEqual(products[.lastWeek]?.split, .unavailable(.readFailed))
         XCTAssertTrue(ProductSplit.needsRetry(products[.lastWeek]))
     }
+
+    // MARK: Codex's `Last week` across a gap (Decided 32)
+
+    // The real shape on a synthetic account: W1 18 Nov 09:43 → 25 Nov 09:43, W2 25 Nov 15:41 →
+    // 2 Dec 15:41, this week 3 Dec 08:52 → 10 Dec 08:52. Codex's weeks start at the first use
+    // after the previous one ends, so they leave gaps.
+    private var w1Start: Date { d("2026-11-18T09:43:00Z") }
+    private var w2Start: Date { d("2026-11-25T15:41:00Z") }
+    private var w2End: Date { d("2026-12-02T15:41:00Z") }
+    private var thisReset: Date { d("2026-12-10T08:52:00Z") }
+
+    private func codexReading(reset: Date) -> QuotaSnapshot {
+        claude(codexAccount, reset: reset, tool: .codex)
+    }
+
+    private func resolveCodexReading(_ snapshot: QuotaSnapshot, polledAt iso: String,
+                                     bound: Bool)
+        async -> (spans: [LocalReportPeriod: LocalPeriodSpan],
+                  products: [LocalReportPeriod: ProductResult]) {
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: snapshot, polledAt: d(iso), restored: false, store: store, now: d(iso),
+            calendar: calendar, codexBound: bound)
+        return (resolved.spans, resolved.products)
+    }
+
+    /// With the current window recorded and OpenAI's W1 and W2 saved, `Last week` is W2, its
+    /// own dates and its products, though no record of W2 exists and a gap precedes this week.
+    /// Unbound: the same dates, no products.
+    func testAGappedCodexWeekIsOpenAIsWeek() async throws {
+        try await write(codexReading(reset: thisReset), at: "2026-12-03T09:00:00Z")
+        let w1 = codexWeek("period-w1", start: w1Start, readAt: d("2026-12-03T09:10:00Z"))
+        let w2 = codexWeek("period-w2", start: w2Start, readAt: d("2026-12-03T09:10:00Z"))
+        try await saveCodex([w1, w2], at: d("2026-12-03T09:10:00Z"))
+        let reading = codexReading(reset: thisReset)
+
+        let bound = await resolveCodexReading(reading, polledAt: "2026-12-08T12:00:00Z",
+                                              bound: true)
+        XCTAssertEqual(bound.spans[.lastWeek], .interval(DateInterval(start: w2Start, end: w2End)))
+        XCTAssertEqual(bound.products[.lastWeek]?.split, .codexWeek(.init(report: w2)))
+        XCTAssertEqual(bound.products[.lastWeek]?.evidence.window, .report("period-w2"))
+        let unbound = await resolveCodexReading(reading, polledAt: "2026-12-08T12:00:00Z",
+                                                bound: false)
+        XCTAssertEqual(unbound.spans[.lastWeek], bound.spans[.lastWeek])
+        XCTAssertEqual(unbound.products[.lastWeek]?.split, .unavailable(.notBound))
+    }
+
+    /// W2's window is recorded and the current window is not (its write failed, so the lookup
+    /// finds none): `Last week` is still W2, with its report or, without one, its line.
+    func testAGappedCodexWeekNeedsNoCurrentRecord() async throws {
+        try await write(codexReading(reset: w2End), at: "2026-11-26T12:00:00Z")
+        let reading = codexReading(reset: thisReset)
+        var resolved = await resolveCodexReading(reading, polledAt: "2026-12-08T12:00:00Z",
+                                                 bound: true)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .interval(DateInterval(start: w2Start, end: w2End)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, ProductSplit.none,
+                       "a recorded week with no report gets its line")
+
+        let w2 = codexWeek("period-w2", start: w2Start, readAt: d("2026-12-03T09:10:00Z"))
+        try await saveCodex([w2], at: d("2026-12-03T09:10:00Z"))
+        resolved = await resolveCodexReading(reading, polledAt: "2026-12-08T12:00:00Z",
+                                             bound: true)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .interval(DateInterval(start: w2Start, end: w2End)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .codexWeek(.init(report: w2)))
+        guard case .record = resolved.products[.lastWeek]?.evidence.window else {
+            return XCTFail("the recorded week is named by its record")
+        }
+    }
+
+    /// An early replacement whose write failed: the old record, scheduled for 9 Dec, has no
+    /// observed end and has not finished on 4 Dec, so the older finished W2 stays `Last week`.
+    func testAnUnfinishedRecordNeverDisplacesAFinishedWeek() async throws {
+        try await write(codexReading(reset: w2End), at: "2026-11-26T12:00:00Z")
+        try await write(codexReading(reset: d("2026-12-09T16:00:00Z")), at: "2026-12-03T12:00:00Z")
+        let w2 = codexWeek("period-w2", start: w2Start, readAt: d("2026-12-03T12:10:00Z"))
+        try await saveCodex([w2], at: d("2026-12-03T12:10:00Z"))
+        // The reading of the replacement, whose own write is taken to have failed: not written.
+        let resolved = await resolveCodexReading(codexReading(reset: thisReset),
+                                                 polledAt: "2026-12-04T12:00:00Z", bound: true)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .interval(DateInterval(start: w2Start, end: w2End)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .codexWeek(.init(report: w2)))
+    }
+
+    /// A week cut short ends where OpenAI says it ended.
+    func testACodexWeekCutShortEndsAtOpenAIsEnd() async throws {
+        try await write(codexReading(reset: thisReset), at: "2026-12-03T09:00:00Z")
+        let cut = d("2026-11-30T10:00:00Z")
+        let full = codexWeek("period-w2", start: w2Start, readAt: d("2026-12-03T09:10:00Z"))
+        let short = CodexWeekReport(
+            periodId: full.periodId, plan: full.plan, startsAt: w2Start, endsAt: cut,
+            windowSeconds: 604_800, usedBasisPoints: full.usedBasisPoints, hasSurfaceGroup: true,
+            rows: full.rows, accountingComplete: true, dataAsOf: full.dataAsOf, approximate: true,
+            coverageComplete: true, readAt: full.readAt)
+        try await saveCodex([short], at: d("2026-12-03T09:10:00Z"))
+        let resolved = await resolveCodexReading(codexReading(reset: thisReset),
+                                                 polledAt: "2026-12-08T12:00:00Z", bound: true)
+        XCTAssertEqual(resolved.spans[.lastWeek], .interval(DateInterval(start: w2Start, end: cut)))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .codexWeek(.init(report: short)))
+    }
+
+    /// Claude is unchanged: a previous record 61 s short of adjoining is not `Last week`.
+    func testAGappedClaudeWeekStaysAssumed() async throws {
+        let firstReset = resetA
+        let secondReset = resetA.addingTimeInterval(61 + week)
+        try await write(claude(alice, reset: firstReset), at: "2026-11-06T12:00:00Z")
+        try await write(claude(alice, reset: secondReset), at: "2026-11-11T12:00:00Z")
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: claude(alice, reset: secondReset), polledAt: d("2026-11-11T12:00:00Z"),
+            restored: false, store: store, now: d("2026-11-11T12:00:00Z"), calendar: calendar)
+        XCTAssertEqual(resolved.spans[.lastWeek],
+                       .assumed(DateInterval(start: firstReset.addingTimeInterval(61 - week),
+                                             end: firstReset.addingTimeInterval(61))))
+        XCTAssertEqual(resolved.products[.lastWeek]?.split, .assumedWeek)
+    }
 }

@@ -7,8 +7,8 @@ import Foundation
 /// cannot be known are unavailable figures, never "nothing recorded".
 public enum LocalPeriodSpan: Sendable, Equatable {
     case interval(DateInterval)
-    /// `Last week` with no adjoining record of the previous window: the seven days that end where
-    /// `This week` starts. Read like any span; the title always shows its dates, because nothing
+    /// `Last week` with no adjoining record of the previous window (Codex: no known previous week
+    /// with dates): the seven days that end where `This week` starts. Read like any span; the title always shows its dates, because nothing
     /// recorded says the provider's window ran exactly there.
     case assumed(DateInterval)
     /// The period's window has not started: nothing is queried and nothing was recorded.
@@ -74,6 +74,16 @@ public struct PeriodReportEntry: Sendable, Equatable {
 
     /// The interval read, when there was one.
     public var interval: DateInterval? { span.interval }
+}
+
+/// What one evidence read says about Codex's `Last week` (`LocalReportPeriod.codexLastWeek`).
+public enum CodexLastWeekRead: Sendable, Equatable {
+    /// The saved weeks were read and the week chosen from them and the records.
+    case chosen(CodexWeekMatch.LastWeekChoice)
+    /// The query for the saved weeks failed.
+    case failed
+    /// A read without rows, which reads no saved week: a refresh of the spans.
+    case notRead
 }
 
 /// The spans one reading resolves its periods to (every period but `Today`), resolved by the
@@ -211,17 +221,65 @@ extension LocalReportPeriod {
                             previousFailed: evidence?.previousLookupFailed ?? false,
                             splitRejected: evidence?.readingSplitRejected ?? false)
         }
+        var codexLast: CodexLastWeekRead?
+        if let snapshot, case .read(let found?) = read {
+            codexLast = codexLastWeek(snapshot: snapshot, polledAt: polledAt, evidence: found,
+                                      now: now)
+        }
         var products: [LocalReportPeriod: ProductResult] = [:]
         var evidence: [LocalReportPeriod: ProductEvidence] = [:]
         for period in [LocalReportPeriod.thisWeek, .lastWeek] {
             spans[period] = period.weekSpan(snapshot: snapshot, polledAt: polledAt,
-                                            records: records, now: now, calendar: calendar)
+                                            records: records, codexLast: codexLast, now: now,
+                                            calendar: calendar)
             products[period] = ProductSplit.resolve(period, snapshot: snapshot,
                                                     polledAt: polledAt, read: read,
-                                                    codexBound: codexBound)
-            evidence[period] = ProductSplit.evidence(period, snapshot: snapshot, read: read)
+                                                    codexBound: codexBound,
+                                                    codexLast: codexLast)
+            evidence[period] = ProductSplit.evidence(period, snapshot: snapshot, read: read,
+                                                     codexLast: codexLast)
         }
         return (spans, products, evidence)
+    }
+
+    /// Codex's `Last week` (Decided 32) from one evidence read: the choice
+    /// (`CodexWeekMatch.lastWeek`) over the account's records and saved weeks, with `This week`'s
+    /// start as the screen takes it; `failed` when the saved weeks could not be read; `notRead`
+    /// for a read without rows. `nil` for Claude, for a reading with no weekly window, and for
+    /// an ambiguous current reset, which keeps the assumed week. The history gate asks through
+    /// here too, so the screen and the schedule rest on one choice.
+    public static func codexLastWeek(snapshot: QuotaSnapshot, polledAt: Date?,
+                                     evidence: SQLiteStore.WeeklyProductEvidence,
+                                     now: Date) -> CodexLastWeekRead? {
+        guard snapshot.tool == .codex, let weekly = snapshot.weeklyWindow,
+              evidence.current != .ambiguous else { return nil }
+        switch evidence.codexReports {
+        case .notRead: return .notRead
+        case .failed: return .failed
+        case .read(let reports, let records):
+            let start = weekStart(snapshot: snapshot, polledAt: polledAt,
+                                  record: evidence.current.record,
+                                  splitRejected: evidence.readingSplitRejected)
+                ?? weekly.resetsAt.addingTimeInterval(
+                    -TimeInterval(weekly.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))
+            return .chosen(CodexWeekMatch.lastWeek(
+                current: evidence.current.record, readingReset: weekly.resetsAt,
+                records: records, reports: reports, thisWeekStart: start, now: now))
+        }
+    }
+
+    /// Where `This week` starts for `snapshot`: the record's start, else (a split the store
+    /// refused supplies none) the reset less the width, else the live reading's start.
+    static func weekStart(snapshot: QuotaSnapshot, polledAt: Date?,
+                          record: SQLiteStore.WeeklyWindowRecord?, splitRejected: Bool) -> Date? {
+        // A split the store refused (one naming another recorded week's start, say) is refused
+        // here too: the week starts at its reset less its width, as the product view reads it.
+        record?.periodStart ?? (splitRejected
+            ? snapshot.weeklyWindow.map {
+                $0.resetsAt.addingTimeInterval(
+                    -TimeInterval($0.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))
+            }
+            : polledAt.flatMap { snapshot.liveWeeklyStart(polledAt: $0) })
     }
 
     /// What a week's span rests on: the records one lookup found.
@@ -245,7 +303,12 @@ extension LocalReportPeriod {
 
     /// `This week` or `Last week` from records already read, `snapshot` degraded at `now`. The
     /// rule of `span(snapshot:…)`, which reads its records one lookup at a time.
-    func weekSpan(snapshot: QuotaSnapshot?, polledAt: Date?, records: WeekRecords, now: Date,
+    /// Codex's `Last week` comes from `codexLast` when there is one (`codexLastWeek`): a chosen
+    /// week with dates reads those dates; a week with none, no known week, or an ambiguous
+    /// choice the assumed week; saved weeks that could not be read (or were not read) a failed
+    /// lookup.
+    func weekSpan(snapshot: QuotaSnapshot?, polledAt: Date?, records: WeekRecords,
+                  codexLast: CodexLastWeekRead? = nil, now: Date,
                   calendar: Calendar) -> LocalPeriodSpan {
         func wrap(_ interval: DateInterval?) -> LocalPeriodSpan {
             interval.map(LocalPeriodSpan.interval) ?? .unknownBounds
@@ -261,21 +324,29 @@ extension LocalReportPeriod {
             record = nil; previous = nil
         case .none: record = nil; previous = nil
         case .read(let current, let adjoining, let previousFailed, let rejected):
-            if self == .lastWeek, previousFailed { return .lookupFailed }
+            // Codex's `Last week` does not rest on the adjoining record (`codexLast`).
+            if self == .lastWeek, previousFailed, codexLast == nil { return .lookupFailed }
             record = current; previous = adjoining; splitRejected = rejected
         }
-        // A split the store refused (one naming another recorded week's start, say) is refused
-        // here too: the week starts at its reset less its width, as the product view reads it.
-        let start = record?.periodStart ?? (splitRejected
-            ? snapshot.weeklyWindow.map {
-                $0.resetsAt.addingTimeInterval(
-                    -TimeInterval($0.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds))
-            }
-            : polledAt.flatMap { snapshot.liveWeeklyStart(polledAt: $0) })
+        let start = Self.weekStart(snapshot: snapshot, polledAt: polledAt, record: record,
+                                   splitRejected: splitRejected)
         if self == .thisWeek {
             return wrap(interval(now: now, calendar: calendar, currentWeekStart: start))
         }
-        guard let previous else {
+        var codexWeek: DateInterval?
+        switch codexLast {
+        case nil: break
+        case .failed?, .notRead?: return .lookupFailed
+        case .chosen(let choice)?:
+            if case .week(let week) = choice, case .interval(let dates) = week.bounds {
+                codexWeek = dates
+            }
+        }
+        if let codexWeek {
+            return wrap(interval(now: now, calendar: calendar,
+                                 previousWeek: (codexWeek.start, codexWeek.end)))
+        }
+        guard let previous, codexLast == nil else {
             guard let start else { return .unknownBounds }
             return .assumed(DateInterval(
                 start: start.addingTimeInterval(-TimeInterval(QuotaSnapshot.weeklyWindowSeconds)),
@@ -310,7 +381,8 @@ extension LocalReportPeriod {
     ///   is not identified, which never has one) assumes the week: the seven days (7 × 86,400 s,
     ///   a window's width) that end where `This week` starts (`assumed`). A failed lookup is
     ///   `lookupFailed`, and an identified account with no store unknown bounds, never assumed. A weekly window with no usable reset gives both weeks
-    ///   unknown bounds.
+    ///   unknown bounds. Codex: the newest finished week Kvotar knows of, from its records or
+    ///   OpenAI's saved weeks, whatever the gap (`codexLastWeek`); assumed with none.
     /// - `thisMonth`: from the monthly limit's cycle start to `now`.
     ///
     /// `account` is the reading's own owner; an account that is not identified has no record.
@@ -337,50 +409,11 @@ extension LocalReportPeriod {
             return wrap(interval(now: now, calendar: calendar,
                                  monthStart: snapshot?.monthlyLimit?.cycleStart()))
         case .thisWeek, .lastWeek:
-            guard let snapshot else { return .unknownBounds }
-            // No weekly window with a usable reset: nothing establishes either week's bounds,
-            // and no lookup has shown that the previous week is missing.
-            guard let weekly = snapshot.weeklyWindow else { return .unknownBounds }
-            let record: SQLiteStore.WeeklyWindowRecord?
-            if let store, let account, !account.isUnidentified {
-                do {
-                    record = restored
-                        ? try await store.weeklyWindowOfLatestPoll(tool: snapshot.tool,
-                                                                   account: account)
-                        : try await store.weeklyWindow(tool: snapshot.tool, account: account,
-                                                       resetNear: weekly.resetsAt)
-                } catch {
-                    return .lookupFailed
-                }
-            } else if self == .lastWeek, store == nil, let account, !account.isUnidentified {
-                // An identified account whose store is unavailable: an adjoining record may
-                // exist where it cannot be read, so the week is not assumed.
-                return .unknownBounds
-            } else {
-                record = nil
-            }
-            let start = record?.periodStart ?? polledAt.flatMap {
-                snapshot.liveWeeklyStart(polledAt: $0)
-            }
-            if self == .thisWeek {
-                return wrap(interval(now: now, calendar: calendar, currentWeekStart: start))
-            }
-            // No adjoining record: the seven days before `This week` starts.
-            var assumed: LocalPeriodSpan {
-                guard let start else { return .unknownBounds }
-                return .assumed(DateInterval(
-                    start: start.addingTimeInterval(-TimeInterval(QuotaSnapshot.weeklyWindowSeconds)),
-                    end: start))
-            }
-            guard let record, let store, let account else { return assumed }
-            do {
-                guard let previous = try await store.previousWeeklyWindow(
-                    tool: snapshot.tool, account: account, before: record) else { return assumed }
-                return wrap(interval(now: now, calendar: calendar,
-                                     previousWeek: (previous.periodStart, previous.periodEnd)))
-            } catch {
-                return .lookupFailed
-            }
+            // One week rule: the resolution every reading goes through, with its one store read.
+            // `account` is the reading's own owner (`snapshot.accountKey`).
+            return await Self.resolveReading(snapshot: snapshot, polledAt: polledAt,
+                                             restored: restored, store: store, now: now,
+                                             calendar: calendar).spans[self] ?? .unknownBounds
         }
     }
 }
