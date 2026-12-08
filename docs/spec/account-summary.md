@@ -82,8 +82,8 @@ only a width is an expired one and is dropped. (`selectLimit`; tests
 | 2 | Spend control with no episode | The monthly meter, else the primary | `blocked(…)`, identified only with a meter |
 | 3 | Over quota with no episode | The primary, else the monthly | `blocked(…)`, identified only when the primary reads 100 % |
 | 4 | Stale, Idle or Null window | The primary slot, else the monthly | default |
-| 4b | The secondary weekly owns the menu-bar warning: its steady amber slot `wk30%`, or its held red `⚠wk 9%` | The weekly | `weeklyLead(.aheadOfPace / .nearlySpent)` |
-| 4c | A weekly-only plan whose seven-day primary is the ranked long limit (amber or red tier) | The primary, which is the weekly | `weeklyLead(…)` (`primaryWeeklyLead`) |
+| 4b | The secondary weekly owns the menu-bar warning: its steady amber slot `wk30%`, or its held red `⚠wk 9%` | The weekly | `weeklyLead(.aheadOfPace / .nearlySpent)` (`DisplayDecision.weeklyLead`) |
+| 4c | A weekly-only plan whose seven-day primary owns the warning (amber or red tier, no `◔` runway) | The primary, which is the weekly | `weeklyLead(…)` (`DisplayDecision.primaryWeeklyLead`) |
 | 5 | A five-hour warning state (Elevated, At risk, Bad timing, Fast burn spike, Off-machine burn, Multi-surface) | The primary | `stateWarning` |
 | 6 | Otherwise | The primary; else the monthly | default |
 
@@ -97,19 +97,28 @@ Why the order:
   `testSpendControlIsTheMonthlyBlockWhereAMeterExists`,
   `testOverQuotaKeepsThePrimaryAndSaysWhetherTheLimitIsIdentified`)
 - **The popover leads with the limit that owns the menu-bar warning** (maintainer ruling
-  2026-12-08). **One decision names that limit** for every surface — the bar's held shape and
-  weekly slot, the hero, its verdict, the strip and the weekly hover: `warningOwner`, read from
-  Core's one ranking (`rankedLongLimit`: the secondary weekly, the monthly and a seven-day
-  primary; worst tier, then the nearer reset). Only the two warning tiers count, never a held
+  2026-12-08). **One display decision per reading** (`DisplayDecision`) names that limit for
+  every surface. `AppViewModel` builds it once per poll at the poll's time and hands the same
+  value to the menu bar (steady string, `◔`/`wk` slot, reminder cycle) and to every popover
+  render (hero, verdict, colour, strip, rows and their hover), which read it rather than
+  deciding again; it rides the selection (`AccountLimitSelection.decision`). It holds the owner
+  (the five-hour runway or red, a weekly or monthly block, or the red / amber head of Core's one
+  ranking, `rankedLongLimit`: the secondary weekly, the monthly and a seven-day primary; worst
+  tier, then the nearer reset), each limit's own current assessment and the five-hour runway.
+  **A runway the bar shows owns the popover too**: At risk, or a `◔` runway under any amber
+  long limit — a seven-day primary's calendar amber included — keeps the five-hour hero in the
+  bar's colour with its estimate (`testAnAtRiskRunwayOnASevenDayPrimaryIsRedLikeTheBar`,
+  `testAFastBurnRunwayOnASevenDayPrimaryKeepsItsEstimate`,
+  `testEveryCollisionNamesOneWinnerOnEverySurface`). Only the two warning tiers count, never a held
   state alone, so a monthly rollover's held red cannot become a weekly warning about an on-pace
   week (`WeeklyLeadTests.testAMonthlyRolloverHoldClaimsNoWeeklyWarning`). A weekly-only plan's
   red week and a red monthly name the same limit on the bar and in the popover whichever resets
   first (`testABarAndPopoverNameOneRedLimitWhicheverResetIsNearer`); the week keeps its own
-  colour on the hero when the monthly owns the warning. An amber weekly slot `wk30%`, a red `⚠wk 9%` or a weekly block `⚠wk 0%` makes the
+  colour on the hero when the monthly owns the warning, and its verdict is its own current tier
+  (`Nearly spent. At this week’s pace, it will run out early.`), never the held row's "safe if
+  this pace holds". An amber weekly slot `wk30%`, a red `⚠wk 9%` or a weekly block `⚠wk 0%` makes the
   weekly the hero; an urgent five-hour runway `◔~20m` or a five-hour red keeps the five-hour,
-  because each takes the bar back too. One decision, `DisplayFormatter.weeklyLead`, reads the
-  bar's own shapes (`weeklyOwnerShape`, `steadyWeeklySlot`) and the exhaustion arm without hero
-  selection, so the bar and the hero cannot disagree and nothing is circular. The amber lead
+  because each takes the bar back too (`DisplayDecision.weeklyLead`). The amber lead
   needs a five-hour reading, as the `wk30%` slot does; the red and blocked leads do not, with or
   without a monthly pool. A weekly-only plan's weekly is the primary and leads already; when it
   is amber or red, its header takes the same weekly verdict, colour and reset line (row 4c), while
@@ -390,7 +399,7 @@ It shows only when all of these hold:
 
 - the reading is fresh (a tier from frozen data would be a confident claim);
 - there is no hard block (the blocking limit has the hero);
-- the monthly is **the ranked warning** (`rankedWarning`: the head of the ranking, ahead of pace
+- the monthly is **the ranked warning** (`DisplayDecision.rankedWarning`: the head of the ranking, ahead of pace
   or nearly spent) — a weekly or seven-day primary ranked first takes no strip under it;
 - that limit is not already the hero.
 

@@ -252,7 +252,7 @@ Product rows are sited by position, so two rows with the same element keep their
   carried (`heroLive`); its verdict's line 2 (`[time] until the weekly reset`) carries no card.
 - **The weekly card states the two-window rule** (owner ruling 2026-12-08): you need room in
   both; ahead of its pace or nearly spent, the weekly leads the popover while the menu bar shows
-  it (`warningOwner`); spent, it blocks. It no
+  it (`DisplayDecision.owner`); spent, it blocks. It no
   longer says the tighter window "sets the verdict and the colour", which the code stopped doing.
   It ties the lead to the menu bar, because the card also opens from the weekly's row while
   something else owns the bar: an urgent five-hour runway, a five-hour red, or a monthly pool
