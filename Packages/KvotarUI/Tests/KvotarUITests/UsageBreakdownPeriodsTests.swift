@@ -63,6 +63,20 @@ final class UsageBreakdownPeriodsTests: XCTestCase {
 
     /// A week-wide primary opens `This week`; a reset-less one beside a started weekly secondary
     /// is still a weekly window.
+    /// A not-started Codex weekly (0 %, a week wide, the placeholder reset dropped) still offers
+    /// both weekly steps; a real seven-day primary still counts beside it.
+    func testANotStartedWeeklySecondaryStillOffersTheWeeks() {
+        let s = snap(secondary: 0, secondaryReset: nil, secondaryWidth: week)
+        XCTAssertTrue(s.secondaryWindowIsUnanchored)
+        XCTAssertEqual(UsageBreakdownPeriods.steps(snapshot: s),
+                       [.fiveHour, .today, .thisWeek, .lastWeek])
+        let weekly = snap(primary: 20, primaryReset: 3 * 86_400, primaryWidth: week,
+                          secondary: 0, secondaryReset: nil, secondaryWidth: week)
+        XCTAssertEqual(UsageBreakdownPeriods.steps(snapshot: weekly),
+                       [.today, .thisWeek, .lastWeek])
+        XCTAssertEqual(weekly.weeklyWindow?.slot, .primary, "the real seven-day primary counts")
+    }
+
     func testWeekWidePrimaryOpensThisWeek() {
         let s = snap(primaryWidth: week, secondary: nil, secondaryReset: nil)
         XCTAssertEqual(UsageBreakdownPeriods.steps(snapshot: s), [.today, .thisWeek, .lastWeek])
