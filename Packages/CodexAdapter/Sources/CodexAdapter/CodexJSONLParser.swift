@@ -83,10 +83,14 @@ struct CodexJSONLParser {
     }
 
     /// The identity a header line carries; nil when the line is not a `session_meta` line.
+    ///
+    /// The line is recognised by its top-level `type` alone, and the id is decoded on its own:
+    /// an odd value in any other field (an object-valued originator, say) must not hide the
+    /// header, or the previous thread's id would be kept for a file that started over.
     func sessionMetaIdentity(_ data: Data) -> SessionMetaIdentity? {
-        guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data),
-              raw.type == "session_meta" else { return nil }
-        let id = raw.payload?.id
+        guard let probe = try? JSONDecoder().decode(HeaderProbe.self, from: data),
+              probe.type == "session_meta" else { return nil }
+        let id = probe.threadId
         return SessionMetaIdentity(threadId: id?.isEmpty == false ? id : nil)
     }
 
@@ -440,6 +444,23 @@ struct CodexJSONLParser {
 }
 
 // MARK: - Raw JSONL shapes (metadata only — §8.4 confirmed field set)
+
+/// Only what `sessionMetaIdentity` needs: the top-level `type` and `payload.id`, each decoded
+/// leniently and apart from every other field.
+private struct HeaderProbe: Decodable {
+    let type: String?
+    let threadId: String?
+
+    private enum Keys: String, CodingKey { case type, payload }
+    private enum PayloadKeys: String, CodingKey { case id }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Keys.self)
+        type = try? container.decodeIfPresent(String.self, forKey: .type)
+        let payload = try? container.nestedContainer(keyedBy: PayloadKeys.self, forKey: .payload)
+        threadId = (try? payload?.decodeIfPresent(String.self, forKey: .id)) ?? nil
+    }
+}
 
 private struct RawEvent: Decodable {
     let type: String?

@@ -363,4 +363,34 @@ final class CodexLocalAdapterWorktreeTests: XCTestCase {
             """)
         XCTAssertNil(reader.pointerCandidate(rolloutPath: "/r/id.jsonl"))
     }
+
+    // MARK: - Review round 3: a header replaces the remembered thread id, whatever else it holds
+
+    /// The file starts over as T2, with an originator that is an object (the full header decode
+    /// fails), while the index still names T1: T2 replaces T1, so no root and no extra read.
+    func testAReplacementHeaderWithAnOddOriginatorStillReplacesTheThread() async throws {
+        try row(thread: "T1", path: rollout(), cwd: worktree)
+        let reads = Reads(pointer)
+        let a = adapter(reads)
+        let warm = await parse(a, header(thread: "T1") + tokens(at: live(120), total: 110))
+        XCTAssertEqual(warm.first?.projectRoot, "/u/repo")
+        let odd = #"{"type":"session_meta","timestamp":"\#(Self.iso(live(100)))","payload":{"id":"T2","originator":{"x":1},"source":"cli"}}"# + "\n"
+        let later = await parse(a, odd + tokens(at: live(60), total: 1_000))
+        XCTAssertEqual(later.count, 1)
+        XCTAssertNil(later.first?.projectRoot)
+        XCTAssertEqual(reads.folders, [worktree])
+    }
+
+    /// The file starts over with a header whose id cannot be read: no thread, so no root.
+    func testAReplacementHeaderWithAnUnreadableIdGivesNoRoot() async throws {
+        try row(thread: "T1", path: rollout(), cwd: worktree)
+        let reads = Reads(pointer)
+        let a = adapter(reads)
+        _ = await parse(a, header(thread: "T1") + tokens(at: live(120), total: 110))
+        let unreadable = #"{"type":"session_meta","timestamp":"\#(Self.iso(live(100)))","payload":{"id":42,"originator":"codex_cli_rs","source":"cli"}}"# + "\n"
+        let later = await parse(a, unreadable + tokens(at: live(60), total: 1_000))
+        XCTAssertEqual(later.count, 1)
+        XCTAssertNil(later.first?.projectRoot)
+        XCTAssertEqual(reads.folders, [worktree])
+    }
 }

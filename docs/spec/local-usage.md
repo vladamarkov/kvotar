@@ -1069,6 +1069,7 @@ From the private records; reopening any needs the maintainer's approval.
 | A live session can be read once more after a restart | The stored root is not consulted before the first read after a restart, so a live worktree session's pointer can be read once more per app run; the store keeps the earlier answer. Moving the decision to the live write, with a store lookup, was weighed and left out: it puts disk and database work on the ingest path to save one read of a small file in `/private/tmp` | Accept |
 | A request just before git rewrites the pointer stays unassigned | A worktree move or repair rewrites `.git`; a request made just before it is older than the pointer and gets no root | Accept |
 | A rewritten Codex rollout with a conflicting stored owner | Two accounts, one rollout path and an index miss: no special handling beyond the thread-id match the pointer read requires | Revisit on evidence |
+| A restarted Codex rollout keeps the previous header's account | A Codex rollout that starts over under the same path with a header that names no account keeps the previous header's account (its thread id is replaced, so no worktree root is given) | Revisit on evidence |
 | Stale code comments | Both local adapters: "a future consumer persists the stream"; `CodexLocalAdapter`: "Codex has no subagent concept"; `CodexJSONLParser`: refers to a `parseTokenLine` that does not exist | Fix with the next change to each file |
 
 ## Code and tests
