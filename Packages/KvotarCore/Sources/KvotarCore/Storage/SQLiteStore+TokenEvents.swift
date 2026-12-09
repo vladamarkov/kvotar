@@ -550,7 +550,10 @@ extension SQLiteStore {
     /// the event's own session row, only while that row has no root, and only when the row's
     /// folder is the event's folder, or the row has no folder and this very session already
     /// holds the request (its key, in either form). A request copied from another session (a
-    /// fork) fills nothing.
+    /// fork) never fills a folder. It may fill the root of a fork whose own folder is the same:
+    /// a live copy naming that folder resolved the same worktree pointer the fork's own request
+    /// would read, so the answer is the one the fork would get anyway; the same-session check is
+    /// for the missing-folder branch only.
     static func fillProjectRoot(_ db: Database, event: TokenEvent) throws {
         guard let root = event.projectRoot, let project = event.project else { return }
         try db.execute(sql: """

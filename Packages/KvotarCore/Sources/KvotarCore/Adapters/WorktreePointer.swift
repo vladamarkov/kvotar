@@ -130,19 +130,36 @@ public struct WorktreePointer: Sendable {
 
     /// The components of `folder` below the allowed root when the folder passes the text checks;
     /// nil otherwise. Makes no file call.
+    ///
+    /// Everything here works on the UTF-8 bytes, the way the system reads a path, never on Swift
+    /// characters: a slash followed by a combining mark is one character but still a component
+    /// boundary to the file system, so splitting by character could hand `openat` a name holding a
+    /// slash, whose earlier components would then be followed even if they were links. Each
+    /// returned name is exactly one component: no slash byte, not empty, not `.` or `..`.
     public func components(of folder: String) -> [String]? {
-        guard !folder.utf8.contains(0), folder.hasPrefix("/") else { return nil }
-        var path = folder
-        for alias in aliases where path.hasPrefix(alias + "/") {
-            path = allowedRoot + path.dropFirst(alias.count)
-            break
+        let slash = UInt8(ascii: "/")
+        var bytes = Array(folder.utf8)
+        guard !bytes.contains(0), bytes.first == slash else { return nil }
+        for alias in aliases {
+            let prefix = Array(alias.utf8) + [slash]
+            if bytes.starts(with: prefix) {
+                bytes = Array(allowedRoot.utf8) + bytes.dropFirst(prefix.count - 1)
+                break
+            }
         }
-        guard path.hasPrefix(allowedRoot + "/") else { return nil }
-        let rest = path.dropFirst(allowedRoot.count + 1)
-        let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let rootPrefix = Array(allowedRoot.utf8) + [slash]
+        guard bytes.starts(with: rootPrefix) else { return nil }
+        let parts = bytes.dropFirst(rootPrefix.count)
+            .split(separator: slash, omittingEmptySubsequences: false)
+        let dot = [UInt8(ascii: ".")]
         guard !parts.isEmpty,
-              !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
-        return parts
+              !parts.contains(where: { $0.isEmpty || Array($0) == dot || Array($0) == dot + dot })
+        else { return nil }
+        let names = parts.map { String(decoding: $0, as: UTF8.self) }
+        // The bytes came from a valid string and were cut only at an ASCII byte, so each name
+        // decodes to exactly its own bytes; checked anyway, since the walk depends on it.
+        guard zip(names, parts).allSatisfy({ Array($0.utf8) == Array($1) }) else { return nil }
+        return names
     }
 
     /// True when `folder` is one the reader would look in.
@@ -168,7 +185,14 @@ public struct WorktreePointer: Sendable {
         guard let info = fileSystem.status(file), info.isRegularFile, info.ownerId == userId,
               info.linkCount == 1, info.size <= Self.maxPointerBytes,
               let data = fileSystem.read(file, maxBytes: Self.maxPointerBytes + 1),
-              data.count <= Self.maxPointerBytes,
+              data.count <= Self.maxPointerBytes else { return nil }
+        // The same descriptor's status again: a pointer git rewrote in place between the two
+        // calls could otherwise pair its new text with the old times, and give a request made
+        // before the rewrite the new repository. The read must be the whole file, and nothing
+        // may have changed.
+        guard data.count == info.size, let after = fileSystem.status(file),
+              after.size == info.size, after.modifiedAt == info.modifiedAt,
+              after.changedAt == info.changedAt,
               let root = Self.repositoryRoot(fromPointer: data) else { return nil }
         return WorktreePointerObservation(root: root, modifiedAt: info.modifiedAt,
                                           changedAt: info.changedAt)
@@ -176,8 +200,9 @@ public struct WorktreePointer: Sendable {
 
     /// The repository folder a pointer file's bytes name, or nil. Accepts exactly one line
     /// `gitdir: <abs>` with at most one trailing newline, where `<abs>` is absolute, normalised and
-    /// ends in `/.git/worktrees/<id>`; a submodule (`/modules/`), a bare repository, a relative
-    /// path or a result that is not a project is refused.
+    /// ends in `/.git/worktrees/<id>`; git's submodule layout (the components `.git`, `modules` in
+    /// sequence), a bare repository, a relative path or a result that is not a project is refused.
+    /// A worktree id or an ordinary folder named `modules` is fine.
     static func repositoryRoot(fromPointer data: Data) -> String? {
         guard !data.contains(0), var text = String(data: data, encoding: .utf8) else { return nil }
         if text.hasSuffix("\n") { text.removeLast() }
@@ -185,9 +210,13 @@ public struct WorktreePointer: Sendable {
         guard text.hasPrefix(prefix), !text.contains(where: \.isNewline) else { return nil }
         let target = String(text.dropFirst(prefix.count))
         guard target.hasPrefix("/") else { return nil }
-        let parts = target.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count >= 4,
-              !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0 == "modules" }),
+        // Split on the slash byte, as the system would read the path.
+        let parts = Array(target.utf8).dropFirst()
+            .split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+        let submodule = zip(parts, parts.dropFirst()).contains { $0 == ".git" && $1 == "modules" }
+        guard parts.count >= 4, !submodule,
+              !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
               parts[parts.count - 3] == ".git", parts[parts.count - 2] == "worktrees"
         else { return nil }
         let root = "/" + parts.dropLast(3).joined(separator: "/")
@@ -235,18 +264,18 @@ public struct WorktreeRootCache: Sendable {
         return t <= now && now.timeIntervalSince(t) <= liveWindow
     }
 
-    /// The repository for one request, or nil. `mayRead` is asked only when a read would happen;
-    /// returning false skips the read without remembering an answer.
+    /// The repository for one request, or nil. `mayUse` is asked for a live request in an
+    /// accepted folder before any answer is used, kept or newly read: returning false gives no
+    /// root, reads nothing and keeps nothing.
     public mutating func root(session: String, folder: String?, requestAt: Date?, now: Date,
-                              mayRead: () -> Bool = { true }) -> String? {
+                              mayUse: () -> Bool = { true }) -> String? {
         guard let folder, let requestAt, Self.isLive(requestAt, now: now),
-              pointer.accepts(folder) else { return nil }
+              pointer.accepts(folder), mayUse() else { return nil }
         let key = Key(session: session, folder: folder)
         let observation: WorktreePointerObservation?
         if let known = answers[key] {
             observation = known
         } else {
-            guard mayRead() else { return nil }
             observation = readPointer(folder)
             answers[key] = .some(observation)
         }

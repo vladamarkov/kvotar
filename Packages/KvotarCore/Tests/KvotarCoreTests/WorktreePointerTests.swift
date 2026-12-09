@@ -13,17 +13,22 @@ final class WorktreePointerTests: XCTestCase {
     final class RecordingFileSystem: WorktreePointerFileSystem, @unchecked Sendable {
         private let lock = NSLock()
         private var _calls: [String] = []
+        private var _openAtNames: [String] = []
         var calls: [String] { lock.withLock { _calls } }
+        /// Every name passed to `openAt`, exactly as passed.
+        var openAtNames: [String] { lock.withLock { _openAtNames } }
         let pointer: Data
-        let status: WorktreePointerFileStatus
+        /// Returned by `status` in order; the last one repeats.
+        private var statuses: [WorktreePointerFileStatus]
         private var next: Int32 = 10
 
-        init(pointer: String, status: WorktreePointerFileStatus? = nil) {
+        init(pointer: String, status: WorktreePointerFileStatus? = nil,
+             later: [WorktreePointerFileStatus] = []) {
             self.pointer = Data(pointer.utf8)
-            self.status = status ?? WorktreePointerFileStatus(
+            self.statuses = [status ?? WorktreePointerFileStatus(
                 isRegularFile: true, ownerId: 501, linkCount: 1, size: pointer.utf8.count,
                 modifiedAt: Date(timeIntervalSince1970: 1_000),
-                changedAt: Date(timeIntervalSince1970: 1_000))
+                changedAt: Date(timeIntervalSince1970: 1_000))] + later
         }
 
         private func record(_ call: String) -> Int32 {
@@ -32,10 +37,12 @@ final class WorktreePointerTests: XCTestCase {
 
         func openDirectory(_ path: String) -> Int32? { record("openDirectory \(path)") }
         func openAt(_ directory: Int32, _ name: String, flags: Int32) -> Int32? {
-            record("openAt \(name)")
+            lock.withLock { _openAtNames.append(name) }
+            return record("openAt \(name)")
         }
         func status(_ descriptor: Int32) -> WorktreePointerFileStatus? {
-            _ = record("status"); return status
+            _ = record("status")
+            return lock.withLock { statuses.count > 1 ? statuses.removeFirst() : statuses[0] }
         }
         func read(_ descriptor: Int32, maxBytes: Int) -> Data? {
             _ = record("read \(maxBytes)"); return pointer
@@ -57,7 +64,7 @@ final class WorktreePointerTests: XCTestCase {
             "openDirectory /private/tmp",
             "openAt kvotar-factory", "close",
             "openAt item-12", "close",
-            "openAt .git", "status", "read 4097", "close", "close",
+            "openAt .git", "status", "read 4097", "status", "close", "close",
         ])
         XCTAssertFalse(fs.calls.contains(where: { $0.contains("Users") || $0.contains("Documents") }))
     }
@@ -268,14 +275,98 @@ final class WorktreePointerTests: XCTestCase {
         XCTAssertEqual(counter.value, 1)
     }
 
-    func testMayReadFalseSkipsTheReadWithoutKeepingAnAnswer() {
+    func testMayUseFalseSkipsTheReadWithoutKeepingAnAnswer() {
         let counter = Counter()
         var cache = WorktreeRootCache(read: { _ in counter.bump(); return Self.observation(at: .distantPast) })
         XCTAssertNil(cache.root(session: "s", folder: "/private/tmp/a", requestAt: now, now: now,
-                                mayRead: { false }))
+                                mayUse: { false }))
         XCTAssertEqual(counter.value, 0)
         XCTAssertEqual(cache.root(session: "s", folder: "/private/tmp/a", requestAt: now, now: now),
                        "/Users/x/r")
         XCTAssertEqual(counter.value, 1)
+    }
+
+    /// The gate is asked before a kept answer is used too: a warm cache gives no root when it
+    /// says no, and reads nothing more.
+    func testMayUseFalseWithholdsAKeptAnswer() {
+        let counter = Counter()
+        var cache = WorktreeRootCache(read: { _ in counter.bump(); return Self.observation(at: .distantPast) })
+        XCTAssertEqual(cache.root(session: "s", folder: "/private/tmp/a", requestAt: now, now: now),
+                       "/Users/x/r")
+        XCTAssertNil(cache.root(session: "s", folder: "/private/tmp/a", requestAt: now, now: now,
+                                mayUse: { false }))
+        XCTAssertEqual(counter.value, 1)
+    }
+
+    /// The gate is not asked for a request that could never use a root.
+    func testMayUseIsNotAskedForARequestThatCannotHaveARoot() {
+        var cache = WorktreeRootCache(read: { _ in nil })
+        var asked = 0
+        _ = cache.root(session: "s", folder: "/Users/x/r", requestAt: now, now: now,
+                       mayUse: { asked += 1; return true })
+        _ = cache.root(session: "s", folder: "/private/tmp/a",
+                       requestAt: now.addingTimeInterval(-3_600), now: now,
+                       mayUse: { asked += 1; return true })
+        XCTAssertEqual(asked, 0)
+    }
+
+    // MARK: - Review round 2
+
+    /// Every name handed to `openAt` below the root is exactly one component, split on the slash
+    /// byte: a slash followed by a combining mark is one Swift character, but two components to
+    /// the system.
+    func testEveryOpenAtNameIsExactlyOneComponent() {
+        for folder in ["/private/tmp/a/\u{301}b", "/private/tmp/x\u{301}/y", "/tmp/a/\u{0338}/c",
+                       "/private/tmp/kvotar-factory/item-12"] {
+            let fs = RecordingFileSystem(pointer: "gitdir: /Users/x/r/.git/worktrees/a")
+            _ = pointer(fs).read(folder: folder)
+            XCTAssertFalse(fs.openAtNames.isEmpty, folder)
+            for name in fs.openAtNames {
+                XCTAssertFalse(name.utf8.contains(UInt8(ascii: "/")), "\(folder): \(name)")
+                XCTAssertFalse(name.isEmpty || name == "." || name == "..", folder)
+            }
+        }
+        let fs = RecordingFileSystem(pointer: "gitdir: /Users/x/r/.git/worktrees/a")
+        _ = pointer(fs).read(folder: "/private/tmp/a/\u{301}b")
+        XCTAssertEqual(fs.openAtNames, ["a", "\u{301}b", ".git"])
+        XCTAssertEqual(pointer(fs).components(of: "/private/tmp/a/\u{301}b"), ["a", "\u{301}b"])
+        // A combining mark after the root's own slash is still inside the root, one byte later.
+        XCTAssertNil(pointer(fs).components(of: "/private/tmp/\u{301}/../x"))
+    }
+
+    /// A pointer rewritten between the two status calls, or read short, is discarded.
+    func testAPointerThatChangesDuringTheReadIsDiscarded() {
+        let text = "gitdir: /Users/x/r/.git/worktrees/a\n"
+        let size = text.utf8.count
+        func status(size: Int, mtime: TimeInterval = 1_000, ctime: TimeInterval = 1_000)
+            -> WorktreePointerFileStatus {
+            WorktreePointerFileStatus(isRegularFile: true, ownerId: 501, linkCount: 1, size: size,
+                                      modifiedAt: Date(timeIntervalSince1970: mtime),
+                                      changedAt: Date(timeIntervalSince1970: ctime))
+        }
+        let unchanged = RecordingFileSystem(pointer: text, status: status(size: size),
+                                            later: [status(size: size)])
+        XCTAssertEqual(pointer(unchanged).read(folder: "/private/tmp/a")?.root, "/Users/x/r")
+        for (name, later) in [("modified", status(size: size, mtime: 1_001)),
+                              ("status changed", status(size: size, ctime: 1_000.5)),
+                              ("size", status(size: size + 1))] {
+            let fs = RecordingFileSystem(pointer: text, status: status(size: size), later: [later])
+            XCTAssertNil(pointer(fs).read(folder: "/private/tmp/a"), name)
+            XCTAssertEqual(fs.calls.filter { $0 == "status" }.count, 2, name)
+        }
+        // The first status says more bytes than the one read returned: incomplete.
+        let short = RecordingFileSystem(pointer: text, status: status(size: size + 5),
+                                        later: [status(size: size + 5)])
+        XCTAssertNil(pointer(short).read(folder: "/private/tmp/a"))
+    }
+
+    func testAWorktreeOrAFolderNamedModulesIsAccepted() {
+        XCTAssertEqual(WorktreePointer.repositoryRoot(
+            fromPointer: Data("gitdir: /Users/x/r/.git/worktrees/modules\n".utf8)), "/Users/x/r")
+        XCTAssertEqual(WorktreePointer.repositoryRoot(
+            fromPointer: Data("gitdir: /Users/x/modules/r/.git/worktrees/a".utf8)),
+            "/Users/x/modules/r")
+        XCTAssertNil(WorktreePointer.repositoryRoot(
+            fromPointer: Data("gitdir: /Users/x/r/.git/modules/sub/.git/worktrees/a".utf8)))
     }
 }
