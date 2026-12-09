@@ -204,10 +204,15 @@ extension DisplayFormatter {
         // keeps its red — that is the D-35 exception, a block cannot un-happen while you wait.
         let weeklyBlockKnown = blocked && snapshot.blockEpisode?.limit == .secondary
 
+        // A not-started weekly (the adapter dropped its placeholder reset) reads as a not-started
+        // primary does: inline `not started`, no tier, no date.
+        let secondaryUnanchored = snapshot.secondaryWindowIsUnanchored
         let secondary: AccountLimitCandidate? = snapshot.secondaryUsedPct.map { used in
             let (status, reason): (LimitStatus, LimitStatusReason)
             if stale, !blocked {
                 (status, reason) = (.unknown, .stale)
+            } else if secondaryUnanchored {
+                (status, reason) = (.notStarted, .unanchored)
             } else if let tier = secondaryTier?.tier {
                 // Straight from the assessment — no second threshold here, which is what the old
                 // `state == .weeklyElevated` fork amounted to once the weekly gained real tiers.
@@ -231,7 +236,8 @@ extension DisplayFormatter {
                 cue: stale && !weeklyBlockKnown
                     ? .grey
                     : tieredCue(secondaryTier, stale: stale, fallback: Fmt.thresholdDot(used)),
-                availability: freshness, source: snapshot.source)
+                availability: secondaryUnanchored ? .unanchored : freshness,
+                source: snapshot.source)
         }
 
         let monthly: AccountLimitCandidate? = snapshot.monthlyLimit.map { m in
@@ -683,7 +689,11 @@ extension DisplayFormatter {
         let resetElement: ExplanationElement?
         switch c.id {
         case .primaryWindow: element = .primaryWindow; resetElement = .reset
-        case .secondaryWindow: element = .secondaryWindow; resetElement = .weeklyReset
+        case .secondaryWindow:
+            // The weekly reset card says the date is exact; beside a week that has not started
+            // there is no date, so the row opens no reset card.
+            element = .secondaryWindow
+            resetElement = c.availability == .unanchored ? nil : .weeklyReset
         case .monthly: element = .monthlyUsed; resetElement = .monthlyReset
         case .modelWindow: element = .scopedLimit; resetElement = nil
         }
