@@ -180,6 +180,54 @@ public struct VerdictAnatomy: Sendable, Equatable {
     }
 }
 
+/// The overview's `Forecast details` / `Reading details` disclosure (item 14), decided as one
+/// value so its title, its evidence and its closed summary cannot disagree with each other or
+/// with the verdict above. `Forecast details` only where something is actually forecast — a
+/// runway, a pace, a monthly daily pace — and each figure in its own units; `Reading details`
+/// for a block, a spend stop, a charging lead, a stale or a measuring reading.
+public struct DetailsDisclosure: Sendable, Equatable {
+    public static let forecastTitle = "Forecast details"
+    public static let readingTitle = "Reading details"
+
+    public let title: String
+    /// Evidence rows in their own units — a monthly's daily pace, its amount of cap, its reset.
+    public let facts: [LabeledRow]
+    /// The leading limit's published burn, only where it passes the evidence gate and is the
+    /// limit being forecast. Never a second copy of a rate the anatomy also prints.
+    public let burn: HeaderFact?
+    /// The verdict's own inputs (its anatomy) with the raw rate row removed: the rate is shown
+    /// once, as `burn`, and only where it is published.
+    public let anatomy: VerdictAnatomy?
+    /// The technical source line, revealed when the disclosure is open.
+    public let source: SourceTag?
+    /// The closed row's trailing fact: a fresh reading's age, or a stale reading's as-of stamp
+    /// where nothing above already states it. `nil` when the stamp is already on screen.
+    public let closedSummary: String?
+    /// The summary's age is older than expected (amber, and spoken as such).
+    public let closedSummaryIsWarning: Bool
+
+    public var isForecast: Bool { title == Self.forecastTitle }
+
+    public init(title: String, facts: [LabeledRow] = [], burn: HeaderFact? = nil,
+                anatomy: VerdictAnatomy? = nil, source: SourceTag? = nil,
+                closedSummary: String? = nil, closedSummaryIsWarning: Bool = false) {
+        self.title = title
+        self.facts = facts
+        self.burn = burn
+        self.anatomy = anatomy
+        self.source = source
+        self.closedSummary = closedSummary
+        self.closedSummaryIsWarning = closedSummaryIsWarning
+    }
+
+    /// The same disclosure under a charging lead: a fact, not a forecast — no burn, no verdict
+    /// inputs, the source and its age kept.
+    func asChargingReading() -> DetailsDisclosure {
+        DetailsDisclosure(title: Self.readingTitle, source: source, closedSummary: closedSummary,
+                          closedSummaryIsWarning: closedSummaryIsWarning)
+    }
+}
+
 /// A source / freshness tag (UI Spec v4.7 §2.2a, D-21). `base` is the source label with its
 /// confidence — `Source: Claude account · exact` while live, `Source: Claude account · as of
 /// 11:32 pm` once past the §9.3 TTL (stale-keep, STEP_32). `age` is the always-on per-source
@@ -295,38 +343,16 @@ public struct HeaderSection: Sendable {
     /// spent cap, a block with credits off, and any stale reading.
     public var chargingLead: ChargingLead? = nil
 
-    /// The overview's quiet disclosure (item 14): `Forecast details` where the verdict has inputs
-    /// to show or a published burn exists, `Reading details` for a factual, blocked, stale or
-    /// measuring reading. Either way it carries the source line.
-    public var detailsTitle: String {
-        // A block or a spend stop is a fact, not a forecast, even where it shows its inputs.
-        if isFactualStop { return "Reading details" }
-        if verdict?.anatomy != nil { return "Forecast details" }
-        return detailsBurn == nil ? "Reading details" : "Forecast details"
-    }
+    /// The overview's quiet disclosure (item 14), built by the formatter from the selected limit,
+    /// its assessed reading and its freshness (`DisplayFormatter.detailsDisclosure`). `nil` only
+    /// on a hand-built header (previews), which the view draws as a bare `Reading details`.
+    public var details: DetailsDisclosure? = nil
 
-    /// A block, a spend stop or a charging lead: nothing on the overview is a forecast.
-    private var isFactualStop: Bool {
-        if chargingLead != nil { return true }
-        switch verdictFamily {
-        case .overQuota?, .spendControl?: return true
-        default: return false
-        }
-    }
+    /// The disclosure's title — `Forecast details` or `Reading details`.
+    public var detailsTitle: String { details?.title ?? DetailsDisclosure.readingTitle }
 
-    /// The burn `Forecast details` may publish (item 14): only a measured rate of **the limit the
-    /// overview leads with**, never the five-hour rate under a weekly lead, and none at all on a
-    /// block, a spend stop or a charging lead, where nothing is being forecast.
-    public var detailsBurn: HeaderFact? {
-        guard chargingLead == nil, let fact = accountBurn, case .shown = fact.availability,
-              fact.limitID == (limit?.id ?? fact.limitID) else { return nil }
-        switch verdictFamily {
-        case .overQuota?, .spendControl?, .signInExpired?, .reconnecting?, .unknown?, .idle?:
-            return nil
-        default:
-            return fact
-        }
-    }
+    /// The burn the disclosure publishes: the leading limit's own measured rate, gated.
+    public var detailsBurn: HeaderFact? { details?.burn }
 
     public init(heroText: String, progress: Double, verdict: HeaderVerdict?,
                 verdictFamily: VerdictFamily? = nil,
@@ -427,11 +453,15 @@ public struct CreditsCardSection: Sendable {
     /// Mixed-provenance stamp (§2.4a.4): dual "Credits: … · Balance/reload: …" when the prepaid call
     /// succeeded, collapsing to the single Claude-account stamp when it did not.
     public let sourceTag: SourceTag
+    /// Credits on and a crossing forecast before the reset — the armed glyph's own test
+    /// (`MoneyModel.isImminent`) on a fresh reading. Decides only whether the card opens.
+    public let aboutToPay: Bool
 
     public init(title: String = "Usage credits",
                 moneyState: MoneyState, status: LabeledRow, rows: [LabeledRow] = [],
                 subLine: String? = nil, subLineSeverity: HintSeverity? = nil,
-                manageURL: URL? = nil, sourceTag: SourceTag) {
+                manageURL: URL? = nil, sourceTag: SourceTag, aboutToPay: Bool = false) {
+        self.aboutToPay = aboutToPay
         self.title = title
         self.moneyState = moneyState
         self.status = status
@@ -455,10 +485,12 @@ public struct CreditsCardSection: Sendable {
         rows.first { $0.label == "Prepaid balance" }.map { "Prepaid \($0.value)" }
     }
 
-    /// Whether the card opens expanded (item 14). Only armed credits — on, and about to pay —
-    /// open. Off, idle, spent-cap and charging cards start closed: an imminent block is already
-    /// the verdict's consequence above, and charging already leads the overview.
-    public var startsExpanded: Bool { moneyState == .armed }
+    /// Whether the card opens expanded (item 14). Only armed credits that are **about to pay** —
+    /// on, with a crossing forecast before the reset — open. A calm enabled meter, off, idle,
+    /// spent-cap and charging cards start closed, keeping their status and any prepaid balance
+    /// on the closed row: an imminent block is already the verdict's consequence above, and
+    /// charging already leads the overview.
+    public var startsExpanded: Bool { moneyState == .armed && aboutToPay }
 }
 
 

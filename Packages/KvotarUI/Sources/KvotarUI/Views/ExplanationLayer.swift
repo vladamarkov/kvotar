@@ -142,6 +142,11 @@ private struct ExplainableModifier: ViewModifier {
             .contentShape(Rectangle())
             .onHover { vm.explanationHover(target, hovering: $0) }
             .onTapGesture { if pinsOnClick { vm.togglePinnedCard(target) } }
+            // Hover cannot reach keyboard or VoiceOver users: every explained element offers
+            // the card as a named action too (item 14), hover-only ones included.
+            .accessibilityAction(named: Text(CompactSpoken.showExplanation)) {
+                vm.togglePinnedCard(target)
+            }
             .anchorPreference(key: ExplanationAnchorKey.self, value: .bounds) {
                 [target: ExplanationAnchor(bounds: $0, content: content)]
             }

@@ -625,7 +625,9 @@ extension DisplayFormatter {
         let weeklyBlockKnown = state.isHardBlock && snapshot?.blockEpisode?.limit == .secondary
         // A stale model window takes the same dated last-known treatment (item 14): its last
         // figure, the time it was read, muted ink and no tone.
-        let staleWeekly = (c.id == .secondaryWindow || c.id.isModelWindow) && !weeklyBlockKnown
+        // The block's freshness exception covers the account's own weekly only: a model's
+        // balance is its own figure and stays last-known — dated — while the account block holds.
+        let staleWeekly = (c.id.isModelWindow || (c.id == .secondaryWindow && !weeklyBlockKnown))
             && staleAsOf != nil && c.usedPercent != nil
         if staleWeekly, let staleAsOf {
             value += " · at \(Fmt.clockPastInSentence(staleAsOf, from: now))"

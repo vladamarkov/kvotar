@@ -224,7 +224,7 @@ struct HeaderSectionView: View {
                     .font(.system(size: lead.amount == nil ? 20 : 30, weight: .semibold,
                                   design: .rounded).monospacedDigit())
                     .foregroundStyle(Theme.textPrimary)
-                    .accessibilityLabel(Text("\(lead.heroText) \(lead.amountLine)"))
+                    .accessibilityLabel(Text(CompactSpoken.chargingAmount(lead)))
                     .accessibilityValue(Text(StatusDot.red.accessibilityStatusWord))
                 Spacer(minLength: 8)
                 emailText
@@ -321,41 +321,43 @@ struct HeaderSectionView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// `Forecast details` / `Reading details` (item 14): closed by default. Closed, it keeps the
-    /// reading's age on the right — the source, once; a stale reading shows its dated source line
-    /// outright so its age is never hidden. Open, it shows the published burn with its unit and
-    /// interval, the verdict's own inputs (the weekly's used share against the week elapsed, or
-    /// the runway against the reset), and the source line.
+    /// `Forecast details` / `Reading details` (item 14): closed by default, decided as one value by
+    /// the formatter (`HeaderSection.details`). Closed, the row keeps the reading's age on the
+    /// right — once; a stale reading's stamp only where the verdict above does not already say it.
+    /// Open, it reveals the evidence in its own units (a monthly's daily pace, amount and reset),
+    /// the leading limit's published burn, the verdict's inputs, and the technical source line;
+    /// the closed summary steps aside so the age is still said once.
     @ViewBuilder
     private var detailsDisclosure: some View {
-        let tag = header.sourceTag
-        let fact = header.detailsBurn
-        let anatomy = header.chargingLead == nil ? header.verdict?.anatomy : nil
+        let details = header.details
+            ?? DetailsDisclosure(title: DetailsDisclosure.readingTitle, source: header.sourceTag,
+                                 closedSummary: header.sourceTag?.age)
+        let summary = detailsExpanded ? nil : details.closedSummary
         Divider().overlay(Theme.borderLight)
-        DisclosureHeader(title: header.detailsTitle,
+        DisclosureHeader(title: details.title,
                          titleFont: .system(size: 12, weight: .semibold),
                          isExpanded: detailsExpanded,
+                         spokenFact: details.closedSummary.map(CompactSpoken.age),
+                         spokenFactIsWarning: details.closedSummaryIsWarning,
                          toggle: { detailsExpanded.toggle() }) {
-            if let age = tag?.age {
-                Text(age)
+            if let summary {
+                Text(summary)
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundStyle(tag?.ageIsAmber == true ? StatusDot.amber.color
-                                                             : Theme.textTertiary)
-                    .accessibilityLabel(Text("Read \(age)"))
-                    .accessibilityValue(Text(tag?.ageIsAmber == true ? "older than expected" : ""))
+                    .foregroundStyle(details.closedSummaryIsWarning ? StatusDot.amber.color
+                                                                    : Theme.textTertiary)
             }
-        }
-        if let tag, tag.age == nil, !detailsExpanded {
-            SourceTagView(tag: tag)
         }
         if detailsExpanded {
             VStack(alignment: .leading, spacing: 5) {
-                headerFactLine(fact)
-                if let anatomy {
+                ForEach(Array(details.facts.enumerated()), id: \.offset) { _, row in
+                    RowView(row: row)
+                }
+                headerFactLine(details.burn)
+                if let anatomy = details.anatomy {
                     VerdictAnatomyView(anatomy: anatomy, chrome: false)
                 }
-                if let tag {
+                if let tag = details.source {
                     SourceTagView(tag: tag)
                 }
             }

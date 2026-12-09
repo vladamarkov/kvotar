@@ -489,6 +489,9 @@ titled section, and the overview's source is stated once in its `Forecast detail
   `LongLimitSurfaceAgreementTests.testABlockGreysTheOtherLimitsAndDropsTheirDots`,
   `testAStaleBlockKeepsTheBlockAndWithholdsTheTierWords`,
   `WeeklyLeadTests.testAStaleWeeklyBlockKeepsTheFiveHourRowBlocked`)
+- **Stale model balance during a known weekly block (item 14):** the block's freshness exception
+  covers the account's weekly only. A model row keeps its last figure dated (`5% left · at 1:46
+  am`), still marked by the block, with no tone of its own.
 - **Stale weekly:** grey dot, muted ink (`OtherLimitRow.isStale`), the last figure with the time
   it was read, no tier word; its hover has the definition and the dated figures (`*9% left · 91%
   used* · at 9:15 pm`) and no present-tense line. Other rows keep today's stale treatment.

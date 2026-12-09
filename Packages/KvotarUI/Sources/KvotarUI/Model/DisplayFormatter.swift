@@ -68,7 +68,7 @@ public enum DisplayFormatter {
                                    now: Date = Date()) -> ToolMenuBarDisplay {
         let display = quotaMenuBar(tool: tool, state: state, snapshot: snapshot,
                                    forecast: forecast, glyph: glyph, decision: decision, now: now)
-        return chargingMenuBar(display, tool: tool, snapshot: snapshot)
+        return chargingMenuBar(display, tool: tool, snapshot: snapshot, now: now)
     }
 
     /// Item 14: while usage credits are **confirmed paying** on this live reading, the percentage
@@ -79,16 +79,21 @@ public enum DisplayFormatter {
     /// The stale path (`staleMenuBar`) never comes here. The symbol is never wider than the
     /// percentage it replaces, so the item does not grow.
     static func chargingMenuBar(_ display: ToolMenuBarDisplay, tool: Tool,
-                                snapshot: QuotaSnapshot?) -> ToolMenuBarDisplay {
-        guard tool == .claude, MoneyModel.moneyState(snapshot: snapshot) == .charging
+                                snapshot: QuotaSnapshot?, now: Date) -> ToolMenuBarDisplay {
+        guard tool == .claude, confirmsCharging(snapshot: snapshot, now: now)
         else { return display }
-        return ToolMenuBarDisplay(prefix: display.prefix, dot: display.dot,
-                                  percentText: display.moneySymbol, timeSlot: display.timeSlot,
-                                  glyph: .none, moneySymbol: display.moneySymbol,
-                                  longLimits: display.longLimits,
-                                  timeSlotTone: display.timeSlotTone,
-                                  timeSlotReserve: display.timeSlotReserve,
-                                  percentTone: .money)
+        var replaced = ToolMenuBarDisplay(prefix: display.prefix, dot: display.dot,
+                                          percentText: display.moneySymbol,
+                                          timeSlot: display.timeSlot,
+                                          glyph: .none, moneySymbol: display.moneySymbol,
+                                          longLimits: display.longLimits,
+                                          timeSlotTone: display.timeSlotTone,
+                                          timeSlotReserve: display.timeSlotReserve,
+                                          percentTone: .money)
+        replaced.chargingUnderlay = .init(percentText: display.percentText,
+                                          glyph: display.glyph,
+                                          percentTone: display.percentTone)
+        return replaced
     }
 
     /// The quota reading the bar shows before the charging replacement above.
@@ -646,6 +651,9 @@ public enum DisplayFormatter {
         claudeHeader.chargingLead = chargingLead(snapshot: rendered, selection: selection,
                                                  state: state, staleAsOf: staleAsOf,
                                                  readingAt: polledAt, now: now)
+        if claudeHeader.chargingLead != nil {
+            claudeHeader.details = claudeHeader.details?.asChargingReading()
+        }
         let charging = claudeHeader.chargingLead != nil
         return ClaudeDisplayState(
             dot: dot, phase: .content,
@@ -964,7 +972,7 @@ public enum DisplayFormatter {
         let onCredits = tool == .claude && snapshot?.extraUsage?.isEnabled == true
         let stale = staleAsOf != nil
         let planBadge = snapshot?.planType.map { planDisplayName($0, tool: tool) } ?? "—"
-        return HeaderSection(
+        var built = HeaderSection(
             heroText: heroText,
             progress: progress,
             verdict: headerVerdict(tool: tool, state: state, snapshot: snapshot,
@@ -1030,6 +1038,9 @@ public enum DisplayFormatter {
                                 selection: selection, stale: stale, now: now),
             longLimitStrip: longLimitStrip(tool: tool, state: state, selection: selection,
                                            snapshot: snapshot, staleAsOf: staleAsOf, now: now))
+        built.details = detailsDisclosure(header: built, snapshot: snapshot,
+                                          staleAsOf: staleAsOf, now: now)
+        return built
     }
 
     /// E-04's live line — the one thing the hero `%` does not already say: what is *left*, and in
@@ -1259,9 +1270,13 @@ public enum DisplayFormatter {
         if case .weeklyLead(let lead) = selection.heroReason, lead != .blocked {
             // Item 14: the weekly's own evidence — quota used against the week elapsed — is
             // the verdict's anatomy, so `Forecast details` never shows the five-hour burn here.
+            // The anatomy reads the **same** assessment the lead was chosen from (the one the
+            // bar was drawn at), so a reopen as the calendar catches up cannot put "lasts until
+            // the reset" under a retained red verdict.
             return weeklyLeadVerdict(lead, reset: selection.hero?.resetsAt,
                                      anatomy: weeklyAnatomy(snapshot: snapshot, util: util,
-                                                            now: now),
+                                                            assessment: decision.secondary,
+                                                            now: decision.assessedAt),
                                      now: now)
         }
         // A weekly-only plan's week in the hero while a monthly pool owns the warning: its
@@ -1651,7 +1666,8 @@ public enum DisplayFormatter {
                                  // only this branch knows which of them it is.
                                  anatomy: weeklyBlock
                                      ? weeklyAnatomy(snapshot: snapshot,
-                                                     util: snapshot?.primaryUsedPct, now: now)
+                                                     util: snapshot?.primaryUsedPct,
+                                                     now: now)
                                      : nil,
                                  detailLive: weeklyBlock
                                      ? ExplanationRegistry.liveLine(
@@ -2453,13 +2469,13 @@ public enum DisplayFormatter {
 
         var rows: [LabeledRow] = []
         // This month (cond: on OR last-observed) — "$X of $Y", red when charging.
-        let used = extra.usedCredits ?? 0
         if extra.isEnabled || moneyState == .lastObserved {
             let value: String
             if moneyState == .lastObserved {
-                value = "\(creditsUsed(used, extra)) (last observed)"
+                value = "\(creditsUsed(extra.usedCredits ?? 0, extra)) (last observed)"
             } else {
-                value = creditsUsedOfCap(used, extra)
+                // A missing amount stays unknown (item 14): never a measured-looking `$0.00`.
+                value = creditsUsedOfCapOrUnknown(extra.usedCredits, extra)
             }
             rows.append(LabeledRow(label: "This month", value: value,
                                    dot: moneyState == .charging ? .red : nil))
@@ -2517,7 +2533,9 @@ public enum DisplayFormatter {
             rows: rows, subLine: subLine, subLineSeverity: subLineSeverity,
             manageURL: manageCreditsURL,
             sourceTag: creditsSourceTag(prepaid: snapshot?.prepaid,
-                                        pollAsOf: pollAsOf, staleAsOf: staleAsOf, now: now))
+                                        pollAsOf: pollAsOf, staleAsOf: staleAsOf, now: now),
+            aboutToPay: moneyState == .armed && staleAsOf == nil
+                && MoneyModel.isImminent(snapshot: snapshot, forecast: forecast, now: now))
     }
 
     /// The card on a seat whose organization pays (Claude Team — REV-102 §2.3 / D-125, STEP_220).
@@ -2552,7 +2570,7 @@ public enum DisplayFormatter {
         // The switched-off shape sends no amounts and nothing is cached (STEP_222, owner ruling
         // 2026-09-21): the row states the reset alone rather than a fabricated `€0.00`.
         let amounts = extra.usedCredits == nil && extra.monthlyLimit == nil
-            ? nil : creditsUsedOfCap(extra.usedCredits ?? 0, extra)
+            ? nil : creditsUsedOfCapOrUnknown(extra.usedCredits, extra)
         let reset = resetsAt.map { "resets \(Fmt.monthDay($0))" }
         let month = LabeledRow(label: "This month",
                                value: [amounts, reset].compactMap { $0 }.joined(separator: " · "),
@@ -2692,14 +2710,16 @@ public enum DisplayFormatter {
                 + "refreshes.", .danger)
         case .overQuota:
             if tool == .codex {
-                return ("New Codex requests are blocked until \(blockedLimitName) resets"
-                    + (resetPhrase.map { " in \($0)" } ?? "") + ".", .danger)
+                // Item 14: the recovery is timed once, on the verdict's detail line.
+                return ("New Codex requests are blocked until \(blockedLimitName) resets.",
+                        .danger)
             }
             // Claude case 2 — credits used earlier this window, toggle now off (§7.1).
             if let extra, !extra.isEnabled, let used = extra.usedCredits, used > 0 {
                 let amounts = creditsUsedOfCap(used, extra)
+                // The window's reset is the verdict's, stated once (item 14).
                 return ("Credits were used earlier this window (\(amounts) · last observed). "
-                    + "New requests are now blocked.\(resetsClause)", .danger)
+                    + "New requests are now blocked.", .danger)
             }
             // Claude case 3 — hard block, no credits. The recovery is named here and timed once,
             // on the verdict's detail line above (item 14).
@@ -2822,6 +2842,16 @@ public enum DisplayFormatter {
                                 currency: extra.currency)
         return "\(creditsUsed(used, extra)) of \(capText)"
     }
+
+    /// `creditsUsedOfCap`, keeping a missing used amount unknown: `Amount not reported · $20.00
+    /// cap`, or `Amount not reported` with no cap either. A reported zero still reads `$0.00`.
+    static func creditsUsedOfCapOrUnknown(_ used: Decimal?, _ extra: ExtraUsage) -> String {
+        if let used { return creditsUsedOfCap(used, extra) }
+        return ([Self.amountNotReported, creditsCap(extra).map { "\($0) cap" }]
+            .compactMap { $0 }).joined(separator: " · ")
+    }
+
+    static let amountNotReported = "Amount not reported"
 
     /// The cap alone, or nil where the account reports none.
     static func creditsCap(_ extra: ExtraUsage) -> String? {

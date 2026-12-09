@@ -66,13 +66,15 @@ struct LocalActivitySectionView: View {
         case .title:
             // Item 14: the title is the disclosure's own row, open by default. A dated week's
             // dates follow as its subtitle; the full period title is what VoiceOver reads.
+            // The title keeps its explanation, pinned by a click as before; the chevron side
+            // toggles. Two actions, each reachable by keyboard and VoiceOver.
             DisclosureHeader(title: LocalActivitySection.disclosureTitle,
                              subtitle: section.titleDates,
-                             isExpanded: !collapsed, toggle: { collapsed.toggle() })
-                .accessibilityLabel(section.title)
-                .explainable(.breakdownTitle, site: LocalActivitySection.titleSite,
-                             body: explanation == nil ? nil : section.titleCard,
-                             pinsOnClick: false)
+                             isExpanded: !collapsed, spokenTitle: section.title,
+                             help: .init(element: .breakdownTitle,
+                                         site: LocalActivitySection.titleSite,
+                                         body: explanation == nil ? nil : section.titleCard),
+                             toggle: { collapsed.toggle() })
         case .periodSwitch:
             CompactSegments(segments: section.steps.map { .init(value: $0.period, label: $0.label) },
                             selected: section.period,
@@ -446,9 +448,11 @@ private struct ProjectRowView: View {
                     Text(model.name)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Text(model.tokens)
-                        .monospacedDigit()
-                        .multilineTextAlignment(.trailing)
+                    if !project.modelRepeatsProjectAmount {
+                        Text(model.tokens)
+                            .monospacedDigit()
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
                 .font(.callout)
                 .foregroundStyle(Theme.textSecondary)

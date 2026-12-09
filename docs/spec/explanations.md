@@ -103,7 +103,10 @@ gesture; two timings would make them disagree.
   on another element pins that one instead. While a card is pinned, no peek opens. One
   exception: the `By project` segment of the usage breakdown's view switch, whose click only
   switches the view, so its card is hover-only (maintainer, 2026-12-07;
-  [usage breakdown, Decided 29](usage-breakdown.md#decided)).
+  [usage breakdown, Decided 29](usage-breakdown.md#decided)). Since item 14 the `Usage breakdown`
+  title row toggles its section, and its card lives on the info button beside the title, which
+  shows it on hover and pins it on click. Every explained element also offers the card as an
+  accessibility action (`Show explanation`), so a hover-only card is reachable without a pointer.
   (`togglePinnedCard`; `testSecondClickReleasesAndAnotherElementReplaces`,
   `testNoPeekOpensUnderAPin`)
 - **One pinned thing at a time.** Pinning a card releases a pinned anatomy, and pinning the anatomy

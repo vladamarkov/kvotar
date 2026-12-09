@@ -105,6 +105,10 @@ extension DisplayFormatter {
         switch kind {
         case .exhaustion:
             guard let runway = i.runway, let m = i.minutesToReset, m > 0 else { return nil }
+            // How far short of the reset the runway falls (item 14) — the resets-first branch
+            // states its margin the same way.
+            rows.append(LabeledRow(label: "Short of the reset by",
+                                   value: "~\(Fmt.durationHM(max(0, m - runway)))"))
             comparison = "At this speed you run out in about \(Fmt.durationHM(runway)) — before the reset, which is \(cdSpaced ?? "some time") away."
             // The burn threshold below which runway ≥ reset: remaining ÷ minutes-to-reset. The
             // next verdict is the D-46 held row, never "Safe" — the colour is held for
@@ -158,9 +162,14 @@ extension DisplayFormatter {
     ///
     /// `nil` without a reading — the row could not have been chosen without one, but the guard
     /// keeps the anatomy honest if it ever is.
-    static func weeklyAnatomy(snapshot: QuotaSnapshot?, util: Double?, now: Date) -> VerdictAnatomy? {
+    static func weeklyAnatomy(snapshot: QuotaSnapshot?, util: Double?,
+                              assessment: LongLimitAssessment? = nil,
+                              now: Date) -> VerdictAnatomy? {
         guard let wk = snapshot?.secondaryUsedPct else { return nil }
-        return longLimitAnatomy(snapshot?.longLimit(.secondary, now: now),
+        // The caller's assessment when it has one — the headline's own (item 14) — else read
+        // here. Only a weekly assessment can stand in.
+        let given = assessment?.limit == .secondary ? assessment : nil
+        return longLimitAnatomy(given ?? snapshot?.longLimit(.secondary, now: now),
                          fallbackUsedPct: wk, tool: snapshot?.tool ?? .claude,
                          primaryUsedPct: util,
                          primaryGrain: windowGrain(seconds: snapshot?.primaryWindowSeconds),
@@ -184,10 +193,16 @@ extension DisplayFormatter {
         // 2026-12-08), so its two cases — red because the week runs out first, calm because it
         // refills first — say so, and neither claims the red stays until the reset.
         let weeklyPace = assessment?.limit == .secondary && tier < .spent && used >= line
-        let pastTheLine = !weeklyPace && (tier >= .nearlySpent || used >= line)
+        // A spent allowance is its own cause (item 14): the whole allowance is used, which is
+        // what stops new requests — not the nearly-spent line, which only colours a warning.
+        let spent = tier == .spent || used >= 100
+        let pastTheLine = !weeklyPace && !spent && (tier >= .nearlySpent || used >= line)
 
         var rows: [LabeledRow] = [LabeledRow(label: "\(name) used", value: Fmt.percent(used))]
-        if pastTheLine || weeklyPace {
+        if spent {
+            rows.append(LabeledRow(label: "\(name) allowance",
+                                   value: "\(Fmt.percent(100)) — all used"))
+        } else if pastTheLine || weeklyPace {
             rows.append(LabeledRow(label: assessment?.limit == .monthly
                                        ? "Nearly-reached line" : "Nearly-spent line",
                                    value: "\(Fmt.percent(line)) used"))
@@ -200,7 +215,7 @@ extension DisplayFormatter {
             let periodWord = a.limit == .monthly ? "Month" : "Week"
             rows.append(LabeledRow(label: "\(periodWord) elapsed",
                                    value: "\(Fmt.percent(elapsed))\(dayClause)"))
-            if !pastTheLine {
+            if !pastTheLine && !spent {
                 rows.append(LabeledRow(label: "Even pace would be",
                                        value: "\(Fmt.percent(elapsed)) used"))
             }
@@ -214,7 +229,14 @@ extension DisplayFormatter {
         }
 
         let comparison: String
-        if weeklyPace, let a = assessment {
+        if spent {
+            let primaryClause = primaryUsedPct.map {
+                "; the \(grain) window at \(Fmt.percent($0)) isn't what stops you"
+            } ?? ""
+            let periodWord = assessment?.limit == .monthly ? "monthly" : "weekly"
+            comparison = "\(name) is at \(Fmt.percent(used)) — the whole \(periodWord) allowance "
+                + "is used, so new requests stop until it resets\(primaryClause)."
+        } else if weeklyPace, let a = assessment {
             let elapsed = min(100, max(0, a.elapsedPct))
             let primaryClause = primaryUsedPct.map {
                 "; the \(grain) window at \(Fmt.percent($0)) isn't the problem"
@@ -256,7 +278,9 @@ extension DisplayFormatter {
             ? " \(Fmt.percent(remaining)) left is about \(Fmt.percent(remaining / daysLeft)) a day."
             : ""
         let flip: String
-        if weeklyPace {
+        if spent {
+            flip = "Ends at the reset\(resetClause) — usage can't go down before then."
+        } else if weeklyPace {
             flip = tier == .nearlySpent
                 ? "Clears once the week catches up with the usage, or at the reset\(resetClause).\(budget)"
                 : "Turns red if usage runs ahead of the week before the reset\(resetClause).\(budget)"

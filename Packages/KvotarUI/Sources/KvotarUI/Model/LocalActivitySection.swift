@@ -144,6 +144,12 @@ public struct LocalActivitySection: Sendable, Equatable {
             self.isMostRecent = isMostRecent
             self.models = models
         }
+
+        /// One model whose amount is the project's own (item 14): the model keeps its name and
+        /// drops the repeated figure — the project row already says it.
+        public var modelRepeatsProjectAmount: Bool {
+            models.count == 1 && models[0].tokens == tokens
+        }
     }
 
     /// `N more projects`: on `Today` the link to that day's History; on every other period it

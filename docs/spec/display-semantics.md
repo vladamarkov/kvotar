@@ -57,9 +57,10 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
   bare. While the bar names the weekly (`⚠wk 9%`, `CL 71% wk30%`) the weekly leads the popover,
   so the hero is the bar's named figure; a monthly reminder names the monthly while the hero stays
   on the primary. In a
-  long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). A per-model warning reads `⚠ <model> · 42% left`.
-  `OTHER LIMITS` rows show a bare percent under the limit's name (`Weekly` · `70% · on pace`);
-  nothing on those rows says "left" (see Known gaps).
+  long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). Since
+  item 14 every other limit is a row in the overview whose label names its window and whose value
+  says `left` (`Weekly quota` · `70% left · on pace`, `Fable weekly quota` · `15% left`); a model's
+  warning is that row, tinted, not a separate headline.
   (`Packages/KvotarUI/Sources/KvotarUI/Model/DisplayFormatter+LimitSelection.swift`:
   `limitCaption`, `otherLimitRow`, the model-warning headline)
 - **Bars drain.** The hero bar's fill is what is left, so the number and the bar say one thing. At
@@ -339,7 +340,6 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 | Source tag names the transport | Codex's tag reads `Source: wham/usage` or `Source: app-server RPC` (`DisplayFormatter.sourceTag`) | Decided 2: `Source: Codex account`; keep the transport in the log |
 | `0% left` before the stop | Plain rounding prints `0%` above 99.5 % used while the limit is not reached | Decided 3: `<1%` until usage reaches 100 %, in `Fmt.remaining`, with tests |
 | Red row boundary: `>` or `≥` 85 | `Fmt.thresholdDot` turns red **above** 85 % used, matching the row-colour table in the record; the record for the low-allowance repaint says `≥ 85`. The one function paints every primary, weekly and per-model row dot and the low-allowance repaint | Keep `> 85` and correct the low-allowance wording. If `≥ 85` is wanted, change `thresholdDot` itself, never `lowAllowanceDot` alone, so the boundary stays single |
-| `OTHER LIMITS` rows never say "left" | The row reads `Weekly` · `70%`; the hero caption carries "left" but a row has no caption | Add `left` to the row value or the section label |
 | Stale rows keep their colour | The weekly row greys while stale (2026-12-08); the five-hour and model rows still take their threshold dot, so a stale 90 %-used five-hour row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
 | Notification percent truncates | `coreBody` prints `100 − Int(utilization)`; the popover rounds `100 − utilization`. At 57.6 % used the alert says `43% left`, the menu bar `42%`. Visible only on fractional inputs (monthly meters, recomputed figures) | Use `Fmt.percentLeft` in `coreBody` |
 | Notification clock | `resetTime` uses the system short time style; `weekdayClock`, `Fmt.clock` and `CLIFormat.clock` use a 12-hour form | Decided 1: one formatter that follows the Mac's 12/24-hour setting on every human-facing surface; CLI JSON stays fixed |

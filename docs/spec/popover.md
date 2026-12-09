@@ -338,8 +338,8 @@ A short piece of advice, one to three sentences, in a tinted box with a warning 
 | Credits paying | Claude | — | No box since item 14: the overview leads with the charging lead (amount, cap, payer), which is what the box restated. The builder still composes `Operating on usage credits. …`; `claude()` drops it while the lead shows |
 | At risk | both | danger | `Finish your current task and pause new prompts.` The stop and reset clocks are the verdict's (item 14) |
 | Bad timing | both | danger | `With 13% left and 3h 25m until reset, you risk hitting the limit before your quota refreshes.` |
-| Over quota | Codex | danger | `New Codex requests are blocked until the weekly resets in 2 days.` |
-| Over quota, credits used earlier, now off | Claude | danger | `Credits were used earlier this window ($3.20 of $20.00 · last observed). New requests are now blocked. Window resets in 48m.` |
+| Over quota | Codex | danger | `New Codex requests are blocked until the weekly resets.` The time to the reset is the verdict's, stated once (item 14) |
+| Over quota, credits used earlier, now off | Claude | danger | `Credits were used earlier this window ($3.20 of $20.00 · last observed). New requests are now blocked.` The window's reset is the verdict's (item 14) |
 | Over quota, no credits | Claude | danger | `New requests are blocked until the 5-hour window resets. Any task currently running can complete.` The time to the reset is the verdict's line 2, stated once (item 14) |
 | Spend control, monthly layout | Codex | danger | `Monthly workspace limit reached. New requests are blocked until the limit resets Aug 1 — 16d away.` |
 | Spend control with a monthly limit | Claude | danger | `Monthly spend limit reached — ask your workspace admin. Resets Aug 1.` |
@@ -482,22 +482,50 @@ primary ink, separated by fine dividers on the warm neutral palette, with a 14 p
   tinted row in its tone; a healthy one is quiet. A warned window reads before its healthy
   companion. These rows replace the `OTHER LIMITS` section and are visible with every disclosure
   closed. (`OverviewLimitsView` in `OtherLimitsSectionView.swift`.)
-- **Forecast details / Reading details.** A closed disclosure at the foot of the overview, the
-  reading's age at its right (a stale reading shows its dated source line outright). Open: the
-  published burn of the leading limit only (`HeaderSection.detailsBurn`), the verdict's inputs
-  (`VerdictAnatomyView`, inline), and the source line. Titled `Reading details` for a block, a
-  spend stop, a charging lead, or when there is nothing forecast (`HeaderSection.detailsTitle`).
+- **Forecast details / Reading details.** A closed disclosure at the foot of the overview, decided
+  as one value by the formatter (`DetailsDisclosure`, `DisplayFormatter.detailsDisclosure`) from
+  the verdict that was drawn, the selected limit, its published evidence and its freshness.
+  - *Title.* `Forecast details` only where something is forecast: a runway, a pace, a monthly
+    daily pace. `Reading details` for a block, a spend stop, a charging lead, a reached monthly,
+    a condition (sign-in, reconnecting, idle, measuring) and any stale reading.
+  - *Closed.* The reading's age once at the right (`35s ago`, amber when older than expected). A
+    stale reading shows its as-of stamp there only when the verdict above does not already say
+    when it last knew. Spoken: `Forecast details, Read 35s ago, collapsed`.
+  - *Open.* Evidence in its own units — a monthly's `Daily pace` (`~166 credits/day`), `Used`
+    (amount of cap) and `Resets` (date and time left); the leading limit's measured burn, only
+    when it passes the display-evidence gate (a separately measured hourly monthly rate keeps its
+    own units); the verdict's inputs with the raw rate row removed, so a rate is printed once or
+    not at all; then the technical source line. The closed age steps aside when open.
+  - *Evidence.* An exhaustion runway states how far short of the reset it falls
+    (`Short of the reset by ~1h40m`). The weekly anatomy reads the same assessment the headline
+    was chosen from, so a reopen as the calendar catches up cannot contradict a retained verdict.
+    A weekly block states its real cause — the whole allowance used — not the 90 % line.
 - **Charging lead.** While credits are confirmed paying on a fresh reading the overview opens on
   `Usage credits · Charging now`, the amount used this month, the cap, who pays, and the cap's
   reset where known (`ChargingLead`). The spent quota follows as a row with its reset; other rows
   say `Included usage resumes at the weekly reset` instead of `blocked`. A spent cap, credits off,
-  armed credits, a prepaid balance alone and any stale reading keep the quota lead.
+  armed credits, a prepaid balance alone and any stale or historical reading keep the quota lead.
+  The lead and the menu bar's currency slot read one decision (`DisplayFormatter.confirmsCharging`)
+  on the effective reading: a spent window past its reset no longer confirms charging, and a
+  historical reading (the Claude app source stopped) takes the bar's slot back at once
+  (`ToolMenuBarDisplay.chargingUnderlay`, `AppViewModel.effectiveMenu`). A missing amount reads
+  `Amount not reported` — with the reported cap — on the lead and in the credit details alike.
 - **Disclosures.** `Usage breakdown` opens expanded; `Token details` (recent local rate, cache
   hit), `Estimated token value` and `Forecast details` start closed. The Claude credits card is a
   disclosure titled `Usage credits · <status>` (`Usage credit details` while charging, since the
-  lead already says it) that keeps a reported prepaid balance visible while closed; only armed
-  credits open it by default (`CreditsCardSection.startsExpanded`). Open or closed is transient view
-  state, reset with the tab; nothing is stored.
+  lead already says it) that keeps a reported prepaid balance visible while closed and spoken
+  (`Usage credits · Off, Prepaid $30.24`). It opens by default only when credits are on **and
+  about to pay** — a crossing forecast before the reset on a fresh reading
+  (`CreditsCardSection.aboutToPay`); a calm enabled meter stays closed. Open or closed is
+  transient view state, reset with the tab; nothing is stored.
+- **Header rows and help.** The whole disclosure row — title, trailing fact, chevron — toggles on
+  click and from the keyboard; its title and subtitle take the free width first. Where a section
+  title has an explanation (`Usage breakdown`), a small info button beside it shows the card on
+  hover and pins it on click or by its accessibility action (`About Usage breakdown`). Every
+  explained element also offers `Show explanation` as an accessibility action. Spoken strings
+  live in `CompactSpoken`.
+- **One model, one amount.** A project with a single model whose amount is the project's own
+  keeps the model's name and drops the repeated figure.
 - **Segmented choices.** The period and `By product | By project` switches are buttons on a
   recessed track; the selected one is medium gray with white text (`CompactSegments`).
 

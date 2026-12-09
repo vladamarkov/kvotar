@@ -969,7 +969,7 @@ final class DisplayFormatterTests: XCTestCase {
             forecast: forecast(), now: now)
         XCTAssertEqual(c.recommendation,
                        "Credits were used earlier this window ($3.20 of $20.00 · last observed). "
-                       + "New requests are now blocked. Window resets in 2h 0m.")
+                       + "New requests are now blocked.")  // the reset is the verdict's (item 14)
         XCTAssertEqual(c.recommendationSeverity, .danger)
     }
 
@@ -988,7 +988,7 @@ final class DisplayFormatterTests: XCTestCase {
         let cx = DisplayFormatter.codex(state: .overQuota, snapshot: snapshotCodex(),
                                         forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(cx.recommendation,
-                       "New Codex requests are blocked until the window resets in 2h 0m.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     func testClaudeFastBurnNamesSubagentsAndModel() {
@@ -1103,13 +1103,13 @@ final class DisplayFormatterTests: XCTestCase {
                                         snapshot: snapshotCodex(plan: "go", resetsInMin: 30 * 1440),
                                         forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(go.recommendation,
-                       "New Codex requests are blocked until the window resets in 30 days.")
+                       "New Codex requests are blocked until the window resets.")
         // Plus is a 7-day window — the same sentence would otherwise read "in 10080 min".
         let plus = DisplayFormatter.codex(state: .overQuota,
                                           snapshot: snapshotCodex(resetsInMin: 7 * 1440),
                                           forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(plus.recommendation,
-                       "New Codex requests are blocked until the window resets in 7 days.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     func testAtRiskSpellsOutLongWindows() {
@@ -1141,12 +1141,12 @@ final class DisplayFormatterTests: XCTestCase {
                                            snapshot: snapshotCodex(resetsInMin: 47 * 60),
                                            forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(under.recommendation,
-                       "New Codex requests are blocked until the window resets in 47h 0m.")
+                       "New Codex requests are blocked until the window resets.")
         let over = DisplayFormatter.codex(state: .overQuota,
                                           snapshot: snapshotCodex(resetsInMin: 49 * 60),
                                           forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(over.recommendation,
-                       "New Codex requests are blocked until the window resets in 3 days.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     // MARK: STEP_223 — the block banner speaks in hours and names the limit
@@ -1185,7 +1185,7 @@ final class DisplayFormatterTests: XCTestCase {
         let cx = DisplayFormatter.codex(state: .overQuota, snapshot: snapshotCodex(resetsInMin: 48),
                                         forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(cx.recommendation,
-                       "New Codex requests are blocked until the window resets in 48m.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     /// The limit comes from the block episode. A Codex primary is called five-hour only where it
@@ -1203,11 +1203,11 @@ final class DisplayFormatterTests: XCTestCase {
                                           forecast: forecast(tool: .codex), now: now).recommendation
         }
         XCTAssertEqual(codexBanner(primary: 100, windowSeconds: 300 * 60, weekly: 18),
-                       "New Codex requests are blocked until the 5-hour window resets in 2h 0m.")
+                       "New Codex requests are blocked until the 5-hour window resets.")
         XCTAssertEqual(codexBanner(primary: 20, windowSeconds: 300 * 60, weekly: 100),
-                       "New Codex requests are blocked until the weekly resets in 7h 24m.")
+                       "New Codex requests are blocked until the weekly resets.")
         XCTAssertEqual(codexBanner(primary: 100, windowSeconds: 43_200 * 60, weekly: 18),
-                       "New Codex requests are blocked until the window resets in 2h 0m.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     /// `.badTiming` was already on `Fmt.countdown`, which yields the compact `30d` above 48h —

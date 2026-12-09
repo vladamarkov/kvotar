@@ -206,6 +206,9 @@ public final class AppViewModel: ObservableObject {
     public func applyClaudeAppConnection(_ connection: ClaudeAppConnection?) {
         claudeAppConnection = connection
         renderDisplay(tool: .claude, now: Date())
+        // A source stop turns the reading historical between polls; the bar's charging slot
+        // reads the same evidence as the popover's lead, so it is republished here too.
+        rebuildMenuBar()
     }
     public var onConnectClaudeApp: (() -> Void)?
     public var claudeAppCard: ClaudeAppCard? { DisplayFormatter.claudeAppCard(claudeAppConnection) }
@@ -660,9 +663,23 @@ public final class AppViewModel: ObservableObject {
     /// show the *same* string as the live item, never a re-derivation.
     public func toolMenuBar(_ tool: Tool) -> ToolMenuBarDisplay? {
         switch tool {
-        case .claude: return claudeMenu
+        case .claude: return effectiveMenu(.claude, claudeMenu, now: clock())
         case .codex:  return codexMenu
         }
+    }
+
+    /// Item 14: the bar's charging slot holds only while its evidence does — the same decision
+    /// the popover's charging lead reads (`DisplayFormatter.confirmsCharging`). A historical
+    /// reading (the Claude app source stopped) or a spent window past its reset takes the
+    /// replacement back to the quota reading under it, without waiting for the next poll.
+    private func effectiveMenu(_ tool: Tool, _ menu: ToolMenuBarDisplay?,
+                               now: Date) -> ToolMenuBarDisplay? {
+        guard tool == .claude, let menu, menu.chargingUnderlay != nil else { return menu }
+        if claudeAppConnection?.isHistorical == true { return menu.withoutChargingReplacement() }
+        guard case let .live(snapshot, _, _, _, _, _, _, _, _, _, _, _)? = lastRender[.claude],
+              DisplayFormatter.confirmsCharging(snapshot: snapshot, now: now)
+        else { return menu.withoutChargingReplacement() }
+        return menu
     }
 
     // MARK: Popover selection / footer
@@ -968,6 +985,10 @@ public final class AppViewModel: ObservableObject {
         if let picked = pickedPeriod[tool], let shown = shownPeriod(tool), shown != picked {
             pickedPeriod[tool] = nil
         }
+        // Item 14: a re-render between polls (an open, a tick) can find the spent window past
+        // its reset; the bar's charging slot is re-read then too (`effectiveMenu`). Only while
+        // a replacement is up, so an ordinary render never touches the bar.
+        if tool == .claude, claudeMenu?.chargingUnderlay != nil { rebuildMenuBar() }
     }
 
     // MARK: The reminder schedule (REV-97 §2.1 — STEP_199; the episode, REV-98 §2.3 — STEP_202)
@@ -1307,7 +1328,7 @@ public final class AppViewModel: ObservableObject {
 
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
         if let fixture = forcedFixtures[tool] { return fixture.menuBar }
-        return tool == .claude ? claudeMenu : codexMenu
+        return tool == .claude ? effectiveMenu(.claude, claudeMenu, now: clock()) : codexMenu
     }
 
     /// Diagnostics only: forces a `LongLimitFixture` — or a pair, one per row — onto the live

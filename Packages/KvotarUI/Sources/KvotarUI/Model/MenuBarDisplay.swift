@@ -139,6 +139,29 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     /// sides of the warning, so the item keeps one width from the countdown to the weekly slot
     /// and back. Empty otherwise.
     public let timeSlotReserve: [String]
+    /// Item 14: what the percentage slot read before the confirmed-charging replacement put the
+    /// currency symbol there — `nil` on every other render. Kept so the view model can take the
+    /// replacement back the moment its evidence ends between polls (the reading turns historical,
+    /// or the spent window passes its reset) without waiting for the next poll to rebuild the bar.
+    public var chargingUnderlay: ChargingUnderlay?
+
+    /// The quota reading under a confirmed-charging slot (see `chargingUnderlay`).
+    public struct ChargingUnderlay: Sendable, Equatable {
+        public let percentText: String
+        public let glyph: MoneyGlyph
+        public let percentTone: MenuBarPercentTone
+    }
+
+    /// This render with the charging replacement taken back: the percentage, its ink and the
+    /// held trailing glyph exactly as the quota reading drew them. Unchanged when not replaced.
+    public func withoutChargingReplacement() -> ToolMenuBarDisplay {
+        guard let under = chargingUnderlay else { return self }
+        return ToolMenuBarDisplay(prefix: prefix, dot: dot, percentText: under.percentText,
+                                  timeSlot: timeSlot, glyph: under.glyph,
+                                  moneySymbol: moneySymbol, longLimits: longLimits,
+                                  timeSlotTone: timeSlotTone, timeSlotReserve: timeSlotReserve,
+                                  percentTone: under.percentTone)
+    }
 
     /// The §2.1 reminder strings this tool cycles through while a long limit carries a warning
     /// tier — `CL ⚠wk 8%` — **most severe first** (REV-97 §2.3). Empty is the ordinary case:

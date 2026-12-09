@@ -202,59 +202,143 @@ private struct SourceTagText: View {
 
 /// A compact disclosure row (item 14): a sentence-case title, an optional trailing fact that stays
 /// visible while closed, and a chevron. A real button, so it takes keyboard focus and VoiceOver
-/// reads it with its expanded or collapsed state. The open/closed state is the caller's transient
-/// view state — nothing is persisted.
+/// reads it with its expanded or collapsed state — and with the trailing fact (`spokenFact`), so a
+/// prepaid balance or a reading's age shown beside a closed title is not hidden from assistive
+/// users. The whole row — title, trailing fact and chevron — toggles on click and from the
+/// keyboard. With `help`, a small info button sits beside the title: hovering it shows the
+/// explanation card, clicking it (or its accessibility action) pins the card. Two distinct,
+/// reachable actions, and nobody has to hunt for the chevron.
+/// The open/closed state is the caller's transient view state — nothing is persisted. Spoken
+/// strings come from `CompactSpoken`, not from here.
 struct DisclosureHeader<Trailing: View>: View {
+    struct Help {
+        let element: ExplanationElement
+        let site: String
+        let body: String?
+    }
+
     let title: String
     var subtitle: String? = nil
     var titleFont: Font = .system(size: 13, weight: .semibold)
     let isExpanded: Bool
+    var spokenTitle: String? = nil
+    var spokenFact: String? = nil
+    var spokenFactIsWarning: Bool = false
+    var help: Help? = nil
     let toggle: () -> Void
     @ViewBuilder var trailing: Trailing
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     var body: some View {
+        if let help, let helpBody = help.body {
+            // Three hit areas on one row: the title and the rest of the row both toggle; the info
+            // button between them pins the help. VoiceOver sees one toggle and one help button.
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                toggleButton { titleBlock }
+                DisclosureHelpButton(target: ExplanationTarget(help.element, site: help.site),
+                                     body: helpBody, title: title)
+                toggleButton { rowTail }
+                    .accessibilityHidden(true)
+            }
+        } else {
+            toggleButton { HStack(alignment: .firstTextBaseline, spacing: 6) {
+                titleBlock
+                rowTail
+            } }
+        }
+    }
+
+    private var rowTail: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Spacer(minLength: 8)
+            trailing
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(hovered ? Theme.textSecondary : Theme.textTertiary)
+                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(titleFont)
+                .foregroundStyle(Theme.textPrimary)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        // The title and subtitle take the free width before the row's spacer does, so a
+        // subtitle such as `Local usage at published API rates · USD` stays on one line when
+        // there is room for it.
+        .layoutPriority(1)
+    }
+
+    private func toggleButton<Label: View>(@ViewBuilder _ label: () -> Label) -> some View {
         Button {
             if reduceMotion { toggle() } else {
                 withAnimation(.easeInOut(duration: 0.15)) { toggle() }
             }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(titleFont)
-                        .foregroundStyle(Theme.textPrimary)
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                }
-                Spacer(minLength: 8)
-                trailing
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(hovered ? Theme.textSecondary : Theme.textTertiary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+            label().contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .accessibilityLabel(Text(subtitle.map { "\(title), \($0)" } ?? title))
-        .accessibilityValue(Text(isExpanded ? "expanded" : "collapsed"))
-        .accessibilityHint(Text(isExpanded ? "Collapses this section" : "Expands this section"))
+        .accessibilityLabel(Text(CompactSpoken.disclosureLabel(
+            title: spokenTitle ?? title, subtitle: spokenTitle == nil ? subtitle : nil,
+            fact: spokenFact)))
+        .accessibilityValue(Text(CompactSpoken.disclosureValue(
+            expanded: isExpanded, factIsWarning: spokenFact != nil && spokenFactIsWarning)))
+        .accessibilityHint(Text(CompactSpoken.disclosureHint(expanded: isExpanded)))
+    }
+}
+
+/// The disclosure's help (item 14): an info button that shows the explanation card on hover and
+/// pins it on click, keyboard or the accessibility action. Built only where a card exists, so the
+/// view model is always in the environment.
+private struct DisclosureHelpButton: View {
+    let target: ExplanationTarget
+    let body_: String
+    let title: String
+    @EnvironmentObject private var vm: AppViewModel
+
+    init(target: ExplanationTarget, body: String, title: String) {
+        self.target = target
+        self.body_ = body
+        self.title = title
+    }
+
+    var body: some View {
+        Button { vm.togglePinnedCard(target) } label: {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11))
+                .foregroundStyle(vm.hoveredExplanation == target || vm.pinnedCard == target
+                                 ? Theme.textSecondary : Theme.textTertiary)
+                .padding(2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Hover shows the card; the button's own click pins it.
+        .explainable(target.element, site: target.site, body: body_, pinsOnClick: false)
+        .accessibilityLabel(Text(CompactSpoken.helpLabel(title)))
+        .help(CompactSpoken.helpLabel(title))
     }
 }
 
 extension DisclosureHeader where Trailing == EmptyView {
     init(title: String, subtitle: String? = nil,
          titleFont: Font = .system(size: 13, weight: .semibold),
-         isExpanded: Bool, toggle: @escaping () -> Void) {
+         isExpanded: Bool, spokenTitle: String? = nil, help: Help? = nil,
+         toggle: @escaping () -> Void) {
         self.init(title: title, subtitle: subtitle, titleFont: titleFont,
-                  isExpanded: isExpanded, toggle: toggle) { EmptyView() }
+                  isExpanded: isExpanded, spokenTitle: spokenTitle, help: help,
+                  toggle: toggle) { EmptyView() }
     }
 }
 

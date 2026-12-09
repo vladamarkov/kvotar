@@ -15,6 +15,7 @@ struct CreditsCardSectionView: View {
     var body: some View {
         SectionCard {
             DisclosureHeader(title: section.summaryTitle, isExpanded: expanded,
+                             spokenFact: section.summaryDetail,
                              toggle: { expandedOverride = !expanded }) {
                 // A reported prepaid balance stays readable while the card is closed.
                 if let detail = section.summaryDetail {
