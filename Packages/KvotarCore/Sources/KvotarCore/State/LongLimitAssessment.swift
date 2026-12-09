@@ -13,7 +13,7 @@ import Foundation
 /// days left and 85 % with three hours left rendered identically — and a weekly at 100 % rendered
 /// *amber*, with no notification, unless the provider happened to raise its block flag. The
 /// tester's Codex weekly sat spent for three days under that rule.
-public struct LongLimitAssessment: Sendable, Equatable {
+public struct LongLimitAssessment: Sendable, Hashable {
 
     /// The four tiers (REV-96 §2.2). Ordered so a worse tier compares greater — the selection
     /// rule is "worst tier wins", and `Comparable` is what makes that one `max(by:)`.
@@ -23,7 +23,7 @@ public struct LongLimitAssessment: Sendable, Equatable {
         /// Past the floor **and** ahead of the calendar, outside the window's opening grace.
         /// Amber, display-only — it never notifies.
         case aheadOfPace = 1
-        /// At or past the nearly-spent line — on a secondary weekly, only while its pace also
+        /// At or past the nearly-spent line — on a weekly (secondary or seven-day primary), only while its pace also
         /// projects past 100 % by the reset; on a monthly, whatever the pace. Red; fires event 9
         /// once per limit instance.
         case nearlySpent = 2

@@ -162,6 +162,9 @@ public struct NotificationDecision: Sendable, Equatable {
     /// block event the identity that lets the body name *which* limit stopped you. `nil` on every
     /// event that is about the primary window alone.
     public let longLimit: LongLimitAssessment?
+    /// The short primary window when this decision was made — event 9's weekly body says the
+    /// five-hour window is fine only where this says so (`FiveHourAssessment.isFine`).
+    public let fiveHour: FiveHourAssessment?
     public let firedAt: Date
 
     /// Stable `UNNotificationRequest` identifier: a re-fire of the same event in the same window
@@ -199,6 +202,7 @@ public struct NotificationDecision: Sendable, Equatable {
         extraUsageCurrencyExponent: Int? = nil,
         blockEpisode: BlockEpisode? = nil,
         longLimit: LongLimitAssessment? = nil,
+        fiveHour: FiveHourAssessment? = nil,
         firedAt: Date = Date()
     ) {
         self.tool = tool
@@ -220,6 +224,7 @@ public struct NotificationDecision: Sendable, Equatable {
         self.extraUsageCurrencyExponent = extraUsageCurrencyExponent
         self.blockEpisode = blockEpisode
         self.longLimit = longLimit
+        self.fiveHour = fiveHour
         self.firedAt = firedAt
     }
 }
@@ -270,7 +275,7 @@ public struct NotificationSignal: Sendable {
     /// what lets the engine retire that limit's spent `nearly_spent.*` key once the period rolls.
     public let longLimit: LongLimitAssessment?
     /// The account's weekly as the ladder reads it (REV-106 §2.3 — STEP_232):
-    /// `QuotaSnapshot.weeklyForNotifications`, the secondary window or a seven-day primary.
+    /// `QuotaSnapshot.weeklyAssessment`, the secondary window or a seven-day primary.
     /// Only a poll signal carries it, which is what keeps the ladder off every restored, stale
     /// and JSONL-delta evaluation.
     public let weekly: LongLimitAssessment?

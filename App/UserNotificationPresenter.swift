@@ -459,13 +459,13 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
             ?? "and it resets \(Fmt.monthDay(a.resetsAt))"
         switch a.limit {
         case .secondary, .primary:
-            // The last clause only where the five-hour window really is fine — saying it while
-            // the reader is also at risk on the short window would be the opposite of useful —
-            // and never on a weekly-only account, which has no five-hour window to be fine
-            // (REV-106 §2.4 — STEP_233).
-            let primaryCalm = a.limit == .secondary
-                && (d.utilizationPct ?? 100) < StateEngine.longLimitNearlySpentPct
-            let tail = primaryCalm ? " Your 5-hour window is fine." : ""
+            // The last clause only where the five-hour window really is fine — by its own
+            // clocks, the same assessment the popover's `5-hour` row is coloured by: measured
+            // evidence that its reset comes first. A window running out before its reset, or
+            // one with no burn measured yet, gets no clause, and a weekly-only account, which
+            // has no five-hour window, never does (owner ruling 2026-12-08).
+            let fiveHourFine = a.limit == .secondary && d.fiveHour?.isFine == true
+            let tail = fiveHourFine ? " Your 5-hour window is fine." : ""
             return "\(Fmt.percent(a.remainingPct)) of the weekly left, \(resetsWord).\(tail)"
         case .monthly:
             let left = a.limitAmount.flatMap { total in

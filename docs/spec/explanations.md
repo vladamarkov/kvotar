@@ -247,7 +247,23 @@ Product rows are sited by position, so two rows with the same element keep their
 `testHeroLivePicksItsVariantByShape`, `LongLimitSurfaceAgreementTests.testTheStripAndTheHighlightNameOneLimit`)
 
 - **The strip and the row are two doors into one card.** The long-limit strip opens the card of
-  the limit it names, with the same tier line, so the two cannot explain one limit two ways.
+  the limit it names, with the same tier line, so the two cannot explain one limit two ways. A
+  weekly that leads the popover opens E-02 from the hero number with the same tier line its row
+  carried (`heroLive`); its verdict's line 2 (`[time] until the weekly reset`) carries no card.
+- **The weekly card states the two-window rule** (owner ruling 2026-12-08): you need room in
+  both; ahead of its pace or nearly spent, the weekly leads the popover while the menu bar shows
+  it (`DisplayDecision.owner`); spent, it blocks. It no
+  longer says the tighter window "sets the verdict and the colour", which the code stopped doing.
+  It ties the lead to the menu bar, because the card also opens from the weekly's row while
+  something else owns the bar: an urgent five-hour runway, a five-hour red, or a monthly pool
+  ranked first.
+  A weekly-only plan has no secondary row and never sees E-02, so it never reads two-window
+  wording. (`WeeklyLeadTests.testTheWeeklyCardDescribesTheTwoWindowRule`,
+  `testAWeeklyOnlyAtRiskShowsItsRunwayAndNoTwoWindowWording`)
+- **A stale weekly row and a row blocked by another limit carry the definition and the figures
+  only.** No live line: each is a present-tense claim that a frozen figure, or quota another limit
+  has made unusable, cannot support. Both rows' figures are dated from the reading (`*9% left ·
+  91% used* · at 9:15 pm`, `ExplanationRegistry.datedBridgeTemplate`).
 - **The tier line names what decided the verdict.** On the monthly, `·nearlySpent` names the
   [90 % line](state.md#long-limits-as-states) ("that sets the verdict whatever the pace"); on the
   weekly it names the line **and** the week ("past the 90% line and ahead of the week"), because a
@@ -269,7 +285,7 @@ concept changes with the verdict ("runway", "two resets", "blocked", "pace").
 | `Won't make it — …` | `E-08·exhaustion` |
 | `Nothing burning` | `E-08·nothingBurning` |
 | `Measuring…` with a reset to state | `E-08·measuring` |
-| `Stopped — weekly spent…`, `Stopped — both windows spent…` | `E-08·weeklyElevated` ("Two resets") |
+| `Weekly quota exhausted.` | `E-08·weeklyElevated` ("Two resets") |
 | Any other `Stopped — …` | `E-08·overQuota` |
 | `Running on credits — …` (Claude, live) | `E-08·onCredits` |
 | Monthly `On pace — …` / `At this pace, runs out…` | `E-08·monthlyOnPace` / `E-08·monthlyRunsOut` |
@@ -290,7 +306,7 @@ that tool. `[name]` is a placeholder the formatter fills.
 | **E-01** | Primary window row + D-58 caption | **5-hour window.** The clock starts with your first message, not at a fixed time, so the reset moves with when you started. Usage returns to zero at the reset. | **[Width] window.** The account sets the length. The clock starts with your first turn, not at a fixed time, so the reset moves with when you started. Usage returns to zero at the reset. |
 | **E-01·live** | *live* — window known | *This one started at [start] and resets at [reset].* | *This one started at [start] and resets at [reset].* |
 | **E-01·notStarted** | *live* — unanchored window *(both tools since REV-80 / D-101)* | *Not started yet — your first turn starts the clock.* | *Not started yet — your first turn starts the clock.* |
-| **E-02** | Secondary window row (`Weekly left`) | **Weekly window.** A second, longer quota on top of the 5-hour one. You need room in both; the tighter one sets the verdict and the colour. | **Weekly window.** A second, longer quota on top of the [grain] one. You need room in both; the tighter one sets the verdict and the colour. |
+| **E-02** | Secondary window row (`Weekly left`) | **Weekly window.** A second quota beside the 5-hour; both need room. Running ahead or nearly spent, it leads while the menu bar shows it; spent, it blocks. | **Weekly window.** A second quota beside the [grain]; both need room. Running ahead or nearly spent, it leads while the menu bar shows it; spent, it blocks. |
 | **E-02·primaryTighter** | *live* — the primary window drives | *Right now the 5-hour window is the tighter one — [left]% left, against [wkLeft]% on the weekly.* | *Right now the [grain] window is the tighter one — [left]% left, against [wkLeft]% on the weekly.* |
 | **E-02·weeklyTighter** | *live* — weekly drives (more of the weekly spent than of the primary) | *Right now the weekly window is the tighter one — [wkLeft]% left, against [left]% on the 5-hour.* | *Right now the weekly window is the tighter one — [wkLeft]% left, against [left]% on the [grain] window.* |
 | **E-02·aheadOfPace** | *live* — weekly ahead of the week *(REV-96 §3.9 — STEP_194)* | *[used]% of the week used with [elapsed]% of it gone — [diff] points ahead.* | *[used]% of the week used with [elapsed]% of it gone — [diff] points ahead.* |
@@ -480,7 +496,7 @@ that gets there). Reason: the verdict is a calculation, and a calculation should
 | The same held row on a window a day or wider | A, long-window held |
 | `Nothing burning` | A, nothing burning |
 | `On pace`, `Above pace — N% used` (a window a day or wider) | C |
-| `Stopped — weekly spent…`, `Stopped — both windows spent…` | B |
+| `Weekly quota exhausted.` | B |
 
 Every other verdict is a condition, not a calculation, and is inert: a five-hour `Stopped`,
 `Running on credits`, `Measuring…`, the monthly family, `Spend limit reached`, `Reconnecting…`,

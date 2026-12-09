@@ -37,15 +37,18 @@ final class NotificationFixtureTests: XCTestCase {
         XCTAssertEqual(sent.first.map(UserNotificationPresenter.title), "Codex weekly nearly spent")
     }
 
-    /// STEP_238: the poll that turns the weekly-only tab red sends nearly spent with it —
-    /// event 2 is still never sent there, and the notice no longer waits for 90 %.
-    func testAWeeklyOnlyEightyFiveSendsNearlySpentAndNoBadTimingNotice() async {
-        let sent = await play(.weeklyOnlyBadTiming)
-        XCTAssertEqual(sent.map(\.eventType), [.limitNearlySpent])
-        XCTAssertEqual(sent.first?.longLimit?.limit, .primary)
-        XCTAssertEqual(sent.first.map(UserNotificationPresenter.title), "Codex weekly nearly spent")
-        let body = sent.first.map { UserNotificationPresenter.body(for: $0, includeProject: false) }
-        XCTAssertEqual(body?.hasPrefix("15% of the weekly left, "), true, body ?? "nil")
+    /// One weekly rule (owner ruling 2026-12-08): at 85 % ahead of its pace a weekly-only plan
+    /// is amber, so the quarter step goes, and nearly spent waits for the red line at 90 % —
+    /// classified by the production state engine, with no Bad timing anywhere.
+    func testAWeeklyOnlyPlanSendsTheQuarterStepThenNearlySpentAtTheRedLine() async {
+        let sent = await play(.weeklyOnlyRedLine)
+        XCTAssertEqual(sent.map(\.eventType), [.limitAheadOfPace, .limitNearlySpent])
+        XCTAssertEqual(sent.first?.copyVariant, "quarter")
+        XCTAssertEqual(sent.map { $0.longLimit?.limit }, [.primary, .primary])
+        XCTAssertEqual(sent.last.map(UserNotificationPresenter.title), "Codex weekly nearly spent")
+        let body = sent.last.map { UserNotificationPresenter.body(for: $0, includeProject: false) }
+        XCTAssertEqual(body?.hasPrefix("9% of the weekly left, "), true, body ?? "nil")
+        XCTAssertEqual(body?.contains("5-hour"), false, body ?? "nil")
     }
 
     func testEveryFixtureIsNamedAndAnUnknownNameIsNone() {

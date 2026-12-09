@@ -240,8 +240,8 @@ final class DisplayFormatterAnatomyTests: XCTestCase {
                                            resetMinutes: 112),
                         forecast: nil)!
         XCTAssertEqual(v.family, .overQuota)
-        XCTAssertEqual(v.line1, "Stopped — weekly spent, resets "
-                       + Fmt.monthDay(now.addingTimeInterval(4 * 86_400)))
+        XCTAssertEqual(v.line1, "Weekly quota exhausted.")
+        XCTAssertEqual(v.line2, "Resets in 4 days")
         let a = try! XCTUnwrap(v.anatomy)
         XCTAssertEqual(value(a, "Weekly used"), "100%")
         XCTAssertEqual(value(a, "Nearly-spent line"),

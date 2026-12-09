@@ -163,6 +163,11 @@ What each placeholder means is [display semantics'](display-semantics.md#unknown
    [display semantics'](display-semantics.md#time-and-reset-wording) units.
 4. No slot when none is known.
 
+- **The runway's text takes its dot's colour** (maintainer ruling 2026-12-08): `◔~20m` red under
+  At risk, `◔~39m` amber under an amber state. The prefix and the percentage keep the ordinary
+  ink. (`MenuBarSlotTone.runway`; `MenuBarItemView.slotInk`; tests
+  `WeeklySlotTests.testAnUrgentRunwayTakesTheSlotAndTheWeeklyReturns`,
+  `WeeklyLeadTests.testAnUrgentRunwayKeepsTheFiveHourOverAnAmberWeekly`)
 - **The bar and the verdict read one decision,** so a `◔` in the bar always has the verdict's
   exhaustion row behind it. Local token silence does not withdraw it: the quota is account-wide,
   and other surfaces spend it unseen. (Tests `MenuBarExhaustionAgreementTests.testMenuBarRunwayImpliesExhaustionVerdict`,
@@ -170,6 +175,10 @@ What each placeholder means is [display semantics'](display-semantics.md#unknown
   `testLongRunwayKeepsTheResetSlotUnderAnExhaustionVerdict`)
 - **The long-limit ranks never show a runway.** The decision returns nothing for them, so an amber
   long limit keeps its slot. (`testLongLimitRankLeavesTheBarOnThePrimaryPercentWithNoRunway`)
+- **The popover follows the bar.** The limit that owns the bar's warning leads the popover: the
+  `wk30%` slot and the held `⚠wk` shapes put the weekly in the hero, an urgent runway keeps the
+  five-hour there ([account summary](account-summary.md#which-limit-is-the-hero)). The exhaustion
+  decision returns nothing while the weekly leads, so a `◔` never sits beside a weekly hero.
 - **The monthly layout** uses its own day slots, whose rule is
   [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-the-strip). It is drawn in the
   same slot.
@@ -177,7 +186,9 @@ What each placeholder means is [display semantics'](display-semantics.md#unknown
 ### The steady weekly slot
 
 The maintainer ruled on 2026-12-08: while the **secondary weekly** is ahead of its pace (the amber
-tier, by the unchanged rule in [state](state.md#long-limits-as-states)), the row keeps its five-hour
+tier, by the unchanged rule in [state](state.md#long-limits-as-states)) and owns the warning — the
+head of the one ranking (`DisplayDecision.owner`), so a monthly pool ahead of its month
+with a nearer reset takes precedence — the row keeps its five-hour
 percentage and puts what is left of the weekly in the slot: `CL 71% wk30%`. It holds there for as
 long as the weekly is amber, and the countdown returns when the warning clears. Reason: the
 seven-second reminder could pass unseen, and a reader glancing at the bar should see which limit
@@ -195,6 +206,7 @@ is ahead of its week without waiting for a cycle.
   `testAFiveHourRedKeepsItsOwnSlot`, `testAFiveHourAmberStillShowsTheWeeklySlot`,
   `testANonUrgentFiveHourKeepsTheWeeklySlot`)
 - **Colour:** the slot's text alone is amber; the prefix and the percentage keep the ordinary ink.
+  The popover leads with the weekly while the slot shows.
 - **Onset pulse:** the slot's text — never the dot or the percentage — dims to the reminder's
   0.55 floor and back on its 1.6 s cycle, six times (about ten seconds), when a weekly episode
   begins. The end is absolute, the episode's `enteredAt` plus the pulse, so a poll, a popover open
@@ -241,6 +253,26 @@ pulse, no cycle. (`DisplayFormatter.longLimitBlockShape`; tests
   needs 10 % or less left **and** a pace that runs out before the reset ([state](state.md#long-limits-as-states)):
   9 % left with four days to go holds `⚠wk 9% ↻4d`; 9 % left with three hours to go is calm and
   shows the countdown. (`testNineLeftIsRedWithFourDaysToGoAndCalmWithThreeHours`)
+- **Red text for the weekly's held shapes alone** (maintainer ruling 2026-12-08): `⚠wk 9%` and
+  `⚠wk 0%` are drawn in red, so the colour of the words means "this week is nearly or wholly
+  gone". The monthly's `⚠mo` keeps ordinary ink, and so does every other percentage.
+  (`MenuBarPercentTone`; `MenuBarItemView` columns; test
+  `WeeklyLeadTests.testRedInkIsTheHeldWeeklysAlone`)
+- **One owner for the held shapes, and for the reminder cycle.** `⚠wk` and `⚠mo` hold for the
+  limit the reading's one decision names (`DisplayDecision.owner`, which the popover reads too) —
+  the head of Core's one ranking (`rankedLongLimit`), which includes a weekly-only plan's
+  seven-day primary — and only for a real red tier, never a held state alone. When that primary
+  is the red owner, no other limit takes the bar: a red monthly with a later reset stays a row in
+  the popover, and the reminder cycle never puts its `⚠mo` in the week's place
+  (`DisplayDecision.monthlyMayRemind`: only an amber owner — the agreed monthly reminder beside
+  the `wk30%` slot, or the monthly's own — lets the monthly remind;
+  `testTheWinningWeekStaysInThePublishedMenuThroughTheReminderPhase`). (`WeeklyLeadTests.testABarAndPopoverNameOneRedLimitWhicheverResetIsNearer`,
+  `testAMonthlyRolloverHoldClaimsNoWeeklyWarning`)
+- **A weekly-only plan keeps its ordinary string**: its weekly is the primary window and already
+  the main number, so red reads `CX 9% ↻4d` in ordinary ink with a red dot, never `⚠wk`; amber
+  reads `CX 15% ↻39h00m` with an amber dot. The dot follows the one weekly rule
+  ([state](state.md#long-limits-as-states)). (test
+  `WeeklyLeadTests.testAWeeklyOnlyPlanKeepsItsOrdinaryStringAndInk`)
 - `wk` names every non-monthly long limit, whatever its reported width; `mo` names the monthly.
   (`longLimitMenuBarScope`)
 - **A five-hour red speaks first.** At risk and Bad timing outrank both long-limit ranks
@@ -257,6 +289,9 @@ long-limit block keeps its name without the countdown: `CL ⚠wk 0%`. A weekly b
 after the five-hour window under it has ended, and beside a monthly pool. Only a confirmed block
 does: a red weekly that is not spent greys while stale like every other non-block state, so local
 activity over a cached reading cannot bring red back (`testAStaleRedWeeklyGreysAndAStaleBlockHolds`).
+The newer weekly stale ruling of 2026-12-08 (item 13b) is the same in the popover: the stale weekly
+row is grey and dated, and only a confirmed block keeps its red
+([account summary](account-summary.md#other-limits); [state Decided 1](state.md#decided)).
 Reason: which limit blocked is not a countdown, and
 a spent limit cannot un-spend itself.
 (`DisplayFormatter.staleMenuBar`; tests `DisplayFormatterTests.testStaleMenuBarHardBlockKeepsRedDotAndPercent`,

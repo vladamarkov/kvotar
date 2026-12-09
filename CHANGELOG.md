@@ -19,6 +19,18 @@ the line of their change.
   when the warning starts instead of flashing a reminder every minute. A weekly turns red, and
   sends *weekly nearly spent*, only when 10% or less is left and the pace would use it up before
   the reset, so 9% left a few hours before the reset no longer alarms. Both Claude and Codex.
+- The popover now opens on the limit the menu bar is warning about: while the weekly shows amber
+  `wk30%` or red `⚠wk 9%`, the weekly leads with its own verdict, such as `At this week’s pace, it
+  will run out before reset.`, and the 5-hour window moves to a row whose colour says whether it
+  will last until its reset. A spent weekly reads `Weekly quota exhausted.` with the time until it
+  resets. `⚠wk` is drawn in red, and a short runway such as `◔~20m` in its dot's colour.
+- A Codex plan with only a weekly limit now follows the same weekly rule: amber when it runs ahead
+  of its week, red at 10% or less left with the pace against it, and no longer warns about bad
+  timing at 85%.
+- When the reading is old, the popover says `Last reading at 9:15 pm.` with a grey `Last known`
+  figure instead of a forecast, and the weekly row shows the time of its last reading.
+- *Weekly nearly spent* says `Your 5-hour window is fine.` only when the 5-hour window will in fact
+  last until its reset.
 
 ## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
 

@@ -553,9 +553,11 @@ final class DisplayFormatterTests: XCTestCase {
     /// `Resets at — (no window open)`, and the weekly rows intact. Never "No active session".
     func testClaudeNotStartedKeepsWeeklyData() {
         let weeklyReset = now.addingTimeInterval(4 * 86_400)
+        // 30 % used three days into the week: on its pace, so the five-hour keeps the hero (an
+        // amber weekly would hold the bar's slot and lead the popover — `WeeklySlotTests`).
         let s = QuotaSnapshot(tool: .claude, primaryUsedPct: 0, primaryResetsAt: nil,
                               primaryWindowSeconds: 18_000,
-                              secondaryUsedPct: 51, secondaryResetsAt: weeklyReset,
+                              secondaryUsedPct: 30, secondaryResetsAt: weeklyReset,
                               rateLimitReached: false, extraUsage: .disabled, source: .oauth,
                               email: "user@example.com", planType: "max")
         let c = DisplayFormatter.claude(state: .healthy, snapshot: s,
@@ -569,17 +571,9 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertNil(c.header?.verdict)
         // The weekly data is intact, once, in `OTHER LIMITS` (STEP_178).
         let weekly = try! XCTUnwrap(c.otherLimits?.rows.first { $0.id == .secondaryWindow })
-        // 51 % used with four of the week's seven days left — **42.9 % of the week gone, not
-        // 50 %**: `day 4 of 7` is a ceiling and reading elapsed off it is the premise error
-        // REV-98 §1 corrects. That pace lands the week at 119 %, so the row is amber under the
-        // projection test as it was under the comparison it replaces (STEP_200). The tier is
-        // what STEP_196 and REV-98 replay; the row shape is what is pinned here.
-        // The amber tier reaches the row as its **dot** — 51 % used is green to the utilization
-        // threshold this row used to read (REV-98 §2.5(a)) — and its words are the strip's, so
-        // the lifted row states the number alone (§2.5(c)).
-        XCTAssertEqual(weekly.value, "49%")
-        XCTAssertTrue(weekly.isHighlighted)
-        XCTAssertEqual(weekly.cue, .amber)
+        XCTAssertEqual(weekly.value, "70% · on pace")
+        XCTAssertFalse(weekly.isHighlighted)
+        XCTAssertEqual(weekly.cue, .green)
         XCTAssertEqual(weekly.reset, "resets \(Fmt.monthDay(weeklyReset)) · day 4 of 7")
         XCTAssertEqual(c.header?.sourceTag, "Source: Claude Code · exact")
     }
@@ -1253,7 +1247,9 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertEqual(c.header?.verdict?.line1, "—")
         // The five-hour side is unknown while the weekly data survives, once, in Other Limits.
         XCTAssertNil(c.header?.limit?.usedPercent)
-        XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value, "86%")
+        // A stale weekly row is the last figure, dated (owner ruling 2026-12-08).
+        XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value,
+                       "86% · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
     }
 
     // MARK: Obsolete not-started claim withdrawn (REV-31/D-26 — STEP_38; re-keyed REV-80 / D-101)
@@ -1300,7 +1296,9 @@ final class DisplayFormatterTests: XCTestCase {
                        "Source: Claude account · as of \(Fmt.clock(asOf))")
         // The five-hour side is unknown while the weekly data survives, once, in Other Limits.
         XCTAssertNil(c.header?.limit?.usedPercent)
-        XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value, "86%")
+        // A stale weekly row is the last figure, dated (owner ruling 2026-12-08).
+        XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value,
+                       "86% · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
     }
 
     /// The same, from the not-started shape (D-26 with a percent present): the 5-hour rows go
@@ -1318,7 +1316,9 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertNil(c.header?.limit?.usedPercent)
         XCTAssertTrue(c.header!.heroDetails.isEmpty,
                       "never `not started` over a withdrawn claim")
-        XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value, "86%")
+        // A stale weekly row is the last figure, dated (owner ruling 2026-12-08).
+        XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value,
+                       "86% · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
     }
 
     /// When local activity does NOT postdate the snapshot, the not-started claim stands — the
@@ -1429,11 +1429,16 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertEqual(c.header?.verdict?.family, .reconnecting)
         XCTAssertEqual(c.header?.heroText, "65%", "cached data is kept — only the verdict changes")
         XCTAssertEqual(c.dot, .grey)
-        // The no-freeze twin keeps the idle row: the fork is the freeze reason, not staleness.
+        // The no-freeze twin takes the stale header (owner ruling 2026-12-08): the fork is the
+        // freeze reason, not staleness.
         let plain = DisplayFormatter.claude(
             state: .idleFallback, snapshot: snapshot(used: 35, resetsInMin: 90), forecast: nil,
             staleAsOf: asOf, now: now)
-        XCTAssertEqual(plain.header?.verdict?.line1, "—")
+        XCTAssertEqual(plain.header?.verdict?.line1,
+                       "Last reading at \(Fmt.clockPastInSentence(asOf, from: now)).")
+        XCTAssertEqual(plain.header?.verdict?.line2, "Waiting for a fresh reading")
+        XCTAssertEqual(plain.header?.verdict?.colour, .grey)
+        XCTAssertEqual(plain.header?.limitCaption, "Last known 5-hour quota")
     }
 
     /// Codex parity — same fork, "Reconnecting…" over "No active window".

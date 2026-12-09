@@ -209,7 +209,7 @@ public enum ExplanationRegistry {
             return filled(codexPrimaryWindowTemplate, grain: grain)
 
         case (.secondaryWindow, .claude):
-            return "**Weekly window.** A second, longer quota on top of the 5-hour one. You need room in both; the tighter one sets the verdict and the colour."
+            return "**Weekly window.** A second quota beside the 5-hour; both need room. Running ahead or nearly spent, it leads while the menu bar shows it; spent, it blocks."
         case (.secondaryWindow, .codex):
             return filled(codexSecondaryWindowTemplate, grain: grain)
 
@@ -343,7 +343,7 @@ public enum ExplanationRegistry {
 
     /// The Codex E-02 cell with its `[grain]` placeholder intact.
     static let codexSecondaryWindowTemplate =
-        "**Weekly window.** A second, longer quota on top of the [grain] one. You need room in both; the tighter one sets the verdict and the colour."
+        "**Weekly window.** A second quota beside the [grain]; both need room. Running ahead or nearly spent, it leads while the menu bar shows it; spent, it blocks."
 
     /// The Codex E-14 cell with its `[grain]` placeholder intact.
     static let codexWeeklyResetTemplate =
@@ -685,12 +685,21 @@ public enum ExplanationRegistry {
 
     /// Fill the bridge line. `nil` utilization (a null / unknown window) drops it like any live
     /// line — the card shows its concept text alone.
-    public static func bridgeLine(utilization: Double?) -> ExplanationLive {
+    public static func bridgeLine(utilization: Double?, asOf: String? = nil) -> ExplanationLive {
         guard let utilization else { return .dropped(.noWindow) }
-        return .shown(bridgeTemplate
+        let figures = bridgeTemplate
             .replacingOccurrences(of: "[left]", with: Fmt.percentNumber(Fmt.remaining(utilization)))
-            .replacingOccurrences(of: "[used]", with: Fmt.percentNumber(utilization)))
+            .replacingOccurrences(of: "[used]", with: Fmt.percentNumber(utilization))
+        // A stale row's figures are dated (owner ruling 2026-12-08): the card says when the
+        // numbers were true, and nothing about now.
+        guard let asOf else { return .shown(figures) }
+        return .shown(datedBridgeTemplate
+            .replacingOccurrences(of: "[figures]", with: figures)
+            .replacingOccurrences(of: "[t]", with: asOf))
     }
+
+    /// The stale form of the bridge line: the last figures and the time they were read.
+    public static let datedBridgeTemplate = "[figures] · at [t]"
 
     // MARK: Source-tag card (rule 4 — the one state-aware entry)
 

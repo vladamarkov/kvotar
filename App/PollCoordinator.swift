@@ -776,7 +776,7 @@ final class PollCoordinator {
                 isLowAllowanceShape: arrival.isLowAllowanceShape,
                 blockEpisode: evaluation.blockEpisode,
                 longLimit: arrival.longLimit(now: now),
-                weekly: arrival.weeklyForNotifications(now: now), now: now))
+                weekly: arrival.weeklyAssessment(now: now), now: now))
             await notificationEngine.evaluateCycle(change: evaluation.change, signal: nil,
                                                    now: now)
             // A restorable snapshot is a detected tool — the gate need not wait out the
@@ -2527,7 +2527,7 @@ final class PollCoordinator {
                 longLimit: snapshot.degradingExpiredWindows(now: now).longLimit(now: now),
                 // The weekly the ladder reads (STEP_232) — the secondary, or a seven-day primary.
                 weekly: snapshot.degradingExpiredWindows(now: now)
-                    .weeklyForNotifications(now: now),
+                    .weeklyAssessment(now: now),
                 utilDeltaShortWindow: shortDelta, fastBurnDelta: fastBurnDelta,
                 utilDeltaLast2Polls: twoPollDelta,
                 localTokensLast2Min: localTokens,

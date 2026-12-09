@@ -207,13 +207,31 @@ final class StateEngineTests: XCTestCase {
                        "a burst against a weekly window at 5% used is not exhaustion")
     }
 
-    func testElevatedFiresOnWeeklyWindowWhenOverPace() {
-        // 30% used with 85% of the week still to run (elapsed 15%) → over pace AND runway < reset.
-        let i = inputs(tool: .codex,
-                       snapshot: snapshot(tool: .codex, used: 30, secondary: nil,
-                                          resetMinutes: 0.85 * 7 * 24 * 60, windowSeconds: 604_800),
-                       forecast: forecast(tool: .codex, runway: 400))
-        XCTAssertEqual(classify(i), .elevated, "over pace and exhausting → the warning is genuine")
+    /// One weekly rule (owner ruling 2026-12-08): on a seven-day primary Elevated is replaced by
+    /// the weekly's amber tier. Over pace and exhausting is not enough on its own — the week has
+    /// to be past the 50 % floor and projecting past 110 %.
+    func testASevenDayPrimaryTakesTheWeeklyTierInPlaceOfElevated() {
+        // 30% used with 85% of the week still to run (elapsed 15%): over pace, runway < reset,
+        // but under the weekly floor → calm.
+        let early = inputs(tool: .codex,
+                           snapshot: snapshot(tool: .codex, used: 30, secondary: nil,
+                                              resetMinutes: 0.85 * 7 * 24 * 60,
+                                              windowSeconds: 604_800),
+                           forecast: forecast(tool: .codex, runway: 400))
+        XCTAssertEqual(classify(early), .healthy)
+        // 60% used at 40% elapsed: projection 150 % → the weekly amber tier.
+        let ahead = inputs(tool: .codex,
+                           snapshot: snapshot(tool: .codex, used: 60, secondary: nil,
+                                              resetMinutes: 0.6 * 7 * 24 * 60,
+                                              windowSeconds: 604_800),
+                           forecast: forecast(tool: .codex, runway: 400))
+        XCTAssertEqual(classify(ahead), .limitAheadOfPace)
+        // The same reading on a five-hour primary is still Elevated's to decide.
+        let fiveHour = inputs(tool: .codex,
+                              snapshot: snapshot(tool: .codex, used: 30, secondary: nil,
+                                                 resetMinutes: 0.85 * 300, windowSeconds: 18_000),
+                              forecast: forecast(tool: .codex, runway: 100))
+        XCTAssertEqual(classify(fiveHour), .elevated)
     }
 
     func testElevatedSilentInsideWindowOpenGrace() {

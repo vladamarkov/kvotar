@@ -389,20 +389,9 @@ public actor NotificationEngine {
             return await transitionDecision(change, signal: signal, .atRisk, ws,
                                             max: Self.atRiskMaxPerWindow)
         case .badTiming:
-            // REV-106 §2.4: on a seven-day primary "85 % with the reset ≥ 90 minutes away" is a
-            // position mark, not a predicament — event 9 replaces it, on the same poll since
-            // STEP_238 (`weeklyPrimaryNearlySpentPct` is this line; it was 10 % left). The
-            // *state* is untouched; only event 2 is not sent. Read off the change, because this
-            // transition can arrive without a poll signal. The low-allowance shape has already
-            // returned above, so a seven-day width here is a weekly.
-            if change.primaryWindowSeconds == QuotaSnapshot.weeklyPrimarySeconds {
-                guard !weeklyLadderEnabled else {
-                    logSuppressed(change.tool, .badTiming, reason: "weekly_primary")
-                    return nil
-                }
-                Logger.info("Ladder would suppress bad_timing", component: .notificationEngine,
-                            metadata: ["tool": change.tool.rawValue])
-            }
+            // Never on a seven-day primary since the one weekly rule (owner ruling 2026-12-08):
+            // the classifier does not reach Bad timing there, so the notice it used to suppress
+            // on that shape has nothing left to suppress.
             return await transitionDecision(change, signal: signal, .badTiming, ws,
                                             max: Self.badTimingMaxPerWindow)
         case .spendControl:                                          // ⚠ D1 (working assumption)
@@ -499,6 +488,14 @@ public actor NotificationEngine {
             logSuppressed(change.tool, .limitNearlySpent, reason: "no_assessment")
             return nil
         }
+        // **One owner for a seven-day primary**: the ladder (`ladderCandidates`), which offers
+        // event 9 on a fresh poll only and offers it again after losing arbitration. Rank 5b
+        // reaches that shape now too, and a transition can happen without a poll — a local
+        // evaluation, a restore — so sending it here as well would be a second, earlier path.
+        guard limit.limit != .primary else {
+            logSuppressed(change.tool, .limitNearlySpent, reason: "ladder_owns_primary")
+            return nil
+        }
         let stored = await storedNearlySpentValue(change.tool, limit.limit)
         guard !limit.matchesNearlySpent(storedValue: stored) else {
             logSuppressed(change.tool, .limitNearlySpent, reason: "instance_already_fired")
@@ -508,7 +505,7 @@ public actor NotificationEngine {
             tool: change.tool, eventType: .limitNearlySpent, windowStart: windowStart,
             copyVariant: limit.limit.rawValue,
             utilizationPct: change.utilizationPct, resetsAt: limit.resetsAt,
-            project: signal?.project, longLimit: limit)
+            project: signal?.project, longLimit: limit, fiveHour: change.fiveHour)
     }
 
     /// The per-(tool, limit) nearly-spent keys (§17.1 `nearly_spent.<tool>.<limit>`), mirrored in
@@ -573,9 +570,11 @@ public actor NotificationEngine {
         var candidates: [NotificationDecision] = []
 
         // The red line. On a secondary this is rank 5b's transition (Path 1), unchanged. On a
-        // seven-day primary rank 5 (Bad timing) outranks 5b, so no such transition exists and
-        // the event is decided here, under the same `nearly_spent.*` key with the primary as
-        // the limit (§2.4) — at 85 % used there, the tier's line on that shape (STEP_238).
+        // seven-day primary the event is decided here, and only here (`nearlySpentDecision`
+        // declines it), under the same `nearly_spent.*` key with the primary as the limit
+        // (§2.4) — at the one weekly red line: 90 % used and a pace past 100 %. The key holds
+        // the instance, not the threshold, so a week already announced at the old 85 % line is
+        // not announced again.
         if weekly.tier >= .nearlySpent { ladderReachedRedLine[key] = weekly.resetsAt }
         let nearlySpentStored = await storedNearlySpentValue(s.tool, weekly.limit)
         if weekly.limit == .primary, weekly.tier == .nearlySpent,
@@ -695,7 +694,7 @@ public actor NotificationEngine {
             extraUsageCurrency: change.extraUsageCurrency,
             extraUsageCurrencyExponent: change.extraUsageCurrencyExponent,
             blockEpisode: blockEpisode,
-            longLimit: longLimit)
+            longLimit: longLimit, fiveHour: change.fiveHour)
     }
 
     // MARK: Path 2 — signal / re-arm (Baseline §13.2)
@@ -747,6 +746,12 @@ public actor NotificationEngine {
         }
 
         if Self.warningStates.contains(s.state) { wasInWarningThisWindow[tool] = true }
+        // A seven-day primary in its red tier arms the reset-soon notice too: Bad timing armed it
+        // there until the one weekly rule took that state away (owner ruling 2026-12-08), and a
+        // week that was red is still a week whose reset is worth announcing.
+        if let weekly = s.weekly, weekly.limit == .primary, weekly.tier >= .nearlySpent {
+            wasInWarningThisWindow[tool] = true
+        }
         if let r = s.resetsAt { lastResetsAt[tool] = r }
         if let width = s.primaryWindowSeconds { lastWindowSeconds[tool] = width }
 

@@ -150,6 +150,9 @@ public enum VerdictFamily: String, Sendable, Equatable {
     // `weeklyElevated` was retired in STEP_194 with the row it named (REV-96 §2.4/§3.7): the
     // weekly no longer takes the header outside a block, and a blocked weekly is `overQuota`.
     case overQuota, exhaustion, longWindowPace, held, resetsFirst
+    /// The secondary weekly leads the popover with its warning (owner ruling 2026-12-08):
+    /// ahead of its pace, or nearly spent.
+    case weeklyWarning
     case measuring, nothingBurning
     /// The window has not started, so no row is drawn at all (D-123 — STEP_207). It is a family
     /// without a rendered verdict on purpose: the §2.8 delta line asks *what was this render*,

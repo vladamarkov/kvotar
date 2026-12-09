@@ -55,6 +55,7 @@ private struct OtherLimitRowView: View {
     /// half-dimmed row reads as an error rather than as withdrawn quota.
     private var valueColour: Color {
         if row.isBlocked { return Theme.textTertiary }
+        if row.isStale { return Theme.textSecondary }
         return row.cue?.color ?? Theme.textPrimary
     }
 

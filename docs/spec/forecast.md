@@ -330,7 +330,7 @@ against a whole window also needs the calendar to agree.
 **Readers.** Elevated on [state](state.md#the-states) (`StateEngine.classify`); the exhaustion
 decision (`DisplayFormatter.exhaustionRunwayMinutes`); the verdict, its anatomy and the long-window
 hero ([account summary](account-summary.md), [explanations](explanations.md)); and the weekly notification ladder for a
-seven-day primary (`QuotaSnapshot.weeklyForNotifications`, [notifications](notifications.md)). Which
+seven-day primary (`QuotaSnapshot.weeklyAssessment`, [notifications](notifications.md)). Which
 states are pace-gated, and why, is on [state](state.md#the-states). State and display
 read this one derivation; never fork it.
 
@@ -341,7 +341,9 @@ read this one derivation; never fork it.
   `secondaryWindowSeconds`, else seven days (`secondaryWindowFallbackSeconds`). Computed inline
   in `QuotaSnapshot.longLimitAssessments`, unclamped. (`LongLimitAssessmentTests.testClaudeWeeklyWithNoReportedWidthUsesSevenDays`,
   `testCodexWeeklyPacesAgainstTheReportedWidth`, `testUnanchoredLimitYieldsNoAssessment`)
-- A **seven-day primary**, for the notification ladder only: `paceElapsedPct`.
+- A **seven-day primary** (a weekly-only plan): `paceElapsedPct`, read by the same tiers as the
+  secondary weekly (`primaryWeeklyAssessment`) for the state, the dot, the popover's weekly lead
+  and the notification ladder alike (owner ruling 2026-12-08: one weekly rule).
 - The **2 % grace** is the same `paceGraceFraction`. (`LongLimitAssessmentTests.testTheGraceIsInclusiveAtItsEdge`)
 - The monthly pool's elapsed share comes from its calendar cycle
   (`MonthlyLimit.elapsedPctInCycle`) and is [credits and monthly limits](credits-and-monthly-limits.md)'s.
