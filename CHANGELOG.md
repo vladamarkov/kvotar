@@ -27,6 +27,12 @@ the line of their change.
   the card, as an `Elsewhere` row under the period it measures. On Claude's `This week` and
   `Last week` the card opens on Anthropic's own split of the weekly limit by product, with a
   `By product | By project` switch to go back to this Mac's projects.
+- Agent work in a git worktree now counts under the repository it was made from in the
+  `Usage breakdown` projects and in History, for Claude Code and Codex. Claude's own worktrees
+  (`<repo>/.claude/worktrees/…`), past ones included, join their repository's row. A worktree in
+  `/private/tmp` that a session is working in right now is recognised by reading the one-line
+  `.git` file in that folder; nothing outside `/private/tmp` is opened, so no permission prompt
+  appears.
 - On Codex's `Last week`, the card can now show OpenAI's own split of that finished week by
   product (`Codex CLI`, `Codex desktop`, `Work web` and others). Kvotar asks
   `chatgpt.com` for it at most once a day, after a successful reading.
