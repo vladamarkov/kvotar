@@ -123,6 +123,12 @@ public struct TokenEvent: Sendable, Equatable {
     /// (`local_sessions.account_key`) when that row is first written.
     public var accountKey: AccountKey?
 
+    /// The repository a live request in a linked git worktree belongs to, read from the
+    /// worktree's own `.git` pointer by the adapter's live path (`WorktreeRootCache`); nil for
+    /// every other request, and always nil from the backfill. Stored as
+    /// `local_sessions.project_root` only while `project` is the session's winning folder.
+    public var projectRoot: String?
+
     /// The model this event's tokens may be attributed to: `model`, unless the event carries no
     /// usage at all (all four token columns zero), in which case `nil` (STEP_93 task 3). Claude
     /// Code writes a zero-token placeholder line — model string `<synthetic>` — for a turn that
@@ -150,7 +156,8 @@ public struct TokenEvent: Sendable, Equatable {
         recordedAt: Date,
         dedupKey: String,
         legacyDedupKey: String? = nil,
-        originator: String? = nil
+        originator: String? = nil,
+        projectRoot: String? = nil
     ) {
         self.tool = tool
         self.sessionId = sessionId
@@ -168,6 +175,7 @@ public struct TokenEvent: Sendable, Equatable {
         self.dedupKey = dedupKey
         self.legacyDedupKey = legacyDedupKey
         self.originator = originator
+        self.projectRoot = projectRoot
     }
 }
 

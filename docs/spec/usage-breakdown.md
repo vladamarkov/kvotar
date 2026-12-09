@@ -342,7 +342,9 @@ Rules:
   to that start (excluded), so a request at `This week`'s start counts in `This week` only. It is
   drawn like any long period: projects only, the top five, and `N more projects` in place.
 - **Projects are grouped by canonical folder before a name is shortened**
-  ([local usage](local-usage.md#todays-local-report)). Sessions with no folder show as
+  ([local usage](local-usage.md#todays-local-report)). Work in a git worktree counts under the
+  repository it was made from, with no word on screen saying so
+  ([local usage](local-usage.md#worktrees)). Sessions with no folder show as
   `(no project)`; the full path stays on hover.
 - **The recency marker `◷` sits on the project with the newest request in the period,** only
   when that project is among the five shown. It never moves to another project.

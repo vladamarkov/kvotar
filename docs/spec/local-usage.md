@@ -1,6 +1,6 @@
 ---
-summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are, the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, which account a session belongs to and the one-time pass that gives past sessions their account, the Elsewhere estimate and the data behind today's local report.
-read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy, LocalReportPeriod, LocalReportRetention), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
+summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are, the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, which repository a request in a git worktree belongs to, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, which account a session belongs to and the one-time pass that gives past sessions their account, the Elsewhere estimate and the data behind today's local report.
+read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, WorktreePointer or WorktreeRootCache, ProjectGrouping, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy, LocalReportPeriod, LocalReportRetention), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
 ---
 
 # Local usage
@@ -386,6 +386,7 @@ Two files Codex maintains in `~/.codex` are read, never written.
 | File | Query | Used for |
 |---|---|---|
 | `state_5.sqlite` | `model`, `cwd`, `source`, `git_branch` from `threads` where `rollout_path` is the log file's full path | `cwd` as the project; `model` as the fallback model. `source` and `git_branch` are read and unused |
+| `state_5.sqlite` | `id`, `cwd` from `threads` where `rollout_path` is the log file's full path, at most two rows (`pointerCandidate`) | Only for the [worktree pointer](#worktrees), and only when a live request in a temp folder could cause a read: exactly one row, whose `cwd` bytes are in full valid UTF-8 with no NUL |
 | `goals_1.sqlite` | Whether any `thread_goals` row has `status = 'usage_limited'`; for an identified account, the `rollout_path` of every such row's thread (`thread_goals.thread_id` → `threads.id` in `state_5.sqlite`) | The over-quota signal on [Codex account](codex-account.md#from-payload-to-reading); each path's own tag decides whose limit it was |
 
 How they are opened:
@@ -416,6 +417,22 @@ One flush, one transaction (`SQLiteStore.writeTokenEvents`):
   replaced**. A file rewritten under the same path by another account keeps the first owner in
   storage, and the case is logged (see Known gaps). (`SQLiteStore.upsertSession`; tests
   `testTokensCountUnderTheSessionsAccount`, `testStoredOwnerIsNeverReplaced`)
+- **`project_root`** is the repository of a worktree folder ([Worktrees](#worktrees)), stored
+  beside the raw `project`, which it never replaces. It follows the winning folder: an incoming
+  folder that wins and differs brings its own root (none clears it); the same folder fills a
+  NULL root and never erases one, so an earlier same-folder request from the backfill, which
+  never carries a root, keeps a live root; a losing folder changes nothing. (tests
+  `SQLiteStoreProjectRootTests`)
+- **A duplicate request changes nothing but a missing root.** A request already stored under any
+  session is skipped, tokens and session upsert alike. When the skipped copy carries a root, one
+  narrow update fills it on the copy's own session row: only while that row has no root, and only
+  when the row's folder is the copy's folder, or the row has no folder and this very session
+  already holds the request (its key, in either form; the folder is then filled too). So both
+  arrival orders, live then backfill or backfill then live, store the same root, a request still
+  counts once, and a fork's copy of its parent's request never fills the fork's folder.
+  (`SQLiteStore.fillProjectRoot`; tests
+  `testBothArrivalOrdersStoreTheSameRootAndCountTheRequestOnce`,
+  `testADuplicateFillsAFolderTheFirstCopyLacked`, `testAForkCopyNeverMovesWork`)
 - **`local_usage_events`, one row per request,** with its own model and bucket. Readers use the
   request's values and fall back to the session's where a row has none (older rows).
 - **A request with no tokens at all asserts no model.** Claude Code writes a zero-token placeholder
@@ -782,9 +799,21 @@ The data behind the popover's [Usage breakdown](usage-breakdown.md) section and 
   `testSessionBegunYesterdayWithUsageTodayCountsOnce`,
   `testZeroUsagePlaceholderEarnsNoSessionNoRowNoModel`)
 - **Projects** are one row per stored working directory. The rule is `ProjectGrouping.canonical`:
-  the standardised path itself. A temporary folder, the root or a home folder is `(no project)`.
-  No folder rolls into another; a stored session elsewhere never changes a project's identity.
-  (tests `testASubfolderUsedTodayIsItsOwnRow`, `testEveryStoredFolderIsItsOwnProjectRow`)
+  the path itself, normalised as text (repeated `/`, `.` and `..` resolved in the string, a
+  trailing `/` dropped; grouping never asks the disk, which `make check` enforces). A temporary
+  folder, the root or a home folder is `(no project)`. No folder rolls into another; a stored
+  session elsewhere never changes a project's identity. (tests `testASubfolderUsedTodayIsItsOwnRow`,
+  `testEveryStoredFolderIsItsOwnProjectRow`, `ProjectGroupingTests`) Two exceptions, both for
+  git worktrees ([Worktrees](#worktrees)):
+  - **A session's folder is its stored repository when it has one:** every usage report groups by
+    `COALESCE(project_root, project)` (`SQLiteStore.effectiveProject`). (tests
+    `testWorktreeWorkJoinsItsRepositoryBeforeTheTopFiveCut`,
+    `testCodexWorktreeThreadsJoinTheirRepositoryInTheCodexReport`)
+  - **A Claude built-in worktree, `<repo>/.claude/worktrees/<name>` and anything below it,
+    belongs to `<repo>`**, by text alone, for Claude and Codex rows and for stored history alike.
+    A `worktreesX` folder inside `.claude`, a `worktrees` folder elsewhere, or a repository named
+    `worktrees` stay their own rows. (tests `testAClaudeBuiltInWorktreeAndItsSubfoldersGroupUnderTheRepo`,
+    `testLookAlikeFoldersStayTheirOwnRows`)
 - **Models** come from each request, falling back to its session; none is `Unknown model`. Tokens
   are never dropped for want of a name. (test `testUnknownProjectAndUnknownModelRetainTheirTokens`)
 - **Apps:** a helper's tokens go to the app that spawned it (Codex: through its session's
@@ -879,6 +908,74 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
   worked.
 - The value rows are [estimated value](estimated-value.md)'s.
 
+## Worktrees
+
+An agent that works in a git worktree records the worktree's folder, not the repository's. Two
+rules count that work under the repository it was made from, in every usage report (`Today` and
+the other periods of the [Usage breakdown](usage-breakdown.md#by-project), and
+[History](history.md)). Token totals never change; only the row they sit in.
+
+**1. Claude's built-in worktrees, by text.** A stored folder whose components contain
+`.claude`, `worktrees`, `<name>` in that order belongs to the folder before that `.claude`
+(`ProjectGrouping.canonical`). No disk access; stored history regroups too.
+
+**2. A worktree in `/private/tmp`, by one read of its pointer file.** For a live request of a
+Claude session or a Codex thread whose folder is directly a folder under `/private/tmp` (or
+`/tmp/…`, the same folder), Kvotar reads that folder's `.git` *file* once. A linked worktree's
+`.git` is one line, `gitdir: <repo>/.git/worktrees/<id>`; `<repo>` is kept as text in
+`local_sessions.project_root` ([Storing a request](#storing-a-request)).
+(`WorktreePointer`, `WorktreeRootCache`)
+
+- **A live request** is one the live watcher read (never the backfill) that carries its own time
+  `t` (the line's `timestamp`, parsed) with `now − 15 min ≤ t ≤ now`. A line with no time, or one
+  that does not parse (the parsers then stamp the read time), or one in the future, is never
+  live. A newly discovered file is read from its start, so its old requests are not live: a
+  reused temp path cannot lend today's worktree to yesterday's work. Lines that produce no
+  request (Codex's dropped fork history and re-emitted turns) cause nothing. The time is carried
+  beside each parsed request; the request's own time, its equality and its key are unchanged.
+- **Once per (session, folder) per app run,** for each tool's adapter on its own; the answer,
+  none included, is kept with the pointer file's modification and status-change times. Each
+  request then gets the repository only if the pointer was written at or before the request's
+  own time, compared at full resolution: a worktree made later at a reused temp path cannot
+  claim work done before it existed, and a later request still uses the kept answer.
+- **Codex's folder** is the thread's `cwd` from this flush's own successful lookup in
+  `state_5.sqlite`, never the last good answer kept for a missed lookup. Before any root is used,
+  kept or newly read, the flush also needs exactly one thread row at the rollout path, whose `id`
+  is the thread the file's own header names and whose `cwd` is that folder, both stored as clean
+  text; it is checked once per flush. A header counts for its thread id alone, with or without an
+  originator or owner. When a rollout file starts again as another thread, the session's
+  kept answers are forgotten; an archived copy of the same thread keeps them. A helper thread is a
+  session of its own and gets its own read.
+- **What is read:** the allowed root (`/private/tmp`) opened as a directory, each folder
+  component below it opened as a directory without following a link (the folder is split on the
+  slash byte, so each name passed is exactly one component), then `.git` in the last one
+  without following a link and without blocking. Before any of that, the folder is checked as
+  text: absolute, already normalised, inside the root (`/private/tmpx/…` is not), no empty, `.` or
+  `..` component, no NUL. The file must be a regular file of this user with one link and at most
+  4096 bytes; it is read once, and its status is taken again on the same descriptor: a read that
+  is not the whole file, or a change of size, modification time or status-change time, discards
+  the answer. Accepted: exactly one line `gitdir: <abs>` (one trailing newline
+  allowed) where `<abs>` is absolute, normalised and ends in `/.git/worktrees/<one component>`.
+  Refused: a `.git` directory, git's submodule layout (`.git/modules/…`; a worktree or folder named
+  `modules` is fine), a bare repository, a relative path, two
+  lines, a FIFO, a link, a hard link, another owner, a repository that is itself not a project.
+- **What is never touched:** the repository path. It is returned as text and never opened,
+  checked, listed or logged. Nothing outside `/private/tmp` is opened, so no macOS privacy prompt
+  can follow: any access under `~/Documents` or `~/Desktop`, even an existence check, would raise
+  one.
+- **What stays as before:** a session Kvotar only saw through the backfill, a worktree deleted
+  before Kvotar saw it live, a worktree anywhere else (`$TMPDIR`, `~/.codex/worktrees`), and any
+  folder whose `.git` is not exactly a linked-worktree pointer. A stored root outlives its folder
+  and the app run.
+- **Banners and receipts keep the raw folder.** The current-session line behind notification
+  banners (`SQLiteStore.currentSession`) and the permanent `session_summaries` receipts read the
+  raw `project`. (tests `testTheCurrentSessionKeepsTheRawFolder`,
+  `testTheSessionReceiptKeepsTheRawFolder`)
+
+Tests: `WorktreePointerTests` (the exact file calls, the text checks, each refusal, the live window
+and its edges), `ClaudeLocalAdapterWorktreeTests`, `CodexLocalAdapterWorktreeTests`,
+`SQLiteStoreProjectRootTests`, `ProjectGroupingTests`.
+
 ## The one-time repairs
 
 The session-owner passes ([Sessions by account](#sessions-by-account)), Codex's then Claude's, run
@@ -935,14 +1032,17 @@ From the private records; reopening any needs the maintainer's approval.
   accident, so one old session launched from a container like `~/Documents` absorbed every repo
   beneath it. Replaced by earliest-request labelling and one row per folder.
 - **Finding the checkout on disk**, to fold a sub-folder or a git worktree into its repository
-  (walking up to the nearest `.git` entry, reading a worktree's `.git` file, or running `git`).
-  Tried on 2026-10-07 and dropped: projects live in Documents or Desktop, and the first access
-  to a path there from Kvotar, even a check that the path exists, makes macOS ask the user for
-  that folder, and the call waits for the answer (on the maintainer's Mac it held the backfill
-  for seven minutes). Kvotar shows no system dialog for this. Matching a worktree to a stored
-  checkout by name was rejected on the way: two repositories can each have a worktree of that
-  name, so one match proves nothing. Worktrees and sub-folders stay their own rows; a mapping the
-  user defines, or a project the provider itself records, would be separate work.
+  (walking up to the nearest `.git` entry, or running `git`). Tried on 2026-10-07 and dropped:
+  projects live in Documents or Desktop, and the first access to a path there from Kvotar, even a
+  check that the path exists, makes macOS ask the user for that folder, and the call waits for
+  the answer (on the maintainer's Mac it held the backfill for seven minutes). Kvotar shows no
+  system dialog for this. Matching a worktree to a stored checkout by name was rejected on the
+  way: two repositories can each have a worktree of that name, so one match proves nothing.
+  Sub-folders stay their own rows; a mapping the user defines, or a project the provider itself
+  records, would be separate work. Walking up, running `git` and any access to the repository
+  stay rejected. **Reading a worktree's own `.git` pointer inside the temp folder was adopted on
+  2026-12-09** ([Worktrees](#worktrees)): it touches only `/private/tmp`, which raises no prompt,
+  reads one small file whose text names the repository, and never opens the repository itself.
 
 ## Known gaps
 
@@ -966,6 +1066,10 @@ From the private records; reopening any needs the maintainer's approval.
 | A new Codex field is dropped unseen | `cache_write_input_tokens` appears on some lines (zero so far) and is not decoded; nothing would notice if it became non-zero | Record a parse anomaly when it is non-zero |
 | No app-level test for the watermark and repair order | `runBackfill`, the repair order and their keys in `PollCoordinator` are untested; the parts below them are tested | A test with an injected store and adapters |
 | `session_summaries` has no reader | Written by the retention job, read nowhere in the app | Keep (permanent, small); give it a reader or retire the writer in an agreed issue |
+| A live session can be read once more after a restart | The stored root is not consulted before the first read after a restart, so a live worktree session's pointer can be read once more per app run; the store keeps the earlier answer. Moving the decision to the live write, with a store lookup, was weighed and left out: it puts disk and database work on the ingest path to save one read of a small file in `/private/tmp` | Accept |
+| A request just before git rewrites the pointer stays unassigned | A worktree move or repair rewrites `.git`; a request made just before it is older than the pointer and gets no root | Accept |
+| A rewritten Codex rollout with a conflicting stored owner | Two accounts, one rollout path and an index miss: no special handling beyond the thread-id match the pointer read requires | Revisit on evidence |
+| A restarted Codex rollout keeps the previous header's account | A Codex rollout that starts over under the same path with a header that names no account keeps the previous header's account (its thread id is replaced, so no worktree root is given) | Revisit on evidence |
 | Stale code comments | Both local adapters: "a future consumer persists the stream"; `CodexLocalAdapter`: "Codex has no subagent concept"; `CodexJSONLParser`: refers to a `parseTokenLine` that does not exist | Fix with the next change to each file |
 
 ## Code and tests
@@ -973,7 +1077,8 @@ From the private records; reopening any needs the maintainer's approval.
 Code:
 
 - Watching and backfill: `Packages/KvotarCore/Sources/KvotarCore/Adapters/` (`LocalAdapter.swift`,
-  `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`, `SessionOwnerPass.swift`); `App/PollCoordinator.swift`
+  `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`, `SessionOwnerPass.swift`,
+  `WorktreePointer.swift`); `App/PollCoordinator.swift`
   (`startJSONLBackfill`, `runBackfill`, `runSessionOwnerPass`, `holdsLocalRead`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
   `localDayGrain`, the daily report refresh).
 - Parsing: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/` (`ClaudeJSONLParser.swift`,
@@ -999,15 +1104,16 @@ Tests:
   `SurfaceWorkSplitTests`, `OffMachineEstimatorTests`, `DailyLocalReportReaderTests`,
   `LocalDayPolicyTests`, `LocalPeriodReportTests`, `LocalReportPeriodTests`,
   `LocalReportRetentionTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
+  `ProjectGroupingTests`, `WorktreePointerTests`, `SQLiteStoreProjectRootTests`,
   `HistoryReportReaderAccountTests`.
 - `AppTests/PollCoordinatorAccountSwitchTests.swift`: the pass, late daily reports, local signals
   across a switch. `AppTests/PollCoordinatorClaudeAccountTests.swift`: the same for Claude, and the
   loading state while a pass runs.
 - `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/`: `ClaudeJSONLParserTests`,
   `ClaudeLocalAdapterWatcherTests`, `ClaudeLocalAdapterBackfillTests`, `ClaudeParseAnomalyTests`,
-  `ClaudeSessionOwnerTests`,
+  `ClaudeSessionOwnerTests`, `ClaudeLocalAdapterWorktreeTests`,
   `NoContentStoredTests`.
 - `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexJSONLParserTests`,
   `CodexLocalAdapterWatcherTests`, `CodexLocalAdapterBackfillTests`, `CodexParseAnomalyTests`,
-  `CodexSQLiteMetadataReaderTests`, `NoContentStoredTests`.
+  `CodexSQLiteMetadataReaderTests`, `CodexLocalAdapterWorktreeTests`, `NoContentStoredTests`.
 - `Packages/KvotarUI/Tests/KvotarUITests/`: `DisplayFormatterLocalActivityTests`.

@@ -36,6 +36,10 @@ struct ClaudeJSONLParser {
         let events: [TokenEvent]
         /// Every session id named by a line of the blob, token line or not, first seen first.
         let sessionIds: [String]
+        /// Beside each event, the time its own line carries; nil when the line has none or it
+        /// does not parse (the event's `recordedAt` then holds the read time). Only the live
+        /// worktree rule reads it (docs/spec/local-usage.md, "Worktrees").
+        var sourceTimes: [Date?] = []
     }
 
     /// Parses a blob in file order, keeping the owner of each session (decision record 0006).
@@ -49,6 +53,7 @@ struct ClaudeJSONLParser {
             return ParsedBlob(events: [], sessionIds: [])
         }
         var events: [TokenEvent] = []
+        var sourceTimes: [Date?] = []
         var sessionIds: [String] = []
         var seen: Set<String> = []
         for line in text.split(whereSeparator: \.isNewline) {
@@ -66,12 +71,14 @@ struct ClaudeJSONLParser {
             if let sessionId = raw.sessionId, !sessionId.isEmpty, seen.insert(sessionId).inserted {
                 sessionIds.append(sessionId)
             }
-            if var event = tokenEvent(from: raw, recordedAt: recordedAt) {
+            if let (found, sourceTime) = timedTokenEvent(from: raw, recordedAt: recordedAt) {
+                var event = found
                 event.accountKey = owners[event.sessionId]
                 events.append(event)
+                sourceTimes.append(sourceTime)
             }
         }
-        return ParsedBlob(events: events, sessionIds: sessionIds)
+        return ParsedBlob(events: events, sessionIds: sessionIds, sourceTimes: sourceTimes)
     }
 
     /// Parses a single JSONL line into a `TokenEvent`, or `nil` when the event is not an
@@ -181,6 +188,13 @@ struct ClaudeJSONLParser {
     /// The token event an `assistant` line holds; nil for any other line or one that lacks the
     /// identifiers needed to key it.
     private func tokenEvent(from raw: RawEvent, recordedAt: Date) -> TokenEvent? {
+        timedTokenEvent(from: raw, recordedAt: recordedAt)?.event
+    }
+
+    /// The token event with the line's own time as parsed (nil when absent or unparseable), so
+    /// the live-request rule reuses the one parse instead of parsing the timestamp again.
+    private func timedTokenEvent(from raw: RawEvent,
+                                 recordedAt: Date) -> (event: TokenEvent, sourceTime: Date?)? {
         guard raw.type == "assistant" else { return nil }
         guard let sessionId = raw.sessionId else { return nil }
 
@@ -216,9 +230,10 @@ struct ClaudeJSONLParser {
         // Timestamp honesty (REV-20): stamp the line's own event time, not parse time — a
         // catch-up read of backlogged lines must land at its true instants, or the burst
         // registers as a fake "now" spike in every 2-min rate window. Fallback: parse time.
-        let eventAt = raw.timestamp.flatMap(Self.parseISOTimestamp) ?? recordedAt
+        let sourceTime = raw.timestamp.flatMap(Self.parseISOTimestamp)
+        let eventAt = sourceTime ?? recordedAt
 
-        return TokenEvent(
+        let event = TokenEvent(
             tool: .claude,
             sessionId: sessionId,
             project: raw.cwd,
@@ -235,6 +250,7 @@ struct ClaudeJSONLParser {
             dedupKey: dedupKey,
             legacyDedupKey: legacyDedupKey
         )
+        return (event, sourceTime)
     }
 
     /// Quota-429 detector (Baseline §9.4, STEP_26). WORKING ASSUMPTION — Claude Code JSONL

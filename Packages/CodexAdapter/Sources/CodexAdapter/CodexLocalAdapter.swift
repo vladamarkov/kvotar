@@ -93,6 +93,18 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// Quota-429 observations collected during `parse` (per path), drained by the flush's delta.
     private var pendingQuota429s: [Quota429Observation] = []
 
+    /// The repository of a live request in a linked worktree under `/private/tmp`, one pointer
+    /// read per (session, folder) per run (docs/spec/local-usage.md, "Worktrees"). Asked only by
+    /// the live path, never by the backfill. Keyed by session, not by file, so a rollout that
+    /// moves or is dropped from the per-file caches does not earn a second read.
+    private var worktreeRoots: WorktreeRootCache
+    /// The thread id each file's header names, for the pointer's thread check.
+    private var fileHeaderThreadIds: [String: String] = [:]
+    /// The thread id last seen in each session's header. A different one means the rollout
+    /// started again as another thread, and the session's kept pointer answers are forgotten; an
+    /// archived copy of the same thread keeps them.
+    private var sessionThreadIds: [String: String] = [:]
+
     // Streams.
     public nonisolated let tokenEvents: AsyncStream<[TokenEvent]>
     private let tokenContinuation: AsyncStream<[TokenEvent]>.Continuation
@@ -105,9 +117,11 @@ public actor CodexLocalAdapter: LocalAdapter {
         roots: [URL]? = nil,
         metadataReader: CodexSQLiteMetadataReader = CodexSQLiteMetadataReader(),
         debounceInterval: DispatchTimeInterval = .seconds(5),
-        diagnostics: DiagnosticsSink? = nil
+        diagnostics: DiagnosticsSink? = nil,
+        worktreeRoots: WorktreeRootCache = WorktreeRootCache()
     ) {
         self.metadataReader = metadataReader
+        self.worktreeRoots = worktreeRoots
         // Nil sink ⇒ the parser behaves exactly as it did before STEP_72 (every existing test).
         self.parser = CodexJSONLParser(
             onAnomaly: diagnostics.map { sink in { sink.recordAnomaly($0) } })
@@ -239,7 +253,8 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     // MARK: - Parsing + emission (Codex-specific)
 
-    private func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
+    /// Internal, not private, so the worktree tests can drive the live path without a watcher.
+    func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
         let sessionId = Self.sessionId(forFilePath: path)
         // A file first seen empty, or with half a header, had nothing to read then. Its header
         // is read again now that a complete line has arrived, so the session is not left
@@ -248,9 +263,14 @@ public actor CodexLocalAdapter: LocalAdapter {
         // Bytes that begin with a session header come from the start of the file: a new file,
         // or one that was cut back and written again, which may now be another account's
         // session under the same path. The header in hand replaces whatever was remembered.
-        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }),
-           let header = parser.parseSessionMeta(first) {
-            fileOriginators[path] = header
+        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }) {
+            // Which thread the file now is, whatever else the header names.
+            if let identity = parser.sessionMetaIdentity(first) {
+                noteHeaderThread(identity.threadId, path: path, session: sessionId)
+            }
+            if let header = parser.parseSessionMeta(first) {
+                fileOriginators[path] = header
+            }
         }
         let resolved = fileOriginators[path]
         if !pendingWrites.contains(where: { $0.session == sessionId }) {
@@ -259,7 +279,9 @@ public actor CodexLocalAdapter: LocalAdapter {
         pendingQuota429s.append(contentsOf: parser.detectQuota429(
             data, sourceFile: (path as NSString).lastPathComponent, account: resolved?.account,
             sessionId: sessionId))
-        let metadata = resolveMetadata(filePath: path)
+        let lookup = metadataReader.threadMetadata(rolloutPath: path)
+        if let lookup { fileMetadata[path] = lookup }
+        let metadata = lookup ?? fileMetadata[path]
         let batch = parser.parseTokenEvents(
             data,
             sessionId: sessionId,
@@ -274,7 +296,53 @@ public actor CodexLocalAdapter: LocalAdapter {
         )
         if let model = batch.lastTurnContextModel { fileTurnContextModel[path] = model }
         fileCumulativeTotal[path] = batch.lastCumulativeTotal
-        return Self.stamped(batch.events, account: resolved?.account)
+        let events = withWorktreeRoots(batch, session: sessionId, path: path,
+                                       folder: lookup?.cwd)
+        return Self.stamped(events, account: resolved?.account)
+    }
+
+    /// The batch's events, each live request given its repository when the thread's folder is a
+    /// linked worktree. The folder is this flush's own thread-row answer, never the remembered
+    /// fallback. Before any root is used, kept or newly read, the flush must also find exactly one
+    /// row at this rollout path whose id is the thread the file's header names and whose folder
+    /// is this one, both stored as clean text. Checked at most once per flush, and only when a
+    /// live request in an accepted folder asks.
+    private func withWorktreeRoots(_ batch: CodexJSONLParser.ParsedTokenBatch, session: String,
+                                   path: String, folder: String?) -> [TokenEvent] {
+        guard let folder else { return batch.events }
+        let now = Date()
+        var threadMatches: Bool?
+        return batch.events.enumerated().map { index, event in
+            guard event.project == folder else { return event }
+            let sourceTime = index < batch.sourceTimes.count ? batch.sourceTimes[index] : nil
+            var event = event
+            event.projectRoot = worktreeRoots.root(
+                session: session, folder: folder, requestAt: sourceTime, now: now,
+                mayUse: {
+                    if let threadMatches { return threadMatches }
+                    let matches = pointerThreadMatches(path: path, folder: folder)
+                    threadMatches = matches
+                    return matches
+                })
+            return event
+        }
+    }
+
+    private func pointerThreadMatches(path: String, folder: String) -> Bool {
+        guard let header = fileHeaderThreadIds[path],
+              let candidate = metadataReader.pointerCandidate(rolloutPath: path) else { return false }
+        return candidate.threadId == header && candidate.cwd == folder
+    }
+
+    /// Records the thread a file's header names, forgetting the session's kept pointer answers
+    /// when the session's rollout now names another thread.
+    private func noteHeaderThread(_ threadId: String?, path: String, session: String) {
+        fileHeaderThreadIds[path] = threadId
+        guard let threadId else { return }
+        if let known = sessionThreadIds[session], known != threadId {
+            worktreeRoots.forget(session: session)
+        }
+        sessionThreadIds[session] = threadId
     }
 
     /// The events with their session's owner on them.
@@ -315,8 +383,13 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     private func captureOriginator(_ path: String) {
         guard fileOriginators[path] == nil else { return }
-        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path, roots: jsonlRoots),
-              let resolved = parser.parseSessionMeta(firstLine) else { return }
+        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path, roots: jsonlRoots)
+        else { return }
+        if let identity = parser.sessionMetaIdentity(firstLine) {
+            noteHeaderThread(identity.threadId, path: path,
+                             session: Self.sessionId(forFilePath: path))
+        }
+        guard let resolved = parser.parseSessionMeta(firstLine) else { return }
         fileOriginators[path] = resolved
     }
 
@@ -328,6 +401,7 @@ public actor CodexLocalAdapter: LocalAdapter {
         fileTurnContextModel[path] = nil
         fileCumulativeTotal[path] = nil
         backfillCumulativeTotal[path] = nil
+        fileHeaderThreadIds[path] = nil
     }
 
     // MARK: - SQLite metadata resolution (`state_5.sqlite`, §8.5, task Step 12)

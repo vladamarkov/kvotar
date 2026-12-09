@@ -75,6 +75,25 @@ struct CodexJSONLParser {
     /// observed), so chunks are accumulated until the first newline. The scan is capped so a file
     /// with no newline cannot drive an unbounded read. Nil when the file cannot be opened or has
     /// no complete first line.
+    /// What a `session_meta` line says about which thread the file is, read on its own so a
+    /// header with no originator and no owner still counts. `threadId` is `payload.id`, nil when
+    /// absent or empty.
+    struct SessionMetaIdentity: Equatable {
+        let threadId: String?
+    }
+
+    /// The identity a header line carries; nil when the line is not a `session_meta` line.
+    ///
+    /// The line is recognised by its top-level `type` alone, and the id is decoded on its own:
+    /// an odd value in any other field (an object-valued originator, say) must not hide the
+    /// header, or the previous thread's id would be kept for a file that started over.
+    func sessionMetaIdentity(_ data: Data) -> SessionMetaIdentity? {
+        guard let probe = try? JSONDecoder().decode(HeaderProbe.self, from: data),
+              probe.type == "session_meta" else { return nil }
+        let id = probe.threadId
+        return SessionMetaIdentity(threadId: id?.isEmpty == false ? id : nil)
+    }
+
     static func firstLine(ofFileAtPath path: String, roots: [URL]?) -> Data? {
         if case .line(let line) = readFirstLine(ofFileAtPath: path, roots: roots) { return line }
         return nil
@@ -124,6 +143,10 @@ struct CodexJSONLParser {
     /// across debounced flushes and backfill chunks (STEP_93 model, STEP_94 cumulative total).
     struct ParsedTokenBatch {
         let events: [TokenEvent]
+        /// Beside each event, its `token_count` line's own time; nil when the line has none or it
+        /// does not parse (the event's `recordedAt` then holds the read time). Only the live
+        /// worktree rule reads it (docs/spec/local-usage.md, "Worktrees").
+        var sourceTimes: [Date?] = []
         /// Model from the last `turn_context` line in this blob; `nil` when the blob had none.
         let lastTurnContextModel: String?
         /// Highest cumulative `total_token_usage.total_tokens` seen in this blob; `nil` when no
@@ -205,6 +228,7 @@ struct CodexJSONLParser {
                                     lastCumulativeTotal: nil)
         }
         var events: [TokenEvent] = []
+        var sourceTimes: [Date?] = []
         var turnContextModel: String? = nil
         var cumulativeTotal = carriedCumulativeTotal
         for line in text.split(whereSeparator: \.isNewline) {
@@ -254,18 +278,20 @@ struct CodexJSONLParser {
                 }
                 cumulativeTotal = cumulative
             }
-            if let event = tokenEvent(
+            if let (event, sourceTime) = timedTokenEvent(
                 from: raw, sessionId: sessionId, surfaceBucket: surfaceBucket,
                 originator: originator,
                 model: turnContextModel ?? carriedModel ?? sessionModel,
                 project: project, recordedAt: recordedAt
             ) {
                 events.append(event)
+                sourceTimes.append(sourceTime)
             }
         }
         // `cumulativeTotal` starts from the carry and never regresses, so returning it
         // unconditionally lets the adapter assign it straight back to its per-file cache.
-        return ParsedTokenBatch(events: events, lastTurnContextModel: turnContextModel,
+        return ParsedTokenBatch(events: events, sourceTimes: sourceTimes,
+                                lastTurnContextModel: turnContextModel,
                                 lastCumulativeTotal: cumulativeTotal)
     }
 
@@ -289,7 +315,10 @@ struct CodexJSONLParser {
     /// `payload.type == "token_count"` (top-level `type` — `event_msg`/`response_item` — is not
     /// used for filtering, §8.4), or lacks the token/total-tokens data needed to key a dedup
     /// entry (the "null-info token event" case).
-    private func tokenEvent(
+    ///
+    /// Also returns the line's own time as parsed (nil when absent or unparseable), so the
+    /// live-request rule reuses the one parse instead of parsing the timestamp again.
+    private func timedTokenEvent(
         from raw: RawEvent,
         sessionId: String,
         surfaceBucket: String,
@@ -297,7 +326,7 @@ struct CodexJSONLParser {
         model: String?,
         project: String?,
         recordedAt: Date
-    ) -> TokenEvent? {
+    ) -> (event: TokenEvent, sourceTime: Date?)? {
         guard raw.payload?.type == "token_count" else { return nil }
         guard let usage = raw.payload?.info?.lastTokenUsage,
               let totalTokens = usage.totalTokens else { return nil }
@@ -313,9 +342,10 @@ struct CodexJSONLParser {
         // else fall back to parse time — a catch-up read of backlogged lines must not register
         // as a fake "now" spike in the 2-min rate windows. Lenient: the timestamp path is
         // spike-unconfirmed, so a differing format only means the fallback, never a lost event.
-        let eventAt = raw.timestamp.flatMap(Self.parseISOTimestamp) ?? recordedAt
+        let sourceTime = raw.timestamp.flatMap(Self.parseISOTimestamp)
+        let eventAt = sourceTime ?? recordedAt
 
-        return TokenEvent(
+        let event = TokenEvent(
             tool: .codex,
             sessionId: sessionId,
             project: project,
@@ -337,6 +367,7 @@ struct CodexJSONLParser {
             dedupKey: dedupKey,
             originator: originator
         )
+        return (event, sourceTime)
     }
 
     /// Codex JSONL timestamps observed as ISO8601; fractional and plain forms both accepted.
@@ -414,6 +445,23 @@ struct CodexJSONLParser {
 
 // MARK: - Raw JSONL shapes (metadata only — §8.4 confirmed field set)
 
+/// Only what `sessionMetaIdentity` needs: the top-level `type` and `payload.id`, each decoded
+/// leniently and apart from every other field.
+private struct HeaderProbe: Decodable {
+    let type: String?
+    let threadId: String?
+
+    private enum Keys: String, CodingKey { case type, payload }
+    private enum PayloadKeys: String, CodingKey { case id }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Keys.self)
+        type = try? container.decodeIfPresent(String.self, forKey: .type)
+        let payload = try? container.nestedContainer(keyedBy: PayloadKeys.self, forKey: .payload)
+        threadId = (try? payload?.decodeIfPresent(String.self, forKey: .id)) ?? nil
+    }
+}
+
 private struct RawEvent: Decodable {
     let type: String?
     /// Top-level event timestamp — path unconfirmed by any spike; see `parseTokenLine` note.
@@ -425,6 +473,8 @@ private struct RawPayload: Decodable {
     /// `"token_count"` on token events; absent on `session_meta` (its own line is identified by
     /// the top-level `type`, not a payload-level one).
     let type: String?
+    /// The thread id, on a `session_meta` line.
+    let id: String?
     /// `session_meta` only.
     let originator: String?
     /// `session_meta` only. Usually a plain string (`"vscode"`/`"desktop"`/`"cli"`), but confirmed
@@ -468,7 +518,7 @@ private struct RawPayload: Decodable {
     let creatorAccountId: String?
 
     private enum CodingKeys: String, CodingKey {
-        case type, originator, source, info, model
+        case type, id, originator, source, info, model
         case creatorUserId = "creator_user_id"
         case creatorAccountId = "creator_account_id"
         case threadSource = "thread_source"
@@ -479,6 +529,7 @@ private struct RawPayload: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decodeIfPresent(String.self, forKey: .type)
+        id = try? container.decodeIfPresent(String.self, forKey: .id)
         originator = try container.decodeIfPresent(String.self, forKey: .originator)
         source = try? container.decodeIfPresent(String.self, forKey: .source)
         info = try container.decodeIfPresent(RawInfo.self, forKey: .info)

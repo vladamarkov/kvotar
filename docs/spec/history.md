@@ -345,11 +345,15 @@ table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`
   `testBusiestCompleteWeekIgnoresThePartialBucket`)
 - **Projects and sessions.** Project rows are one per stored working directory
   (`ProjectGrouping`), the same basis the popover's daily report uses, so the two lists agree row
-  for row ([local usage](local-usage.md#todays-local-report)). Rows are grouped before the top-5
+  for row ([local usage](local-usage.md#todays-local-report)). That includes the same effective
+  project: a worktree session's stored repository when it has one, and a Claude built-in
+  worktree's repository by text, in the period rows, the day rows and the session labels
+  ([local usage](local-usage.md#worktrees)). Rows are grouped before the top-5
   cut. Top sessions are priced per event model.
   (tests `testReaderGroupsProjectRowsBeforeTruncationAndLabelsSessionsTheSameWay`,
   `testAContainerFolderSessionNeverAbsorbsTheReposBeneathIt`,
   `testDayProjectRowsAreOnePerStoredFolder`,
+  `testWorktreeSessionsJoinTheirRepositoryInEveryHistoryView`,
   `testTopSessionsPricePerEventModelAndTruncateToLimit`)
 - **Per-model values.** Each model row is priced on its own; a day's value is the sum of its
   rows, and a day row priced at the fallback rate is flagged for the recap's `≈`. Repricing runs

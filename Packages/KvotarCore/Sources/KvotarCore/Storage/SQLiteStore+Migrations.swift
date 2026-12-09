@@ -1447,6 +1447,20 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "30", Int(Date().timeIntervalSince1970)])
         }
+
+        // v31: the repository of a session that worked in a linked git worktree
+        // (docs/spec/local-usage.md, "Worktrees"). Nullable text beside the raw `project`, which
+        // is never changed: the usage reports group by `COALESCE(project_root, project)`, while
+        // notification banners and `session_summaries` keep the raw folder. No backfill: a past
+        // row stays NULL.
+        migrator.registerMigration("v31_local_session_project_root") { db in
+            try db.alter(table: "local_sessions") { t in
+                t.add(column: "project_root", .text)
+            }
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "31", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.
