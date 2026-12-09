@@ -263,10 +263,14 @@ public actor CodexLocalAdapter: LocalAdapter {
         // Bytes that begin with a session header come from the start of the file: a new file,
         // or one that was cut back and written again, which may now be another account's
         // session under the same path. The header in hand replaces whatever was remembered.
-        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }),
-           let header = parser.parseSessionMeta(first) {
-            fileOriginators[path] = header
-            noteHeaderThread(parser.sessionMetaThreadId(first), path: path, session: sessionId)
+        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }) {
+            // Which thread the file now is, whatever else the header names.
+            if let identity = parser.sessionMetaIdentity(first) {
+                noteHeaderThread(identity.threadId, path: path, session: sessionId)
+            }
+            if let header = parser.parseSessionMeta(first) {
+                fileOriginators[path] = header
+            }
         }
         let resolved = fileOriginators[path]
         if !pendingWrites.contains(where: { $0.session == sessionId }) {
@@ -299,8 +303,10 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     /// The batch's events, each live request given its repository when the thread's folder is a
     /// linked worktree. The folder is this flush's own thread-row answer, never the remembered
-    /// fallback; a read also needs exactly one row at this rollout path, whose id is the thread
-    /// the file's header names. Asked at most once per flush, and only when a read would happen.
+    /// fallback. Before any root is used, kept or newly read, the flush must also find exactly one
+    /// row at this rollout path whose id is the thread the file's header names and whose folder
+    /// is this one, both stored as clean text. Checked at most once per flush, and only when a
+    /// live request in an accepted folder asks.
     private func withWorktreeRoots(_ batch: CodexJSONLParser.ParsedTokenBatch, session: String,
                                    path: String, folder: String?) -> [TokenEvent] {
         guard let folder else { return batch.events }
@@ -312,7 +318,7 @@ public actor CodexLocalAdapter: LocalAdapter {
             var event = event
             event.projectRoot = worktreeRoots.root(
                 session: session, folder: folder, requestAt: sourceTime, now: now,
-                mayRead: {
+                mayUse: {
                     if let threadMatches { return threadMatches }
                     let matches = pointerThreadMatches(path: path, folder: folder)
                     threadMatches = matches
@@ -377,11 +383,14 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     private func captureOriginator(_ path: String) {
         guard fileOriginators[path] == nil else { return }
-        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path, roots: jsonlRoots),
-              let resolved = parser.parseSessionMeta(firstLine) else { return }
+        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path, roots: jsonlRoots)
+        else { return }
+        if let identity = parser.sessionMetaIdentity(firstLine) {
+            noteHeaderThread(identity.threadId, path: path,
+                             session: Self.sessionId(forFilePath: path))
+        }
+        guard let resolved = parser.parseSessionMeta(firstLine) else { return }
         fileOriginators[path] = resolved
-        noteHeaderThread(parser.sessionMetaThreadId(firstLine), path: path,
-                         session: Self.sessionId(forFilePath: path))
     }
 
     /// Clears per-path caches for a deleted/renamed file (watcher `onEvict` hook) so a path that is

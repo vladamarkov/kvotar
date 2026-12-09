@@ -297,4 +297,70 @@ final class CodexLocalAdapterWorktreeTests: XCTestCase {
         XCTAssertNil(reader.pointerCandidate(rolloutPath: "/r/bad.jsonl"))
         XCTAssertNil(reader.pointerCandidate(rolloutPath: "/r/none.jsonl"))
     }
+
+    // MARK: - Review round 2: the thread check comes before any root, kept or new
+
+    /// A warm cache, then a second row claims the rollout path: no root, and no second read.
+    func testAWarmCacheGivesNoRootOnceTheThreadIsAmbiguous() async throws {
+        try row(thread: "T1", path: rollout(), cwd: worktree)
+        let reads = Reads(pointer)
+        let a = adapter(reads)
+        let warm = await parse(a, header(thread: "T1") + tokens(at: live(120), total: 110))
+        XCTAssertEqual(warm.first?.projectRoot, "/u/repo")
+        try row(thread: "T9", path: rollout(), cwd: worktree)
+        let later = await parse(a, tokens(at: live(60), total: 220))
+        XCTAssertEqual(later.first?.project, worktree)
+        XCTAssertNil(later.first?.projectRoot)
+        XCTAssertEqual(reads.folders, [worktree])
+    }
+
+    /// A warm cache, then the file starts again with a header that names no thread: the header's
+    /// thread is cleared although the header carries no originator or owner, so no root.
+    func testAWarmCacheGivesNoRootOnceTheHeaderNamesNoThread() async throws {
+        try row(thread: "T1", path: rollout(), cwd: worktree)
+        let reads = Reads(pointer)
+        let a = adapter(reads)
+        _ = await parse(a, header(thread: "T1") + tokens(at: live(120), total: 110))
+        let bare = #"{"type":"session_meta","timestamp":"\#(Self.iso(live(100)))","payload":{}}"# + "\n"
+        let later = await parse(a, bare + tokens(at: live(60), total: 1_000))
+        XCTAssertEqual(later.count, 1)
+        XCTAssertNil(later.first?.projectRoot)
+        XCTAssertEqual(reads.folders, [worktree])
+    }
+
+    /// A warm cache, then the row's folder gains a NUL after the cached folder (the plain lookup
+    /// stops at the NUL and still names the cached folder): no root.
+    func testAWarmCacheGivesNoRootWhenTheStoredFolderIsNoLongerClean() async throws {
+        try row(thread: "T1", path: rollout(), cwd: worktree)
+        let reads = Reads(pointer)
+        let a = adapter(reads)
+        _ = await parse(a, header(thread: "T1") + tokens(at: live(120), total: 110))
+        let hex = (Array(worktree.utf8) + [0, UInt8(ascii: "x")])
+            .map { String(format: "%02X", $0) }.joined()
+        try sql("UPDATE threads SET cwd = CAST(X'\(hex)' AS TEXT);")
+        let later = await parse(a, tokens(at: live(60), total: 220))
+        XCTAssertEqual(later.first?.project, worktree)
+        XCTAssertNil(later.first?.projectRoot)
+        XCTAssertEqual(reads.folders, [worktree])
+    }
+
+    /// A header naming only its thread, with no originator and no owner, still counts.
+    func testAHeaderWithOnlyAThreadIdIsEnough() async throws {
+        try row(thread: "T1", path: rollout(), cwd: worktree)
+        let reads = Reads(pointer)
+        let idOnly = #"{"type":"session_meta","timestamp":"\#(Self.iso(live(300)))","payload":{"id":"T1"}}"# + "\n"
+        let events = await parse(adapter(reads), idOnly + tokens(at: live(60), total: 110))
+        XCTAssertEqual(events.first?.projectRoot, "/u/repo")
+        XCTAssertEqual(reads.folders, [worktree])
+    }
+
+    func testThePointerCandidateRefusesAThreadIdThatIsNotCleanText() throws {
+        let reader = CodexSQLiteMetadataReader(statePath: statePath,
+                                               goalsPath: dir.appendingPathComponent("goals_1.sqlite"))
+        try sql("""
+            INSERT INTO threads (id, rollout_path, cwd)
+            VALUES (CAST(X'543100' AS TEXT), '/r/id.jsonl', '\(worktree)');
+            """)
+        XCTAssertNil(reader.pointerCandidate(rolloutPath: "/r/id.jsonl"))
+    }
 }

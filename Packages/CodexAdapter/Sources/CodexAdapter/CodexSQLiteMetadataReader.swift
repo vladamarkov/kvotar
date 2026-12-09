@@ -82,7 +82,7 @@ public struct CodexSQLiteMetadataReader: Sendable {
 
     /// The one thread row behind a rollout path, for the worktree pointer only
     /// (docs/spec/local-usage.md, "Worktrees"): its id and its folder. Nil unless exactly one row
-    /// has that path, the row has both values, and the folder's stored bytes are, in full, valid
+    /// has that path, the row has both values, and the stored bytes of each are, in full, valid
     /// UTF-8 with no NUL; `threadMetadata` keeps its own first-row answer for the token and model
     /// fallbacks.
     public struct PointerCandidate: Sendable, Equatable {
@@ -97,7 +97,7 @@ public struct CodexSQLiteMetadataReader: Sendable {
         let statement = prepared.statement
         sqlite3_bind_text(statement, 1, rolloutPath, -1, Self.transient)
         guard sqlite3_step(statement) == SQLITE_ROW,
-              let threadId = columnText(statement, 0), !threadId.isEmpty,
+              let threadId = exactColumnText(statement, 0), !threadId.isEmpty,
               let cwd = exactColumnText(statement, 1), !cwd.isEmpty else { return nil }
         guard sqlite3_step(statement) == SQLITE_DONE else { return nil }
         return PointerCandidate(threadId: threadId, cwd: cwd)

@@ -75,11 +75,19 @@ struct CodexJSONLParser {
     /// observed), so chunks are accumulated until the first newline. The scan is capped so a file
     /// with no newline cannot drive an unbounded read. Nil when the file cannot be opened or has
     /// no complete first line.
-    /// The thread id a `session_meta` line names (`payload.id`), or nil.
-    func sessionMetaThreadId(_ data: Data) -> String? {
+    /// What a `session_meta` line says about which thread the file is, read on its own so a
+    /// header with no originator and no owner still counts. `threadId` is `payload.id`, nil when
+    /// absent or empty.
+    struct SessionMetaIdentity: Equatable {
+        let threadId: String?
+    }
+
+    /// The identity a header line carries; nil when the line is not a `session_meta` line.
+    func sessionMetaIdentity(_ data: Data) -> SessionMetaIdentity? {
         guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data),
-              raw.type == "session_meta", let id = raw.payload?.id, !id.isEmpty else { return nil }
-        return id
+              raw.type == "session_meta" else { return nil }
+        let id = raw.payload?.id
+        return SessionMetaIdentity(threadId: id?.isEmpty == false ? id : nil)
     }
 
     static func firstLine(ofFileAtPath path: String, roots: [URL]?) -> Data? {
