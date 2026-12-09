@@ -9,6 +9,8 @@ struct HeaderSectionView: View {
     let dot: StatusDot
     /// Which tab this header belongs to — the anatomy pin is keyed per tool (STEP_110).
     let tool: Tool
+    /// Every limit the hero is not describing, drawn inside the overview (item 14).
+    var otherLimits: OtherLimitsSection? = nil
 
     /// The hero number's and the meter's ink. The account's status dot everywhere except under a
     /// long-limit rank, where those two elements are about the five-hour window and the account's
@@ -38,6 +40,11 @@ struct HeaderSectionView: View {
     /// ~250–380 ms later, Codex→Claude only, i.e. only when the popover grows). Hover-enters
     /// inside `ExplanationTiming.settle` of appearing are ignored; nobody rests on a line that fast.
     @State private var appearedAt = Date.distantPast
+    /// `Forecast details` starts closed on every open (item 14) — transient view state.
+    @State private var detailsExpanded = false
+    /// The coordinate space the verdict's position is measured in, so the anatomy card hangs
+    /// under the verdict rather than under the whole (now taller) overview.
+    fileprivate static let space = "kvotar.header"
 
     private var heroIsPlaceholder: Bool {
         header.heroText.allSatisfy { $0 == "—" || $0 == "–" || $0 == " " }
@@ -50,9 +57,7 @@ struct HeaderSectionView: View {
         SectionCard {
             headerContent
         }
-        .background(GeometryReader { geo in
-            Color.clear.preference(key: HeaderHeightKey.self, value: geo.size.height)
-        })
+        .coordinateSpace(name: Self.space)
         .onPreferenceChange(HeaderHeightKey.self) { headerHeight = $0 }
         // The anatomy is the biggest hover card (UI Spec Part 3 §5.1/§5.3): it hangs directly under
         // the header, over the rows beneath, *inside the popover's existing bounds* — the popover
@@ -126,174 +131,236 @@ struct HeaderSectionView: View {
     }
 
     private var headerContent: some View {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .bottom) {
-                    if heroIsPlaceholder {
-                        Text(header.heroText)
-                            .font(.system(size: 18, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Theme.textTertiary)
-                    } else {
-                        // E-04 (STEP_111): the hero % explains itself; a placeholder hero does not.
-                        // Which element it is comes from the formatter — E-15 on the monthly
-                        // layout, where the hero is a spend meter (STEP_128). No hover tell here
-                        // (§5.1) — a 30 pt number changing on hover is noise; the card is the tell.
-                        Text(header.heroText)
-                            .font(.system(size: 30, weight: .semibold, design: .rounded)
-                                .monospacedDigit())
-                            .foregroundStyle(heroCue.color)
-                            .explainable(header.heroExplanation,
-                                         body: registryCard(header.heroExplanation),
-                                         live: header.heroLive?.text,
-                                         bridge: header.heroBridge?.text)
-                            // STEP_180: the hero's colour is the account's status and nothing
-                            // spoken carries it. The caption below already names the limit and
-                            // the number reads itself, so only the missing channel is added.
-                            .accessibilityValue(Text(heroCue.accessibilityStatusWord))
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 3) {
-                        PlanBadgeView(text: header.planBadge, kind: header.badgeKind)
-                        if let email = header.email {
-                            Text(email)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                    }
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            if let lead = header.chargingLead {
+                chargingLeadBlock(lead)
+            } else {
+                quotaLeadBlock
+            }
+            // Item 14: every other limit — account windows, then each reported model window — is
+            // part of the overview, visible with every disclosure closed. Each row says `left`
+            // and names its window; the formatter decided its tone, reset and wording.
+            if header.chargingLead?.quotaRow != nil || !(otherLimits?.isEmpty ?? true) {
+                OverviewLimitsView(leadRow: header.chargingLead?.quotaRow, section: otherLimits)
+                    .padding(.top, 4)
+            }
+            detailsDisclosure
+                .padding(.top, 4)
+        }
+    }
 
-                // Hidden from VoiceOver on purpose (STEP_180): the meter is the hero number and
-                // the caption drawn as geometry, and it has no fact of its own to add.
-                ProgressBarView(progress: header.progress, dot: heroCue)
-                    .accessibilityHidden(true)
-
-                // The caption names the limit the number above it describes — `5-hour quota
-                // left`, `Weekly quota left`, `GPT-5.3-Codex-Spark · Weekly quota left` (UI Spec
-                // §REV92). It replaced the D-58 grain-and-reset pair at the STEP_178 cutover; the
-                // reset moved to its own detail line under the verdict, so the pair is still
-                // stated once. Under a primary hero the caption is still E-01 and carries E-01's
-                // live line; under a promoted hero the hero number above already carries that
-                // limit's card, so the caption is inert rather than a second copy of it.
+    /// Caption, plan, hero, meter, verdict, strip and the hero's own details — the quota lead.
+    private var quotaLeadBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                // The caption names the limit the number below describes — `5-hour quota
+                // left`, `Weekly quota left` (UI Spec §REV92), now above the number as its title
+                // (item 14). Under a primary hero it is still E-01 with E-01's live line.
                 if let caption = header.limitCaption {
                     if header.limit?.id == .primaryWindow {
-                        HeaderCaptionText(text: caption, restColour: Theme.textSecondary)
+                        HeaderTitleText(text: caption)
                             .explainable(.primaryWindow, site: "caption",
                                          body: registryCard(.primaryWindow),
                                          live: header.windowScopeLive?.text)
                     } else {
-                        HeaderCaptionText(text: caption, restColour: Theme.textSecondary)
+                        HeaderTitleText(text: caption)
                     }
                 }
+                Spacer(minLength: 8)
+                planText
+            }
+            HStack(alignment: .lastTextBaseline) {
+                heroNumber
+                Spacer(minLength: 8)
+                emailText
+            }
+            // Hidden from VoiceOver on purpose (STEP_180): the meter is the hero number and
+            // the caption drawn as geometry, and it has no fact of its own to add.
+            ProgressBarView(progress: header.progress, dot: heroCue)
+                .accessibilityHidden(true)
+                .padding(.vertical, 2)
 
-                // Runway verdict (UI Spec §2.2a, REV-25; advisory voice v5.1/REV-34): two lines
-                // directly under the progress bar — line 1 the state-coloured verdict, line 2
-                // the muted clock-first detail. Supersedes the v4.6 weekly bar + runway timeline
-                // + subtitle slots.
-                // Absent on the §11.3 low-allowance shape (D-60, STEP_88) — the block is removed,
-                // not filled with a placeholder.
-                if let verdict = header.verdict {
-                    VStack(alignment: .leading, spacing: 2) {
-                        // The verdict shows its work (UI Spec Part 3 §5.3, D-73 — STEP_110): on a
-                        // computed family line 1 is a plain button that toggles the anatomy block
-                        // below; the only tell is an underline in the state colour while the
-                        // pointer rests on it. Condition verdicts keep the inert Text.
-                        if verdict.anatomy != nil {
-                            Button {
-                                if reduceMotion {
-                                    vm.togglePinnedAnatomy(tool)
-                                } else {
-                                    withAnimation(.easeInOut(duration: 0.12)) { vm.togglePinnedAnatomy(tool) }
-                                }
-                            } label: {
-                                verdictLine1(verdict, underline: hoveringVerdict || pinned)
-                                    .padding(.horizontal, 3)
-                                    .background(pinned ? Theme.blueBg : .clear,
-                                                in: RoundedRectangle(cornerRadius: 3))
-                                    .padding(.horizontal, -3)
-                            }
-                            .buttonStyle(.plain)
-                            .onHover(perform: verdictHoverChanged)
-                        } else {
-                            verdictLine1(verdict, underline: false)
-                        }
-                        // nil on the long-window calm family (REV-66/D-70) — the row is removed,
-                        // not dashed: the D-58 caption above already carries its only number.
-                        // E-08 (STEP_111, whole cards since REV-75/D-90 — STEP_130): the detail
-                        // line's card is *one card per verdict family*, so `detailLive` is the
-                        // entire body — lead, sentence and live segment, already filled — and
-                        // `card(.verdictDetail)` is nil by D-90. No `—` guard here: the formatter
-                        // already returns nil wherever line 2 reads `—`, and one rule owned in one
-                        // place is what keeps an inert target from recording a drop (STEP_133).
-                        if let line2 = verdict.line2 {
-                            HeaderCaptionText(text: line2, restColour: Theme.textTertiary)
-                                .explainable(.verdictDetail, body: verdict.detailLive?.text)
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
+            // Runway verdict (UI Spec §2.2a): line 1 the state-coloured verdict — the warning
+            // and its consequence, always above the fold — line 2 the muted clock-first detail.
+            // Absent on the §11.3 low-allowance shape (D-60).
+            if let verdict = header.verdict {
+                verdictBlock(verdict)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: HeaderHeightKey.self,
+                                               value: geo.frame(in: .named(Self.space)).maxY)
+                    })
+            }
+
+            // The long-limit strip (REV-96 §2.4): the week's verdict under a five-hour hero.
+            if let strip = header.longLimitStrip {
+                LongLimitStripView(strip: strip, card: registryCard(strip.explanation))
+            }
+
+            // The hero's own detail lines (STEP_178): its reset, or on a monthly meter the
+            // organisation-and-pace note. Each carries the card its retired row had.
+            ForEach(Array(header.heroDetails.enumerated()), id: \.offset) { _, detail in
+                if let element = detail.explanation {
+                    HeaderCaptionText(text: detail.text, restColour: Theme.textSecondary)
+                        .explainable(element, site: "hero detail",
+                                     body: registryCard(element))
+                } else {
+                    HeaderCaptionText(text: detail.text, restColour: Theme.textSecondary)
                 }
+            }
+        }
+    }
 
-                // The long-limit strip (UI Spec §2.2 / REV-96 §2.4 — STEP_195): one line
-                // directly under line 2, because the hero above answers *am I safe right now*
-                // and this answers *and is the week going to hold*. Absent in green, absent
-                // while stale, absent whenever the limit already has the hero — and when it is
-                // absent nothing reserves its height, so a calm header is unchanged to the pixel.
-                if let strip = header.longLimitStrip {
-                    LongLimitStripView(strip: strip, card: registryCard(strip.explanation))
-                }
+    /// The confirmed-charging lead (item 14): money used this month, its cap and who pays, then
+    /// the spent quota as a row below (drawn by `OverviewLimitsView`).
+    private func chargingLeadBlock(_ lead: ChargingLead) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                HeaderTitleText(text: lead.caption)
+                Spacer(minLength: 8)
+                planText
+            }
+            HStack(alignment: .lastTextBaseline) {
+                Text(lead.heroText)
+                    .font(.system(size: lead.amount == nil ? 20 : 30, weight: .semibold,
+                                  design: .rounded).monospacedDigit())
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityLabel(Text("\(lead.heroText) \(lead.amountLine)"))
+                    .accessibilityValue(Text(StatusDot.red.accessibilityStatusWord))
+                Spacer(minLength: 8)
+                emailText
+            }
+            Text(lead.amountLine)
+                .font(.callout)
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityHidden(true)
+            if let progress = lead.progress {
+                ProgressBarView(progress: progress, dot: .red)
+                    .accessibilityHidden(true)
+                    .padding(.vertical, 2)
+            }
+            Text(lead.payer)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(StatusDot.red.color)
+                .fixedSize(horizontal: false, vertical: true)
+            if let reset = lead.reset {
+                HeaderCaptionText(text: reset, restColour: Theme.textSecondary)
+            }
+        }
+    }
 
-                // The hero's own detail lines (STEP_178): its reset, or on a monthly meter the
-                // organisation-and-pace note. Each carries the card its retired row had.
-                ForEach(Array(header.heroDetails.enumerated()), id: \.offset) { _, detail in
-                    if let element = detail.explanation {
-                        HeaderCaptionText(text: detail.text, restColour: Theme.textTertiary)
-                            .explainable(element, site: "hero detail",
-                                         body: registryCard(element))
+    @ViewBuilder
+    private var heroNumber: some View {
+        if heroIsPlaceholder {
+            Text(header.heroText)
+                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.textTertiary)
+        } else {
+            // E-04 (STEP_111): the hero % explains itself; a placeholder hero does not.
+            Text(header.heroText)
+                .font(.system(size: 30, weight: .semibold, design: .rounded)
+                    .monospacedDigit())
+                .foregroundStyle(heroCue.color)
+                .explainable(header.heroExplanation,
+                             body: registryCard(header.heroExplanation),
+                             live: header.heroLive?.text,
+                             bridge: header.heroBridge?.text)
+                // STEP_180: the hero's colour is the account's status and nothing spoken
+                // carries it, so only the missing channel is added.
+                .accessibilityValue(Text(heroCue.accessibilityStatusWord))
+        }
+    }
+
+    /// The plan, quiet (item 14): plain text, not a pill — it names the subscription and
+    /// asserts nothing about the account's health.
+    private var planText: some View {
+        Text(header.planBadge)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Theme.textTertiary)
+    }
+
+    @ViewBuilder
+    private var emailText: some View {
+        if let email = header.email {
+            Text(email)
+                .font(.caption2)
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private func verdictBlock(_ verdict: HeaderVerdict) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // The verdict shows its work (UI Spec Part 3 §5.3): on a computed family line 1 is a
+            // plain button that toggles the anatomy card; condition verdicts keep the inert Text.
+            if verdict.anatomy != nil {
+                Button {
+                    if reduceMotion {
+                        vm.togglePinnedAnatomy(tool)
                     } else {
-                        HeaderCaptionText(text: detail.text, restColour: Theme.textTertiary)
+                        withAnimation(.easeInOut(duration: 0.12)) { vm.togglePinnedAnatomy(tool) }
                     }
+                } label: {
+                    verdictLine1(verdict, underline: hoveringVerdict || pinned)
+                        .padding(.horizontal, 3)
+                        .background(pinned ? Theme.blueBg : .clear,
+                                    in: RoundedRectangle(cornerRadius: 3))
+                        .padding(.horizontal, -3)
                 }
+                .buttonStyle(.plain)
+                .onHover(perform: verdictHoverChanged)
+            } else {
+                verdictLine1(verdict, underline: false)
+            }
+            // E-08: the detail line's card is one card per verdict family (`detailLive`).
+            if let line2 = verdict.line2 {
+                HeaderCaptionText(text: line2, restColour: Theme.textSecondary)
+                    .explainable(.verdictDetail, body: verdict.detailLive?.text)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
 
-                // Model-scoped constraints never replace the account summary (REV-94). They
-                // remain separately explainable and also remain present in Other Limits.
-                ForEach(header.modelWarnings, id: \.id) { warning in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(warning.headline)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(warning.cue.color)
-                        Text(warning.detail)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(Theme.tint(warning.cue), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(warning.cue.color).frame(width: 3)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .explainable(warning.explanation, site: "model warning",
-                                 body: registryCard(warning.explanation),
-                                 bridge: warning.explanationBridge?.text)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityValue(Text(warning.resetAccessibilityText ?? ""))
-                    .help(warning.resetAccessibilityText ?? warning.detail)
+    /// `Forecast details` / `Reading details` (item 14): closed by default. Closed, it keeps the
+    /// reading's age on the right — the source, once; a stale reading shows its dated source line
+    /// outright so its age is never hidden. Open, it shows the published burn with its unit and
+    /// interval, the verdict's own inputs (the weekly's used share against the week elapsed, or
+    /// the runway against the reset), and the source line.
+    @ViewBuilder
+    private var detailsDisclosure: some View {
+        let tag = header.sourceTag
+        let fact = header.detailsBurn
+        let anatomy = header.chargingLead == nil ? header.verdict?.anatomy : nil
+        Divider().overlay(Theme.borderLight)
+        DisclosureHeader(title: header.detailsTitle,
+                         titleFont: .system(size: 12, weight: .semibold),
+                         isExpanded: detailsExpanded,
+                         toggle: { detailsExpanded.toggle() }) {
+            if let age = tag?.age {
+                Text(age)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(tag?.ageIsAmber == true ? StatusDot.amber.color
+                                                             : Theme.textTertiary)
+                    .accessibilityLabel(Text("Read \(age)"))
+                    .accessibilityValue(Text(tag?.ageIsAmber == true ? "older than expected" : ""))
+            }
+        }
+        if let tag, tag.age == nil, !detailsExpanded {
+            SourceTagView(tag: tag)
+        }
+        if detailsExpanded {
+            VStack(alignment: .leading, spacing: 5) {
+                headerFactLine(fact)
+                if let anatomy {
+                    VerdictAnatomyView(anatomy: anatomy, chrome: false)
                 }
-
-                // `Quota burn` → `Low · 0.9%/min` — one compact line, naming its own interval
-                // when that is not the hero's (Baseline §15.2). An `.inapplicable` fact is hidden,
-                // not dashed. Where usage came from is not the header's: the Elsewhere estimate is
-                // a row of the Usage breakdown section.
-                VStack(alignment: .leading, spacing: 3) {
-                    headerFactLine(header.accountBurn)
-                }
-
-                if let tag = header.sourceTag {
+                if let tag {
                     SourceTagView(tag: tag)
                 }
-                // D-08 header extra-usage alert row retired in v4.8 (REV-29): dollars live only in
-                // the §2.4a Usage-credits card; the verdict line above carries the dollarless urgency.
             }
+            .transition(reduceMotion ? .identity : .opacity)
+        }
     }
 
     /// One header fact. An `.inapplicable` fact renders nothing — the shape cannot support the
@@ -322,11 +389,12 @@ struct HeaderSectionView: View {
             // an amount (D-24).
             if verdict.moneyPrefix, let money = Theme.money(.charging) {
                 Text(verdict.moneySymbol)
-                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .font(.callout.weight(.semibold).monospacedDigit())
                     .foregroundStyle(money)
             }
             Text(verdict.line1)
-                .font(.caption.weight(.medium))
+                .font(.callout.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(verdict.colour.color)
                 .underline(underline, color: verdict.colour.color)
         }
@@ -363,6 +431,8 @@ private struct HeaderFactRow: View {
 struct VerdictAnatomyView: View {
     let anatomy: VerdictAnatomy
     var pinned: Bool = false
+    /// `false` inside `Forecast details` (item 14): the same rows, inline, without the card.
+    var chrome: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -388,13 +458,33 @@ struct VerdictAnatomyView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .hoverCardChrome()
+        .modifier(AnatomyChrome(enabled: chrome))
     }
 
     private func emphasised(_ markdown: String) -> AttributedString {
         (try? AttributedString(markdown: markdown,
                                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(markdown)
+    }
+}
+
+private struct AnatomyChrome: ViewModifier {
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled { content.hoverCardChrome() } else { content }
+    }
+}
+
+/// The overview's title line (item 14): the limit or state the number below describes.
+private struct HeaderTitleText: View {
+    let text: String
+    @Environment(\.explanationHovered) private var hovered
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .explanationLabelTell(hovered, restColour: Theme.textPrimary)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -442,7 +532,7 @@ private struct HeaderCaptionText: View {
         Text(text)
             .explanationLabelTell(hovered, restColour: restColour)
             .monospacedDigit()
-            .font(.caption2)
+            .font(.subheadline)
     }
 }
 

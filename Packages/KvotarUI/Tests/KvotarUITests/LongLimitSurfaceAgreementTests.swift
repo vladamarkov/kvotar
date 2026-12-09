@@ -258,7 +258,9 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     func testTheBlockHintQuotesTheBlockingLimitsReset() {
         let f = LongLimitFixture.claudeWeeklySpent
         let hint = f.claude.recommendation ?? ""
-        XCTAssertTrue(hint.contains("3 days"), hint)
+        // Item 14: the hint names the weekly and leaves the time to the verdict below — one
+        // answer to "when does this end", and never the five-hour countdown.
+        XCTAssertTrue(hint.contains("until the weekly resets"), hint)
         XCTAssertFalse(hint.contains("min"), "the five-hour countdown has no business here: \(hint)")
         // And the header above it names the same reset — one answer to "when does this end".
         XCTAssertEqual(f.header?.verdict?.line1, "Weekly quota exhausted.")
@@ -287,21 +289,22 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         // … and the credits-paying frame states the date, with the countdown left to the banner.
         let charging = LongLimitFixture.claudeTeamWeeklySpentCharging
         XCTAssertTrue((charging.header?.verdict?.line2 ?? "").contains("weekly resets "))
-        XCTAssertTrue(charging.claude.recommendation?.hasSuffix("Window resets in 38h 0m.") == true,
-                      charging.claude.recommendation ?? "—")
+        // Item 14: charging leads with the money; the spent weekly keeps its reset on its row.
+        XCTAssertNil(charging.claude.recommendation)
+        XCTAssertTrue(charging.header?.chargingLead?.quotaRow?.reset?.hasPrefix("resets ") == true)
     }
 
     /// The banner under a weekly block names the weekly and speaks in hours (STEP_223) — it read
     /// `until the window resets in 444 min` on the tester's build 16.
     func testTheBlockBannerNamesTheWeeklyInHours() {
         XCTAssertEqual(LongLimitFixture.claudeTeamWeeklySpentCreditsSwitchedOff.claude.recommendation,
-                       "New requests are blocked until the weekly resets in 7h 24m. "
+                       "New requests are blocked until the weekly resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(LongLimitFixture.claudeTeamWeeklySpentCapReached.claude.recommendation,
-                       "New requests are blocked until the weekly resets in 18h 7m. "
+                       "New requests are blocked until the weekly resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(LongLimitFixture.claudeWeeklySpent.claude.recommendation,
-                       "New requests are blocked until the weekly resets in 3 days. "
+                       "New requests are blocked until the weekly resets. "
                        + "Any task currently running can complete.")
     }
 
@@ -327,8 +330,10 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     /// Frame A: the weekly is spent and the organization is paying.
     func testFrameAWeeklySpentCharging() {
         let f = LongLimitFixture.claudeTeamWeeklySpentCharging
-        XCTAssertEqual(f.menuBar.fullString, "CL ⚠wk 0% ↻38h00m")
-        XCTAssertEqual(f.menuBar.glyph, .charging)
+        // Item 14: confirmed paying, the currency symbol takes the percentage slot, once.
+        XCTAssertEqual(f.menuBar.fullString, "CL € ↻38h00m")
+        XCTAssertEqual(f.menuBar.percentTone, .money)
+        XCTAssertEqual(f.menuBar.glyph, MoneyGlyph.none)
         XCTAssertEqual(f.menuBar.moneySymbol, "€")
         XCTAssertEqual(f.menuBar.dot, .red)
         XCTAssertEqual(f.header?.limit?.id, .secondaryWindow)
@@ -342,7 +347,13 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         XCTAssertEqual(card?.status.dot, .red)
         XCTAssertTrue(card?.rows.first?.value.hasPrefix("€29.96 of €70.00 · resets ") == true)
         XCTAssertEqual(card?.subLine, "Paid by your organization at API rates.")
-        XCTAssertTrue((f.claude.recommendation ?? "").hasPrefix("Operating on usage credits."))
+        let lead = f.header?.chargingLead
+        XCTAssertEqual(lead?.amount, "€29.96")
+        XCTAssertEqual(lead?.amountLine, "used this month · €70.00 cap")
+        XCTAssertEqual(lead?.payer, "Your organization is paying for new requests.")
+        XCTAssertEqual(lead?.reset?.hasPrefix("Credit cap resets "), true)
+        XCTAssertEqual(lead?.quotaRow?.id, .secondaryWindow)
+        XCTAssertNil(f.claude.recommendation, "the lead replaces the restating banner")
     }
 
     /// Frame B — the bundle's moment: an ordinary weekly block, held, plus the one muted line.

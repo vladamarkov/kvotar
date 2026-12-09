@@ -11,10 +11,10 @@ read_when: Changing PopoverView, ClaudePopoverContent, CodexPopoverContent, Stat
    recommendation, because both notes describe the account's own allowance. The record's order
    has the recommendation directly under the header. The maintainer keeps it where it is for now
    and will decide later: keep, or move it below the recommendation?
-2. **Term: `LOCAL ACTIVITY · ESTIMATED VALUE`.** The value section's title says *estimated
-   value*; [estimated value](estimated-value.md#rejected-alternatives) calls `Est. token value`
-   the one label, and the Codex credits section uses it. This is one of the open term
-   differences; the page describes today's code and does not settle it.
+2. **Term: `Estimated token value`.** Settled by the maintainer's compact-popover approval
+   (2026-12-09): the value disclosure is titled `Estimated token value`, subtitled
+   `Local usage at published API rates · USD`. The Codex credits section still says
+   `Est. token value`; aligning it is not part of that change.
 3. **Term: "Spend control" in recommendation copy.** The generic spend-control box reads
    `Spend control limit reached. …`, using the words as a condition, while
    [state](state.md#the-states) names a state *Spend control*. Also one of the open term
@@ -245,13 +245,12 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | # | Section | Shown | Content owned by |
 |---|---|---|---|
 | 0 | The "since you last looked" line | Only on the open where it passed its gate | [explanations](explanations.md) |
-| 1 | Header | Always | [account summary](account-summary.md) |
+| 1 | Overview: the header, then every other limit as a row, then `Forecast details` / `Reading details` | Always | [account summary](account-summary.md); the compact layout below |
 | 2 | Codex notes card (Codex tab only) | On the low-allowance shape, or a null window without a monthly limit | This page, below |
 | 3 | Recommendation | When the builder returns a sentence | This page, below |
-| 4 | `OTHER LIMITS` | When there is any limit besides the hero | [account summary](account-summary.md) |
-| 5 | `USAGE BREAKDOWN · <PERIOD>` | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
-| 6 | `LOCAL ACTIVITY · ESTIMATED VALUE` | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
-| 7 | Credits: `USAGE CREDITS` card (Claude) or `CREDITS / SPEND` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
+| 4 | `Usage breakdown` disclosure, open by default | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
+| 5 | `Estimated token value` disclosure, closed by default | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
+| 6 | Credits: `Usage credits` disclosure (Claude) or `Credits / spend` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
 | 8 | `History · last 30 days ›` footer | Always | This page, below |
 
 (`Packages/KvotarUI/Sources/KvotarUI/Views/ClaudePopoverContent.swift`,
@@ -336,12 +335,12 @@ A short piece of advice, one to three sentences, in a tinted box with a warning 
 
 | State or condition | Tool | Severity | Copy |
 |---|---|---|---|
-| Credits paying | Claude | warning | `Operating on usage credits. $3.20 of $20.00 used this month · still accruing. Window resets in 2h 10m.` The amounts clause falls back to the used amount alone, or to `Charges are accruing` |
-| At risk | both | danger | `Finish your current task and pause new prompts. Quota resets at 4:10 pm — 58 minutes away.` |
+| Credits paying | Claude | — | No box since item 14: the overview leads with the charging lead (amount, cap, payer), which is what the box restated. The builder still composes `Operating on usage credits. …`; `claude()` drops it while the lead shows |
+| At risk | both | danger | `Finish your current task and pause new prompts.` The stop and reset clocks are the verdict's (item 14) |
 | Bad timing | both | danger | `With 13% left and 3h 25m until reset, you risk hitting the limit before your quota refreshes.` |
 | Over quota | Codex | danger | `New Codex requests are blocked until the weekly resets in 2 days.` |
 | Over quota, credits used earlier, now off | Claude | danger | `Credits were used earlier this window ($3.20 of $20.00 · last observed). New requests are now blocked. Window resets in 48m.` |
-| Over quota, no credits | Claude | danger | `New requests are blocked until the 5-hour window resets in 48m. Any task currently running can complete.` |
+| Over quota, no credits | Claude | danger | `New requests are blocked until the 5-hour window resets. Any task currently running can complete.` The time to the reset is the verdict's line 2, stated once (item 14) |
 | Spend control, monthly layout | Codex | danger | `Monthly workspace limit reached. New requests are blocked until the limit resets Aug 1 — 16d away.` |
 | Spend control with a monthly limit | Claude | danger | `Monthly spend limit reached — ask your workspace admin. Resets Aug 1.` |
 | Spend control, otherwise | Codex (and, if reachable, Claude without a monthly limit) | danger | `Spend control limit reached. New Codex requests may be blocked until credits are replenished.` |
@@ -466,10 +465,41 @@ newest request in the period, and only on a shown row. It is neutral grey, never
 and VoiceOver reads it as `Most recently observed activity`. Reason: it means observed recency,
 not a running process or editor focus.
 
-**`LOCAL ACTIVITY · ESTIMATED VALUE`** shows the `Today`, `7-day` and `30-day` rows and the value
-note under them, on every plan, whatever period the breakdown shows. What the rows and the note
-say is [estimated value's](estimated-value.md#spans-and-where-each-figure-shows). The title is
-Question 2.
+**`Estimated token value`** is a disclosure, closed by default, subtitled
+`Local usage at published API rates · USD`. Open, it shows the `Today`, `7-day` and `30-day` rows
+and the value note under them, on every plan, whatever period the breakdown shows. What the rows
+and the note say is [estimated value's](estimated-value.md#spans-and-where-each-figure-shows).
+
+## The compact layout (item 14)
+
+The maintainer approved the compact design on 2026-12-09. Section titles are sentence case in
+primary ink, separated by fine dividers on the warm neutral palette, with a 14 pt inset.
+
+- **Overview.** The caption (`Weekly quota left`) is the title above the hero number, the plan is
+  quiet text at the right, the email under it. Under the verdict, every other limit is a row:
+  label naming its window (`5-hour quota`, `Fable weekly quota`), value saying `left`, reset (and
+  any state words) on a muted line beneath. A model window at its warning line or used up is a
+  tinted row in its tone; a healthy one is quiet. A warned window reads before its healthy
+  companion. These rows replace the `OTHER LIMITS` section and are visible with every disclosure
+  closed. (`OverviewLimitsView` in `OtherLimitsSectionView.swift`.)
+- **Forecast details / Reading details.** A closed disclosure at the foot of the overview, the
+  reading's age at its right (a stale reading shows its dated source line outright). Open: the
+  published burn of the leading limit only (`HeaderSection.detailsBurn`), the verdict's inputs
+  (`VerdictAnatomyView`, inline), and the source line. Titled `Reading details` for a block, a
+  spend stop, a charging lead, or when there is nothing forecast (`HeaderSection.detailsTitle`).
+- **Charging lead.** While credits are confirmed paying on a fresh reading the overview opens on
+  `Usage credits · Charging now`, the amount used this month, the cap, who pays, and the cap's
+  reset where known (`ChargingLead`). The spent quota follows as a row with its reset; other rows
+  say `Included usage resumes at the weekly reset` instead of `blocked`. A spent cap, credits off,
+  armed credits, a prepaid balance alone and any stale reading keep the quota lead.
+- **Disclosures.** `Usage breakdown` opens expanded; `Token details` (recent local rate, cache
+  hit), `Estimated token value` and `Forecast details` start closed. The Claude credits card is a
+  disclosure titled `Usage credits · <status>` (`Usage credit details` while charging, since the
+  lead already says it) that keeps a reported prepaid balance visible while closed; only armed
+  credits open it by default (`CreditsCardSection.startsExpanded`). Open or closed is transient view
+  state, reset with the tab; nothing is stored.
+- **Segmented choices.** The period and `By product | By project` switches are buttons on a
+  recessed track; the selected one is medium gray with white text (`CompactSegments`).
 
 Tests: `DisplayFormatterLocalActivityTests`, `DisplayFormatterElsewhereRowTests`,
 `UsageBreakdownPeriodsTests`, `UsageBreakdownOverflowTests`, `AppViewModelUsageBreakdownTests`.

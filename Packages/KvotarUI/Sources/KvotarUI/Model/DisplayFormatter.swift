@@ -66,6 +66,36 @@ public enum DisplayFormatter {
                                    glyph: MoneyGlyph = .none,
                                    decision: DisplayDecision? = nil,
                                    now: Date = Date()) -> ToolMenuBarDisplay {
+        let display = quotaMenuBar(tool: tool, state: state, snapshot: snapshot,
+                                   forecast: forecast, glyph: glyph, decision: decision, now: now)
+        return chargingMenuBar(display, tool: tool, snapshot: snapshot)
+    }
+
+    /// Item 14: while usage credits are **confirmed paying** on this live reading, the percentage
+    /// slot shows the account's currency symbol in the charging colour — `CL € ↻38h00m` — and the
+    /// trailing glyph is not drawn a second time. Keyed on the reading's own money state, not on
+    /// the held glyph, so the percentage returns on the first reading that stops charging (a
+    /// spent cap, credits switched off) while the glyph's own two-poll hold runs on unchanged.
+    /// The stale path (`staleMenuBar`) never comes here. The symbol is never wider than the
+    /// percentage it replaces, so the item does not grow.
+    static func chargingMenuBar(_ display: ToolMenuBarDisplay, tool: Tool,
+                                snapshot: QuotaSnapshot?) -> ToolMenuBarDisplay {
+        guard tool == .claude, MoneyModel.moneyState(snapshot: snapshot) == .charging
+        else { return display }
+        return ToolMenuBarDisplay(prefix: display.prefix, dot: display.dot,
+                                  percentText: display.moneySymbol, timeSlot: display.timeSlot,
+                                  glyph: .none, moneySymbol: display.moneySymbol,
+                                  longLimits: display.longLimits,
+                                  timeSlotTone: display.timeSlotTone,
+                                  timeSlotReserve: display.timeSlotReserve,
+                                  percentTone: .money)
+    }
+
+    /// The quota reading the bar shows before the charging replacement above.
+    private static func quotaMenuBar(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                                     forecast: Forecast?, glyph: MoneyGlyph,
+                                     decision: DisplayDecision?,
+                                     now: Date) -> ToolMenuBarDisplay {
         // The reading's one decision — handed in by the view model, which gives the popover the
         // same value; derived here from the same inputs where no caller has one.
         let decision = decision ?? displayDecision(state: state, snapshot: snapshot,
@@ -605,16 +635,24 @@ public enum DisplayFormatter {
             : (snapshot?.source == .oauth ? "Source: Claude Code" : "Source: Claude account")
         let quotaTag = sourceTag(base: sourceName + (connection?.isHistorical == true ? " · historical reading" : ""), asOf: pollAsOf,
                                  staleAsOf: staleAsOf, now: now)
+        var claudeHeader = header(tool: .claude, state: state, snapshot: rendered,
+                                  forecast: forecast,
+                                  staleAsOf: staleAsOf, nullWindowObsolete: nullWindowObsolete,
+                                  freezeReason: freezeReason, accountBurn: burnFact,
+                                  selection: selection,
+                                  sourceTag: quotaTag, now: now)
+        // Item 14: while credits are confirmed paying the overview leads with the money. Its
+        // recommendation only restated the amount and the reset the lead and rows now show.
+        claudeHeader.chargingLead = chargingLead(snapshot: rendered, selection: selection,
+                                                 state: state, staleAsOf: staleAsOf,
+                                                 readingAt: polledAt, now: now)
+        let charging = claudeHeader.chargingLead != nil
         return ClaudeDisplayState(
             dot: dot, phase: .content,
-            header: header(tool: .claude, state: state, snapshot: rendered, forecast: forecast,
-                           staleAsOf: staleAsOf, nullWindowObsolete: nullWindowObsolete,
-                           freezeReason: freezeReason, accountBurn: burnFact,
-                           selection: selection,
-                           sourceTag: quotaTag, now: now),
+            header: claudeHeader,
             creditsCard: creditsCard(snapshot: rendered, forecast: forecast,
                                      pollAsOf: pollAsOf, staleAsOf: staleAsOf, now: now),
-            recommendation: rec?.text,
+            recommendation: charging ? nil : rec?.text,
             recommendationSeverity: rec?.severity ?? .warning,
             recommendationURL: monthlyNearCap(rendered) != nil ? manageCreditsURL : nil,
             sourceFreeze: freezeReason == .credentialExpired && snapshot?.source == .claudeApp
@@ -622,6 +660,7 @@ public enum DisplayFormatter {
             otherLimits: otherLimitsSection(selection, tool: .claude, state: state,
                                             snapshot: rendered, sourceTag: quotaTag,
                                             staleAsOf: staleAsOf, readingAt: polledAt,
+                                            creditsPaying: charging,
                                             now: now),
             // The Usage breakdown section: the selected period's report, today's for the value
             // rows — never the window-anchored attribution above, whose population differs.
@@ -1218,7 +1257,12 @@ public enum DisplayFormatter {
         // `No active session` or a monthly balance. A confirmed weekly block stays ahead of the
         // reconnecting and sign-in-expired lines too — a block cannot un-happen while you wait.
         if case .weeklyLead(let lead) = selection.heroReason, lead != .blocked {
-            return weeklyLeadVerdict(lead, reset: selection.hero?.resetsAt, now: now)
+            // Item 14: the weekly's own evidence — quota used against the week elapsed — is
+            // the verdict's anatomy, so `Forecast details` never shows the five-hour burn here.
+            return weeklyLeadVerdict(lead, reset: selection.hero?.resetsAt,
+                                     anatomy: weeklyAnatomy(snapshot: snapshot, util: util,
+                                                            now: now),
+                                     now: now)
         }
         // A weekly-only plan's week in the hero while a monthly pool owns the warning: its
         // verdict is its **own current** tier, the colour it already wears — never the held row's
@@ -1410,7 +1454,8 @@ public enum DisplayFormatter {
             let stops = Fmt.clockDay(now.addingTimeInterval(runway * 60), from: now)
             var tokens = ["stops ~\(stops)"]
             if let clock { tokens.append("resets \(clock)") }
-            tokens.append("runway ~\(runwayText)")
+            // Item 14: the raw runway lives in Forecast details (the anatomy); line 1 already
+            // states it as the consequence, so line 2 keeps the two clocks.
             return HeaderVerdict(line1: line1, colour: colour,
                                  line2: tokens.joined(separator: " · "),
                                  family: .exhaustion,
@@ -1482,7 +1527,7 @@ public enum DisplayFormatter {
             var tokens: [String] = []
             if let clock { tokens.append("resets \(clock)") }
             if let countdown { tokens.append("in \(countdown)") }
-            tokens.append("runway ~\(runwayText)")
+            // Item 14: the raw runway is in Forecast details, not on the overview.
             let family: VerdictFamily = colour != .green ? .held : .resetsFirst
             // The D-46 held row shares `resetsFirst`'s card: both say the reset arrives first,
             // and D-90 lists the held row under that variant rather than giving it its own.
@@ -1521,17 +1566,21 @@ public enum DisplayFormatter {
     /// to the weekly reset, in the display's time words (a countdown under 48 hours, whole days
     /// rounded up above).
     static func weeklyLeadVerdict(_ lead: WeeklyLead, reset: Date?,
+                                  anatomy: VerdictAnatomy? = nil,
                                   now: Date) -> HeaderVerdict {
-        let line2 = reset
-            .flatMap { weeklyResetPhrase($0, now: now) }
-            .map { "\($0) until the weekly reset" }
+        // Item 14: the reset once, with its date and the time left — `Resets Sep 14 · in 4 days`.
+        let line2 = reset.flatMap { at in
+            weeklyResetPhrase(at, now: now).map { "Resets \(Fmt.monthDay(at)) · in \($0)" }
+        }
         switch lead {
         case .aheadOfPace:
             return HeaderVerdict(line1: "At this week’s pace, it will run out before reset.",
-                                 colour: .amber, line2: line2, family: .weeklyWarning)
+                                 colour: .amber, line2: line2, family: .weeklyWarning,
+                                 anatomy: anatomy)
         case .nearlySpent, .blocked:
             return HeaderVerdict(line1: "Nearly spent. At this week’s pace, it will run out early.",
-                                 colour: .red, line2: line2, family: .weeklyWarning)
+                                 colour: .red, line2: line2, family: .weeklyWarning,
+                                 anatomy: anatomy)
         }
     }
 
@@ -2569,7 +2618,6 @@ public enum DisplayFormatter {
         // saying `resets Sep 12 · in 3d`. Outside a block the primary's reset is the subject of
         // every row here and is unchanged.
         let reset = snapshot?.blockEpisode?.limitResetsAt ?? snapshot?.primaryResetsAt
-        let resetMinutes = reset.flatMap { $0 > now ? Int($0.timeIntervalSince(now) / 60) : nil }
         // D-63: the hint strings follow D-59's magnitude rule — whole days at ≥ 48h. `Fmt.daysLong`
         // is D-59's single source of magnitude, so this line and the §2.3 reset row can never
         // disagree about one reset. Long form rather than the compact `29d`: these are sentences,
@@ -2582,7 +2630,6 @@ public enum DisplayFormatter {
         // "58 minutes".
         let resetPhrase = resetLong
             ?? reset.flatMap { Fmt.countdown(to: $0, from: now, spaced: true) }
-        let resetPhraseSpelled = resetLong ?? resetMinutes.map { "\($0) minutes" }
         let resetsClause = resetPhrase.map { " Window resets in \($0)." } ?? ""
         // The banner names the limit the episode says is blocking (STEP_223). A primary is called
         // five-hour only where it is one — Codex plans report 7- and 30-day primaries — and with
@@ -2630,11 +2677,9 @@ public enum DisplayFormatter {
 
         switch state {
         case .atRisk:
-            var text = "Finish your current task and pause new prompts."
-            if let reset, let phrase = resetPhraseSpelled {
-                text += " Quota resets at \(Fmt.clock(reset)) — \(phrase) away."
-            }
-            return (text, .danger)
+            // Item 14: the advice alone — the verdict above already states when requests stop
+            // and when the quota resets, so the box no longer repeats the clock.
+            return ("Finish your current task and pause new prompts.", .danger)
         case .badTiming:
             let pct = snapshot?.primaryUsedPct.map { "\(Fmt.percentLeft($0)) left" } ?? "your current usage"
             // D-63: `Fmt.countdown` yields the compact `29d` above 48h, which would put "29 days"
@@ -2656,10 +2701,10 @@ public enum DisplayFormatter {
                 return ("Credits were used earlier this window (\(amounts) · last observed). "
                     + "New requests are now blocked.\(resetsClause)", .danger)
             }
-            // Claude case 3 — hard block, no credits.
-            return ("New requests are blocked until \(blockedLimitName) resets"
-                + (resetPhrase.map { " in \($0)" } ?? "")
-                + ". Any task currently running can complete.", .danger)
+            // Claude case 3 — hard block, no credits. The recovery is named here and timed once,
+            // on the verdict's detail line above (item 14).
+            return ("New requests are blocked until \(blockedLimitName) resets. "
+                + "Any task currently running can complete.", .danger)
         case .spendControl:
             // §2.8 REV-38: in the monthly layout the copy names the recovery — the block
             // finally has a real reset date (`individual_limit.reset_at`).

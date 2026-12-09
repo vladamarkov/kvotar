@@ -6,10 +6,38 @@ import SwiftUI
 /// mixed-provenance source stamp. Real billed money, not est. token value (§2.4a.3). Pure rendering.
 struct CreditsCardSectionView: View {
     let section: CreditsCardSection
+    /// Item 14: `nil` follows `section.startsExpanded` (idle, off and charging cards closed);
+    /// a click sets it for as long as the popover shows this tab. Never persisted.
+    @State private var expandedOverride: Bool?
+
+    private var expanded: Bool { expandedOverride ?? section.startsExpanded }
 
     var body: some View {
-        SectionCard(title: section.title) {
+        SectionCard {
+            DisclosureHeader(title: section.summaryTitle, isExpanded: expanded,
+                             toggle: { expandedOverride = !expanded }) {
+                // A reported prepaid balance stays readable while the card is closed.
+                if let detail = section.summaryDetail {
+                    Text(detail)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            if expanded {
+                expandedContent
+            }
+        }
+    }
+
+    private var expandedContent: some View {
             VStack(alignment: .leading, spacing: 4) {
+                if section.title != "Usage credits" {
+                    // `Usage credits · set by your organization` — who set it, once.
+                    Text(section.title)
+                        .font(.caption)
+                        .foregroundStyle(Theme.textTertiary)
+                }
                 RowView(row: section.status)
                 ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
                     RowView(row: row)
@@ -33,7 +61,6 @@ struct CreditsCardSectionView: View {
                 }
                 SourceTagView(tag: section.sourceTag)
             }
-        }
     }
 
     /// §2.4a.2: the imminent backstop sub-line is amber (warning); the calm backstop line and the

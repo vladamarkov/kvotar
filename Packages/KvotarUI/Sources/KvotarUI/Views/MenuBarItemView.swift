@@ -301,6 +301,16 @@ struct MenuBarLineView: View {
 
     private var font: Font { .system(size: size, weight: .regular).monospacedDigit() }
 
+    /// Red for the weekly's held shapes, the charging colour for the currency symbol that stands
+    /// in for the percentage while credits pay (item 14), ordinary ink otherwise.
+    private func percentInk(_ tone: MenuBarPercentTone) -> Color {
+        switch tone {
+        case .plain: return Color.primary
+        case .alert: return Theme.menuBarStatus(.red)
+        case .money: return Theme.money(.charging) ?? Theme.menuBarStatus(.red)
+        }
+    }
+
     /// The steady string as three columns (owner ruling 2026-12-08): a prefix column as wide as
     /// the wider of the two prefixes, a percentage column as wide as the widest of `100%` and
     /// every displayed row's percentage, and the slot. In the stacked mode both rows therefore
@@ -318,9 +328,10 @@ struct MenuBarLineView: View {
                 ForEach(Self.distinct([Self.percentTemplate] + percentTemplates), id: \.self) {
                     Text($0).font(font).hidden()
                 }
-                Text(fields.percent).font(font)
-                    .foregroundStyle(fields.percentTone == .alert
-                                     ? Theme.menuBarStatus(.red) : Color.primary)
+                Text(fields.percent)
+                    .font(fields.percentTone == .money
+                          ? .system(size: size, weight: .semibold).monospacedDigit() : font)
+                    .foregroundStyle(percentInk(fields.percentTone))
             }
             // The column stays while it has a width to keep, even with nothing in it — a
             // five-hour window with no reset has no countdown to fall back to when a weekly

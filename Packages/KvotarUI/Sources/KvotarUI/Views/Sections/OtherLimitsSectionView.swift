@@ -1,39 +1,38 @@
 import SwiftUI
 
-/// `OTHER LIMITS` (UI Spec §REV92 — STEP_178): every limit the header is *not* describing, each
-/// exactly once. Account limits first as plain rows, then one group per model allowance with each
-/// reported window as its own row — a weekly-only main allowance and a model's five-hour plus
-/// weekly windows coexist, and neither implies the other. The section is suppressed entirely when
-/// there is nothing to list, so an empty block never reads as a failed fetch.
-///
-/// It replaced two things at the cutover: the always-shown Account-quota row list, and the
-/// collapsed `+ N model limits` disclosure that hid a model's windows behind a chevron.
-struct OtherLimitsSectionView: View {
-    let section: OtherLimitsSection
+/// The overview's limit rows (item 14, formerly the `OTHER LIMITS` section): every limit the
+/// hero is *not* describing, each exactly once — account limits first, then one group per model
+/// allowance with each reported window as its own row. They sit inside the overview so they stay
+/// visible with every disclosure closed, including while credits pay (`leadRow` is then the spent
+/// quota the charging lead replaced). Their source is the overview's own, stated once there.
+struct OverviewLimitsView: View {
+    var leadRow: OtherLimitRow? = nil
+    let section: OtherLimitsSection?
 
     var body: some View {
-        SectionCard(title: "Other limits") {
-            ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
+        VStack(alignment: .leading, spacing: 0) {
+            if let leadRow {
+                OtherLimitRowView(row: leadRow)
+            }
+            ForEach(Array((section?.rows ?? []).enumerated()), id: \.offset) { _, row in
                 OtherLimitRowView(row: row)
             }
-            ForEach(Array(section.modelGroups.enumerated()), id: \.offset) { _, group in
-                VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array((section?.modelGroups ?? []).enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 0) {
                     if group.showsHeading {
                         Text(group.name)
-                            .font(.caption.weight(.medium))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .padding(.top, 8)
+                            .accessibilityAddTraits(.isHeader)
                     }
                     ForEach(Array(group.rows.enumerated()), id: \.offset) { _, row in
                         OtherLimitRowView(row: row)
-                            .padding(.leading, group.showsHeading ? 12 : 0)
+                            .padding(.leading, group.showsHeading ? 10 : 0)
                     }
                 }
-                .padding(.top, 2)
-            }
-            if let tag = section.sourceTag {
-                SourceTagView(tag: tag)
             }
         }
     }
@@ -67,20 +66,32 @@ private struct OtherLimitRowView: View {
                                  body: card(row.explanation),
                                  live: row.explanationLive?.text,
                                  bridge: row.explanationBridge?.text)
-                if let reset = row.reset {
-                    resetText(reset)
-                }
                 Spacer(minLength: 8)
-                if let cue = row.cue {
+                if let cue = row.cue, !row.isModelWarning, cue != .green {
                     StatusDotView(dot: cue, diameter: 6)
+                        .accessibilityHidden(true)
                 }
                 Text(row.value)
-                    .font(.callout.weight(.medium))
+                    .font(.callout.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(valueColour)
                     .multilineTextAlignment(.trailing)
+                    // The tone is a colour; spoken, it is said in words.
+                    .accessibilityValue(Text(row.cue.map(\.accessibilityStatusWord) ?? ""))
             }
             .fixedSize(horizontal: false, vertical: true)
+            // `Running low · only this model · resets Sep 14` — the model's own state in words,
+            // then the reset, on one muted line under the label.
+            if row.note != nil || row.reset != nil {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    if let note = row.note {
+                        detailText(row.reset == nil ? note : "\(note) · ")
+                    }
+                    if let reset = row.reset {
+                        resetText(reset)
+                    }
+                }
+            }
             // `$69.16 of $120.00` — the money meter's own amounts beside its percentage.
             if let detail = row.detail {
                 detailText(detail)
@@ -95,22 +106,37 @@ private struct OtherLimitRowView: View {
                 }
             }
         }
-        // The chip is drawn *behind* the row and bleeds into the section's own padding, so the
-        // highlight reads as a lifted row rather than as a box someone drew inside the list.
+        .padding(.vertical, row.isModelWarning ? 7 : 5)
+        .padding(.horizontal, row.isModelWarning ? 10 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // A model allowance at its warning line or used up is a tinted row in its own tone, with
+        // a leading edge in the same hue (item 14); a healthy one stays a quiet row. The row the
+        // §2.2 strip is about sits on a faint neutral chip.
         .background {
-            if row.isHighlighted {
+            if row.isModelWarning, let cue = row.cue {
+                RoundedRectangle(cornerRadius: 6).fill(Theme.tint(cue))
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(cue.color).frame(width: 3)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if row.isHighlighted {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(Theme.rowHighlight)
-                    .padding(.vertical, -2)
                     .padding(.horizontal, -7)
+            }
+        }
+        .padding(.vertical, row.isModelWarning ? 3 : 0)
+        .overlay(alignment: .top) {
+            if !row.isModelWarning {
+                Rectangle().fill(Theme.borderLight).frame(height: 1)
             }
         }
     }
 
     @ViewBuilder
     private func resetText(_ reset: String) -> some View {
-        let text = Text("· \(reset)")
-            .font(.caption2)
+        let text = Text(row.note == nil ? Self.capitalisedFirst(reset) : reset)
+            .font(.caption)
             .foregroundStyle(Theme.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
             .help(row.resetAccessibilityText ?? reset)
@@ -122,9 +148,14 @@ private struct OtherLimitRowView: View {
         }
     }
 
+    /// `resets 6:12 am` reads as a line of its own under the label: `Resets 6:12 am`.
+    static func capitalisedFirst(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
+    }
+
     private func detailText(_ text: String) -> some View {
         Text(text)
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(Theme.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -144,7 +175,7 @@ private struct OtherLimitLabel: View {
         Text(text)
             .font(.callout)
             .explanationLabelTell(hovered,
-                                  restColour: blocked ? Theme.textTertiary : Theme.textSecondary)
+                                  restColour: blocked ? Theme.textTertiary : Theme.textPrimary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

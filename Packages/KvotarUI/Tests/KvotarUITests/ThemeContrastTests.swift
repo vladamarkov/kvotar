@@ -228,6 +228,13 @@ final class ThemeContrastTests: XCTestCase {
 
     /// Selection is neutral by REV-92 §4 — the active-tab underline must not be a status hue, or
     /// the tab bar starts making a claim the dot beside it also makes.
+    /// Item 14's segmented choices: white text on the medium-gray selected segment, and the
+    /// unselected labels on the recessed track, both readable in both modes.
+    func testCompactSegmentsAreReadable() {
+        assertReadable(Theme.segmentSelectedText, on: Theme.segmentSelected, "selected segment")
+        assertReadable(Theme.textSecondary, on: Theme.segmentTrack, "unselected segment")
+    }
+
     func testTabUnderlineIsNeutralAndVisible() {
         for hue in [Theme.green, Theme.amber, Theme.red, Theme.blue] {
             for dark in [false, true] {

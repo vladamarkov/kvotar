@@ -325,6 +325,10 @@ public struct OtherLimitRow: Sendable, Equatable {
     /// True on a stale weekly row (owner ruling 2026-12-08): the last figure, dated, in muted
     /// ink, with a grey dot and no tier word.
     public let isStale: Bool
+    /// A model allowance's own state in words (`Running low`, `Used up`), drawn beside its reset
+    /// so the row's colour is never the only carrier of the warning (item 14). `nil` on a quiet
+    /// row and on every account limit.
+    public let note: String?
 
     public init(id: AccountLimitID, label: String, value: String, cue: StatusDot?,
                 detail: String? = nil, reset: String?, resetAccessibilityText: String? = nil,
@@ -335,7 +339,8 @@ public struct OtherLimitRow: Sendable, Equatable {
                 resetExplanation: ExplanationElement? = nil,
                 isBlocked: Bool = false,
                 isHighlighted: Bool = false,
-                isStale: Bool = false) {
+                isStale: Bool = false,
+                note: String? = nil) {
         self.id = id
         self.label = label
         self.value = value
@@ -351,6 +356,13 @@ public struct OtherLimitRow: Sendable, Equatable {
         self.isBlocked = isBlocked
         self.isHighlighted = isHighlighted
         self.isStale = isStale
+        self.note = note
+    }
+
+    /// True on a model allowance the overview draws as a tinted warning row: fresh, and at or
+    /// past the model's own warning line. The tone is the formatter's (`cue`), never the view's.
+    public var isModelWarning: Bool {
+        id.isModelWindow && !isStale && (cue == .amber || cue == .red)
     }
 }
 

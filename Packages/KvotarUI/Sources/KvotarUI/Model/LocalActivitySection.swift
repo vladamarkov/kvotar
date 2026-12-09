@@ -12,7 +12,14 @@ public struct LocalActivitySection: Sendable, Equatable {
     public static let titleSeparator = " · "
     public static let projectsHeading = "PROJECTS · TOKENS"
     public static let summaryLabel = "On this Mac"
-    public static let valueTitle = "LOCAL ACTIVITY · ESTIMATED VALUE"
+    public static let valueTitle = "Estimated token value"
+    /// The value disclosure's subtitle (item 14): what the figures are, visible while closed.
+    public static let valueSubtitle = "Local usage at published API rates · USD"
+    /// The breakdown disclosure's title (item 14). The full `USAGE BREAKDOWN · TODAY` title stays
+    /// what VoiceOver reads for the period.
+    public static let disclosureTitle = "Usage breakdown"
+    /// The collapsed technical rows — recent local rate and cache hit (item 14).
+    public static let tokenDetailsTitle = "Token details"
     public static let recentRateLabel = "Recent local rate"
     public static let cacheHitLabel = "Cache hit"
     public static let elsewhereLabel = "Elsewhere"

@@ -26,16 +26,18 @@ struct SectionCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let title {
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(Theme.textSecondary)
+                // Item 14: section titles in sentence case and primary ink, the compact
+                // overview's hierarchy, instead of tracked uppercase labels.
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
             }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
+        .padding(.horizontal, Theme.sectionInset)
+        .padding(.vertical, 11)
         .overlay(alignment: .leading) {
             if let accent { Rectangle().fill(accent).frame(width: 3) }
         }
@@ -195,5 +197,118 @@ private struct SourceTagText: View {
             // STEP_180: past two base ticks the age turns amber and that is the whole signal —
             // the text itself reads the same either way. Spoken, the amber has to be said.
             .accessibilityValue(Text(tag.ageIsAmber ? "older than expected" : ""))
+    }
+}
+
+/// A compact disclosure row (item 14): a sentence-case title, an optional trailing fact that stays
+/// visible while closed, and a chevron. A real button, so it takes keyboard focus and VoiceOver
+/// reads it with its expanded or collapsed state. The open/closed state is the caller's transient
+/// view state — nothing is persisted.
+struct DisclosureHeader<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var titleFont: Font = .system(size: 13, weight: .semibold)
+    let isExpanded: Bool
+    let toggle: () -> Void
+    @ViewBuilder var trailing: Trailing
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Button {
+            if reduceMotion { toggle() } else {
+                withAnimation(.easeInOut(duration: 0.15)) { toggle() }
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(titleFont)
+                        .foregroundStyle(Theme.textPrimary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                }
+                Spacer(minLength: 8)
+                trailing
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hovered ? Theme.textSecondary : Theme.textTertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(Text(subtitle.map { "\(title), \($0)" } ?? title))
+        .accessibilityValue(Text(isExpanded ? "expanded" : "collapsed"))
+        .accessibilityHint(Text(isExpanded ? "Collapses this section" : "Expands this section"))
+    }
+}
+
+extension DisclosureHeader where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil,
+         titleFont: Font = .system(size: 13, weight: .semibold),
+         isExpanded: Bool, toggle: @escaping () -> Void) {
+        self.init(title: title, subtitle: subtitle, titleFont: titleFont,
+                  isExpanded: isExpanded, toggle: toggle) { EmptyView() }
+    }
+}
+
+/// A segmented choice drawn the compact way (item 14): a recessed track, the selected segment in
+/// medium gray with white text. Each segment is a button, so keyboard focus, VoiceOver's selected
+/// trait and the click all work without the system picker's own styling.
+struct CompactSegments<Value: Hashable>: View {
+    struct Segment: Hashable {
+        let value: Value
+        let label: String
+    }
+    let segments: [Segment]
+    let selected: Value
+    let accessibilityLabel: String
+    let select: (Value) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(segments, id: \.self) { segment in
+                CompactSegmentButton(label: segment.label, isSelected: segment.value == selected) {
+                    select(segment.value)
+                }
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.segmentTrack))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(accessibilityLabel))
+    }
+}
+
+/// One segment of `CompactSegments`, also used where a segment carries its own hover card.
+struct CompactSegmentButton: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(isSelected ? Theme.segmentSelectedText : Theme.textSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? Theme.segmentSelected
+                                     : (hovered ? Theme.hoverFill : Color.clear)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }

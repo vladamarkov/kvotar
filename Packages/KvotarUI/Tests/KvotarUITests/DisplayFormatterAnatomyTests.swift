@@ -102,9 +102,11 @@ final class DisplayFormatterAnatomyTests: XCTestCase {
         let a = try! XCTUnwrap(v.anatomy)
         XCTAssertEqual(value(a, "Remaining"), "13% of window")
         XCTAssertEqual(value(a, "Burn (last 9m)"), "0.32% / min")
-        // Runway row and stops clock come from the same numbers as line 2.
-        let runwayToken = v.line2!.components(separatedBy: " · ").first { $0.hasPrefix("runway ~") }!
-            .replacingOccurrences(of: "runway ", with: "")
+        // Runway row and stops clock come from the same numbers as line 2 and line 1. Since
+        // item 14 the raw runway is no longer repeated on line 2; line 1 states it.
+        let runwayToken = "~" + Fmt.durationHM(13 / 0.32)
+        XCTAssertTrue(v.line1.hasSuffix(runwayToken), v.line1)
+        XCTAssertFalse(v.line2!.contains("runway"), v.line2!)
         let stopsToken = v.line2!.components(separatedBy: " · ").first { $0.hasPrefix("stops ~") }!
             .replacingOccurrences(of: "stops ", with: "")
         XCTAssertEqual(value(a, "Runway at this burn"), "\(runwayToken) → stops \(stopsToken)")

@@ -96,6 +96,9 @@ public enum MenuBarSlotTone: Sendable, Equatable {
 public enum MenuBarPercentTone: Sendable, Equatable {
     case plain
     case alert
+    /// The percentage slot shows the account's currency symbol because usage credits are
+    /// confirmed paying (item 14). Drawn in the charging colour; spoken as charging.
+    case money
 }
 
 /// Menu-bar presentation for a single tool. Pure formatted values — no logic (Baseline §14).
@@ -319,6 +322,7 @@ public struct MenuBarRender: Sendable, Equatable {
             var parts = [Self.spoken(text)]
             if let dot { parts.append(dot.accessibilityStatusWord) }
             if reminderIndex == nil { parts.append(contentsOf: reminders.map(Self.spoken)) }
+            if fields?.percentTone == .money { parts.append("extra usage charging") }
             switch glyph {
             case .none:     break
             case .armed:    parts.append("extra usage may start")

@@ -151,6 +151,13 @@ Reason: the card's amber and the glyph must agree poll for poll, so they read on
   what happens past that seat's limit has not been observed, and an armed or charging claim from
   an unverified source would be a false money claim.
 - **The glyph is display-only;** it never changes the state.
+- **Charging replaces the percentage (item 14).** While the reading is `charging` the menu bar
+  shows the currency symbol in the percentage slot instead of appending the glyph, and the
+  popover leads with the money used this month, the cap and who pays (`ChargingLead`). Both read
+  the reading's own money state, so a spent cap or credits switched off restores the quota lead
+  and the percentage at once; the glyph's hold below applies only to the trailing glyph
+  ([menu bar](menu-bar.md#charging-takes-the-percentage-slot-item-14),
+  [popover](popover.md#the-compact-layout-item-14)).
 
 **The glyph's hold.** A hotter glyph is adopted at once. A cooler one is adopted only after 2
 consecutive poll-triggered evaluations agree (`StateEngine.glyphDemotePolls`); local-file and

@@ -290,6 +290,43 @@ public struct HeaderSection: Sendable {
     /// STEP_194). `nil` in green, while stale, and whenever the limit already has the hero.
     /// **Drawn by STEP_195**; this step only computes it.
     public let longLimitStrip: LongLimitStrip?
+    /// The confirmed-charging lead (item 14): while credits are paying, the overview opens on the
+    /// money used this month instead of the spent quota. `nil` in every other state, including a
+    /// spent cap, a block with credits off, and any stale reading.
+    public var chargingLead: ChargingLead? = nil
+
+    /// The overview's quiet disclosure (item 14): `Forecast details` where the verdict has inputs
+    /// to show or a published burn exists, `Reading details` for a factual, blocked, stale or
+    /// measuring reading. Either way it carries the source line.
+    public var detailsTitle: String {
+        // A block or a spend stop is a fact, not a forecast, even where it shows its inputs.
+        if isFactualStop { return "Reading details" }
+        if verdict?.anatomy != nil { return "Forecast details" }
+        return detailsBurn == nil ? "Reading details" : "Forecast details"
+    }
+
+    /// A block, a spend stop or a charging lead: nothing on the overview is a forecast.
+    private var isFactualStop: Bool {
+        if chargingLead != nil { return true }
+        switch verdictFamily {
+        case .overQuota?, .spendControl?: return true
+        default: return false
+        }
+    }
+
+    /// The burn `Forecast details` may publish (item 14): only a measured rate of **the limit the
+    /// overview leads with**, never the five-hour rate under a weekly lead, and none at all on a
+    /// block, a spend stop or a charging lead, where nothing is being forecast.
+    public var detailsBurn: HeaderFact? {
+        guard chargingLead == nil, let fact = accountBurn, case .shown = fact.availability,
+              fact.limitID == (limit?.id ?? fact.limitID) else { return nil }
+        switch verdictFamily {
+        case .overQuota?, .spendControl?, .signInExpired?, .reconnecting?, .unknown?, .idle?:
+            return nil
+        default:
+            return fact
+        }
+    }
 
     public init(heroText: String, progress: Double, verdict: HeaderVerdict?,
                 verdictFamily: VerdictFamily? = nil,
@@ -331,6 +368,40 @@ public struct HeaderSection: Sendable {
     }
 }
 
+/// The overview's lead while usage credits are confirmed paying (item 14). Every string is the
+/// formatter's; an amount or cap the account does not report is left out rather than invented.
+public struct ChargingLead: Sendable, Equatable {
+    /// `Usage credits · Charging now`.
+    public let caption: String
+    /// The amount used this month (`€29.96`), or `nil` when the account reports none.
+    public let amount: String?
+    /// `used this month · €70.00 cap` / `used this month` / `Amount not reported`.
+    public let amountLine: String
+    /// Used share of the cap (0…1), `nil` without both figures — then no meter is drawn.
+    public let progress: Double?
+    /// Who pays for the next request: `Your organization is paying for new requests.`
+    public let payer: String
+    /// `Credit cap resets Oct 1`, when the cycle's reset is known.
+    public let reset: String?
+    /// The spent quota that put the account on credits, as an ordinary row with its own reset —
+    /// the included quota stays visible below the money (item 14).
+    public let quotaRow: OtherLimitRow?
+
+    public init(caption: String, amount: String?, amountLine: String, progress: Double?,
+                payer: String, reset: String?, quotaRow: OtherLimitRow?) {
+        self.caption = caption
+        self.amount = amount
+        self.amountLine = amountLine
+        self.progress = progress
+        self.payer = payer
+        self.reset = reset
+        self.quotaRow = quotaRow
+    }
+
+    /// The hero text: the amount, else the plain state.
+    public var heroText: String { amount ?? "Charging now" }
+}
+
 /// Usage-credits card (UI Spec §2.4a, REV-29) — Claude only, always shown when the account exposes
 /// an `extra_usage` object (suppressed entirely when absent — Enterprise / no pay-as-you-go). The
 /// D-08 header alert row is retired; dollars live only here (the §2.2a verdict carries the
@@ -370,6 +441,24 @@ public struct CreditsCardSection: Sendable {
         self.manageURL = manageURL
         self.sourceTag = sourceTag
     }
+
+    /// The collapsed row's title (item 14): `Usage credits · Off`, `Usage credits · Charging now`.
+    public var summaryTitle: String {
+        // While charging the overview already leads with `Usage credits · Charging now`; the
+        // card below keeps only its own facts and controls, under a title that does not repeat it.
+        moneyState == .charging ? "Usage credit details" : "Usage credits · \(status.value)"
+    }
+
+    /// The collapsed row's trailing fact: a reported prepaid balance stays visible while the card
+    /// is closed (`Prepaid $30.24`). `nil` when none is reported.
+    public var summaryDetail: String? {
+        rows.first { $0.label == "Prepaid balance" }.map { "Prepaid \($0.value)" }
+    }
+
+    /// Whether the card opens expanded (item 14). Only armed credits — on, and about to pay —
+    /// open. Off, idle, spent-cap and charging cards start closed: an imminent block is already
+    /// the verdict's consequence above, and charging already leads the overview.
+    public var startsExpanded: Bool { moneyState == .armed }
 }
 
 

@@ -8,7 +8,7 @@ read_when: Changing a hover card's text or live line (ExplanationRegistry, Expla
 ## Questions for owner
 
 1. **`Est. token value` or `ESTIMATED VALUE`?** The E-10 card opens `**Est. token value.**`; the
-   section it explains is titled `LOCAL ACTIVITY · ESTIMATED VALUE`. This is one of the open term
+   section it explains was titled `LOCAL ACTIVITY · ESTIMATED VALUE` (since item 14: `Estimated token value`). This is one of the open term
    questions; this page describes the code and does not settle it.
 
 ## Decided
@@ -213,7 +213,7 @@ element each tagged place carries, and its live line.
 | E-07 Elsewhere | The `Elsewhere` row of the project view under `5-hour` or `This week`, the period of the window the estimate measures | `·live`: the limit it is a share of (`5-hour`, `weekly`). Its `—` form opens the whole card `E-07·unknown` instead |
 | E-08 Verdict detail | Verdict line 2 | The whole card is one `E-08·family` row ([below](#verdict-line-2)) |
 | E-09 Source tag | Every source tag | Built from what the tag shows ([below](#cards-built-outside-the-table)) |
-| E-10 Est. token value | The `Today` row of `LOCAL ACTIVITY · ESTIMATED VALUE` | — |
+| E-10 Est. token value | The `Today` row of `Estimated token value` | — |
 | E-11 Cache hit | The `Cache hit` row | — |
 | E-12 Usage credits | The `Usage credits` row of the credits card (Claude) | `·off`, `·on` (the wallet balance), `·orgManaged` (the organization's cap) |
 | E-13 7-day and 30-day | The `7-day` and `30-day` value rows | — |
@@ -249,7 +249,7 @@ Product rows are sited by position, so two rows with the same element keep their
 - **The strip and the row are two doors into one card.** The long-limit strip opens the card of
   the limit it names, with the same tier line, so the two cannot explain one limit two ways. A
   weekly that leads the popover opens E-02 from the hero number with the same tier line its row
-  carried (`heroLive`); its verdict's line 2 (`[time] until the weekly reset`) carries no card.
+  carried (`heroLive`); its verdict's line 2 (`Resets [date] · in [time]`) carries no card.
 - **The weekly card states the two-window rule** (owner ruling 2026-12-08): you need room in
   both; ahead of its pace or nearly spent, the weekly leads the popover while the menu bar shows
   it (`DisplayDecision.owner`); spent, it blocks. It no

@@ -5,6 +5,16 @@ the line of their change.
 
 ## Unreleased
 
+- The Claude and Codex popovers have a compact layout. The limit the menu bar warns about leads,
+  with its reset date and time left once; every other limit, including each Fable or Spark
+  window, is a row that says how much is `left` and stays visible with everything else closed. A
+  model allowance is quiet while healthy, amber from 85% used and red only when used up.
+  `Usage breakdown` opens by default; `Estimated token value` (local usage at published API rates,
+  in USD), token details, forecast details and inactive usage credits start closed, and a prepaid
+  balance stays readable on the closed credits row.
+- While usage credits are paying, the popover leads with the amount used this month, the cap and
+  who pays, and the menu bar shows the currency symbol in place of the percentage (`CL € ↻38h00m`)
+  instead of adding it at the end. The percentage returns as soon as credits stop paying.
 - The popover's local activity card is now `Usage breakdown`, with a period switch (`5-hour`,
   `Today`, `This week`, `Last week`, `This month`, as your account has them) showing this Mac's top
   five projects for that period. The estimate of usage from elsewhere moved from the header into

@@ -203,7 +203,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 38, resetMinutes: 112), forecast: forecast(runway: 155), now: now)!
         XCTAssertEqual(v.line1, "Safe at this pace — reset comes first")
         XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(112)) · in \(cd(112)) · runway ~2h35m")
+        XCTAssertEqual(v.line2, "resets \(clock(112)) · in \(cd(112))")
     }
 
     func testVerdictExhaustsBeforeResetAmber() {
@@ -214,7 +214,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 68, resetMinutes: 134, extraUsage: creditsOn), forecast: forecast(runway: 18), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~18m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134)) · runway ~18m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134))")
     }
 
     func testVerdictExhaustsBeforeResetRedInCriticalState() {
@@ -238,7 +238,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(runway: 18), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — you'll be blocked in ~18m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134)) · runway ~18m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134))")
     }
 
     func testVerdictNothingBurningWhenRunwayInfinite() {
@@ -274,7 +274,8 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(runway: 260), now: now)!
         XCTAssertEqual(v.line1, "Nearly spent. At this week’s pace, it will run out early.")
         XCTAssertEqual(v.colour, .red)
-        XCTAssertEqual(v.line2, "3 days until the weekly reset")
+        XCTAssertTrue(v.line2?.hasPrefix("Resets ") == true
+            && v.line2?.hasSuffix(" · in 3 days") == true)
         XCTAssertEqual(v.family, .weeklyWarning)
         let selection = DisplayFormatter.selectLimit(tool: .claude, state: .limitNearlySpent,
                                                      snapshot: s, forecast: forecast(runway: 260),
@@ -291,7 +292,8 @@ final class DisplayFormatterV46Tests: XCTestCase {
         let v = DisplayFormatter.headerVerdict(
             tool: .claude, state: .limitNearlySpent, snapshot: s,
             forecast: forecast(runway: 260), now: now)!
-        XCTAssertEqual(v.line2, "24h 0m until the weekly reset")
+        XCTAssertTrue(v.line2?.hasPrefix("Resets ") == true
+            && v.line2?.hasSuffix(" · in 24h 0m") == true)
     }
 
     func testVerdictOverQuotaClaudeAccruing() {
@@ -422,7 +424,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 78, resetMinutes: 240, extraUsage: creditsOn), forecast: forecast(runway: 30), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~30m")
         XCTAssertEqual(v.colour, .red)
-        XCTAssertEqual(v.line2, "stops ~\(clock(30)) · resets \(clock(240)) · runway ~30m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(30)) · resets \(clock(240))")
     }
 
     func testVerdictFastBurnSpikeExhaustsBeforeResetAmber() {
@@ -432,7 +434,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 61, resetMinutes: 120, extraUsage: creditsOn), forecast: forecast(runway: 8), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~8m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(8)) · resets \(clock(120)) · runway ~8m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(8)) · resets \(clock(120))")
     }
 
     func testVerdictOffMachineBurnExhaustsBeforeResetAmber() {
@@ -443,7 +445,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 66, resetMinutes: 150, extraUsage: creditsOn), forecast: forecast(runway: 40), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~40m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(40)) · resets \(clock(150)) · runway ~40m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(40)) · resets \(clock(150))")
     }
 
     func testVerdictCodexMultiSurfaceExhaustsBeforeResetAmber() {
@@ -456,7 +458,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(tool: .codex, used: 63, resetMinutes: 130), forecast: forecast(tool: .codex, runway: 25), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~25m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(25)) · resets \(clock(130)) · runway ~25m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(25)) · resets \(clock(130))")
     }
 
     func testVerdictCodexEnterpriseHealthyResetsFirst() {
@@ -468,7 +470,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(tool: .codex, runway: 300), now: now)!
         XCTAssertEqual(v.line1, "Safe at this pace — reset comes first")
         XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(130)) · in \(cd(130)) · runway ~5h00m")
+        XCTAssertEqual(v.line2, "resets \(clock(130)) · in \(cd(130))")
     }
 
     func testVerdictCodexTightForecastAtRiskRed() {
@@ -479,7 +481,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(tool: .codex, used: 89, resetMinutes: 118), forecast: forecast(tool: .codex, runway: 100), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~1h40m")
         XCTAssertEqual(v.colour, .red)
-        XCTAssertEqual(v.line2, "stops ~\(clock(100)) · resets \(clock(118)) · runway ~1h40m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(100)) · resets \(clock(118))")
     }
 
     // MARK: Pace gate + long-window pace verdicts (REV-65/D-69)
@@ -575,7 +577,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(tool: .codex, used: 72, resetMinutes: 95), forecast: forecast(tool: .codex, runway: 250), now: now)!
         XCTAssertEqual(v.line1, "Safe at this pace — reset comes first")
         XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(95)) · in \(cd(95)) · runway ~4h10m")
+        XCTAssertEqual(v.line2, "resets \(clock(95)) · in \(cd(95))")
     }
 
     /// Codex takes the same lead from the same derivation — one rule, both tools: an amber
@@ -589,7 +591,8 @@ final class DisplayFormatterV46Tests: XCTestCase {
         XCTAssertEqual(header.limit?.id, .secondaryWindow)
         XCTAssertEqual(header.limitCaption, "Weekly quota left")
         XCTAssertEqual(header.verdict?.line1, "At this week’s pace, it will run out before reset.")
-        XCTAssertEqual(header.verdict?.line2, "4 days until the weekly reset")
+        XCTAssertTrue(header.verdict?.line2?.hasPrefix("Resets ") == true
+            && header.verdict?.line2?.hasSuffix(" · in 4 days") == true)
         XCTAssertEqual(header.verdict?.colour, .amber)
         XCTAssertEqual(header.heroCue, .amber)
         XCTAssertNil(header.longLimitStrip)
@@ -619,7 +622,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(runway: reset + DisplayFormatter.thinMarginMinutes - 1), now: now)!
         XCTAssertEqual(barely.line1, "Safe, barely — reset beats you by ~29m")
         XCTAssertEqual(barely.colour, .green)
-        XCTAssertEqual(barely.line2, "resets \(clock(120)) · in \(cd(120)) · runway ~2h29m")
+        XCTAssertEqual(barely.line2, "resets \(clock(120)) · in \(cd(120))")
         let comfortable = DisplayFormatter.headerVerdict(
             tool: .claude, state: .healthy,
             snapshot: snapshot(used: 38, resetMinutes: reset),
@@ -641,7 +644,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 46, resetMinutes: 124), forecast: forecast(runway: 202), now: now)!
         XCTAssertEqual(v.line1, "Was on track to run out — safe if this pace holds")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "resets \(clock(124)) · in \(cd(124)) · runway ~3h22m")
+        XCTAssertEqual(v.line2, "resets \(clock(124)) · in \(cd(124))")
     }
 
     /// D-46 **pre-empts D-31**: "Safe, barely" is a copy variant *within* green, so a held warning
@@ -700,7 +703,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 68, resetMinutes: 950, windowSeconds: 64_800, extraUsage: creditsOn),
             forecast: forecast(runway: 930), now: now)!
         XCTAssertEqual(v.line2,
-                       "stops ~\(clock(930)) tomorrow · resets \(clock(950)) tomorrow · runway ~15h30m")
+                       "stops ~\(clock(930)) tomorrow · resets \(clock(950)) tomorrow")
     }
 
     func testClockDayFormatter() {
