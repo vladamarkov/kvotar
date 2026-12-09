@@ -508,7 +508,11 @@ primary ink, separated by fine dividers on the warm neutral palette, with a 14 p
   The lead and the menu bar's currency slot read one decision (`DisplayFormatter.confirmsCharging`)
   on the effective reading: a spent window past its reset no longer confirms charging, and a
   historical reading (the Claude app source stopped) takes the bar's slot back at once
-  (`ToolMenuBarDisplay.chargingUnderlay`, `AppViewModel.effectiveMenu`). A missing amount reads
+  (`ToolMenuBarDisplay.chargingUnderlay`, `AppViewModel.effectiveMenu`). Past any window's reset
+  the whole live presentation — the bar, its glyph (the reset bypasses the hold) and spoken label,
+  the popover's verdict, recommendation and credit status — is re-read from the windows still in
+  force and the engine's own classifier (`AppViewModel.effectiveLive`), at the latest render's
+  time; a historical reading keeps its own policy. A missing amount reads
   `Amount not reported` — with the reported cap — on the lead and in the credit details alike.
 - **Disclosures.** `Usage breakdown` opens expanded; `Token details` (recent local rate, cache
   hit), `Estimated token value` and `Forecast details` start closed. The Claude credits card is a

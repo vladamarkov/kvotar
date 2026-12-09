@@ -223,16 +223,25 @@ extension DisplayFormatter {
         } else {
             rows.append(LabeledRow(label: "\(name) resets", value: "—"))
         }
+        // Both allowances spent: the shorter window blocks too; it is not "not the driver".
+        let bothSpent = spent && (primaryUsedPct ?? 0) >= 100
         if let primaryUsedPct {
             rows.append(LabeledRow(label: grain,
-                                   value: "\(Fmt.percent(primaryUsedPct)) — not the driver"))
+                                   value: bothSpent
+                                       ? "\(Fmt.percent(primaryUsedPct)) — also used up"
+                                       : "\(Fmt.percent(primaryUsedPct)) — not the driver"))
         }
 
         let comparison: String
         if spent {
-            let primaryClause = primaryUsedPct.map {
-                "; the \(grain) window at \(Fmt.percent($0)) isn't what stops you"
-            } ?? ""
+            // With both spent, each blocks on its own; the later reset — this one, which is why
+            // it leads — is when requests resume.
+            let primaryClause = bothSpent
+                ? "; the \(grain) window is used up too, and resets first, so requests resume "
+                    + "at this reset"
+                : primaryUsedPct.map {
+                    "; the \(grain) window at \(Fmt.percent($0)) isn't what stops you"
+                } ?? ""
             let periodWord = assessment?.limit == .monthly ? "monthly" : "weekly"
             comparison = "\(name) is at \(Fmt.percent(used)) — the whole \(periodWord) allowance "
                 + "is used, so new requests stop until it resets\(primaryClause)."

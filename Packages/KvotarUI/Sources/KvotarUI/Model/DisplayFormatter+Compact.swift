@@ -100,10 +100,13 @@ extension DisplayFormatter {
             let phrase = staleAsOf == nil ? weeklyResetPhrase(monthly.resetsAt, now: now) : nil
             facts.append(LabeledRow(label: "Resets",
                                     value: phrase.map { "\(resetDate) · in \($0)" } ?? resetDate))
-            let forecast = pace != nil
+            // A measured hourly rate is its own evidence: early in a cycle it can be published
+            // before a daily average exists (that needs a full day), and then stands alone.
+            let hourly = staleAsOf == nil && !reached ? gatedBurn() : nil
+            let forecast = pace != nil || hourly != nil
             return DetailsDisclosure(
                 title: forecast ? DetailsDisclosure.forecastTitle : DetailsDisclosure.readingTitle,
-                facts: facts, burn: forecast ? gatedBurn() : nil,
+                facts: facts, burn: hourly,
                 anatomy: nil, source: source,
                 closedSummary: summary, closedSummaryIsWarning: warning)
         }

@@ -2446,8 +2446,8 @@ public enum DisplayFormatter {
                             pollAsOf: Date?, staleAsOf: Date?, now: Date) -> CreditsCardSection? {
         guard let extra = snapshot?.extraUsage else { return nil }   // absent ⇒ suppress card
         if extra.managedByOrganization {
-            return orgManagedCreditsCard(extra, snapshot: snapshot, pollAsOf: pollAsOf,
-                                         staleAsOf: staleAsOf, now: now)
+            return orgManagedCreditsCard(extra, snapshot: snapshot, forecast: forecast,
+                                         pollAsOf: pollAsOf, staleAsOf: staleAsOf, now: now)
         }
         let moneyState = MoneyModel.moneyState(snapshot: snapshot)
         let imminent = !extra.isEnabled
@@ -2544,6 +2544,7 @@ public enum DisplayFormatter {
     /// top up. At the cap the status is **neutral**: on this seat a spent cap stops the extra
     /// charge, not the work (owner ruling; REV-102 §4 if the tester's reset says otherwise).
     private static func orgManagedCreditsCard(_ extra: ExtraUsage, snapshot: QuotaSnapshot?,
+                                              forecast: Forecast?,
                                               pollAsOf: Date?, staleAsOf: Date?,
                                               now: Date) -> CreditsCardSection {
         let moneyState = MoneyModel.moneyState(snapshot: snapshot)
@@ -2587,7 +2588,10 @@ public enum DisplayFormatter {
             rows: [month], subLine: subLine, subLineSeverity: subLine == nil ? nil : .info,
             manageURL: nil,
             sourceTag: sourceTag(base: "Credits: Claude account", asOf: pollAsOf,
-                                 staleAsOf: staleAsOf, now: now))
+                                 staleAsOf: staleAsOf, now: now),
+            // The same about-to-pay test the self-serve card takes (item 14).
+            aboutToPay: moneyState == .armed && staleAsOf == nil
+                && MoneyModel.isImminent(snapshot: snapshot, forecast: forecast, now: now))
     }
 
     /// "September" — the month a cycle ending at `reset` belongs to, read in UTC like the reset.

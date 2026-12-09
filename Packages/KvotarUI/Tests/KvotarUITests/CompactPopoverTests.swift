@@ -345,6 +345,41 @@ final class CompactPopoverTests: XCTestCase {
         XCTAssertNil(vm.claudeState.header?.chargingLead)
         XCTAssertNotEqual(vm.toolMenuBar(.claude)?.percentTone, .money)
         XCTAssertNotEqual(barLine(vm)?.fields?.percent, "€")
+        // Review round 2: the whole live presentation speaks from the windows still in force —
+        // no restored spent percentage, no held charging glyph, nothing spoken about charging,
+        // and no popover copy saying credits are accruing.
+        let bar = try XCTUnwrap(vm.toolMenuBar(.claude))
+        XCTAssertNotEqual(bar.glyph, .charging, "the reset bypasses the glyph's hold")
+        XCTAssertNotEqual(bar.percentText, "0%")
+        let line = try XCTUnwrap(barLine(vm))
+        XCTAssertNotEqual(line.glyph, .charging)
+        XCTAssertFalse(line.accessibilityLabel.contains("extra usage charging"),
+                       line.accessibilityLabel)
+        XCTAssertFalse(vm.claudeState.recommendation?.contains("usage credits") ?? false,
+                       vm.claudeState.recommendation ?? "—")
+        XCTAssertNotEqual(vm.claudeState.creditsCard?.status.value, "On · charging")
+        XCTAssertFalse(vm.claudeState.header?.verdict?.line1.contains("credits") ?? false,
+                       vm.claudeState.header?.verdict?.line1 ?? "—")
+        XCTAssertNotEqual(vm.claudeState.header?.verdictFamily, .overQuota)
+    }
+
+    /// The source-stop policy is unchanged by the reset rule: a historical reading keeps its
+    /// bar (charging slot taken back) and its stale-path popover.
+    @MainActor
+    func testAHistoricalReadingKeepsItsPolicyPastAReset() throws {
+        let vm = AppViewModel()
+        let t = Date()
+        vm.clock = { t }
+        vm.apply(tool: .claude, snapshot: payingReading(at: t, resetIn: 600),
+                 forecast: forecast(), state: .overQuota, moneyGlyph: .charging, now: t)
+        vm.applyClaudeAppConnection(.init(state: .accountChanged, gate: true, appPresent: true,
+                                          codeAbsent: true, usingApp: true))
+        let held = try XCTUnwrap(vm.toolMenuBar(.claude))
+        let later = t.addingTimeInterval(600 + QuotaSnapshot.resetJitterTolerance + 60)
+        vm.clock = { later }
+        vm.renderDisplay(tool: .claude, now: later)
+        XCTAssertEqual(vm.toolMenuBar(.claude), held, "historical: the bar is not re-derived")
+        XCTAssertTrue(vm.claudeState.header?.sourceTag?.base.contains("historical") == true)
     }
 
     /// The stale path never replaces the percentage.
@@ -439,6 +474,31 @@ final class CompactPopoverTests: XCTestCase {
         XCTAssertNil(d.anatomy)
     }
 
+    /// Two hours into a fresh cycle a daily average needs a full day, but a measured hourly
+    /// rate is publishable: it stands alone, and the missing daily figure is omitted.
+    func testAnEarlyCycleMonthlyShowsItsHourlyRateAlone() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let resets = try XCTUnwrap(utc.date(byAdding: .month, value: 1,
+                                            to: now.addingTimeInterval(-2 * 3600)))
+        let s = QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                              secondaryUsedPct: nil, secondaryResetsAt: nil,
+                              rateLimitReached: false,
+                              monthlyLimit: MonthlyLimit(limitAmount: 5_000, usedAmount: 60,
+                                                         remainingPercent: 99,
+                                                         resetsAt: resets, unit: .credits),
+                              source: .appServerRPC, planType: "enterprise")
+        let c = DisplayFormatter.codex(state: .healthy, snapshot: s, forecast: nil,
+                                       pollAsOf: now.addingTimeInterval(-35),
+                                       monthlyRatePerHour: 30, now: now)
+        let d = try XCTUnwrap(c.header?.details)
+        XCTAssertEqual(d.title, "Forecast details")
+        XCTAssertFalse(d.facts.contains { $0.label == "Daily pace" })
+        XCTAssertEqual(d.facts.map(\.label), ["Used", "Resets"])
+        XCTAssertEqual(d.burn?.limitID, .monthly)
+        XCTAssertTrue(d.burn?.value.contains("/hr") == true, d.burn?.value ?? "—")
+    }
+
     /// A reached monthly is a fact: Reading details, no pace, no rate, even with one measured.
     func testAReachedMonthlyIsReadingDetails() throws {
         let c = DisplayFormatter.codex(state: .spendControl,
@@ -511,6 +571,39 @@ final class CompactPopoverTests: XCTestCase {
         let elapsed = try XCTUnwrap(c.header?.verdict?.anatomy?.rows
             .first { $0.label == "Week elapsed" })
         XCTAssertEqual(elapsed.value, "43% · day 4 of 7", "read at the headline's assessment")
+    }
+
+    /// Both allowances exhausted, the weekly resetting later: the explanation says the 5-hour
+    /// window is used up too and that the weekly reset is when requests resume — never that
+    /// the 5-hour window isn't what stops you.
+    func testBothExhaustedWindowsAreBothExplained() throws {
+        let s = QuotaSnapshot(tool: .claude, primaryUsedPct: 100,
+                              primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                              primaryWindowSeconds: 18_000, secondaryUsedPct: 100,
+                              secondaryResetsAt: now.addingTimeInterval(3 * day),
+                              rateLimitReached: true, extraUsage: .disabled, source: .oauth,
+                              planType: "max")
+        XCTAssertEqual(s.blockEpisode?.limit, .secondary, "fixture: the weekly frees it last")
+        let c = DisplayFormatter.claude(state: .overQuota, snapshot: s, forecast: nil,
+                                        pollAsOf: now.addingTimeInterval(-35), now: now)
+        let anatomy = try XCTUnwrap(c.header?.verdict?.anatomy)
+        XCTAssertFalse(anatomy.comparison.contains("isn't what stops you"), anatomy.comparison)
+        XCTAssertTrue(anatomy.comparison.contains("used up too"), anatomy.comparison)
+        XCTAssertEqual(anatomy.rows.first { $0.label == "5-hour" }?.value, "100% — also used up")
+        XCTAssertEqual(c.header?.detailsTitle, "Reading details")
+    }
+
+    /// An organization's credits about to pay open their card, as a self-serve account's do.
+    func testOrganizationCreditsAboutToPayOpen() throws {
+        let org = ExtraUsage(isEnabled: true, monthlyLimit: 7000, usedCredits: 10,
+                             currency: "eur", managedByOrganization: true)
+        let imminent = try XCTUnwrap(claude(claudeReading(primary: 99, extra: org),
+                                            state: .atRisk,
+                                            forecast: forecast(runway: 5, burn: 0.2)).creditsCard)
+        XCTAssertEqual(imminent.title, "Usage credits · set by your organization")
+        XCTAssertTrue(imminent.startsExpanded)
+        let calm = try XCTUnwrap(claude(claudeReading(primary: 40, extra: org)).creditsCard)
+        XCTAssertFalse(calm.startsExpanded)
     }
 
     /// The Codex block banner names the recovery once; its time is on the verdict.

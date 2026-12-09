@@ -337,7 +337,8 @@ struct HeaderSectionView: View {
         DisclosureHeader(title: details.title,
                          titleFont: .system(size: 12, weight: .semibold),
                          isExpanded: detailsExpanded,
-                         spokenFact: details.closedSummary.map(CompactSpoken.age),
+                         // Spoken as drawn: open, the source line below says the age.
+                         spokenFact: summary.map(CompactSpoken.age),
                          spokenFactIsWarning: details.closedSummaryIsWarning,
                          toggle: { detailsExpanded.toggle() }) {
             if let summary {

@@ -158,6 +158,9 @@ Reason: the card's amber and the glyph must agree poll for poll, so they read on
   and the percentage at once; the glyph's hold below applies only to the trailing glyph
   ([menu bar](menu-bar.md#charging-takes-the-percentage-slot-item-14),
   [popover](popover.md#the-compact-layout-item-14)).
+- **A measured hourly monthly rate stands alone (item 14).** Early in a cycle, before a daily
+  average exists, an hourly rate that passes its own evidence gate is still published in the
+  monthly's Forecast details; the unavailable daily figure is omitted.
 
 **The glyph's hold.** A hotter glyph is adopted at once. A cooler one is adopted only after 2
 consecutive poll-triggered evaluations agree (`StateEngine.glyphDemotePolls`); local-file and

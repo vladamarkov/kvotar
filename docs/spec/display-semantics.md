@@ -82,8 +82,8 @@ one hover away. (D-97)
 | Menu bar string | Left, bare number | `CL 42% ↻1h52m`, `CL ⚠wk 9%` | `DisplayFormatter.toolMenuBar` |
 | Popover hero and bar | Left; bar drains | `42%` | `DisplayFormatter.header` |
 | Popover hero caption | Says `left` | `5-hour quota left` | `limitCaption` |
-| `OTHER LIMITS` rows | Left, bare number, optional tier word | `70% · on pace` | `otherLimitRow` |
-| Per-model warning | Left | `⚠ <model> · 42% left` | `DisplayFormatter+LimitSelection.swift` |
+| Overview limit rows (item 14) | Says `left`, optional tier word; label names the window | `Weekly quota` · `70% left · on pace` | `otherLimitRow` |
+| Per-model warning | The model's own row, tinted, says `left` | `Fable weekly quota` · `15% left` · `Running low · only this model` | `otherLimitRow` (`DisplayFormatter+LimitSelection.swift`) |
 | Popover hints and long-limit strips that state a level | Left | `13% left · resets at 4:10 pm.` | `DisplayFormatter.recommendation`, `DisplayFormatter+LimitSelection.swift` |
 | Pace statements (verdict, anatomy) | Used against time gone | `Above pace — 87% used`, `87% used at 64% of the window` | `headerVerdict`; `DisplayFormatter+Anatomy.swift` |
 | Anatomy threshold rows | Used against a used-based line | `Weekly used 91%` | `DisplayFormatter+Anatomy.swift` |
