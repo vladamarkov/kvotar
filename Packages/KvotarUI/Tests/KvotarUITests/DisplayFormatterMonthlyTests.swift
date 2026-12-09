@@ -143,14 +143,70 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
         XCTAssertEqual(cx.header?.heroText, "29%")
         XCTAssertEqual(cx.dot, .amber, "position would be calm — the E6 pace forecast drives amber")
         XCTAssertEqual(cx.header?.verdict?.line1,
-                       "At this pace, runs out in ~5d — 14d before reset")
+                       "At this pace, runs out around Jul 17 — about 14 days before reset")
         XCTAssertEqual(cx.header?.verdict?.colour, .amber)
         XCTAssertEqual(cx.header?.verdict?.line2,
                        "~296 credits/day · 3,550 of 5,000 · workspace pool")
         let pace = try XCTUnwrap(cx.header?.heroDetails.first)
-        XCTAssertTrue(pace.text.hasSuffix("runs out ~Jul 17"), pace.text)
+        XCTAssertTrue(pace.text.hasSuffix("runs out around Jul 17"), pace.text)
         XCTAssertFalse(pace.text.contains("296 credits/day"),
                        "the rate is stated once, in the verdict directly above")
+    }
+
+    /// The popover's estimate grammar reaches the monthly forecast too: under 6h a stop keeps
+    /// hours and minutes, from 6h to under 48h whole hours, from 48h the stop's date — on the
+    /// verdict, the meta line under the hero and the pace card alike. The lead before the reset
+    /// is a span with its own one marker. The menu bar's `◔~Nd` slot is not popover copy.
+    /// now = Jul 13 00:00 UTC (12 days in, 19 to the Aug 1 reset); the used amount is solved
+    /// from the wanted runway: `used = 5000 × 12 ÷ (12 + runway days)`.
+    func testMonthlyForecastStopFollowsTheEstimateGrammar() throws {
+        func header(runwayDays: Double) throws -> HeaderSection {
+            let used = 5000 * 12 / (12 + runwayDays)
+            let pool = MonthlyLimit(limitAmount: 5000, usedAmount: used,
+                                    remainingPercent: Int(((5000 - used) / 50).rounded()),
+                                    resetsAt: augustFirst, source: "group_based_spend_controls")
+            let cx = DisplayFormatter.codex(state: .nullWindow, snapshot: snapshot(monthly: pool),
+                                            forecast: codexForecast(), now: nowPace)
+            return try XCTUnwrap(cx.header)
+        }
+        func card(_ h: HeaderSection) -> String {
+            if case .shown(let line)? = h.verdict?.detailLive { return line }
+            return "no card"
+        }
+        // 3h20m: minutes kept.
+        let close = try header(runwayDays: 200.0 / 1_440)
+        XCTAssertEqual(close.verdict?.line1,
+                       "At this pace, runs out in ~3h20m — about 19 days before reset")
+        XCTAssertEqual(close.heroDetails.first?.text,
+                       "Workspace limit · shared across ChatGPT and Codex · runs out in ~3h20m")
+        XCTAssertTrue(card(close).contains("about 19 days before the reset"), card(close))
+        // 13h: whole hours.
+        let middle = try header(runwayDays: 13.0 / 24)
+        XCTAssertEqual(middle.verdict?.line1,
+                       "At this pace, runs out in ~13h — about 18 days before reset")
+        XCTAssertEqual(middle.heroDetails.first?.text,
+                       "Workspace limit · shared across ChatGPT and Codex · runs out in ~13h")
+        // 5.3 days: the stop's date (Jul 18 07:12 UTC), the lead in days.
+        let far = try header(runwayDays: 5.3)
+        XCTAssertEqual(far.verdict?.line1,
+                       "At this pace, runs out around Jul 18 — about 14 days before reset")
+        XCTAssertEqual(far.heroDetails.first?.text,
+                       "Workspace limit · shared across ChatGPT and Codex · runs out around Jul 18")
+        XCTAssertTrue(card(far).contains("about 14 days before the reset"), card(far))
+        for h in [close, middle, far] {
+            let text = [h.verdict?.line1, h.heroDetails.first?.text].compactMap { $0 }
+                .joined(separator: " | ")
+            XCTAssertFalse(text.contains("~~") || text.contains("about ~") || text.contains("~about"),
+                           "one approximate marker per phrase: \(text)")
+        }
+        // The menu bar keeps its own day-scale slot.
+        let m = DisplayFormatter.toolMenuBar(
+            tool: .codex, state: .nullWindow,
+            snapshot: snapshot(monthly: MonthlyLimit(
+                limitAmount: 5000, usedAmount: 5000 * 12 / 17.3, remainingPercent: 31,
+                resetsAt: augustFirst, source: "group_based_spend_controls")),
+            forecast: nil, now: nowPace)
+        XCTAssertEqual(m.fullString, "CX 31% ◔~5d")
     }
 
     func testMonthlyPaceMenuBarRunwaySlot() {
@@ -177,7 +233,7 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
         XCTAssertEqual(cx.header?.heroText, "9%")
         XCTAssertEqual(cx.dot, .red)
         XCTAssertEqual(cx.header?.verdict?.line1,
-                       "At this pace, runs out in ~2d — 5d before reset")
+                       "At this pace, runs out around Jul 27 — about 5 days before reset")
         XCTAssertEqual(cx.header?.verdict?.colour, .red)
         XCTAssertEqual(cx.recommendation,
                        "Monthly workspace limit nearly reached — 9% left with 7d until reset. "
@@ -491,11 +547,11 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
         XCTAssertEqual(cl.header?.heroText, "25%")
         XCTAssertEqual(cl.dot, .amber, "position would be calm — the E6 pace forecast drives amber")
         XCTAssertEqual(cl.header?.verdict?.line1,
-                       "At this pace, runs out in ~4d — 15d before reset")
+                       "At this pace, runs out around Jul 17 — about 15 days before reset")
         XCTAssertEqual(cl.header?.verdict?.colour, .amber)
         XCTAssertEqual(cl.header?.verdict?.line2, "~$7.50/day · $90.00 of $120.00")
         let pace = try XCTUnwrap(cl.header?.heroDetails.first)
-        XCTAssertEqual(pace.text, "Set by your organization · runs out ~Jul 17")
+        XCTAssertEqual(pace.text, "Set by your organization · runs out around Jul 17")
     }
 
     func testClaudeMonthlyPaceMenuBarRunwaySlot() {

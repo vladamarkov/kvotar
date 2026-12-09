@@ -121,15 +121,19 @@ final class ExplanationRegistryTests: XCTestCase {
                         .subtracting(["E-08", "E-25"]).subtracting(Self.productElementIDs))
     }
 
-    /// The title has a card on `Today`, `5-hour` and `This month` only, and no fixed cell.
-    func testBreakdownTitleHasACardOnThreePeriodsOnly() {
+    /// The title has a card on every period (item 14, hands-on review) and no fixed cell: the
+    /// fixed periods from `breakdownTitleCard`, a week from `breakdownWeekCard`.
+    func testBreakdownTitleHasACardOnEveryPeriod() {
         for tool in [Tool.claude, .codex] {
             XCTAssertNil(ExplanationRegistry.card(.breakdownTitle, tool: tool))
             for period in [LocalReportPeriod.today, .fiveHour, .thisMonth] {
                 XCTAssertNotNil(ExplanationRegistry.breakdownTitleCard(period: period, tool: tool))
             }
-            XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: .thisWeek, tool: tool))
-            XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: .lastWeek, tool: tool))
+            for period in [LocalReportPeriod.thisWeek, .lastWeek] {
+                XCTAssertNil(ExplanationRegistry.breakdownTitleCard(period: period, tool: tool))
+                XCTAssertNotNil(ExplanationRegistry.breakdownWeekCard(
+                    period: period, tool: tool, dates: nil, assumed: false, view: nil))
+            }
         }
     }
 

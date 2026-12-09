@@ -42,6 +42,14 @@ enum Theme {
     /// The 2 pt underline under the active provider tab. Neutral by REV-92 §4 — selection is not
     /// a status, so it must not borrow a status hue or the hero's ink.
     static let tabUnderline = dyn(light: 0x302C29, dark: 0xE8E2DC)
+    /// The recessed track behind a compact segmented choice (item 14).
+    static let segmentTrack = dyn(light: 0xEFECE9, dark: 0x34312E)
+    /// The selected segment: medium gray with white text (item 14). Both modes keep white text
+    /// above 4.5:1 (`ThemeContrastTests`).
+    static let segmentSelected = dyn(light: 0x6A6560, dark: 0x6E6964)
+    static let segmentSelectedText = dyn(light: 0xFFFFFF, dark: 0xFFFFFF)
+    /// The overview's horizontal inset — a little more room than the old 13 pt (item 14).
+    static let sectionInset: CGFloat = 14
     /// The unfilled part of the header quota meter.
     static let meterTrack = dyn(light: 0xDFDBD7, dark: 0x4A4642)
 

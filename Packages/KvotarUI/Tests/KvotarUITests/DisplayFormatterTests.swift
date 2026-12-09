@@ -432,8 +432,10 @@ final class DisplayFormatterTests: XCTestCase {
             state: .badTiming, snapshot: snapshot(used: 100, extraUsage: extra(enabled: true)),
             forecast: forecast(), now: now)
         XCTAssertEqual(c.header?.badgeKind, .credit)
-        XCTAssertTrue(c.recommendation?.contains("usage credits") ?? false)
-        XCTAssertFalse(c.recommendation?.contains("you risk hitting the limit") ?? true)
+        // Item 14: credits paying lead the overview instead of a recommendation box, and the
+        // "avoid heavy" warning is still never shown while credits pay.
+        XCTAssertEqual(c.header?.chargingLead?.caption, "Usage credits · Charging now")
+        XCTAssertFalse(c.recommendation?.contains("you risk hitting the limit") ?? false)
     }
 
     // MARK: Money glyph (§1.6) in the menu bar
@@ -454,13 +456,23 @@ final class DisplayFormatterTests: XCTestCase {
 
     /// The glyph is appended after the time slot in the menu-bar render, in its own colour.
     func testGlyphAppendedToMenuBarLine() {
+        // Armed: credits on, not yet paying — the glyph is appended after the quota reading.
         let m = DisplayFormatter.toolMenuBar(
+            tool: .claude, state: .elevated,
+            snapshot: snapshot(used: 90, extraUsage: extra(enabled: true)),
+            forecast: forecast(burn: 1.0), glyph: .armed, now: now)
+        XCTAssertEqual(m.glyph, .armed)
+        XCTAssertEqual(m.percentText, "10%")
+        let render = DisplayFormatter.menuBarRender(mode: .claudeOnly, claude: m, codex: nil)
+        XCTAssertEqual(render.lines.first?.glyph, .armed)
+        // Charging (item 14): the currency symbol takes the percentage slot instead, once.
+        let paying = DisplayFormatter.toolMenuBar(
             tool: .claude, state: .overQuota,
             snapshot: snapshot(used: 100, extraUsage: extra(enabled: true)),
             forecast: forecast(burn: 1.0), glyph: .charging, now: now)
-        XCTAssertEqual(m.glyph, .charging)
-        let render = DisplayFormatter.menuBarRender(mode: .claudeOnly, claude: m, codex: nil)
-        XCTAssertEqual(render.lines.first?.glyph, .charging)
+        XCTAssertEqual(paying.percentText, "$")
+        XCTAssertEqual(paying.percentTone, .money)
+        XCTAssertEqual(paying.glyph, MoneyGlyph.none, "never a second symbol after the slot")
     }
 
     /// Cross-surface invariant (§19): for identical forecast input, the §1.6 glyph and the §2.4a
@@ -571,7 +583,7 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertNil(c.header?.verdict)
         // The weekly data is intact, once, in `OTHER LIMITS` (STEP_178).
         let weekly = try! XCTUnwrap(c.otherLimits?.rows.first { $0.id == .secondaryWindow })
-        XCTAssertEqual(weekly.value, "70% · on pace")
+        XCTAssertEqual(weekly.value, "70% left · on pace")
         XCTAssertFalse(weekly.isHighlighted)
         XCTAssertEqual(weekly.cue, .green)
         XCTAssertEqual(weekly.reset, "resets \(Fmt.monthDay(weeklyReset)) · day 4 of 7")
@@ -893,7 +905,7 @@ final class DisplayFormatterTests: XCTestCase {
         let group = try! XCTUnwrap(cx.otherLimits?.modelGroups.first)
         XCTAssertEqual(group.name, "GPT-5.3-Codex-Spark")
         XCTAssertEqual(group.rows.count, 1)
-        XCTAssertEqual(group.rows.first?.value, "88%", "model rows are remaining too (D-97)")
+        XCTAssertEqual(group.rows.first?.value, "88% left", "model rows are remaining too (D-97)")
 
         let none = DisplayFormatter.codex(state: .healthy, snapshot: snapshotCodex(),
                                           forecast: forecast(tool: .codex), now: now)
@@ -917,9 +929,11 @@ final class DisplayFormatterTests: XCTestCase {
     func testAtRiskRecommendationWithClockTime() {
         let c = DisplayFormatter.claude(state: .atRisk, snapshot: snapshot(used: 87, resetsInMin: 58),
                                         forecast: forecast(runway: 11), now: now)
-        let text = try! XCTUnwrap(c.recommendation)
-        XCTAssertTrue(text.hasPrefix("Finish your current task and pause new prompts. Quota resets at "))
-        XCTAssertTrue(text.hasSuffix("— 58 minutes away."))
+        // Item 14: the advice alone; the stop and the reset are stated once, by the verdict.
+        XCTAssertEqual(c.recommendation, "Finish your current task and pause new prompts.")
+        let line2 = c.header?.verdict?.line2 ?? ""
+        XCTAssertTrue(line2.hasPrefix("stops ~"), line2)
+        XCTAssertTrue(line2.contains("resets "), line2)
     }
 
     func testBadTimingRecommendationFullSentence() {
@@ -935,10 +949,17 @@ final class DisplayFormatterTests: XCTestCase {
             state: .overQuota,
             snapshot: snapshot(used: 106, extraUsage: extra(enabled: true)),
             forecast: forecast(), now: now)
-        XCTAssertEqual(c.recommendation,
-                       "Operating on usage credits. $3.20 of $20.00 used this month · still "
-                       + "accruing. Window resets in 2h 0m.")
-        XCTAssertEqual(c.recommendationSeverity, .warning)
+        // Item 14: charging leads the overview — the amount, the cap and who pays — and the
+        // recommendation that restated them is gone; the window's reset stays on its own row.
+        XCTAssertNil(c.recommendation)
+        let lead = try! XCTUnwrap(c.header?.chargingLead)
+        XCTAssertEqual(lead.amount, "$3.20")
+        XCTAssertEqual(lead.amountLine, "used this month · $20.00 cap")
+        XCTAssertEqual(lead.payer, "Your usage credits are paying for new requests.")
+        XCTAssertNil(lead.reset, "a self-serve cycle's reset is not reported")
+        XCTAssertEqual(lead.quotaRow?.id, .primaryWindow)
+        XCTAssertEqual(lead.quotaRow?.value, "0% left")
+        XCTAssertEqual(lead.quotaRow?.reset?.hasPrefix("resets "), true)
     }
 
     func testOverQuotaCase2LastObserved() {
@@ -948,7 +969,7 @@ final class DisplayFormatterTests: XCTestCase {
             forecast: forecast(), now: now)
         XCTAssertEqual(c.recommendation,
                        "Credits were used earlier this window ($3.20 of $20.00 · last observed). "
-                       + "New requests are now blocked. Window resets in 2h 0m.")
+                       + "New requests are now blocked.")  // the reset is the verdict's (item 14)
         XCTAssertEqual(c.recommendationSeverity, .danger)
     }
 
@@ -957,15 +978,17 @@ final class DisplayFormatterTests: XCTestCase {
                                         snapshot: snapshot(used: 106, extraUsage: .disabled),
                                         forecast: forecast(), now: now)
         XCTAssertEqual(c.recommendation,
-                       "New requests are blocked until the 5-hour window resets in 2h 0m. "
+                       "New requests are blocked until the 5-hour window resets. "
                        + "Any task currently running can complete.")
+        XCTAssertTrue(c.header?.verdict?.line2?.contains("in 2h00m") == true,
+                      "the recovery time is stated once, on the verdict")
     }
 
     func testCodexOverQuotaCopy() {
         let cx = DisplayFormatter.codex(state: .overQuota, snapshot: snapshotCodex(),
                                         forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(cx.recommendation,
-                       "New Codex requests are blocked until the window resets in 2h 0m.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     func testClaudeFastBurnNamesSubagentsAndModel() {
@@ -990,7 +1013,7 @@ final class DisplayFormatterTests: XCTestCase {
                                         fastBurnDelta: 24, now: now)
         XCTAssertEqual(cx.recommendation,
                        "Usage jumped +24% since the last check. If unexpected, check Codex for a "
-                       + "runaway loop. At this pace the window exhausts in ~22 min.")
+                       + "runaway loop. At this pace the window exhausts in ~22m.")
     }
 
     func testCodexOffMachineNamesPercentAndReset() {
@@ -1011,7 +1034,7 @@ final class DisplayFormatterTests: XCTestCase {
                                         now: now)
         XCTAssertEqual(cx.recommendation,
                        "Desktop and CLI are both active. Desktop is the primary driver at "
-                       + "~1.4% / min. At this combined pace the window exhausts in ~22 min.")
+                       + "~1.4% / min. At this combined pace the window exhausts in ~22m.")
     }
 
     // MARK: STEP_192 — the card names surfaces burning now, never `Unknown`, never a 0.0 rate
@@ -1067,7 +1090,7 @@ final class DisplayFormatterTests: XCTestCase {
                                         now: now)
         XCTAssertEqual(cx.recommendation,
                        "Desktop, CLI and IDE extension are all active. Desktop is the primary "
-                       + "driver at ~1.0% / min. At this combined pace the window exhausts in ~22 min.")
+                       + "driver at ~1.0% / min. At this combined pace the window exhausts in ~22m.")
     }
 
     // MARK: STEP_97 — D-63 hint countdowns follow the distance (§2.6/§2.8)
@@ -1080,25 +1103,25 @@ final class DisplayFormatterTests: XCTestCase {
                                         snapshot: snapshotCodex(plan: "go", resetsInMin: 30 * 1440),
                                         forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(go.recommendation,
-                       "New Codex requests are blocked until the window resets in 30 days.")
+                       "New Codex requests are blocked until the window resets.")
         // Plus is a 7-day window — the same sentence would otherwise read "in 10080 min".
         let plus = DisplayFormatter.codex(state: .overQuota,
                                           snapshot: snapshotCodex(resetsInMin: 7 * 1440),
                                           forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(plus.recommendation,
-                       "New Codex requests are blocked until the window resets in 7 days.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     func testAtRiskSpellsOutLongWindows() {
         let cx = DisplayFormatter.codex(state: .atRisk,
                                         snapshot: snapshotCodex(resetsInMin: 30 * 1440),
                                         forecast: forecast(tool: .codex), now: now)
-        let text = try! XCTUnwrap(cx.recommendation)
-        XCTAssertTrue(text.hasSuffix("— 30 days away."), "got: \(text)")
+        // Item 14: the advice no longer restates the reset; the verdict and rows carry it.
+        XCTAssertEqual(cx.recommendation, "Finish your current task and pause new prompts.")
     }
 
-    /// The runway projection is a different quantity from a reset countdown but the same failure:
-    /// `Fmt.runwayLong` routes it through `daysLong` so the two can never disagree about a duration.
+    /// The runway projection is a different quantity from a reset countdown: from 48 hours it is
+    /// a date (`around Dec 14`, item 14), never `~43200 min` or a rounded-up day count.
     func testCodexFastBurnRunwaySpellsOutLongWindows() {
         let cx = DisplayFormatter.codex(state: .fastBurnSpike,
                                         snapshot: snapshotCodex(resetsInMin: 30 * 1440),
@@ -1107,7 +1130,8 @@ final class DisplayFormatterTests: XCTestCase {
                                         fastBurnDelta: 24, now: now)
         XCTAssertEqual(cx.recommendation,
                        "Usage jumped +24% since the last check. If unexpected, check Codex for a "
-                       + "runaway loop. At this pace the window exhausts in ~30 days.")
+                       + "runaway loop. At this pace the window exhausts around "
+                       + "\(Fmt.monthDay(now.addingTimeInterval(30 * 86_400))).")
     }
 
     /// D-63 extends D-59's band to the hint strings, so the boundary is D-59's: whole days at
@@ -1118,12 +1142,12 @@ final class DisplayFormatterTests: XCTestCase {
                                            snapshot: snapshotCodex(resetsInMin: 47 * 60),
                                            forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(under.recommendation,
-                       "New Codex requests are blocked until the window resets in 47h 0m.")
+                       "New Codex requests are blocked until the window resets.")
         let over = DisplayFormatter.codex(state: .overQuota,
                                           snapshot: snapshotCodex(resetsInMin: 49 * 60),
                                           forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(over.recommendation,
-                       "New Codex requests are blocked until the window resets in 3 days.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     // MARK: STEP_223 — the block banner speaks in hours and names the limit
@@ -1131,28 +1155,38 @@ final class DisplayFormatterTests: XCTestCase {
     /// Below 48h the banner uses the form every other surface uses — `7h 0m`, `48m` — and at 48h
     /// D-59's day band takes over. The tester's build 16 weekly block read "resets in 444 min".
     func testBlockBannerSpeaksInHoursBelow48h() {
+        // Item 14: the Claude banner names the recovery and the in-flight nuance; the time in
+        // its hour or day band is stated once, on the verdict (`verdictDetail`).
         func claudeBanner(_ minutes: Double) -> String? {
             DisplayFormatter.claude(state: .overQuota,
                                     snapshot: snapshot(used: 106, resetsInMin: minutes,
                                                        extraUsage: .disabled),
                                     forecast: forecast(), now: now).recommendation
         }
+        func verdictDetail(_ minutes: Double) -> String {
+            DisplayFormatter.claude(state: .overQuota,
+                                    snapshot: snapshot(used: 106, resetsInMin: minutes,
+                                                       extraUsage: .disabled),
+                                    forecast: forecast(), now: now).header?.verdict?.line2 ?? ""
+        }
+        XCTAssertTrue(verdictDetail(48).contains("in 48m"), verdictDetail(48))
+        XCTAssertTrue(verdictDetail(7 * 60).contains("in 7h00m"), verdictDetail(7 * 60))
         XCTAssertEqual(claudeBanner(48),
-                       "New requests are blocked until the 5-hour window resets in 48m. "
+                       "New requests are blocked until the 5-hour window resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(claudeBanner(7 * 60),
-                       "New requests are blocked until the 5-hour window resets in 7h 0m. "
+                       "New requests are blocked until the 5-hour window resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(claudeBanner(47 * 60 + 59),
-                       "New requests are blocked until the 5-hour window resets in 47h 59m. "
+                       "New requests are blocked until the 5-hour window resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(claudeBanner(48 * 60),
-                       "New requests are blocked until the 5-hour window resets in 2 days. "
+                       "New requests are blocked until the 5-hour window resets. "
                        + "Any task currently running can complete.")
         let cx = DisplayFormatter.codex(state: .overQuota, snapshot: snapshotCodex(resetsInMin: 48),
                                         forecast: forecast(tool: .codex), now: now)
         XCTAssertEqual(cx.recommendation,
-                       "New Codex requests are blocked until the window resets in 48m.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     /// The limit comes from the block episode. A Codex primary is called five-hour only where it
@@ -1170,11 +1204,11 @@ final class DisplayFormatterTests: XCTestCase {
                                           forecast: forecast(tool: .codex), now: now).recommendation
         }
         XCTAssertEqual(codexBanner(primary: 100, windowSeconds: 300 * 60, weekly: 18),
-                       "New Codex requests are blocked until the 5-hour window resets in 2h 0m.")
+                       "New Codex requests are blocked until the 5-hour window resets.")
         XCTAssertEqual(codexBanner(primary: 20, windowSeconds: 300 * 60, weekly: 100),
-                       "New Codex requests are blocked until the weekly resets in 7h 24m.")
+                       "New Codex requests are blocked until the weekly resets.")
         XCTAssertEqual(codexBanner(primary: 100, windowSeconds: 43_200 * 60, weekly: 18),
-                       "New Codex requests are blocked until the window resets in 2h 0m.")
+                       "New Codex requests are blocked until the window resets.")
     }
 
     /// `.badTiming` was already on `Fmt.countdown`, which yields the compact `30d` above 48h —
@@ -1249,7 +1283,7 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertNil(c.header?.limit?.usedPercent)
         // A stale weekly row is the last figure, dated (owner ruling 2026-12-08).
         XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value,
-                       "86% · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
+                       "86% left · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
     }
 
     // MARK: Obsolete not-started claim withdrawn (REV-31/D-26 — STEP_38; re-keyed REV-80 / D-101)
@@ -1298,7 +1332,7 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertNil(c.header?.limit?.usedPercent)
         // A stale weekly row is the last figure, dated (owner ruling 2026-12-08).
         XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value,
-                       "86% · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
+                       "86% left · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
     }
 
     /// The same, from the not-started shape (D-26 with a percent present): the 5-hour rows go
@@ -1318,7 +1352,7 @@ final class DisplayFormatterTests: XCTestCase {
                       "never `not started` over a withdrawn claim")
         // A stale weekly row is the last figure, dated (owner ruling 2026-12-08).
         XCTAssertEqual(c.otherLimits?.rows.first { $0.id == .secondaryWindow }?.value,
-                       "86% · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
+                       "86% left · at \(Fmt.clockPastInSentence(now.addingTimeInterval(-3600), from: now))")
     }
 
     /// When local activity does NOT postdate the snapshot, the not-started claim stands — the

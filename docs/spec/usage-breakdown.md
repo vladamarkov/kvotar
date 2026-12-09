@@ -780,8 +780,16 @@ the existing ones. `[agent]` is
   with the same card, releases the pin. Diagnostics record the row by its place only.
 - **The bar and the total are two places of one card,** and product rows are told apart by
   position, so two rows with the same card keep separate places.
-- **The title has a card on `Today`, `5-hour` and `This month` only.** On `This week` and
-  `Last week` the title is inert: the bar and total carry the source there.
+- **The title has a card on every period** (item 14, hands-on review, 2026-12-09). `Today`,
+  `5-hour` and `This month` keep their fixed cards; a week's card (`E-25·week`, `ExplanationRegistry.breakdownWeekCard`) says what the week is with its dates — `This week` the account's current weekly quota cycle up to its reset, `Last week` the previous cycle (Codex: the latest finished week Kvotar knows of), an assumed `Last week` said to be assumed — then what each drawn view counts, the selected view first: Claude's `By product` as a percent of the whole weekly limit across every computer and app, Codex's as OpenAI's report for that finished week in percent of that week's limit, and `By project` as tokens recorded on this Mac. With no view switch it names no provider split.
+- **The popover title row carries a week's dates** (item 14, hands-on review): on one line with
+  the title, its help button and the chevron, open or closed, so the period switch never moves.
+  `This week` runs from its resolved start through the weekly quota's known reset (not the read
+  instant, not Monday–Sunday); `Last week` is its span as resolved — ordinary, short, gapped or
+  assumed. The last date is the end's local day, the day before when the end is exactly midnight.
+  Compact (`Dec 10–17`, `Nov 28–Dec 4`), spoken in full (`December 10 to December 17`); no dates
+  while the bounds are unknown (`breakdownHeaderDates`, `LocalActivitySection.headerDates`). The
+  History panel title keeps its own `titleDates` rule.
 - **The Codex total's card is built from stored fields:** "with data up to" is the reply's
   `data_as_of`, and the "approximate" sentence shows only when the reply's `approximate` flag is
   set. Kvotar does not know when OpenAI published a week.

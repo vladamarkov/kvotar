@@ -102,9 +102,11 @@ final class DisplayFormatterAnatomyTests: XCTestCase {
         let a = try! XCTUnwrap(v.anatomy)
         XCTAssertEqual(value(a, "Remaining"), "13% of window")
         XCTAssertEqual(value(a, "Burn (last 9m)"), "0.32% / min")
-        // Runway row and stops clock come from the same numbers as line 2.
-        let runwayToken = v.line2!.components(separatedBy: " · ").first { $0.hasPrefix("runway ~") }!
-            .replacingOccurrences(of: "runway ", with: "")
+        // Runway row and stops clock come from the same numbers as line 2 and line 1. Since
+        // item 14 the raw runway is no longer repeated on line 2; line 1 states it.
+        let runwayToken = "~" + Fmt.durationHM(13 / 0.32)
+        XCTAssertTrue(v.line1.hasSuffix(runwayToken), v.line1)
+        XCTAssertFalse(v.line2!.contains("runway"), v.line2!)
         let stopsToken = v.line2!.components(separatedBy: " · ").first { $0.hasPrefix("stops ~") }!
             .replacingOccurrences(of: "stops ", with: "")
         XCTAssertEqual(value(a, "Runway at this burn"), "\(runwayToken) → stops \(stopsToken)")
@@ -244,15 +246,17 @@ final class DisplayFormatterAnatomyTests: XCTestCase {
         XCTAssertEqual(v.line2, "Resets in 4 days")
         let a = try! XCTUnwrap(v.anatomy)
         XCTAssertEqual(value(a, "Weekly used"), "100%")
-        XCTAssertEqual(value(a, "Nearly-spent line"),
-                       "\(Fmt.percent(StateEngine.longLimitNearlySpentPct)) used")
+        // Item 14: a block states its actual cause — the whole allowance used — not the 90%
+        // line that only colours a warning.
+        XCTAssertNil(value(a, "Nearly-spent line"))
+        XCTAssertEqual(value(a, "Weekly allowance"), "100% — all used")
         XCTAssertEqual(value(a, "Week elapsed"), "43% · day 4 of 7")
         XCTAssertEqual(value(a, "Weekly resets"), Fmt.monthDay(now.addingTimeInterval(4 * 86_400)))
         XCTAssertEqual(value(a, "5-hour"), "22% — not the driver")
         XCTAssertEqual(a.comparison,
-                       "Weekly is at 100%, past the 90% line — that's what sets the verdict whatever the pace; the 5-hour window at 22% isn't the problem.")
+                       "Weekly is at 100% — the whole weekly allowance is used, so new requests stop until it resets; the 5-hour window at 22% isn't what stops you.")
         XCTAssertEqual(a.flip,
-                       "Stays until the reset on \(Fmt.monthDay(now.addingTimeInterval(4 * 86_400))) — usage can't go down before then.")
+                       "Ends at the reset on \(Fmt.monthDay(now.addingTimeInterval(4 * 86_400))) — usage can't go down before then.")
     }
 
     /// Ahead of pace shows the other hand: the calendar, and how far past it the week is.

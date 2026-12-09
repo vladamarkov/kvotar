@@ -8,7 +8,7 @@ read_when: Changing a hover card's text or live line (ExplanationRegistry, Expla
 ## Questions for owner
 
 1. **`Est. token value` or `ESTIMATED VALUE`?** The E-10 card opens `**Est. token value.**`; the
-   section it explains is titled `LOCAL ACTIVITY · ESTIMATED VALUE`. This is one of the open term
+   section it explains was titled `LOCAL ACTIVITY · ESTIMATED VALUE` (since item 14: `Estimated token value`). This is one of the open term
    questions; this page describes the code and does not settle it.
 
 ## Decided
@@ -103,7 +103,10 @@ gesture; two timings would make them disagree.
   on another element pins that one instead. While a card is pinned, no peek opens. One
   exception: the `By project` segment of the usage breakdown's view switch, whose click only
   switches the view, so its card is hover-only (maintainer, 2026-12-07;
-  [usage breakdown, Decided 29](usage-breakdown.md#decided)).
+  [usage breakdown, Decided 29](usage-breakdown.md#decided)). Since item 14 the `Usage breakdown`
+  title row toggles its section, and its card lives on the info button beside the title, which
+  shows it on hover and pins it on click. Every explained element also offers the card as an
+  accessibility action (`Show explanation`), so a hover-only card is reachable without a pointer.
   (`togglePinnedCard`; `testSecondClickReleasesAndAnotherElementReplaces`,
   `testNoPeekOpensUnderAPin`)
 - **One pinned thing at a time.** Pinning a card releases a pinned anatomy, and pinning the anatomy
@@ -213,7 +216,7 @@ element each tagged place carries, and its live line.
 | E-07 Elsewhere | The `Elsewhere` row of the project view under `5-hour` or `This week`, the period of the window the estimate measures | `·live`: the limit it is a share of (`5-hour`, `weekly`). Its `—` form opens the whole card `E-07·unknown` instead |
 | E-08 Verdict detail | Verdict line 2 | The whole card is one `E-08·family` row ([below](#verdict-line-2)) |
 | E-09 Source tag | Every source tag | Built from what the tag shows ([below](#cards-built-outside-the-table)) |
-| E-10 Est. token value | The `Today` row of `LOCAL ACTIVITY · ESTIMATED VALUE` | — |
+| E-10 Est. token value | The `Today` row of `Estimated token value` | — |
 | E-11 Cache hit | The `Cache hit` row | — |
 | E-12 Usage credits | The `Usage credits` row of the credits card (Claude) | `·off`, `·on` (the wallet balance), `·orgManaged` (the organization's cap) |
 | E-13 7-day and 30-day | The `7-day` and `30-day` value rows | — |
@@ -227,7 +230,7 @@ element each tagged place carries, and its live line.
 | E-22 Model limit | A model row in `OTHER LIMITS`; a per-model warning box under the verdict | — |
 | E-23 On this Mac | The project view's summary row, in every period | `·live`: the age of the newest request in the period; dropped when the period has none |
 | E-24 Most recent | The `◷` marker beside the most recent project | — |
-| E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
+| E-25 Usage breakdown | The help button on the `Usage breakdown` title row, every period (item 14 hands-on review) | The whole card is one `E-25·period` row, like E-08 |
 | E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where the card shows on hover only: a click there only selects the project view ([usage breakdown, Decided 29](usage-breakdown.md#decided)) | — |
 | E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, and Codex's `·codexWeek`, filled from the provider's figures and its own time or dates (`ExplanationRegistry.productCard`); `·codexWeek` drops "with data up to" with no `data_as_of`, and "OpenAI calls them approximate." unless the reply set its flag |
 | E-28 Coding agent | A `Claude Code`, `Codex CLI`, `Codex desktop` or `Codex exec` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
@@ -235,7 +238,7 @@ element each tagged place carries, and its live line.
 | E-30 Not reported | A product row reading `— not reported` | The whole card `E-30·notReported`, with the name |
 
 Section titles are never explainable, with one exception: the usage breakdown's title, which
-opens its E-25 card on the three periods that have one. A row with no element is inert: an
+opens its E-25 card on every period; a week's card (`E-25·week`, `ExplanationRegistry.breakdownWeekCard`) says what the week is with its dates — `This week` the account's current weekly quota cycle up to its reset, `Last week` the previous cycle (Codex: the latest finished week Kvotar knows of), an assumed `Last week` said to be assumed — then what each drawn view counts, the selected view first: Claude's `By product` as a percent of the whole weekly limit across every computer and app, Codex's as OpenAI's report for that finished week in percent of that week's limit, and `By project` as tokens recorded on this Mac. With no view switch it names no provider split. A row with no element is inert: an
 ordinary product row that is not a coding agent, a row reading `<1%` for a positive fraction,
 and a product row reading `—`, have none.
 Product rows are sited by position, so two rows with the same element keep their own places. (`RowView`,
@@ -249,7 +252,7 @@ Product rows are sited by position, so two rows with the same element keep their
 - **The strip and the row are two doors into one card.** The long-limit strip opens the card of
   the limit it names, with the same tier line, so the two cannot explain one limit two ways. A
   weekly that leads the popover opens E-02 from the hero number with the same tier line its row
-  carried (`heroLive`); its verdict's line 2 (`[time] until the weekly reset`) carries no card.
+  carried (`heroLive`); its verdict's line 2 (`Resets [date] · in [time]`) carries no card.
 - **The weekly card states the two-window rule** (owner ruling 2026-12-08): you need room in
   both; ahead of its pace or nearly spent, the weekly leads the popover while the menu bar shows
   it (`DisplayDecision.owner`); spent, it blocks. It no

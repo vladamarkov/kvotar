@@ -26,6 +26,10 @@ struct LocalActivitySectionView: View {
     var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
     /// Pointer feedback on the projects-overflow link (STEP_180). Transient view state.
     @State private var overflowHovered = false
+    /// Item 14: the breakdown opens expanded; closing it is transient view state.
+    @State private var collapsed = false
+    /// Item 14: the technical token rows start closed.
+    @State private var tokenDetailsOpen = false
     @Environment(\.explanationContext) private var explanation
 
     /// What a click on `N more projects` does: on `Today` it opens that day's History and opens
@@ -40,53 +44,52 @@ struct LocalActivitySectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(section.visibleRows(projectsExpanded: projectsExpanded).enumerated()),
                     id: \.offset) { _, row in
-                rowView(row)
+                if row == .title || !collapsed {
+                    rowView(row)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
+        .padding(.horizontal, Theme.sectionInset)
+        .padding(.vertical, 11)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.borderLight).frame(height: 1)
         }
-    }
-
-    private var titleText: Text {
-        let name = Text(section.titleName)
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(0.6)
-            .foregroundStyle(Theme.textSecondary)
-        guard let dates = section.titleDates else { return name }
-        return name + Text(LocalActivitySection.titleSeparator + dates)
-            .font(.system(size: 10, weight: .regular))
-            .tracking(0.6)
-            .foregroundStyle(Theme.textTertiary)
     }
 
     @ViewBuilder
     private func rowView(_ row: LocalActivitySection.VisibleRow) -> some View {
         switch row {
         case .title:
-            // A dated week's dates follow the name as a quieter run on the same baseline; the
-            // whole title, dates included, is what VoiceOver reads.
-            titleText
-                .accessibilityLabel(section.title)
-                .explainable(.breakdownTitle, site: LocalActivitySection.titleSite,
-                             body: explanation == nil ? nil : section.titleCard)
-        case .periodSwitch:
-            Picker("", selection: Binding(get: { section.period },
-                                          set: { onSelectPeriod($0) })) {
-                ForEach(section.steps, id: \.period) { step in
-                    Text(step.label).tag(step.period)
+            // Item 14: the title is the disclosure's own row, open by default. One line, open or
+            // closed: the title, its help, a week's compact dates and the chevron — the dates
+            // never wrap below the title, so the period switch never moves. VoiceOver reads the
+            // period and the full range. The help button pins the card; the rest toggles.
+            DisclosureHeader(title: LocalActivitySection.disclosureTitle,
+                             titleLineLimit: 1,
+                             isExpanded: !collapsed, spokenTitle: section.spokenTitle,
+                             help: .init(element: .breakdownTitle,
+                                         site: LocalActivitySection.titleSite,
+                                         body: explanation == nil ? nil : section.titleCard),
+                             toggle: { collapsed.toggle() }) {
+                if let dates = section.headerDates {
+                    Text(dates.text)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(dates.spoken)
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .accessibilityLabel(LocalActivitySection.periodSwitchAccessibilityLabel)
+        case .periodSwitch:
+            CompactSegments(segments: section.steps.map { .init(value: $0.period, label: $0.label) },
+                            selected: section.period,
+                            accessibilityLabel: LocalActivitySection.periodSwitchAccessibilityLabel,
+                            select: onSelectPeriod)
         case .viewSwitch:
             viewSwitch
         case .noSplit(let text):
@@ -135,10 +138,16 @@ struct LocalActivitySectionView: View {
             .explainable(.localSource, site: LocalActivitySection.surfacesSite,
                          body: card(.localSource))
         case .rateRows:
-            RowView(row: LabeledRow(label: LocalActivitySection.recentRateLabel,
-                                    value: section.recentRate))
-            RowView(row: LabeledRow(label: LocalActivitySection.cacheHitLabel,
-                                    value: section.cacheHit, explanation: .cacheHit))
+            // Item 14: technical token metrics behind their own closed disclosure.
+            DisclosureHeader(title: LocalActivitySection.tokenDetailsTitle,
+                             titleFont: .system(size: 12, weight: .semibold),
+                             isExpanded: tokenDetailsOpen, toggle: { tokenDetailsOpen.toggle() })
+            if tokenDetailsOpen {
+                RowView(row: LabeledRow(label: LocalActivitySection.recentRateLabel,
+                                        value: section.recentRate))
+                RowView(row: LabeledRow(label: LocalActivitySection.cacheHitLabel,
+                                        value: section.cacheHit, explanation: .cacheHit))
+            }
         case .projectsHeading:
             Text(LocalActivitySection.projectsHeading)
                 .font(.caption2.weight(.semibold))
@@ -172,26 +181,16 @@ struct LocalActivitySectionView: View {
                              pinsOnClick: false)
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sectionFill))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.borderLight, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.segmentTrack))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(LocalActivitySection.viewSwitchAccessibilityLabel)
     }
 
+    /// A segment's click has one job, switching the view; its card never pins.
     private func viewSegment(_ view: LocalActivitySection.View, label: String) -> some View {
-        let selected = section.viewSwitch == view
-        return Text(label)
-            .font(.system(size: 11, weight: selected ? .medium : .regular))
-            .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 4)
-                .fill(selected ? Theme.card : Color.clear))
-            .contentShape(Rectangle())
-            // A segment's click has one job, switching the view; its card never pins.
-            .onTapGesture { onSelectView(view) }
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { onSelectView(view) }
+        CompactSegmentButton(label: label, isSelected: section.viewSwitch == view) {
+            onSelectView(view)
+        }
     }
 
     private func statusLine(_ text: String) -> some View {
@@ -372,18 +371,25 @@ private struct HatchedChip: View {
 /// of local work answers a different question from an organisation's own money meter).
 struct LocalValueSectionView: View {
     let section: LocalActivitySection
+    /// Item 14: closed by default; opening it is transient view state.
+    @State private var expanded = false
 
     var body: some View {
-        SectionCard(title: LocalActivitySection.valueTitle) {
-            ForEach(Array(section.valueRows.enumerated()), id: \.offset) { index, row in
-                RowView(row: LabeledRow(label: row.label, value: row.value,
-                                        explanation: index == 0 ? .estTokenValue
-                                                                : .rollingHorizons))
+        SectionCard {
+            DisclosureHeader(title: LocalActivitySection.valueTitle,
+                             subtitle: LocalActivitySection.valueSubtitle,
+                             isExpanded: expanded, toggle: { expanded.toggle() })
+            if expanded {
+                ForEach(Array(section.valueRows.enumerated()), id: \.offset) { index, row in
+                    RowView(row: LabeledRow(label: row.label, value: row.value,
+                                            explanation: index == 0 ? .estTokenValue
+                                                                    : .rollingHorizons))
+                }
+                Text(section.valueNote)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(section.valueNote)
-                .font(.caption2)
-                .foregroundStyle(Theme.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -452,9 +458,11 @@ private struct ProjectRowView: View {
                     Text(model.name)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Text(model.tokens)
-                        .monospacedDigit()
-                        .multilineTextAlignment(.trailing)
+                    if !project.modelRepeatsProjectAmount {
+                        Text(model.tokens)
+                            .monospacedDigit()
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
                 .font(.callout)
                 .foregroundStyle(Theme.textSecondary)

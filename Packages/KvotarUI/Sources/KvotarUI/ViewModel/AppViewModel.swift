@@ -206,6 +206,9 @@ public final class AppViewModel: ObservableObject {
     public func applyClaudeAppConnection(_ connection: ClaudeAppConnection?) {
         claudeAppConnection = connection
         renderDisplay(tool: .claude, now: Date())
+        // A source stop turns the reading historical between polls; the bar's charging slot
+        // reads the same evidence as the popover's lead, so it is republished here too.
+        rebuildMenuBar()
     }
     public var onConnectClaudeApp: (() -> Void)?
     public var claudeAppCard: ClaudeAppCard? { DisplayFormatter.claudeAppCard(claudeAppConnection) }
@@ -660,9 +663,61 @@ public final class AppViewModel: ObservableObject {
     /// show the *same* string as the live item, never a re-derivation.
     public func toolMenuBar(_ tool: Tool) -> ToolMenuBarDisplay? {
         switch tool {
-        case .claude: return claudeMenu
-        case .codex:  return codexMenu
+        case .claude: return effectiveMenu(.claude, claudeMenu, now: liveRenderTime(.claude))
+        case .codex:  return effectiveMenu(.codex, codexMenu, now: liveRenderTime(.codex))
         }
+    }
+
+    /// Item 14: the bar as the live reading stands now. A historical Claude reading (the source
+    /// stopped) keeps its bar but takes the charging slot back to the quota reading under it —
+    /// the source-stop policy. A live reading with a window past its reset is redrawn whole from
+    /// the windows still in force (`effectiveLive`): percentage, time slot, the money glyph
+    /// re-read instantly (the reset bypasses the glyph's hold) and therefore the spoken label,
+    /// without waiting for the next poll.
+    private func effectiveMenu(_ tool: Tool, _ menu: ToolMenuBarDisplay?,
+                               now: Date) -> ToolMenuBarDisplay? {
+        guard let menu else { return nil }
+        if tool == .claude, claudeAppConnection?.isHistorical == true {
+            return menu.withoutChargingReplacement()
+        }
+        guard case let .live(snapshot, forecast, _, _, _, _, _, _, _, _, _, _)? = lastRender[tool],
+              let effective = effectiveLive(tool, snapshot: snapshot, forecast: forecast,
+                                            now: now)
+        else { return menu }
+        return DisplayFormatter.toolMenuBar(
+            tool: tool, state: effective.state, snapshot: effective.snapshot, forecast: forecast,
+            glyph: tool == .claude
+                ? MoneyModel.moneyGlyphInstant(snapshot: effective.snapshot, forecast: forecast,
+                                               now: now)
+                : .none,
+            now: now)
+    }
+
+    /// The live reading with every window that has passed its reset since the poll removed —
+    /// the one Core degradation the engine classifies from — and the state the engine's own
+    /// classifier gives those windows. `nil` while every window is still in force, so an
+    /// ordinary render keeps the poll's state and decision untouched.
+    private func effectiveLive(_ tool: Tool, snapshot: QuotaSnapshot, forecast: Forecast,
+                               now: Date) -> (snapshot: QuotaSnapshot, state: AppState)? {
+        let effective = snapshot.degradingExpiredWindows(now: now)
+        guard effective != snapshot else { return nil }
+        let state = StateEngine.classify(
+            StateInputs(tool: tool, snapshot: effective, health: .healthy, forecast: forecast,
+                        trigger: .poll, now: now),
+            isStale: false)
+        return (effective, state)
+    }
+
+    /// The time the bar is judged at: the latest render of this tool's reading (a poll, an open,
+    /// a tick), so the bar and the popover read the windows at one moment.
+    private var renderTimes: [Tool: Date] = [:]
+    private func liveRenderTime(_ tool: Tool) -> Date { renderTimes[tool] ?? clock() }
+
+    /// Whether the live reading has a window past its reset — the bar must be redrawn then.
+    private func liveWindowExpired(_ tool: Tool, now: Date) -> Bool {
+        guard case let .live(snapshot, _, _, _, _, _, _, _, _, _, _, _)? = lastRender[tool]
+        else { return false }
+        return snapshot.degradingExpiredWindows(now: now) != snapshot
     }
 
     // MARK: Popover selection / footer
@@ -891,6 +946,7 @@ public final class AppViewModel: ObservableObject {
             return
         }
         guard let render = lastRender[tool] else { return }
+        renderTimes[tool] = now
         let shownBefore = shownPeriod(tool)
         requestSpansIfExpired(tool, now: now)
         defer {
@@ -899,10 +955,20 @@ public final class AppViewModel: ObservableObject {
             if tool == activeTab { releasePinIfNotDrawn(tool) }
         }
         switch render {
-        case let .live(snapshot, forecast, state, attribution, offMachine, fastBurnDelta,
-                       lastActiveWindow, monthlyAttribution, monthlyRatePerHour, localDay,
-                       assessedAt, decision):
+        case let .live(polledSnapshot, forecast, polledState, attribution, offMachine,
+                       fastBurnDelta, lastActiveWindow, monthlyAttribution, monthlyRatePerHour,
+                       localDay, polledAssessedAt, polledDecision):
             let pollAsOf = lastSuccessfulPollAt[tool]
+            // Past a window's reset the live render speaks from the windows still in force
+            // (`effectiveLive`); otherwise it is the poll's own reading and decision.
+            // A historical Claude reading keeps its own stale-path policy untouched.
+            let historical = tool == .claude && claudeAppConnection?.isHistorical == true
+            let effective = historical ? nil
+                : effectiveLive(tool, snapshot: polledSnapshot, forecast: forecast, now: now)
+            let snapshot = effective?.snapshot ?? polledSnapshot
+            let state = effective?.state ?? polledState
+            let decision: DisplayDecision? = effective == nil ? polledDecision : nil
+            let assessedAt = effective == nil ? polledAssessedAt : now
             DisplayFormatter.$assessmentTime.withValue(assessedAt) {
                 switch tool {
                 case .claude:
@@ -967,6 +1033,13 @@ public final class AppViewModel: ObservableObject {
         // on the opening rule from here on, even once the step comes back.
         if let picked = pickedPeriod[tool], let shown = shownPeriod(tool), shown != picked {
             pickedPeriod[tool] = nil
+        }
+        // Item 14: a re-render between polls (an open, a tick) can find a window past its
+        // reset; the bar is redrawn from the windows still in force then too (`effectiveMenu`).
+        // Only then, or while a charging slot is up, so an ordinary render never touches it.
+        if liveWindowExpired(tool, now: now)
+            || (tool == .claude && claudeMenu?.chargingUnderlay != nil) {
+            rebuildMenuBar()
         }
     }
 
@@ -1307,7 +1380,8 @@ public final class AppViewModel: ObservableObject {
 
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
         if let fixture = forcedFixtures[tool] { return fixture.menuBar }
-        return tool == .claude ? claudeMenu : codexMenu
+        return effectiveMenu(tool, tool == .claude ? claudeMenu : codexMenu,
+                             now: liveRenderTime(tool))
     }
 
     /// Diagnostics only: forces a `LongLimitFixture` — or a pair, one per row — onto the live

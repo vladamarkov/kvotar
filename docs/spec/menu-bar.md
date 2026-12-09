@@ -327,6 +327,23 @@ When the glyph is armed or charging, and its hold, are
 - **Spoken:** "extra usage may start" (armed), "extra usage charging" (charging).
   (`TextLine.accessibilityLabel`; test `MenuBarRenderTests.testTheLabelCarriesTheMoneyGlyph`)
 
+### Charging takes the percentage slot (item 14)
+
+While usage credits are **confirmed paying** on the live reading (`MoneyState.charging`: credits
+on, a window spent, the cap not reached), the percentage slot shows the currency symbol in the
+charging colour instead of the spent quota, and the trailing glyph is not drawn a second time:
+`CL € ↻38h00m`, where it read `CL ⚠wk 0% ↻38h00m €`. The time slot is unchanged. The symbol is
+never wider than the percentage it replaces, so the item does not grow. Spoken, the row adds
+"extra usage charging". (`DisplayFormatter.chargingMenuBar`, `MenuBarPercentTone.money`)
+
+- **Keyed on the reading, not the held glyph.** The first reading that stops charging — a spent
+  cap, credits switched off — brings the percentage back at once, while the glyph's own two-poll
+  hold runs on and is drawn and spoken after the string as before.
+- **Never stale, never armed.** The stale path keeps its percentage; armed credits keep the
+  percentage with the amber glyph after it; a prepaid balance alone changes nothing.
+  (tests `CompactPopoverTests.testTheMenuBarShowsTheCurrencyOnlyWhileCreditsPay`,
+  `testThePercentageReturnsTheMomentChargingStops`, `testAStaleChargingReadingKeepsItsPercentage`)
+
 ## The amber reminder
 
 While a tool's **monthly** limit is in the *ahead of pace* tier, its row has **two phases**: the

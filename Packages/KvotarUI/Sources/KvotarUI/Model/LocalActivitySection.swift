@@ -12,7 +12,14 @@ public struct LocalActivitySection: Sendable, Equatable {
     public static let titleSeparator = " · "
     public static let projectsHeading = "PROJECTS · TOKENS"
     public static let summaryLabel = "On this Mac"
-    public static let valueTitle = "LOCAL ACTIVITY · ESTIMATED VALUE"
+    public static let valueTitle = "Estimated token value"
+    /// The value disclosure's subtitle (item 14): what the figures are, visible while closed.
+    public static let valueSubtitle = "Local usage at published API rates · USD"
+    /// The breakdown disclosure's title (item 14). The full `USAGE BREAKDOWN · TODAY` title stays
+    /// what VoiceOver reads for the period.
+    public static let disclosureTitle = "Usage breakdown"
+    /// The collapsed technical rows — recent local rate and cache hit (item 14).
+    public static let tokenDetailsTitle = "Token details"
     public static let recentRateLabel = "Recent local rate"
     public static let cacheHitLabel = "Cache hit"
     public static let elsewhereLabel = "Elsewhere"
@@ -136,6 +143,12 @@ public struct LocalActivitySection: Sendable, Equatable {
             self.tokens = tokens
             self.isMostRecent = isMostRecent
             self.models = models
+        }
+
+        /// One model whose amount is the project's own (item 14): the model keeps its name and
+        /// drops the repeated figure — the project row already says it.
+        public var modelRepeatsProjectAmount: Bool {
+            models.count == 1 && models[0].tokens == tokens
         }
     }
 
@@ -287,7 +300,30 @@ public struct LocalActivitySection: Sendable, Equatable {
     public var title: String {
         titleDates.map { titleName + Self.titleSeparator + $0 } ?? titleName
     }
-    /// The title's card on `Today`, `5-hour` and `This month`; `nil` (inert) elsewhere.
+    /// The popover header's dates (item 14, hands-on review): the inclusive local dates of a week
+    /// whose bounds are known, drawn compact at the end of the title row and spoken in full.
+    public struct HeaderDates: Sendable, Equatable {
+        /// `Dec 10–16`, `Nov 28–Dec 4`, `Dec 4`.
+        public let text: String
+        /// `December 10 to December 16`.
+        public let spoken: String
+
+        public init(text: String, spoken: String) {
+            self.text = text
+            self.spoken = spoken
+        }
+    }
+    /// `This week` through its known reset, `Last week` as read — ordinary, short, gapped or
+    /// assumed; `nil` for every other period and whenever the bounds are not known.
+    public let headerDates: HeaderDates?
+    /// What VoiceOver reads for the title row: `Usage breakdown, This week, December 10 to
+    /// December 16`.
+    public var spokenTitle: String {
+        ([Self.disclosureTitle, Self.label(for: period)] + [headerDates?.spoken].compactMap { $0 })
+            .joined(separator: ", ")
+    }
+    /// The title's card, on every period (`ExplanationRegistry.breakdownTitleCard`); a week's
+    /// follows its dates, its view and whether a provider split exists.
     public let titleCard: String?
     /// The period switch, in order.
     public let steps: [Step]
@@ -339,7 +375,8 @@ public struct LocalActivitySection: Sendable, Equatable {
     public let productView: ProductView?
 
     public init(period: LocalReportPeriod = .today, title: String? = nil,
-                titleDates: String? = nil, titleCard: String? = nil, steps: [Step] = [],
+                titleDates: String? = nil, headerDates: HeaderDates? = nil,
+                titleCard: String? = nil, steps: [Step] = [],
                 availability: Availability, statusCopy: String?, summary: LabeledRow?,
                 sinceLine: String? = nil, showsRateRows: Bool = true,
                 recentRate: String, cacheHit: String, surfaces: [SurfaceRow] = [],
@@ -352,6 +389,7 @@ public struct LocalActivitySection: Sendable, Equatable {
         self.period = period
         self.titleName = title ?? Self.title(for: period)
         self.titleDates = titleDates
+        self.headerDates = headerDates
         self.titleCard = titleCard
         self.steps = steps
         self.availability = availability

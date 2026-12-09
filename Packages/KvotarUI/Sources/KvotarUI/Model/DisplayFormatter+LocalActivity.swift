@@ -177,6 +177,18 @@ extension DisplayFormatter {
         let products = productParts(tool: tool, period: period,
                                     products: periodReports.currentProducts(period, at: now),
                                     picked: pickedView, enabled: productsEnabled, now: now)
+        let headerDates = breakdownHeaderDates(period: period, span: heldSpan,
+                                               weeklyReset: snapshot?.weeklyWindow?.resetsAt)
+        let titleCard: String?
+        switch period {
+        case .thisWeek, .lastWeek:
+            titleCard = ExplanationRegistry.breakdownWeekCard(
+                period: period, tool: tool, dates: headerDates?.text,
+                assumed: currentSpan?.isAssumed == true,
+                view: products.viewSwitch == nil ? nil : products.view)
+        default:
+            titleCard = ExplanationRegistry.breakdownTitleCard(period: period, tool: tool)
+        }
         return LocalActivitySection(
             period: period,
             title: LocalActivitySection.title(for: period),
@@ -190,7 +202,8 @@ extension DisplayFormatter {
                                            ? periodReports.currentSpan(.thisWeek, at: now)?
                                                .interval?.start
                                            : nil)?.uppercased(),
-            titleCard: ExplanationRegistry.breakdownTitleCard(period: period, tool: tool),
+            headerDates: headerDates,
+            titleCard: titleCard,
             steps: steps,
             availability: availability,
             statusCopy: statusCopy,
@@ -275,6 +288,57 @@ extension DisplayFormatter {
         first.locale = Locale(identifier: "en_US_POSIX")
         first.dateFormat = sameMonth ? "d" : "d MMM"
         return "\(first.string(from: start))–\(day.string(from: last))"
+    }
+
+    /// The popover header's dates for a week (item 14, hands-on review): the inclusive local
+    /// dates of the span the reading on screen resolved, never a calendar week.
+    ///
+    /// - `This week`: from the span's start (the resolved start: the record's, else the reading's)
+    ///   through the weekly quota's known reset, not the open read's end. No reset after the
+    ///   start, no dates.
+    /// - `Last week`: the span as resolved — recorded, cut short, gapped (Codex) or assumed.
+    /// - The last date is the end's local day when any part of that day is inside the span, the
+    ///   day before when the end is exactly midnight — the half-open rule the History titles use.
+    ///   So a week ending at 9 am on Dec 9 and the week starting then both name Dec 9.
+    /// - `nil` for every other period and while the span is not known: nothing is guessed.
+    static func breakdownHeaderDates(period: LocalReportPeriod, span: DateInterval?,
+                                     weeklyReset: Date?,
+                                     calendar: Calendar = .current)
+        -> LocalActivitySection.HeaderDates? {
+        guard let span else { return nil }
+        let start = span.start
+        let end: Date
+        switch period {
+        case .thisWeek:
+            guard let weeklyReset, weeklyReset > start else { return nil }
+            end = weeklyReset
+        case .lastWeek:
+            guard span.end > start else { return nil }
+            end = span.end
+        default:
+            return nil
+        }
+        let endDay = calendar.startOfDay(for: end)
+        let last = max(start, end > endDay
+            ? end : calendar.date(byAdding: .day, value: -1, to: endDay) ?? endDay)
+        func format(_ pattern: String, _ date: Date) -> String {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.calendar = calendar
+            f.timeZone = calendar.timeZone
+            f.dateFormat = pattern
+            return f.string(from: date)
+        }
+        if calendar.isDate(start, inSameDayAs: last) {
+            return .init(text: format("MMM d", last), spoken: format("MMMM d", last))
+        }
+        let sameMonth = calendar.isDate(start, equalTo: last, toGranularity: .month)
+        let sameYear = calendar.isDate(start, equalTo: last, toGranularity: .year)
+        let text = "\(format("MMM d", start))–\(format(sameMonth ? "d" : "MMM d", last))"
+        let spoken = sameYear
+            ? "\(format("MMMM d", start)) to \(format("MMMM d", last))"
+            : "\(format("MMMM d, yyyy", start)) to \(format("MMMM d, yyyy", last))"
+        return .init(text: text, spoken: spoken)
     }
 
     /// `since the limit reset on 1 Nov`: the monthly limit's cycle start, in UTC like the cycle.

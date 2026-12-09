@@ -39,7 +39,8 @@ struct ClaudePopoverContent: View {
                     DeltaLineView(text: deltaLine, onDismiss: onDismissDeltaLine)
                 }
                 if let header = state.header {
-                    HeaderSectionView(header: header, dot: state.dot, tool: .claude)
+                    HeaderSectionView(header: header, dot: state.dot, tool: .claude,
+                                      otherLimits: state.otherLimits)
                 }
                 // Recommendation directly under the header (§0.6 v4.6): in critical states the
                 // action is the second thing seen, not the last. The near-cap deep link
@@ -50,9 +51,7 @@ struct ClaudePopoverContent: View {
                                               linkURL: state.recommendationURL,
                                               linkLabel: "Manage in Claude web ↗")
                 }
-                if let otherLimits = state.otherLimits {
-                    OtherLimitsSectionView(section: otherLimits)
-                }
+                // Other limits are drawn inside the overview since item 14.
                 if let local = state.localActivity {
                     LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
                                              onOpenProjects: onOpenProjects,

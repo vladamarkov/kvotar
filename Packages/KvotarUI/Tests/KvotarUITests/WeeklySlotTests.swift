@@ -664,7 +664,7 @@ final class WeeklySlotTests: XCTestCase {
                                                    forecast: calmForecast, now: now)
                     header = c.header; rows = c.otherLimits?.rows ?? []
                 }
-                return (menu, header, rows.first { $0.label == "Weekly" }
+                return (menu, header, rows.first { $0.label == "Weekly quota" }
                     ?? rows.first { $0.id == .primaryWindow })
             }
             let (redBar, redHeader, redRow) = surfaces(4 * day)
@@ -672,13 +672,14 @@ final class WeeklySlotTests: XCTestCase {
             XCTAssertEqual(redHeader?.heroText, "9%", "\(tool): the weekly leads")
             XCTAssertEqual(redHeader?.limitCaption, "Weekly quota left", "\(tool)")
             XCTAssertEqual(redHeader?.verdict?.colour, .red, "\(tool)")
-            XCTAssertEqual(redHeader?.verdict?.line2, "4 days until the weekly reset", "\(tool)")
+            XCTAssertTrue(redHeader?.verdict?.line2?.hasPrefix("Resets ") == true
+            && redHeader?.verdict?.line2?.hasSuffix(" · in 4 days") == true, "\(tool)")
             XCTAssertNil(redHeader?.longLimitStrip, "\(tool)")
             XCTAssertEqual(redHeader?.heroLive?.text,
                            "*At 91%, past the 90% line and ahead of the week — 43% of it gone.*",
                            "\(tool)")
             XCTAssertEqual(redRow?.id, .primaryWindow, "\(tool)")
-            XCTAssertEqual(redRow?.value, "71%", "\(tool)")
+            XCTAssertEqual(redRow?.value, "71% left", "\(tool)")
             XCTAssertTrue(redRow?.reset?.contains("resets") == true,
                           "\(tool): the five-hour reset is still reachable")
 
@@ -689,7 +690,7 @@ final class WeeklySlotTests: XCTestCase {
             XCTAssertEqual(calmHeader?.verdict?.colour, .green, "\(tool)")
             XCTAssertTrue(calmHeader?.verdict?.line2?.contains("3h46m") == true, "\(tool)")
             XCTAssertNil(calmHeader?.longLimitStrip, "\(tool): no red strip")
-            XCTAssertEqual(calmRow?.value, "9% · on pace", "\(tool)")
+            XCTAssertEqual(calmRow?.value, "9% left · on pace", "\(tool)")
             XCTAssertFalse(calmRow?.explanationLive?.text?.contains("past the") ?? false,
                            "\(tool): \(calmRow?.explanationLive?.text ?? "-")")
         }

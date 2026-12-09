@@ -34,7 +34,8 @@ struct CodexPopoverContent: View {
                     DeltaLineView(text: deltaLine, onDismiss: onDismissDeltaLine)
                 }
                 if let header = state.header {
-                    HeaderSectionView(header: header, dot: state.dot, tool: .codex)
+                    HeaderSectionView(header: header, dot: state.dot, tool: .codex,
+                                      otherLimits: state.otherLimits)
                 }
                 // Both notes describe the account's own allowance, so they sit with the header
                 // rather than with a limits list a single-limit account never draws (STEP_178).
@@ -67,9 +68,7 @@ struct CodexPopoverContent: View {
                                               linkURL: state.recommendationURL,
                                               linkLabel: "Request limit increase ↗")
                 }
-                if let otherLimits = state.otherLimits {
-                    OtherLimitsSectionView(section: otherLimits)
-                }
+                // Other limits are drawn inside the overview since item 14.
                 if let local = state.localActivity {
                     LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
                                              onOpenProjects: onOpenProjects,

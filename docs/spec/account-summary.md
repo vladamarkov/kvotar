@@ -201,8 +201,8 @@ reconnecting, unknown, idle, the stale row) are grey.
 
 | # | Case | Line 1 | Line 2 |
 |---|---|---|---|
-| 0 | The weekly leads, ahead of its pace (amber) | `At this week’s pace, it will run out before reset.` | `[time] until the weekly reset` |
-| 0a | The weekly leads, nearly spent (red) | `Nearly spent. At this week’s pace, it will run out early.` | `[time] until the weekly reset` |
+| 0 | The weekly leads, ahead of its pace (amber) | `At this week’s pace, it will run out before reset.` | `Resets [date] · in [time]` (item 14) |
+| 0a | The weekly leads, nearly spent (red) | `Nearly spent. At this week’s pace, it will run out early.` | `Resets [date] · in [time]` (item 14) |
 | 0b | The weekly is the identified block (any freshness; Over quota or Spend control — with a monthly pool spent too, the weekly that frees the account last) | The weekly block row below | |
 | 0c | Stale, a window hero with a figure, no block, not the monthly layout, not a not-started window: sign-in expired / polls refused | As rows 3 and 3a | `—` |
 | 0d | … otherwise | `Last reading at [clock].` (grey) | `Waiting for a fresh reading` |
@@ -218,11 +218,12 @@ reconnecting, unknown, idle, the stale row) are grey.
 | 5a | A monthly hero over a populated window | The monthly family. No path reaches this row today: spend control (row 2) wins first (Known gaps) | |
 | 6 | Codex low-allowance shape | **No row** | |
 | 7 | The primary hero has not started | **No row** | |
-| 8 | Exhaustion before the reset (`exhaustionRunwayMinutes`) | `Won't make it — slow down or you'll stop in ~[runway]`; Claude with credits off or their cap spent: `Won't make it — you'll be blocked in ~[runway]` | `stops ~[clock] · resets [clock] · runway ~[runway]` |
+| 7a | A calm week with a short-term projection: a long primary hero, its own weekly assessment calm, green, the burn projecting a stop before the reset, no `◔` runway (`calmWeekProjectedRunway`) | **No row**; the hero detail reads `Resets [date]`, and Forecast details `At the recent usage rate, quota could run out [stop].` (hands-on review, 2026-12-09) | |
+| 8 | Exhaustion before the reset (`exhaustionRunwayMinutes`) | `Won't make it — slow down or you'll stop [stop]`; Claude with credits off or their cap spent: `Won't make it — you'll be blocked [stop]`. `[stop]` is `in ~1h56m` under 6 h, `in ~13h` to 48 h, `around Dec 12` from 48 h (`Fmt.estimatedStop`) | `stops ~[clock] · resets [clock]`; from 48 h `resets [clock]` alone — the raw runway is in Forecast details since item 14 |
 | 9 | A window a day or wider, fresh, with a reset: a warning colour still held | `Was on track to run out — safe if this pace holds` | none |
 | 9a | … the pace clock fires | `Above pace — [used]% used` | none |
 | 9b | … otherwise | `On pace` | none |
-| 10 | A runway and a reset ahead: a warning colour still held | `Was on track to run out — safe if this pace holds` | `resets [clock] · in [countdown] · runway ~[runway]` |
+| 10 | A runway and a reset ahead: a warning colour still held | `Was on track to run out — safe if this pace holds` | `resets [clock] · in [countdown]` (runway in Forecast details) |
 | 10a | … margin under 30 min | `Safe, barely — reset beats you by ~[margin]` | same |
 | 10b | … a long-limit rank holds for a monthly (the weekly would lead) | `Safe at this pace — [window] reset comes first` | same |
 | 10c | … otherwise | `Safe at this pace — reset comes first` | same |
@@ -432,9 +433,12 @@ no height is reserved when it is absent. (tests
 
 ## Model warnings
 
-A model allowance near or at its end gets a boxed warning under the hero's detail lines. It
-never replaces the account summary, and the model's windows stay in `OTHER LIMITS` too.
-(`modelLimitWarnings`, `ModelLimitWarning`)
+A model allowance near or at its end is computed as a scoped warning (`modelLimitWarnings`,
+`ModelLimitWarning`). Since item 14 the popover draws it **once**, as the model's own row in the
+overview — tinted amber at its warning line, red when used up, with `Running low · only this
+model` / `Used up · only this model` beside its reset — and no longer as a separate box under the
+hero. The warning value stays on `HeaderSection.modelWarnings` for the explanation snapshot. It
+never replaces the account summary.
 
 - **When:** a model window at 85 % used or more (amber), or 100 % (red), on a fresh reading. Stale,
   unknown and not-started windows never warn. The 85 % line is
@@ -456,31 +460,39 @@ never replaces the account summary, and the model's windows stay in `OTHER LIMIT
 ## OTHER LIMITS
 
 Every limit that is not the hero, exactly once. Account limits first (primary, weekly, monthly),
-then one group per model. The section is **suppressed when empty**, never drawn empty. The quota
-source tag repeats at its foot. (`otherLimitsSection`, `OtherLimitsSectionView`; test
+then one group per model. The value is **suppressed when empty**, never drawn empty. Since item 14
+these rows are drawn inside the overview, under the verdict (`OverviewLimitsView`), not as a
+titled section, and the overview's source is stated once in its `Forecast details` /
+`Reading details` disclosure. (`otherLimitsSection`; test
 `testOtherLimitsIsSuppressedWhenEmpty`)
 
 **A row** has a name, a reset, a dot and a value, then optional muted lines:
 
 | Part | Rule |
 |---|---|
-| Name | The candidate's name: `5-hour` (or the window name from its width; `Window` for a Codex primary with no named width), `Weekly`, `Monthly spend limit` / `Monthly usage limit` |
-| Value | Percent left, bare; `—` when unknown, never `100%`. A stale weekly row adds the time it was read: `9% · at 9:15 pm` |
+| Name | A window says `quota`: `5-hour quota` (or the window name from its width), `Weekly quota`; a monthly meter keeps `Monthly spend limit` / `Monthly usage limit`. A model row names model and window: `Fable weekly quota`, or under a model heading `5-hour quota`, `Weekly quota` (item 14) |
+| Value | Percent left with the word: `92% left`; `—` when unknown, never `100%`. A stale weekly or model row adds the time it was read: `9% left · at 9:15 pm` |
 | Tier word | ` · on pace`, ` · runs out early`, ` · nearly spent` / ` · nearly reached`, ` · spent` / ` · reached` on a weekly or monthly with a fresh assessment. The row the strip names drops it: the strip already says it |
 | Reset | `· resets [clock]` below a day, `· resets [date]` for a day or wider and for the monthly; the weekly adds `· day [n] of [days]` (`· day 4 of 7`); `not started`; `reset unknown`. Full date and time on hover and for VoiceOver |
-| Dot | The weekly and monthly take their tier's colour when fresh and assessed ([display semantics](display-semantics.md#colours)); an unassessed weekly (no reset, or not started) falls back to the threshold dot and an unassessed monthly to its forecast dot. A **stale weekly** is grey (a confirmed weekly block stays red). The **five-hour** row takes its own assessment (`fiveHourCue`, `FiveHourAssessment`), the one the weekly notice's "fine" reads: runs out before its reset → amber at least (red past the threshold); the reset comes first on measured evidence → green, even at 88 % used with thirty minutes to go; unknown (no burn measured yet) → neutral grey, whatever its utilisation — neither "has room" nor "runs out" is known. Model windows take the threshold dot. No dot when the value is unknown |
+| Dot | The weekly and monthly take their tier's colour when fresh and assessed ([display semantics](display-semantics.md#colours)); an unassessed weekly (no reset, or not started) falls back to the threshold dot and an unassessed monthly to its forecast dot. A **stale weekly** is grey (a confirmed weekly block stays red). The **five-hour** row takes its own assessment (`fiveHourCue`, `FiveHourAssessment`), the one the weekly notice's "fine" reads: runs out before its reset → amber at least (red past the threshold); the reset comes first on measured evidence → green, even at 88 % used with thirty minutes to go; unknown (no burn measured yet) → neutral grey, whatever its utilisation — neither "has room" nor "runs out" is known. Model windows are quiet while healthy, amber from 85 % used (`modelWindowWarnLinePct`) and red at 100 % (item 14; they took the 60 / 85 threshold dot before), grey when stale. No dot when the value is unknown |
 | Monthly lines | `[used] of [limit]` and the meta line ([credits](credits-and-monthly-limits.md#the-hero-and-its-lines)) |
 
 - **Blocked by another limit:** in a fresh hard block that has a [block episode](state.md#blocks-are-episodes)
   (a block with no episode marks nothing), every other row ends
   ` · blocked by the weekly` (or `5-hour`, `monthly spend`, `monthly usage`), drops its tier word
-  and dot, and is drawn in tertiary ink. Model rows are marked the same way. A green dot beside
+  and dot, and is drawn in tertiary ink. Model rows are marked the same way. **While usage
+  credits pay** (item 14) the spent limit stops only the included quota: an account row reads
+  `Included usage resumes at the weekly reset` instead of `blocked`, and model rows are not
+  marked at all. A green dot beside
   quota that cannot be spent is a lie about headroom. Withheld while stale, except under a
   confirmed **weekly** block, which survives staleness and keeps the five-hour row muted and
   marked. The row's hover figures are dated from the reading (`· at 9:15 pm`). (tests
   `LongLimitSurfaceAgreementTests.testABlockGreysTheOtherLimitsAndDropsTheirDots`,
   `testAStaleBlockKeepsTheBlockAndWithholdsTheTierWords`,
   `WeeklyLeadTests.testAStaleWeeklyBlockKeepsTheFiveHourRowBlocked`)
+- **Stale model balance during a known weekly block (item 14):** the block's freshness exception
+  covers the account's weekly only. A model row keeps its last figure dated (`5% left · at 1:46
+  am`), still marked by the block, with no tone of its own.
 - **Stale weekly:** grey dot, muted ink (`OtherLimitRow.isStale`), the last figure with the time
   it was read, no tier word; its hover has the definition and the dated figures (`*9% left · 91%
   used* · at 9:15 pm`) and no present-tense line. Other rows keep today's stale treatment.

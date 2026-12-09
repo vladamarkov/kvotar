@@ -93,13 +93,14 @@ final class WeeklyLeadTests: XCTestCase {
             XCTAssertEqual(x.header?.heroText, "30%", "\(tool)")
             XCTAssertEqual(x.header?.verdict?.line1,
                            "At this week’s pace, it will run out before reset.", "\(tool)")
-            XCTAssertEqual(x.header?.verdict?.line2, "4 days until the weekly reset", "\(tool)")
+            XCTAssertTrue(x.header?.verdict?.line2?.hasPrefix("Resets ") == true
+            && x.header?.verdict?.line2?.hasSuffix(" · in 4 days") == true, "\(tool)")
             XCTAssertEqual(x.header?.verdict?.colour, .amber, "\(tool)")
             XCTAssertEqual(x.header?.heroCue, .amber, "\(tool)")
             XCTAssertNil(x.header?.longLimitStrip, "\(tool)")
             XCTAssertEqual(x.header?.heroLive?.text?.contains("of the week used"), true, "\(tool)")
             let five = x.row(.primaryWindow)
-            XCTAssertEqual(five?.value, "60%", "\(tool)")
+            XCTAssertEqual(five?.value, "60% left", "\(tool)")
             XCTAssertEqual(five?.cue, .green, "\(tool): a measured reset-first window")
             XCTAssertEqual(five?.reset,
                            "resets \(Fmt.clockDay(s.primaryResetsAt!, from: now))", "\(tool)")
@@ -157,7 +158,7 @@ final class WeeklyLeadTests: XCTestCase {
             let five = x.row(.primaryWindow)
             if primary {
                 XCTAssertEqual(five?.isBlocked, true, label)
-                XCTAssertEqual(five?.value, "30% · blocked by the weekly", label)
+                XCTAssertEqual(five?.value, "30% left · blocked by the weekly", label)
                 XCTAssertNil(five?.cue, label)
                 XCTAssertNotNil(five?.reset, label)
                 XCTAssertNil(five?.explanationLive, "\(label): no present-tense claim")
@@ -181,7 +182,7 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(x.header?.verdict?.line1, "Weekly quota exhausted.")
         let five = x.row(.primaryWindow)
         XCTAssertEqual(five?.isBlocked, true)
-        XCTAssertEqual(five?.value, "60% · blocked by the weekly")
+        XCTAssertEqual(five?.value, "60% left · blocked by the weekly")
         XCTAssertNil(five?.cue)
         XCTAssertNotNil(five?.reset)
         XCTAssertNil(five?.explanationLive)
@@ -306,7 +307,8 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(red.header?.verdict?.line1,
                        "Nearly spent. At this week’s pace, it will run out early.")
         XCTAssertEqual(red.header?.verdict?.colour, .red)
-        XCTAssertEqual(red.header?.verdict?.line2, "4 days until the weekly reset")
+        XCTAssertTrue(red.header?.verdict?.line2?.hasPrefix("Resets ") == true
+            && red.header?.verdict?.line2?.hasSuffix(" · in 4 days") == true)
         XCTAssertFalse(red.header?.heroDetails.contains { $0.text.hasPrefix("resets in") } ?? true,
                        "the reset is stated once")
 
@@ -316,7 +318,8 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(amber.header?.verdict?.line1,
                        "At this week’s pace, it will run out before reset.")
         XCTAssertEqual(amber.header?.verdict?.colour, .amber)
-        XCTAssertEqual(amber.header?.verdict?.line2, "39h 0m until the weekly reset")
+        XCTAssertTrue(amber.header?.verdict?.line2?.hasPrefix("Resets ") == true
+            && amber.header?.verdict?.line2?.hasSuffix(" · in 39h 0m") == true)
     }
 
     /// At risk is not a long-limit rank, so on a weekly-only plan its runway verdict still
@@ -375,7 +378,8 @@ final class WeeklyLeadTests: XCTestCase {
         XCTAssertEqual(b.header?.verdict?.line1,
                        "Nearly spent. At this week’s pace, it will run out early.")
         XCTAssertEqual(b.header?.verdict?.colour, .red)
-        XCTAssertEqual(b.header?.verdict?.line2, "6 days until the weekly reset")
+        XCTAssertTrue(b.header?.verdict?.line2?.hasPrefix("Resets ") == true
+            && b.header?.verdict?.line2?.hasSuffix(" · in 6 days") == true)
         XCTAssertFalse(b.header?.verdict?.line1.contains("safe") == true)
         // The reset is stated once: the verdict's, with no second line under it.
         let details = b.header?.heroDetails.map(\.text) ?? []
@@ -811,7 +815,7 @@ final class WeeklyLeadTests: XCTestCase {
         let weekly = x.row(.secondaryWindow)
         XCTAssertEqual(weekly?.isStale, true)
         XCTAssertEqual(weekly?.cue, .grey)
-        XCTAssertEqual(weekly?.value, "9% · at \(clock)")
+        XCTAssertEqual(weekly?.value, "9% left · at \(clock)")
         XCTAssertNil(weekly?.explanationLive)
         XCTAssertEqual(weekly?.explanationBridge?.text, "*9% left · 91% used* · at \(clock)")
     }

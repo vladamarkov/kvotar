@@ -57,9 +57,10 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
   bare. While the bar names the weekly (`⚠wk 9%`, `CL 71% wk30%`) the weekly leads the popover,
   so the hero is the bar's named figure; a monthly reminder names the monthly while the hero stays
   on the primary. In a
-  long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). A per-model warning reads `⚠ <model> · 42% left`.
-  `OTHER LIMITS` rows show a bare percent under the limit's name (`Weekly` · `70% · on pace`);
-  nothing on those rows says "left" (see Known gaps).
+  long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). Since
+  item 14 every other limit is a row in the overview whose label names its window and whose value
+  says `left` (`Weekly quota` · `70% left · on pace`, `Fable weekly quota` · `15% left`); a model's
+  warning is that row, tinted, not a separate headline.
   (`Packages/KvotarUI/Sources/KvotarUI/Model/DisplayFormatter+LimitSelection.swift`:
   `limitCaption`, `otherLimitRow`, the model-warning headline)
 - **Bars drain.** The hero bar's fill is what is left, so the number and the bar say one thing. At
@@ -81,8 +82,8 @@ one hover away. (D-97)
 | Menu bar string | Left, bare number | `CL 42% ↻1h52m`, `CL ⚠wk 9%` | `DisplayFormatter.toolMenuBar` |
 | Popover hero and bar | Left; bar drains | `42%` | `DisplayFormatter.header` |
 | Popover hero caption | Says `left` | `5-hour quota left` | `limitCaption` |
-| `OTHER LIMITS` rows | Left, bare number, optional tier word | `70% · on pace` | `otherLimitRow` |
-| Per-model warning | Left | `⚠ <model> · 42% left` | `DisplayFormatter+LimitSelection.swift` |
+| Overview limit rows (item 14) | Says `left`, optional tier word; label names the window | `Weekly quota` · `70% left · on pace` | `otherLimitRow` |
+| Per-model warning | The model's own row, tinted, says `left` | `Fable weekly quota` · `15% left` · `Running low · only this model` | `otherLimitRow` (`DisplayFormatter+LimitSelection.swift`) |
 | Popover hints and long-limit strips that state a level | Left | `13% left · resets at 4:10 pm.` | `DisplayFormatter.recommendation`, `DisplayFormatter+LimitSelection.swift` |
 | Pace statements (verdict, anatomy) | Used against time gone | `Above pace — 87% used`, `87% used at 64% of the window` | `headerVerdict`; `DisplayFormatter+Anatomy.swift` |
 | Anatomy threshold rows | Used against a used-based line | `Weekly used 91%` | `DisplayFormatter+Anatomy.swift` |
@@ -251,7 +252,9 @@ Tests: `AppViewModelTests.testFreshnessStampAgesAndTurnsAmber`,
 | Monthly reset instant | `Aug 1, 02:00` | 24-hour, because it is a month boundary, not an appointment | `Fmt.monthDayTime` |
 | Countdown | `1h52m` (menu bar), `1h 52m` (popover), `43m` | Below 48 hours | `Fmt.countdown` |
 | Long countdown | `30d` (compact), `30 days` (spelled out) | From 48 hours, whole days **rounded up** | `Fmt.daysUntil`, `Fmt.daysLong` |
-| Runway | `~1h38m`, `~3 days` | Same day band; the caller adds `~` exactly once | `Fmt.durationHM`, `Fmt.runwayLong` |
+| Estimated runway or stop, popover | `~1h38m`, `~13h`, `around Dec 12`, `about 3 days` | Under 6 h hours and minutes; 6 h to under 48 h whole hours; from 48 h the stop's date, or whole days for a span. Each phrase carries its one marker (`~`, `about`, `around`); the caller adds none | `Fmt.estimatedSpan`, `Fmt.approxSpan`, `Fmt.estimatedStop` |
+| Runway, notifications | `~11 min`, `3 days` | Whole minutes truncated below 48 h, days from 48 h; not the popover's grammar, so alert text does not move | `UserNotificationPresenter.runwayIn` |
+| Monthly day slot | `◔~5d`, `↻16d`, `40h` | Menu bar and the reset-counting monthly sentences; nearest day from 48 h, whole hours below | `Fmt.dayScale` |
 | Measured past span | `7m`, `3h 25m`, `7d` | Rounded, for how long a block lasted | `Fmt.span` |
 
 - **The unit follows the distance, not the tool.** Under 48 hours a countdown is hours and minutes;
@@ -339,7 +342,6 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 | Source tag names the transport | Codex's tag reads `Source: wham/usage` or `Source: app-server RPC` (`DisplayFormatter.sourceTag`) | Decided 2: `Source: Codex account`; keep the transport in the log |
 | `0% left` before the stop | Plain rounding prints `0%` above 99.5 % used while the limit is not reached | Decided 3: `<1%` until usage reaches 100 %, in `Fmt.remaining`, with tests |
 | Red row boundary: `>` or `≥` 85 | `Fmt.thresholdDot` turns red **above** 85 % used, matching the row-colour table in the record; the record for the low-allowance repaint says `≥ 85`. The one function paints every primary, weekly and per-model row dot and the low-allowance repaint | Keep `> 85` and correct the low-allowance wording. If `≥ 85` is wanted, change `thresholdDot` itself, never `lowAllowanceDot` alone, so the boundary stays single |
-| `OTHER LIMITS` rows never say "left" | The row reads `Weekly` · `70%`; the hero caption carries "left" but a row has no caption | Add `left` to the row value or the section label |
 | Stale rows keep their colour | The weekly row greys while stale (2026-12-08); the five-hour and model rows still take their threshold dot, so a stale 90 %-used five-hour row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
 | Notification percent truncates | `coreBody` prints `100 − Int(utilization)`; the popover rounds `100 − utilization`. At 57.6 % used the alert says `43% left`, the menu bar `42%`. Visible only on fractional inputs (monthly meters, recomputed figures) | Use `Fmt.percentLeft` in `coreBody` |
 | Notification clock | `resetTime` uses the system short time style; `weekdayClock`, `Fmt.clock` and `CLIFormat.clock` use a 12-hour form | Decided 1: one formatter that follows the Mac's 12/24-hour setting on every human-facing surface; CLI JSON stays fixed |

@@ -49,7 +49,8 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         XCTAssertEqual(header.heroExplanation, .secondaryWindow)
         XCTAssertEqual(header.verdict?.line1,
                        "Nearly spent. At this week’s pace, it will run out early.")
-        XCTAssertEqual(header.verdict?.line2, "5 days until the weekly reset")
+        XCTAssertTrue(header.verdict?.line2?.hasPrefix("Resets ") == true
+            && header.verdict?.line2?.hasSuffix(" · in 5 days") == true)
         XCTAssertEqual(header.verdict?.colour, .red)
         XCTAssertEqual(header.heroCue, .red, "the hero's colour is the hero limit's")
         XCTAssertNil(header.longLimitStrip, "the weekly's verdict is the hero's; no strip")
@@ -59,8 +60,8 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                                             localAttribution: nil, now: now)
         XCTAssertEqual(state.otherLimits?.rows.map(\.id), [.primaryWindow])
         let row = try! XCTUnwrap(state.otherLimits?.rows.first)
-        XCTAssertEqual(row.label, "5-hour")
-        XCTAssertEqual(row.value, "100%")
+        XCTAssertEqual(row.label, "5-hour quota")
+        XCTAssertEqual(row.value, "100% left")
         XCTAssertEqual(row.cue, .green)
         XCTAssertEqual(row.reset, "resets \(Fmt.clockDay(s.primaryResetsAt!, from: now))")
     }
@@ -76,9 +77,9 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         XCTAssertEqual(header.verdict?.family, .resetsFirst)
         let state = DisplayFormatter.claude(state: .healthy, snapshot: s, forecast: forecast(),
                                             localAttribution: nil, now: now)
-        XCTAssertEqual(state.otherLimits?.rows.map(\.label), ["Weekly"])
+        XCTAssertEqual(state.otherLimits?.rows.map(\.label), ["Weekly quota"])
         // The tier and the week's position join the row (REV-96 §3.7 — STEP_194).
-        XCTAssertEqual(state.otherLimits?.rows[0].value, "70% · on pace")
+        XCTAssertEqual(state.otherLimits?.rows[0].value, "70% left · on pace")
         XCTAssertEqual(state.otherLimits?.rows[0].reset,
                        "resets \(Fmt.monthDay(now.addingTimeInterval(5 * 86_400))) · day 3 of 7")
     }
@@ -104,10 +105,14 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         let group = try! XCTUnwrap(state.otherLimits?.modelGroups.first)
         XCTAssertEqual(group.name, "GPT-5.3-Codex-Spark")
         XCTAssertTrue(group.showsHeading)
-        XCTAssertEqual(group.rows.map(\.label), ["5-hour", "Weekly"])
+        // Item 14: the window at its warning line comes first, and every balance says `left`.
+        XCTAssertEqual(group.rows.map(\.label), ["Weekly quota", "5-hour quota"])
         XCTAssertEqual(group.rows[0].explanation, .scopedLimit)
-        XCTAssertEqual(group.rows[0].value, "97%")
-        XCTAssertEqual(group.rows[1].value, "8%")
+        XCTAssertEqual(group.rows[0].value, "8% left")
+        XCTAssertEqual(group.rows[0].cue, .amber)
+        XCTAssertEqual(group.rows[0].note, "Running low · only this model")
+        XCTAssertEqual(group.rows[1].value, "97% left")
+        XCTAssertNil(group.rows[1].cue, "a healthy model window is a quiet row")
     }
 
     func testFableWarningDoesNotReplaceTheFiveHourAccountSummary() {
@@ -124,8 +129,8 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                        ["⚠ Fable weekly · 3% left"])
         let group = try! XCTUnwrap(state.otherLimits?.modelGroups.first)
         XCTAssertFalse(group.showsHeading)
-        XCTAssertEqual(group.rows.map(\.label), ["Fable weekly"])
-        XCTAssertEqual(group.rows.map(\.value), ["3%"])
+        XCTAssertEqual(group.rows.map(\.label), ["Fable weekly quota"])
+        XCTAssertEqual(group.rows.map(\.value), ["3% left"])
     }
 
     func testMainWeeklyAndBothSparkWindowsRemainVisible() {
@@ -141,8 +146,8 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                        ["⚠ GPT-5.3-Codex-Spark weekly · 3% left"])
         let group = try! XCTUnwrap(state.otherLimits?.modelGroups.first)
         XCTAssertTrue(group.showsHeading)
-        XCTAssertEqual(group.rows.map(\.label), ["5-hour", "Weekly"])
-        XCTAssertEqual(group.rows.map(\.value), ["100%", "3%"])
+        XCTAssertEqual(group.rows.map(\.label), ["Weekly quota", "5-hour quota"])
+        XCTAssertEqual(group.rows.map(\.value), ["3% left", "100% left"])
     }
 
     func testUnknownAccountHeaderCanCarryAFreshModelWarningButNotAStaleOne() {
@@ -208,7 +213,7 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                                            snapshot: snapshot(tool: .codex, weekly: nil, models: [notStarted]),
                                            forecast: forecast(.codex), localAttribution: nil, now: now)
         let row = try! XCTUnwrap(state.otherLimits?.modelGroups.first?.rows.first)
-        XCTAssertEqual(row.value, "100%")
+        XCTAssertEqual(row.value, "100% left")
         XCTAssertEqual(row.reset, "not started")
     }
 
