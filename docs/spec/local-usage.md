@@ -939,19 +939,25 @@ Claude session or a Codex thread whose folder is directly a folder under `/priva
   own time, compared at full resolution: a worktree made later at a reused temp path cannot
   claim work done before it existed, and a later request still uses the kept answer.
 - **Codex's folder** is the thread's `cwd` from this flush's own successful lookup in
-  `state_5.sqlite`, never the last good answer kept for a missed lookup. A read also needs exactly
-  one thread row at the rollout path, whose `id` is the thread the file's own header names, and a
-  `cwd` stored as clean text. When a rollout file starts again as another thread, the session's
+  `state_5.sqlite`, never the last good answer kept for a missed lookup. Before any root is used,
+  kept or newly read, the flush also needs exactly one thread row at the rollout path, whose `id`
+  is the thread the file's own header names and whose `cwd` is that folder, both stored as clean
+  text; it is checked once per flush. A header counts for its thread id alone, with or without an
+  originator or owner. When a rollout file starts again as another thread, the session's
   kept answers are forgotten; an archived copy of the same thread keeps them. A helper thread is a
   session of its own and gets its own read.
 - **What is read:** the allowed root (`/private/tmp`) opened as a directory, each folder
-  component below it opened as a directory without following a link, then `.git` in the last one
+  component below it opened as a directory without following a link (the folder is split on the
+  slash byte, so each name passed is exactly one component), then `.git` in the last one
   without following a link and without blocking. Before any of that, the folder is checked as
   text: absolute, already normalised, inside the root (`/private/tmpx/…` is not), no empty, `.` or
   `..` component, no NUL. The file must be a regular file of this user with one link and at most
-  4096 bytes; it is read once. Accepted: exactly one line `gitdir: <abs>` (one trailing newline
+  4096 bytes; it is read once, and its status is taken again on the same descriptor: a read that
+  is not the whole file, or a change of size, modification time or status-change time, discards
+  the answer. Accepted: exactly one line `gitdir: <abs>` (one trailing newline
   allowed) where `<abs>` is absolute, normalised and ends in `/.git/worktrees/<one component>`.
-  Refused: a `.git` directory, a submodule (`/modules/`), a bare repository, a relative path, two
+  Refused: a `.git` directory, git's submodule layout (`.git/modules/…`; a worktree or folder named
+  `modules` is fine), a bare repository, a relative path, two
   lines, a FIFO, a link, a hard link, another owner, a repository that is itself not a project.
 - **What is never touched:** the repository path. It is returned as text and never opened,
   checked, listed or logged. Nothing outside `/private/tmp` is opened, so no macOS privacy prompt
