@@ -963,21 +963,24 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// pair as it was (one rejected after it does not: see codex-account.md, Known gaps).
     ///
     /// A pair recorded under another width is no predecessor (the first observation of this
-    /// width), and drift is judged from `requestedAt`, the time the request was sent, with the
-    /// reply time of either poll allowed for.
+    /// width), and the candidate test and the drift are both judged from `requestedAt`, the time
+    /// the request was sent, with the reply time of either poll allowed for.
     static func classifyWindow(usedPct: Double?, resetsAt: Date?, windowSeconds: Int?,
                                now: Date, requestedAt: Date? = nil,
                                slot: inout AnchorSlot?) -> Bool {
         let asked = min(requestedAt ?? now, now)
         let replyDelay = now.timeIntervalSince(asked)
         let previous = slot.flatMap { $0.windowSeconds == windowSeconds ? $0 : nil }
+        // One clock for all three: the candidate test, the drift and the recorded pair all read
+        // the time the request was sent. Read at receipt instead, a slow reply moves a
+        // placeholder near the 60 s band edge outside it and its date is kept.
         let unanchored = isUnanchoredWindow(
-            usedPct: usedPct, resetsAt: resetsAt, windowSeconds: windowSeconds, now: now,
+            usedPct: usedPct, resetsAt: resetsAt, windowSeconds: windowSeconds, now: asked,
             previous: previous.map { (askedAt: $0.askedAt, resetsAt: $0.resetsAt) },
             askedAt: asked, replyAllowance: max(replyDelay, previous?.replyDelay ?? 0))
         if let resetsAt, let windowSeconds,
            isUnanchoredCandidate(usedPct: usedPct, resetsAt: resetsAt,
-                                 windowSeconds: windowSeconds, now: now) {
+                                 windowSeconds: windowSeconds, now: asked) {
             slot = AnchorSlot(askedAt: asked, resetsAt: resetsAt, windowSeconds: windowSeconds,
                               replyDelay: replyDelay)
         } else {

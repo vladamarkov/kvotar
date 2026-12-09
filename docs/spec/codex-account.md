@@ -377,7 +377,9 @@ adapter drops a window's reset, and keeps its used percent and width, when all o
 
 1. Used percent is exactly 0, the width is known, and a reset is present.
 2. The reset is within 60 s (`QuotaSnapshot.resetJitterTolerance`) of exactly one width after the
-   time Kvotar asked.
+   time Kvotar asked — the time the quota request was sent, the same instant clause 3 and the
+   recorded pair use (read at receipt, a slow reply pushed a placeholder near the band edge out
+   of it and its date was kept).
 3. **When the previous poll was placeholder-shaped, with the same width:** drift is at most 5 s
    (`anchorDriftTolerance`) plus the longer reply time of the two polls. Drift = (previous reset −
    previous time asked) − (this reset − this time asked), where *time asked* is when the quota
@@ -483,6 +485,8 @@ Code that reads the plan:
 | Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` | Accept a numeric string too, with a fixture; settle its meaning on the credits page |
 | The `usage_limited` signal has no time bound | Any such row, however old, sets over quota on every poll; whether Codex clears it is unverified | Check; if it can linger, bound it, for example to goals updated inside the current window |
 | The drift clause's real boundary on both windows | After a placeholder poll a genuine start with at most 5 s of drift (plus the reply time) still reads as not started; on the first poll or after a non-candidate poll the 60 s two-clause fallback applies. Recognition resumes at the next informative reading | Accepted (see *The cost, accepted*) |
+| App-server timing starts before the quota call | The app-server path takes its request time on entry to `rpc.poll()`, which includes a child start and the account lookup before the quota call; that span counts as reply time, so it widens the drift allowance and can postpone recognising a genuine start by a poll | Accepted; take the time just before the quota call inside the client if it is ever seen to matter |
+| Exact-time help beside other dateless text | Outside this change: the primary hero's `not started` line can still open the exact-time reset card, and the test-only `quotaRows` builder can attach the weekly date card to a bare `—` | Gate those on a shown date as the Other Limits rows now are |
 | A poll rejected after normalization clears the secondary pair | When the RPC reading is normalized and the poll is then rejected (the monthly supplement cancelled, or the sign-in file changing during the call), normalization has already replaced the weekly's pair, so a genuine start right after can read *not started* for one poll | Accepted for now (rare, one poll late); fix by committing the new pair only once the poll is accepted, keeping the owner-switch boundary, with a test through the fetch entry point |
 | Placeholder weekly dates stored before this rule stay | Readings and weekly records already written from a sliding secondary reset are not rewritten | Accepted: no migration; new readings carry no placeholder date |
 | No captured not-started main secondary | The captured Plus start sequence has a seven-day primary and a null secondary; the secondary tests simulate the reported shape on both transports | Capture one when a fixture-only chance arises |

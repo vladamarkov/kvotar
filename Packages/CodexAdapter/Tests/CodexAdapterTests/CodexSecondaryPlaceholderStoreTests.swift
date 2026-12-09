@@ -145,6 +145,37 @@ final class CodexSecondaryPlaceholderStoreTests: XCTestCase {
         XCTAssertEqual(lookup, .none)
     }
 
+    /// The near-boundary slow reply through the store: provider clock 55 s behind, first reply
+    /// immediate, second 8 s late, 60 s apart. Neither poll keeps a weekly date or starts a week;
+    /// a genuine 20 s-old start after them still does.
+    func testNearBoundarySlowReplyRecordsNoWeekButAGenuineStartDoes() async throws {
+        let adapter = makeAdapter()
+        let skew = 55
+        let polls: [(sent: Int, received: Int)] = [(Self.t0, Self.t0), (Self.t0 + 60, Self.t0 + 68)]
+        for poll in polls {
+            let snap = await adapter.normalize(
+                account: try accountRead(),
+                rateLimits: try rpc(weeklyUsed: 0, weeklyReset: poll.sent + Self.week - skew),
+                now: date(poll.received), requestedAt: date(poll.sent), accountKey: Self.account)
+            try await store.writePoll(snapshot: snap, now: date(poll.received))
+            XCTAssertNil(snap.secondaryResetsAt, "sent \(poll.sent)")
+        }
+        let none = try await store.weeklyWindowOfLatestPoll(tool: .codex, account: Self.account)
+        XCTAssertNil(none, "no week from a sliding placeholder")
+
+        // Positive control: the week opens 20 s before the next request, on the same skewed clock.
+        let sent = Self.t0 + 120
+        let start = sent - 20
+        let opened = await adapter.normalize(
+            account: try accountRead(),
+            rateLimits: try rpc(weeklyUsed: 0, weeklyReset: start + Self.week - skew),
+            now: date(sent + 1), requestedAt: date(sent), accountKey: Self.account)
+        try await store.writePoll(snapshot: opened, now: date(sent + 1))
+        XCTAssertEqual(opened.secondaryResetsAt, date(start + Self.week - skew))
+        let recorded = try await store.weeklyWindowOfLatestPoll(tool: .codex, account: Self.account)
+        XCTAssertNotNil(recorded, "the genuine start is recorded")
+    }
+
     /// A used live week followed by a sliding zero: the zero carries no reset, so no wrong
     /// `early_reset` is logged against the old week.
     func testUsedWeekThenSlidingZeroLogsNoEarlyReset() async throws {

@@ -237,6 +237,29 @@ final class CodexSecondaryPlaceholderTests: XCTestCase {
         }
     }
 
+    /// Near the 60 s band edge: the provider clock runs 55 s behind, so each placeholder sits one
+    /// width minus 55 s from its request. The first reply is immediate, the second 8 s late —
+    /// measured at receipt it would sit 63 s short and keep its date. Judged from the request
+    /// time, both are candidates with 0 s drift, on the weekly and on the primary.
+    func testNearBoundaryPlaceholderWithASlowReplyStaysUnanchored() async throws {
+        let skew = 55
+        let adapter = makeAdapter()
+        let first = await adapter.normalize(
+            wham: try wham(primary: (0, Self.t0 + Self.fiveHours - skew, Self.fiveHours),
+                           secondary: (0, Self.t0 + Self.week - skew, Self.week)),
+            now: date(Self.t0), requestedAt: date(Self.t0))
+        XCTAssertTrue(first.primaryWindowIsUnanchored)
+        XCTAssertTrue(first.secondaryWindowIsUnanchored)
+        let sent = Self.t0 + 60
+        let second = await adapter.normalize(
+            wham: try wham(primary: (0, sent + Self.fiveHours - skew, Self.fiveHours),
+                           secondary: (0, sent + Self.week - skew, Self.week)),
+            now: date(sent + 8), requestedAt: date(sent))
+        XCTAssertTrue(second.primaryWindowIsUnanchored, "the primary placeholder stays dropped")
+        XCTAssertNil(second.secondaryResetsAt, "the weekly placeholder stays dropped")
+        XCTAssertTrue(second.secondaryWindowIsUnanchored)
+    }
+
     /// The same 8 s delay on the primary, through the shared classify step.
     func testDelayedReplyKeepsThePrimaryPlaceholderUnanchored() async throws {
         let adapter = makeAdapter()
