@@ -504,6 +504,38 @@ final class CodexAccountAdapterOwnerTests: XCTestCase {
                       "judged with no predecessor, not against A's anchor")
     }
 
+    /// The same for the weekly's own raw anchor. A's reading leaves a not-started weekly behind;
+    /// B's first weekly opened 20 s before its poll. Compared with A's pair the 20 s drift would
+    /// keep B's reset; judged with no predecessor it is dropped, which is the proof A's pair was
+    /// cleared.
+    func testSecondaryRawAnchorOfPreviousAccountIsNotCompared() async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let idleWeek = try rpcReply("account_read_personal", "ratelimits_personal") {
+            $0.replacingOccurrences(
+                of: "\"secondary\": null",
+                with: "\"secondary\": {\"usedPercent\": 0, \"windowDurationMins\": 10080, "
+                    + "\"resetsAt\": \(now + 604_800)}")
+        }
+        let startedWeek = try rpcReply("account_read_business", "ratelimits_business") {
+            $0.replacingOccurrences(of: "1899500000", with: "\(now + 10_000)")
+                .replacingOccurrences(of: "1900000000", with: "\(now + 604_800 - 20)")
+        }
+        let rpc = ScriptedCodexRPC(idleWeek, afterRestart: [startedWeek])
+        let auth = ScriptedCodexAuth(ScriptedCodexAuth.present(workspace: SyntheticAccount.personal))
+        let adapter = adapter(rpc, failingWham(), auth)
+
+        let first = try await adapter.fetchQuotaSnapshot()
+        XCTAssertTrue(first.secondaryWindowIsUnanchored, "A's reading leaves a raw weekly anchor")
+
+        auth.set(ScriptedCodexAuth.present(workspace: SyntheticAccount.business))
+        let second = try await adapter.fetchQuotaSnapshot()
+
+        XCTAssertEqual(second.accountKey, SyntheticAccount.businessKey)
+        XCTAssertTrue(second.secondaryWindowIsUnanchored,
+                      "judged with no predecessor, not against A's weekly anchor")
+        XCTAssertNotNil(second.primaryResetsAt, "B's live primary is untouched")
+    }
+
     /// A sign-out and a sign-in on one adapter: the poll in between fails, and the poll after
     /// the new sign-in is answered by a fresh child, not left on the web path.
     func testSignOutThenSignInReturnsToTheChild() async throws {
