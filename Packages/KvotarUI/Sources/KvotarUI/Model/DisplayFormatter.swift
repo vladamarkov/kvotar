@@ -1334,10 +1334,15 @@ public enum DisplayFormatter {
             // The anatomy reads the **same** assessment the lead was chosen from (the one the
             // bar was drawn at), so a reopen as the calendar catches up cannot put "lasts until
             // the reset" under a retained red verdict.
-            return weeklyLeadVerdict(lead, reset: selection.hero?.resetsAt,
-                                     anatomy: weeklyAnatomy(snapshot: snapshot, util: util,
-                                                            assessment: decision.secondary,
-                                                            now: decision.assessedAt),
+            // A weekly-only plan's lead is its seven-day primary: the evidence is that week's
+            // own retained assessment, whether or not a secondary is reported.
+            let primaryLeads = decision.weeklyLead == nil && decision.primaryWeeklyLead != nil
+            let anatomy = primaryLeads
+                ? primaryWeeklyAnatomy(decision.primaryWeekly, tool: tool,
+                                       now: decision.assessedAt)
+                : weeklyAnatomy(snapshot: snapshot, util: util,
+                                assessment: decision.secondary, now: decision.assessedAt)
+            return weeklyLeadVerdict(lead, reset: selection.hero?.resetsAt, anatomy: anatomy,
                                      now: now)
         }
         // A weekly-only plan's week in the hero while a monthly pool owns the warning: its
@@ -2043,13 +2048,19 @@ public enum DisplayFormatter {
                       money ? nil : "workspace pool"].compactMap { $0 }.joined(separator: " · ")
         // Forecast exhaustion before reset (E6 gate) — red already when ≥ 90%.
         if monthlyForecastGateMet(monthly, now: now), let runway = monthly.runwayDays(now: now) {
-            let lead = Fmt.dayScale(daysToReset - runway)
+            // Both halves are estimates, so both follow the popover's estimate grammar: the stop
+            // is `in ~3h20m` / `in ~13h` / `around Dec 14`, and the lead before the reset is a
+            // span with its own one marker. The card's template already says "about [days]", so
+            // it takes the span bare.
+            let leadMinutes = max(0, daysToReset - runway) * 1_440
+            let stop = monthlyRunsOut(runwayDays: runway, now: now)
             return HeaderVerdict(
-                line1: "At this pace, runs out in ~\(Fmt.dayScale(runway)) — \(lead) before reset",
+                line1: "At this pace, \(stop) — \(Fmt.approxSpan(leadMinutes)) before reset",
                 colour: colour, line2: detail,
                 detailLive: ExplanationRegistry.liveLine(
                     .verdictDetail, variant: .monthlyRunsOut, tool: tool,
-                    values: ["pace": paceText, "limit": limitText, "days": lead],
+                    values: ["pace": paceText, "limit": limitText,
+                             "days": Fmt.estimatedSpan(leadMinutes)],
                     missing: .noPace))
         }
         if (monthly.usedPercentExact ?? 0) >= monthlyRedUsedPct {
@@ -2064,6 +2075,14 @@ public enum DisplayFormatter {
                 values: ["pace": paceText, "limit": limitText], missing: .noPace))
     }
 
+
+    /// `runs out in ~3h20m` / `runs out in ~13h` / `runs out around Dec 14`: a monthly pool's
+    /// projected stop in the popover's estimate grammar (`Fmt.estimatedStop`), shared by the
+    /// verdict, the meta line and the long-limit strip so the three never word one forecast
+    /// differently. The menu bar's `◔~Nd` slot is not popover copy and keeps `dayScale`.
+    static func monthlyRunsOut(runwayDays: Double, now: Date) -> String {
+        "runs out \(Fmt.estimatedStop(max(0, runwayDays) * 1_440, from: now))"
+    }
 
     /// The near-cap condition (E5): ≥ 90% used in the monthly layout, block not yet
     /// consummated. Shared by the recommendation copy and its deep link so they cannot drift.
@@ -2650,8 +2669,11 @@ public enum DisplayFormatter {
         let month = LabeledRow(label: "This month",
                                value: [amounts, reset].compactMap { $0 }.joined(separator: " · "),
                                dot: moneyState == .charging ? .red : nil)
+        let title = "Usage credits · set by your organization"
         return CreditsCardSection(
-            title: "Usage credits · set by your organization",
+            title: title,
+            // Who set it, once, inside the open card.
+            attribution: title,
             moneyState: moneyState,
             status: LabeledRow(label: "Usage credits", value: statusText, dot: statusDot,
                                explanation: .usageCredits,

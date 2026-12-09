@@ -322,6 +322,8 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
                            f.name)
             XCTAssertEqual(f.claude.creditsCard?.title,
                            "Usage credits · set by your organization", f.name)
+            XCTAssertEqual(f.claude.creditsCard?.attribution,
+                           "Usage credits · set by your organization", f.name)
             XCTAssertNil(f.claude.creditsCard?.manageURL, "\(f.name): the seat cannot self-serve")
             XCTAssertEqual(f.claude.creditsCard?.rows.map(\.label), ["This month"], f.name)
         }

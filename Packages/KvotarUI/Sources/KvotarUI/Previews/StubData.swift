@@ -635,7 +635,7 @@ extension ClaudeDisplayState {
                                                  colour: .amber,
                                                  line2: "~$5.22/day · $110.40 of $120.00",
                                                  family: .monthly),
-                          meta: "Set by your organization · ~$5.22/day · runs out ~Sep 24"),
+                          meta: "Set by your organization · ~$5.22/day · runs out around Sep 24"),
         recommendation: "Ask your admin to raise the monthly limit, or slow down until Oct 1.",
         recommendationURL: URL(string: "https://claude.ai/new#settings/usage"),
         localActivity: Stub.local(tool: .claude, organization: true))

@@ -345,10 +345,10 @@ A short piece of advice, one to three sentences, in a tinted box with a warning 
 | Spend control with a monthly limit | Claude | danger | `Monthly spend limit reached — ask your workspace admin. Resets Aug 1.` |
 | Spend control, otherwise | Codex (and, if reachable, Claude without a monthly limit) | danger | `Spend control limit reached. New Codex requests may be blocked until credits are replenished.` |
 | Fast burn spike | Claude | warning | `2 subagents running on claude-sonnet-4-6 are driving fast usage. If unexpected, check Claude Code for a runaway tool loop.`; without both a subagent count and a model, `Usage is climbing quickly. If unexpected, check Claude Code for a runaway tool loop.` |
-| Fast burn spike | Codex | warning | `Usage jumped +21% since the last check. If unexpected, check Codex for a runaway loop. At this pace the window exhausts in ~38 min.` (without a jump the first sentence reads `Usage is climbing quickly.`; the pace clause drops out when unknown) |
+| Fast burn spike | Codex | warning | `Usage jumped +21% since the last check. If unexpected, check Codex for a runaway loop. At this pace the window exhausts in ~38m.` (without a jump the first sentence reads `Usage is climbing quickly.`; the pace clause drops out when unknown) |
 | Off-machine burn | Claude | warning | `Claude Code is idle on this machine. Usage may be from Claude Desktop here, claude.ai, mobile, or Claude Code on another machine.` |
 | Off-machine burn | Codex | warning | `Codex is idle on all local surfaces. Usage is likely from another machine or Codex Web. 13% left · resets at 4:10 pm.` (the last sentence needs the percent and the reset) |
-| Multi-surface | Codex | warning | `Desktop and CLI are both active. Desktop is the primary driver at ~0.8% / min. At this combined pace the window exhausts in ~72 min.` |
+| Multi-surface | Codex | warning | `Desktop and CLI are both active. Desktop is the primary driver at ~0.8% / min. At this combined pace the window exhausts in ~1h12m.` |
 
 Figures above are invented. The rules behind the copy:
 
@@ -356,10 +356,14 @@ Figures above are invented. The rules behind the copy:
   `the 5-hour window`, `the weekly`, `the monthly limit`, or `the window` for a primary that is
   not five hours wide or when no block episode names one ([state](state.md#blocks-are-episodes)).
   Reason: the five-hour reset frees nothing while a weekly holds.
-- **Durations follow the distance:** below 48 hours the spaced countdown (`7h 24m`, `48m`), from
-  48 hours whole days spelled out and rounded up (`3 days`). The At-risk sentence keeps
-  `[N] minutes`, and a runway projection reads `~22 min` below 48 hours (`Fmt.runwayLong`). The
-  two Codex monthly sentences (reached, near-cap) use the compact `16d` (`40h` under two days; `Fmt.dayScale`).
+- **Durations follow the distance:** a time to a reset is the spaced countdown below 48 hours
+  (`7h 24m`, `48m`) and whole days spelled out and rounded up from 48 hours (`3 days`). The
+  At-risk sentence keeps `[N] minutes`. A projected stop is an estimate, not a countdown, and
+  follows the popover's estimate grammar ([compact layout](#the-compact-layout-item-14),
+  *Estimates round by magnitude*): `exhausts in ~38m`, `in ~13h`, `around Dec 12`
+  (`Fmt.estimatedStop`). The two Codex monthly sentences (reached, near-cap) count to a reset and
+  use the compact `16d` (`40h` under two days; `Fmt.dayScale`). Notifications keep their own
+  wording ([notifications](notifications.md)).
   ([display semantics](display-semantics.md#time-and-reset-wording))
 - **Multi-surface names only the surfaces burning now** — a local event inside the idle gap
   [state](state.md#when-state-is-evaluated) uses — never `Unknown`, and all of them:
@@ -529,11 +533,14 @@ primary ink, separated by fine dividers on the warm neutral palette, with a 14 p
   explained element also offers `Show explanation` as an accessibility action. Spoken strings
   live in `CompactSpoken`.
 - **Estimates round by magnitude** (hands-on review, 2026-12-09). An estimated runway or stop in
-  the popover — verdict, Forecast details, credits sub-line, advice — keeps hours and minutes
-  under 6 h (`~1h56m`, `~38m`), is whole hours from 6 h to under 48 h (`~13h`), and from 48 h is
-  the stop's date (`around Dec 12`) or whole days for a span (`about 3 days`), one approximate
-  marker each (`Fmt.estimatedSpan`, `approxSpan`, `estimatedStop`). A line 1 that names the stop's
-  date drops line 2's `stops` clock. Reset clocks, countdowns, the menu bar, notifications and the
+  the popover — verdict, Forecast details, credits sub-line, advice, and the monthly forecast on
+  its verdict, meta line and strip — keeps hours and minutes under 6 h (`~1h56m`, `~38m`), is
+  whole hours from 6 h to under 48 h (`~13h`), and from 48 h is the stop's date
+  (`around Dec 12`) or whole days for a span (`about 3 days`), one approximate marker each
+  (`Fmt.estimatedSpan`, `approxSpan`, `estimatedStop`). A monthly that runs out early reads
+  `At this pace, runs out around Jul 18 — about 14 days before reset`; its lead before the reset
+  is a span with its own marker. A line 1 that names the stop's date drops line 2's `stops`
+  clock. Reset clocks, countdowns, the menu bar (`◔~5d`), notifications (`~11 min`) and the
   forecast's own minutes are unchanged.
 - **A calm week with a short-term projection** (hands-on review). When the hero is a long primary
   (a weekly-only plan's seven-day week) whose own weekly assessment is calm, the verdict would be

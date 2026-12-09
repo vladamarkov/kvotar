@@ -324,7 +324,7 @@ claim no reading while one is held.
 | Stale, sign-in expired | `Claude sign-in expired — open Claude Code to reconnect.` | `as of [time] · [used] of [limit] · lower bound` | Grey |
 | Stale, refused | `Reconnecting…` | same | Grey |
 | Stale, other | `No fresh reading — showing last known` | same | Grey |
-| Forecast runs out early | `At this pace, runs out in ~[runway] — [lead] before reset` | detail | Forecast dot |
+| Forecast runs out early | `At this pace, runs out [stop] — [lead] before reset`. `[stop]` is `in ~3h20m` under 6 h, `in ~13h` to 48 h, `around Jul 18` from 48 h (`monthlyRunsOut`, `Fmt.estimatedStop`); `[lead]` is `~5h` or `about 14 days` (`Fmt.approxSpan`) | detail | Forecast dot |
 | 90 % used or more | `Nearly at the monthly limit — resets [date]` | detail | Red |
 | Otherwise | `On pace — resets [date] ([days])` | detail | Forecast dot |
 
@@ -333,10 +333,10 @@ claim no reading while one is held.
   verified.
 - **Meta line** under the hero (`monthlyMetaLine`): `Set by your organization` (Claude) or
   `Workspace limit · shared across ChatGPT and Codex` (Codex), then `spend limit reached` /
-  `spend control reached`, `pace suspended` while stale, or the pace word (`runs out ~[date]`
-  when the forecast gate is met, else `on pace`; nothing in the first day of the cycle, when there
-  is no pace yet). Under the hero the per-day amount is left out,
-  since the verdict above states it; on an `OTHER LIMITS` row it is included.
+  `spend control reached`, `pace suspended` while stale, or the pace word (`runs out [stop]`, the
+  verdict's estimate, when the forecast gate is met, else `on pace`; nothing in the first day of
+  the cycle, when there is no pace yet). Under the hero the per-day amount is left out, since the
+  verdict above states it; on an `OTHER LIMITS` row it is included.
 - **Stale:** the kept percent is a lower bound (a month's usage only rises), and every pace claim
   is suspended. A month that rolled over unseen falls to the unknown form, by the expiry rule of
   [quota readings](quota-readings.md#expired). (Tests `testMonthlyStaleKeepsLowerBoundAndSuspendsPace`,
@@ -359,7 +359,7 @@ claim no reading while one is held.
   `testMonthlyStaleMenuBarNeverShowsRunwaySlot`)
 - **Long-limit strip** for a monthly in the amber or red tier while it is not the hero: a money
   meter states the amount left (`[name] … — €3.90 left for 12 days, resets [date]`), and an amber
-  monthly whose forecast gate is met ends `runs out ~[date]` instead of the reset
+  monthly whose forecast gate is met ends `runs out [stop]` instead of the reset
   (`longLimitStrip`).
 - **Near-cap recommendation** (`monthlyNearCap`, at 90 % used or more, not reached, monthly
   layout only): Codex `Monthly workspace limit nearly reached — [left] left with [days] until

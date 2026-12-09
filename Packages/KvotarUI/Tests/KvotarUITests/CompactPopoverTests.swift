@@ -601,9 +601,29 @@ final class CompactPopoverTests: XCTestCase {
                                             state: .atRisk,
                                             forecast: forecast(runway: 5, burn: 0.2)).creditsCard)
         XCTAssertEqual(imminent.title, "Usage credits · set by your organization")
+        XCTAssertEqual(imminent.attribution, "Usage credits · set by your organization")
         XCTAssertTrue(imminent.startsExpanded)
         let calm = try XCTUnwrap(claude(claudeReading(primary: 40, extra: org)).creditsCard)
         XCTAssertFalse(calm.startsExpanded)
+    }
+
+    /// The open card's attribution line is content the formatter supplies: an organization's
+    /// card names who set it, a self-serve card has none, whatever either title says.
+    func testCreditsAttributionComesFromTheFormatter() throws {
+        let org = ExtraUsage(isEnabled: true, monthlyLimit: 7000, usedCredits: 10,
+                             currency: "eur", managedByOrganization: true)
+        let orgCard = try XCTUnwrap(claude(claudeReading(primary: 40, extra: org)).creditsCard)
+        XCTAssertEqual(orgCard.attribution, "Usage credits · set by your organization")
+        let own = ExtraUsage(isEnabled: true, monthlyLimit: 2000, usedCredits: 320,
+                             currency: "usd")
+        let ownCard = try XCTUnwrap(claude(claudeReading(primary: 40, extra: own)).creditsCard)
+        XCTAssertNil(ownCard.attribution)
+        XCTAssertNotNil(ownCard.manageURL, "the self-serve card keeps its Manage link")
+        // A preview card built without one draws no attribution, even under another title.
+        let renamed = CreditsCardSection(title: "Credits", moneyState: .armed,
+                                         status: LabeledRow(label: "Usage credits", value: "On"),
+                                         sourceTag: "Credits: Claude account · exact")
+        XCTAssertNil(renamed.attribution)
     }
 
     /// The Codex block banner names the recovery once; its time is on the verdict.

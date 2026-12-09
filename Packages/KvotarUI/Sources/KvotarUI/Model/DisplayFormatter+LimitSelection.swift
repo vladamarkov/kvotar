@@ -872,8 +872,7 @@ extension DisplayFormatter {
         } else if let pace = monthly.pacePerDay(now: now) {
             let rate = includeRate ? "\(paceToken(pace, unit: monthly.unit)) · " : ""
             if monthlyForecastGateMet(monthly, now: now), let runway = monthly.runwayDays(now: now) {
-                let runsOut = Fmt.monthDay(now.addingTimeInterval(runway * 86_400))
-                parts.append("\(rate)runs out ~\(runsOut)")
+                parts.append("\(rate)\(monthlyRunsOut(runwayDays: runway, now: now))")
             } else {
                 parts.append("\(rate)on pace")
             }
@@ -1028,21 +1027,22 @@ extension DisplayFormatter {
             left = "\(Fmt.percent(assessment.remainingPct)) left"
         }
         let span = Fmt.daysLong(assessment.resetsAt, from: now).map { " for \($0)" } ?? ""
-        // The monthly's amber tail is its forecast date where REV-38's E6 gate is met — "runs out
-        // ~Sep 19" is the fact that makes an early-running budget worth a line. Everywhere else
-        // the reset is the tail, named by `monthDay` like every other long reset (D-59).
+        // The monthly's amber tail is its forecast stop where REV-38's E6 gate is met — "runs out
+        // around Sep 19" (or "in ~13h" when close) is the fact that makes an early-running budget
+        // worth a line. Everywhere else the reset is the tail, named by `monthDay` like every
+        // other long reset (D-59).
         var tail = "resets \(Fmt.monthDay(assessment.resetsAt))"
         var forecastTail = false
         if assessment.limit == .monthly, assessment.tier == .aheadOfPace,
            let monthly = snapshot.monthlyLimit, monthlyForecastGateMet(monthly, now: now),
            let runway = monthly.runwayDays(now: now) {
-            tail = "runs out ~\(Fmt.monthDay(now.addingTimeInterval(runway * 86_400)))"
+            tail = monthlyRunsOut(runwayDays: runway, now: now)
             forecastTail = true
         }
         // **The amber rung leads with its consequence** (REV-98 §2.5(b) — STEP_201): the strip
         // says what happens rather than naming the comparison that decided it. Where the monthly's
         // forecast tail already names the day it runs out, the lead reverts to the limit's name
-        // alone — "won't last the month … runs out ~Sep 19" states one fact twice (§3.4).
+        // alone — "won't last the month … runs out around Sep 19" states one fact twice (§3.4).
         let lead: String
         if assessment.tier == .aheadOfPace {
             lead = forecastTail

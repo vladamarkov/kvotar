@@ -443,6 +443,11 @@ public struct CreditsCardSection: Sendable {
     /// `Usage credits`, or `Usage credits · set by your organization` on a seat whose
     /// organization pays (REV-102 §2.3 — STEP_220).
     public let title: String
+    /// The open card's attribution line — who set these credits — or `nil` where the user set
+    /// them. The formatter fills it on an organization-paid seat
+    /// (`Usage credits · set by your organization`); the view draws it when present and never
+    /// decides from the title's wording.
+    public let attribution: String?
     public let moneyState: MoneyState
     /// "Usage credits" row (always): status text + a colour cue (charging red, imminent amber, else
     /// neutral). Its `dot` drives the value colour via `RowView`.
@@ -463,12 +468,13 @@ public struct CreditsCardSection: Sendable {
     /// (`MoneyModel.isImminent`) on a fresh reading. Decides only whether the card opens.
     public let aboutToPay: Bool
 
-    public init(title: String = "Usage credits",
+    public init(title: String = "Usage credits", attribution: String? = nil,
                 moneyState: MoneyState, status: LabeledRow, rows: [LabeledRow] = [],
                 subLine: String? = nil, subLineSeverity: HintSeverity? = nil,
                 manageURL: URL? = nil, sourceTag: SourceTag, aboutToPay: Bool = false) {
         self.aboutToPay = aboutToPay
         self.title = title
+        self.attribution = attribution
         self.moneyState = moneyState
         self.status = status
         self.rows = rows

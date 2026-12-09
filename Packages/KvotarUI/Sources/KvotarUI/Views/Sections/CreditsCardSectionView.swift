@@ -33,9 +33,9 @@ struct CreditsCardSectionView: View {
 
     private var expandedContent: some View {
             VStack(alignment: .leading, spacing: 4) {
-                if section.title != "Usage credits" {
+                if let attribution = section.attribution {
                     // `Usage credits · set by your organization` — who set it, once.
-                    Text(section.title)
+                    Text(attribution)
                         .font(.caption)
                         .foregroundStyle(Theme.textTertiary)
                 }

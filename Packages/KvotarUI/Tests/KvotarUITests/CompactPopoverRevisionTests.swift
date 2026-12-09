@@ -309,4 +309,49 @@ final class CompactPopoverRevisionTests: XCTestCase {
         XCTAssertNotNil(h?.verdict)
         XCTAssertNil(h?.projection)
     }
+
+    // MARK: 5. A weekly-only plan's warning explains its own week
+
+    /// The seven-day primary's amber and red leads show the week's own evidence in Forecast
+    /// details — used against elapsed, its own reset — from the assessment the lead was chosen
+    /// from, with no secondary reported. No row compares the week with itself, and no stop clock
+    /// is invented: the weekly warning has no runway to state.
+    func testAWeeklyOnlyWarningExplainsItsOwnWeek() throws {
+        // Amber at 85 %, under the 90 % line: the pace rows and the points-ahead sentence.
+        // Red at 91 %, past the line: the line row too, and the week-catches-up flip.
+        let amberRows = ["Weekly used", "Week elapsed", "Even pace would be", "Weekly resets"]
+        let redRows = ["Weekly used", "Nearly-spent line", "Week elapsed", "Even pace would be",
+                       "Weekly resets"]
+        let cases: [(LongLimitFixture, StatusDot, [String], [String], String, String)] = [
+            (.codexWeeklyOnlyAmber, .amber, amberRows, ["85%", "77% · day 6 of 7", "77% used"],
+             "You've used 85% of the week with 77% of it gone — 8 points ahead of even pace.",
+             "Reads *on pace* again once the calendar catches up. 15% left is about 9% a day."),
+            (.codexWeeklyOnlyRed, .red, redRows, ["91%", "90% used", "43% · day 4 of 7", "43% used"],
+             "Weekly is at 91%, past the 90% line, with 43% of the week gone — at this pace it "
+                + "runs out before the reset.",
+             "Clears once the week catches up with the usage, or at the reset on "),
+        ]
+        for (fixture, colour, labels, values, comparison, flipPrefix) in cases {
+            XCTAssertNil(fixture.snapshot.secondaryUsedPct, fixture.name)
+            let h = try XCTUnwrap(fixture.codex.header, fixture.name)
+            let verdict = try XCTUnwrap(h.verdict, fixture.name)
+            XCTAssertEqual(verdict.colour, colour, fixture.name)
+            let reset = Fmt.monthDay(try XCTUnwrap(fixture.snapshot.primaryResetsAt))
+            let details = try XCTUnwrap(h.details, fixture.name)
+            XCTAssertEqual(details.title, DetailsDisclosure.forecastTitle, fixture.name)
+            let anatomy = try XCTUnwrap(details.anatomy, fixture.name)
+            XCTAssertEqual(anatomy.rows.map(\.label), labels, fixture.name)
+            XCTAssertEqual(anatomy.rows.map(\.value), values + [reset], fixture.name)
+            XCTAssertEqual(anatomy.comparison, comparison, fixture.name)
+            let flip = try XCTUnwrap(anatomy.flip, fixture.name)
+            XCTAssertTrue(flip.hasPrefix(flipPrefix), flip)
+            let text = (anatomy.rows.flatMap { [$0.label, $0.value] }
+                        + [anatomy.comparison, flip].compactMap { $0 }).joined(separator: "\n")
+            for word in ["5-hour", "not the driver", "isn't the problem", "Runway", "Stops",
+                         "stops", "Burn"] {
+                XCTAssertFalse(text.contains(word), "\(fixture.name): \(word) in \(text)")
+            }
+            XCTAssertNil(h.projection, fixture.name)
+        }
+    }
 }

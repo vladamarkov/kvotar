@@ -252,7 +252,9 @@ Tests: `AppViewModelTests.testFreshnessStampAgesAndTurnsAmber`,
 | Monthly reset instant | `Aug 1, 02:00` | 24-hour, because it is a month boundary, not an appointment | `Fmt.monthDayTime` |
 | Countdown | `1h52m` (menu bar), `1h 52m` (popover), `43m` | Below 48 hours | `Fmt.countdown` |
 | Long countdown | `30d` (compact), `30 days` (spelled out) | From 48 hours, whole days **rounded up** | `Fmt.daysUntil`, `Fmt.daysLong` |
-| Runway | `~1h38m`, `~3 days` | Same day band; the caller adds `~` exactly once | `Fmt.durationHM`, `Fmt.runwayLong` |
+| Estimated runway or stop, popover | `~1h38m`, `~13h`, `around Dec 12`, `about 3 days` | Under 6 h hours and minutes; 6 h to under 48 h whole hours; from 48 h the stop's date, or whole days for a span. Each phrase carries its one marker (`~`, `about`, `around`); the caller adds none | `Fmt.estimatedSpan`, `Fmt.approxSpan`, `Fmt.estimatedStop` |
+| Runway, notifications | `~11 min`, `3 days` | Whole minutes truncated below 48 h, days from 48 h; not the popover's grammar, so alert text does not move | `UserNotificationPresenter.runwayIn` |
+| Monthly day slot | `◔~5d`, `↻16d`, `40h` | Menu bar and the reset-counting monthly sentences; nearest day from 48 h, whole hours below | `Fmt.dayScale` |
 | Measured past span | `7m`, `3h 25m`, `7d` | Rounded, for how long a block lasted | `Fmt.span` |
 
 - **The unit follows the distance, not the tool.** Under 48 hours a countdown is hours and minutes;

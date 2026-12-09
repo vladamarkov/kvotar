@@ -187,23 +187,38 @@ extension DisplayFormatter {
                          now: now)
     }
 
+    /// Shape B for a weekly-only plan, whose weekly is the seven-day **primary**: the week's own
+    /// used against elapsed and its own reset, from the assessment the lead was chosen from. No
+    /// shorter window sits under it, so there is no "not the driver" row comparing the week with
+    /// itself, and no secondary reading is needed.
+    static func primaryWeeklyAnatomy(_ week: LongLimitAssessment?, tool: Tool,
+                                     now: Date) -> VerdictAnatomy? {
+        guard let week, week.limit == .primary else { return nil }
+        return longLimitAnatomy(week, fallbackUsedPct: week.usedPct, tool: tool,
+                                primaryUsedPct: nil, primaryGrain: nil, now: now)
+    }
+
     /// Shape B proper. `fallbackUsedPct` covers the one case with a reading but no assessment —
     /// an unanchored long limit, which has a position and no calendar.
     static func longLimitAnatomy(_ assessment: LongLimitAssessment?, fallbackUsedPct: Double,
                                  tool: Tool, primaryUsedPct: Double?, primaryGrain: String?,
                                  now: Date) -> VerdictAnatomy? {
         let grain = primaryGrain ?? "5-hour"
-        let name = assessment.map { DisplayFormatter.longLimitName($0.limit, tool: tool) }
-            ?? "Weekly"
+        // A seven-day primary is the plan's weekly: it is named as one, not by its slot.
+        let isWeekly = assessment.map { $0.limit != .monthly } ?? true
+        let name = assessment.map {
+            $0.limit == .primary ? "Weekly" : DisplayFormatter.longLimitName($0.limit, tool: tool)
+        } ?? "Weekly"
         let used = assessment?.usedPct ?? fallbackUsedPct
         let line = StateEngine.longLimitNearlySpentPct
         let tier = assessment?.tier ?? .onPace
         // A monthly's `nearlySpent`, and every `spent`, is a *position* test: the pace rows are
         // still shown, because the reader asked why, but the sentence names the line rather than
-        // the calendar. A secondary weekly past the line reads the pace as well (owner ruling
+        // the calendar. A weekly past the line — secondary or seven-day primary, both pace-gated
+        // — reads the pace as well (owner ruling
         // 2026-12-08), so its two cases — red because the week runs out first, calm because it
         // refills first — say so, and neither claims the red stays until the reset.
-        let weeklyPace = assessment?.limit == .secondary && tier < .spent && used >= line
+        let weeklyPace = assessment != nil && isWeekly && tier < .spent && used >= line
         // A spent allowance is its own cause (item 14): the whole allowance is used, which is
         // what stops new requests — not the nearly-spent line, which only colours a warning.
         let spent = tier == .spent || used >= 100
