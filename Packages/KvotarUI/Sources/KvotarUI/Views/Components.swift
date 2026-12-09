@@ -220,6 +220,9 @@ struct DisclosureHeader<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
     var titleFont: Font = .system(size: 13, weight: .semibold)
+    /// `1` keeps the title on one line (the Usage breakdown row, whose trailing dates must not
+    /// push it onto two); `nil` lets it wrap.
+    var titleLineLimit: Int? = nil
     let isExpanded: Bool
     var spokenTitle: String? = nil
     var spokenFact: String? = nil
@@ -266,6 +269,7 @@ struct DisclosureHeader<Trailing: View>: View {
             Text(title)
                 .font(titleFont)
                 .foregroundStyle(Theme.textPrimary)
+                .lineLimit(titleLineLimit)
             if let subtitle {
                 Text(subtitle)
                     .font(.caption2)

@@ -505,8 +505,51 @@ public enum ExplanationRegistry {
         liveTemplate(.verdictDetail, variant: family, tool: tool)
     }
 
-    /// The Usage breakdown title's whole card (E-25) for a period, or `nil` where the title is
-    /// inert: `This week`, `Last week`.
+    /// The Usage breakdown title's card on a week (E-25·week, item 14 hands-on review): what the
+    /// week is and its dates, then what each view drawn counts — the selected view first. With no
+    /// view switch the period has no provider split on screen, and the card names none.
+    ///
+    /// - `dates`: the header's compact dates (`Dec 10–16`), or `nil` when the bounds are unknown.
+    /// - `assumed`: a `Last week` with no record of the previous cycle — said outright.
+    /// - `view`: the view drawn when the period has a split (`nil`: no switch, projects only).
+    public static func breakdownWeekCard(period: LocalReportPeriod, tool: Tool, dates: String?,
+                                         assumed: Bool,
+                                         view: LocalActivitySection.View?) -> String? {
+        let datesClause = dates.map { ", \($0)" } ?? ""
+        let lead: String
+        switch period {
+        case .thisWeek:
+            lead = "This week is the account's current weekly quota cycle\(datesClause), up to its reset."
+        case .lastWeek where assumed:
+            lead = "Last week is assumed\(datesClause): no record shows when the previous weekly cycle ran, so it is taken as the seven days before this week started."
+        case .lastWeek:
+            lead = tool == .codex
+                ? "Last week is the latest finished weekly cycle Kvotar knows of\(datesClause)."
+                : "Last week is the previous weekly quota cycle\(datesClause)."
+        default:
+            return nil
+        }
+        let agent = tool == .claude ? "Claude Code" : "Codex"
+        let projects = "By project counts tokens \(agent) recorded on this Mac, by project folder; other computers aren't included."
+        let products: String
+        switch tool {
+        case .claude:
+            products = "By product is Anthropic's split: each row is a percent of the whole weekly limit, which covers every computer and app signed in to this account."
+        case .codex:
+            products = "By product is OpenAI's report for that finished week: each row is a percent of that week's limit, across every computer signed in to this account."
+        }
+        let body: [String]
+        switch view {
+        case .product?: body = [products, projects]
+        case .project?: body = [projects, products]
+        case nil:
+            body = ["It shows tokens \(agent) recorded on this Mac, by project folder. Other computers and percent of the limit aren't included."]
+        }
+        return (["**Usage breakdown.** \(lead)"] + body).joined(separator: " ")
+    }
+
+    /// The Usage breakdown title's whole card (E-25) for a period, or `nil` on a week, whose card
+    /// depends on its dates and view (`breakdownWeekCard`).
     public static func breakdownTitleCard(period: LocalReportPeriod, tool: Tool) -> String? {
         switch period {
         case .today: return liveTemplate(.breakdownTitle, variant: .today, tool: tool)

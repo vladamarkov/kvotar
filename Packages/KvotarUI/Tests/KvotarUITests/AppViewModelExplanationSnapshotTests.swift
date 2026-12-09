@@ -214,7 +214,8 @@ final class AppViewModelExplanationSnapshotTests: XCTestCase {
         let elements = claude.entries.map(\.element)
         XCTAssertTrue(elements.contains(ExplanationElement.byProject.specID))
         XCTAssertFalse(elements.contains(ExplanationElement.cacheHit.specID))
-        XCTAssertFalse(elements.contains(ExplanationElement.breakdownTitle.specID))
+        // Item 14 (hands-on review): every period's title has its help, a week's included.
+        XCTAssertTrue(elements.contains(ExplanationElement.breakdownTitle.specID))
         let json = String(decoding: try JSONEncoder().encode(claude), as: UTF8.self)
         XCTAssertFalse(json.contains(project))
         XCTAssertFalse(json.contains(model))

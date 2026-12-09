@@ -64,17 +64,27 @@ struct LocalActivitySectionView: View {
     private func rowView(_ row: LocalActivitySection.VisibleRow) -> some View {
         switch row {
         case .title:
-            // Item 14: the title is the disclosure's own row, open by default. A dated week's
-            // dates follow as its subtitle; the full period title is what VoiceOver reads.
-            // The title keeps its explanation, pinned by a click as before; the chevron side
-            // toggles. Two actions, each reachable by keyboard and VoiceOver.
+            // Item 14: the title is the disclosure's own row, open by default. One line, open or
+            // closed: the title, its help, a week's compact dates and the chevron — the dates
+            // never wrap below the title, so the period switch never moves. VoiceOver reads the
+            // period and the full range. The help button pins the card; the rest toggles.
             DisclosureHeader(title: LocalActivitySection.disclosureTitle,
-                             subtitle: section.titleDates,
-                             isExpanded: !collapsed, spokenTitle: section.title,
+                             titleLineLimit: 1,
+                             isExpanded: !collapsed, spokenTitle: section.spokenTitle,
                              help: .init(element: .breakdownTitle,
                                          site: LocalActivitySection.titleSite,
                                          body: explanation == nil ? nil : section.titleCard),
-                             toggle: { collapsed.toggle() })
+                             toggle: { collapsed.toggle() }) {
+                if let dates = section.headerDates {
+                    Text(dates.text)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(dates.spoken)
+                }
+            }
         case .periodSwitch:
             CompactSegments(segments: section.steps.map { .init(value: $0.period, label: $0.label) },
                             selected: section.period,

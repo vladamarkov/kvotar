@@ -972,6 +972,8 @@ public enum DisplayFormatter {
         let onCredits = tool == .claude && snapshot?.extraUsage?.isEnabled == true
         let stale = staleAsOf != nil
         let planBadge = snapshot?.planType.map { planDisplayName($0, tool: tool) } ?? "—"
+        let calmWeekRunway = calmWeekProjectedRunway(tool: tool, state: state, snapshot: snapshot,
+                                                     selection: selection, stale: stale)
         var built = HeaderSection(
             heroText: heroText,
             progress: progress,
@@ -1030,6 +1032,7 @@ public enum DisplayFormatter {
                                          snapshot: snapshot, staleAsOf: staleAsOf,
                                          verdictStatesReset: !stale
                                              && sevenDayPrimaryOwnTier(selection) != nil,
+                                         resetWithDate: calmWeekRunway != nil,
                                          now: now),
             sourceTag: sourceTag,
             // The hero and its meter are about the limit in the hero, so a long-limit rank does
@@ -1038,9 +1041,35 @@ public enum DisplayFormatter {
                                 selection: selection, stale: stale, now: now),
             longLimitStrip: longLimitStrip(tool: tool, state: state, selection: selection,
                                            snapshot: snapshot, staleAsOf: staleAsOf, now: now))
+        built.projection = calmWeekRunway.flatMap {
+            calmWeekProjection(runway: $0, snapshot: snapshot, selection: selection, now: now)
+        }
         built.details = detailsDisclosure(header: built, snapshot: snapshot,
                                           staleAsOf: staleAsOf, now: now)
         return built
+    }
+
+    /// Forecast details for a calm week with a short-term projection (item 14, hands-on review):
+    /// the week's own evidence — used against elapsed, its reset — then the recent rate's
+    /// projection, worded as a condition (`At the recent usage rate, quota could run out around
+    /// Dec 12.`). It never says the week is safe, and never that it will run out.
+    static func calmWeekProjection(runway: Double, snapshot: QuotaSnapshot?,
+                                   selection: AccountLimitSelection,
+                                   now: Date) -> VerdictAnatomy? {
+        guard let week = selection.decision?.primaryWeekly else { return nil }
+        let elapsed = min(100, max(0, week.elapsedPct))
+        let dayClause = periodDayIndex(elapsedPct: week.elapsedPct, periodSeconds: week.periodSeconds)
+            .map { " · day \($0.day) of \($0.of)" } ?? ""
+        var rows = [
+            LabeledRow(label: "Weekly used", value: Fmt.percent(week.usedPct)),
+            LabeledRow(label: "Week elapsed", value: "\(Fmt.percent(elapsed))\(dayClause)"),
+        ]
+        rows.append(LabeledRow(label: "Weekly resets", value: Fmt.monthDay(week.resetsAt)))
+        let stop = Fmt.estimatedStop(runway, from: now)
+        return VerdictAnatomy(
+            rows: rows,
+            comparison: "At the recent usage rate, quota could run out \(stop).",
+            flip: "A projection from recent readings; it moves as your usage does.")
     }
 
     /// E-04's live line — the one thing the hero `%` does not already say: what is *left*, and in
@@ -1086,7 +1115,7 @@ public enum DisplayFormatter {
         guard let runway = forecast?.runwayMinutes, runway > 0 else { return .dropped(.noRunway) }
         return ExplanationRegistry.liveLine(
             .heroPercent, variant: .runway, tool: snapshot.tool,
-            values: ["runway": Fmt.durationHM(runway)],
+            values: ["runway": Fmt.estimatedSpan(runway)],
             missing: .noRunway)
     }
 
@@ -1145,6 +1174,38 @@ public enum DisplayFormatter {
         // The arm itself is Core's (`exhaustionBeforeReset`), the same derivation the five-hour
         // assessment behind the `5-hour` row and the weekly notice reads.
         return snapshot?.exhaustionBeforeReset(forecast: forecast, now: now)
+    }
+
+    /// The verdict's colour: a weekly-only plan's own tier where it speaks, else the state's dot,
+    /// green while a long-limit rank only scopes the primary (REV-96 §2.4).
+    static func verdictColour(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                              selection: AccountLimitSelection, stale: Bool) -> StatusDot {
+        let scopedToPrimary = longLimitScopesPrimary(tool: tool, state: state, snapshot: snapshot,
+                                                     selection: selection)
+        return (stale ? nil : sevenDayPrimaryCue(selection))
+            ?? dot(for: scopedToPrimary ? .healthy : state)
+    }
+
+    /// **A calm week with a short-term projection** (item 14, hands-on review): the hero is a
+    /// long primary window (a weekly-only plan's seven-day week), its own weekly assessment is
+    /// calm, the verdict would be green, and the recent burn still projects exhaustion before the
+    /// reset. Returns that projected runway in minutes, `nil` otherwise. The overview then states
+    /// the percentage and the reset once and no verdict; Forecast details keeps the projection.
+    /// A runway short enough for the menu bar's `◔` slot is never quietened here, so the bar
+    /// and the popover still agree, and no state, notification or ranking reads this.
+    static func calmWeekProjectedRunway(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                                        selection: AccountLimitSelection,
+                                        stale: Bool) -> Double? {
+        guard !stale, selection.hero?.id == .primaryWindow,
+              (snapshot?.primaryWindowLength ?? 0) >= 86_400,
+              let decision = selection.decision,
+              let week = decision.primaryWeekly, !week.isElevated,
+              decision.urgentRunway == nil,
+              let runway = decision.exhaustionRunway, runway > 0,
+              verdictColour(tool: tool, state: state, snapshot: snapshot, selection: selection,
+                            stale: stale) == .green
+        else { return nil }
+        return runway
     }
 
     /// Why the **weekly** leads the popover, when it does (owner ruling 2026-12-08): the popover
@@ -1258,8 +1319,8 @@ public enum DisplayFormatter {
         // places that are about the account rather than about the next five hours.
         let scopedToPrimary = longLimitScopesPrimary(tool: tool, state: state, snapshot: snapshot,
                                                      selection: selection)
-        let colour = (stale ? nil : sevenDayPrimaryCue(selection))
-            ?? dot(for: scopedToPrimary ? .healthy : state)
+        let colour = verdictColour(tool: tool, state: state, snapshot: snapshot,
+                                   selection: selection, stale: stale)
         let util = snapshot?.primaryUsedPct
         let reset = snapshot?.primaryResetsAt
         // **A weekly that leads the popover speaks first** (owner ruling 2026-12-08), ahead of
@@ -1448,6 +1509,15 @@ public enum DisplayFormatter {
             burn: forecast?.burnRatePerMin, burnSpan: forecast?.burnSpanMinutes,
             paceExceeded: paceExceeded, paceElapsed: paceElapsed,
             windowLength: snapshot?.primaryWindowLength, now: now)
+        // Item 14 (hands-on review): a long primary whose own week is calm while the recent burn
+        // projects exhaustion before its reset has **no verdict line**. A green "Won't make it"
+        // contradicts itself, and "On pace" would be reassurance the projection denies. The
+        // overview keeps the percentage and the reset once (`heroDetailLines`); the projection
+        // itself is in Forecast details, conditionally worded (`HeaderSection.projection`).
+        if calmWeekProjectedRunway(tool: tool, state: state, snapshot: snapshot,
+                                   selection: selection, stale: stale) != nil {
+            return nil
+        }
         // D-113 (STEP_172): the arm's test moved to `exhaustionRunwayMinutes`, which the §1.3 `◔`
         // slot reads too — one decision, so the bar and this row cannot disagree (Baseline §19).
         if let runway = decision.exhaustionRunway {
@@ -1456,23 +1526,27 @@ public enum DisplayFormatter {
             // Credits **off** (no backstop): a crossing is a hard block, not a charge — say
             // so (§2.2a, REV-29; advisory rewrite v5.1). Keeps the state colour: forcing the
             // spec note's typical amber would downgrade an At-risk red.
-            let runwayText = Fmt.durationHM(runway)
+            // Item 14: the estimate in the popover's estimate grammar — `in ~1h56m`, `in ~13h`,
+            // `around Dec 12` (`Fmt.estimatedStop`); the forecast keeps its minutes.
+            let runwayText = Fmt.estimatedSpan(runway)
+            let stopPhrase = Fmt.estimatedStop(runway, from: now)
             // A spent cap is `noBackstop` for every forecast question (REV-102 §2.2).
             let moneyState = MoneyModel.moneyState(snapshot: snapshot)
             let noBackstop = tool == .claude
                 && (moneyState == .noBackstop || moneyState == .capReached)
             let line1 = noBackstop
-                ? "Won't make it — you'll be blocked in ~\(runwayText)"
-                : "Won't make it — slow down or you'll stop in ~\(runwayText)"
+                ? "Won't make it — you'll be blocked \(stopPhrase)"
+                : "Won't make it — slow down or you'll stop \(stopPhrase)"
             // D-29 detail: the stops clock (now + runway, forecast-derived → tilde) leads,
             // the countdown is dropped (derivable from the two clocks; still in the quota row).
+            // From 48 hours line 1 already names the stop's date, so line 2 does not restate it.
             let stops = Fmt.clockDay(now.addingTimeInterval(runway * 60), from: now)
-            var tokens = ["stops ~\(stops)"]
+            var tokens = runway >= Fmt.estimateDayPrecisionFrom ? [] : ["stops ~\(stops)"]
             if let clock { tokens.append("resets \(clock)") }
             // Item 14: the raw runway lives in Forecast details (the anatomy); line 1 already
             // states it as the consequence, so line 2 keeps the two clocks.
             return HeaderVerdict(line1: line1, colour: colour,
-                                 line2: tokens.joined(separator: " · "),
+                                 line2: tokens.isEmpty ? nil : tokens.joined(separator: " · "),
                                  family: .exhaustion,
                                  anatomy: runwayAnatomy(.exhaustion, anatomyInputs),
                                  detailLive: detail(.exhaustion,
@@ -1510,7 +1584,7 @@ public enum DisplayFormatter {
                                  anatomy: paceAnatomy(abovePace: false, anatomyInputs))
         }
         if let runway, runway > 0, let minutesToReset, minutesToReset > 0 {
-            let runwayText = Fmt.durationHM(runway)
+            let runwayText = Fmt.estimatedSpan(runway)
             // Resets first. Three cases, held-state first (REV-51 / D-46, STEP_71): §13.4's
             // de-escalation hysteresis adopts a calmer state only after 3 confirming polls, so
             // this branch is reachable while a *warning* colour is still held — the forecast has
@@ -1529,7 +1603,7 @@ public enum DisplayFormatter {
             if colour != .green {
                 line1 = "Was on track to run out — safe if this pace holds"
             } else if margin < thinMarginMinutes {
-                line1 = "Safe, barely — reset beats you by ~\(Fmt.durationHM(margin))"
+                line1 = "Safe, barely — reset beats you by \(Fmt.approxSpan(margin))"
             } else if scopedToPrimary {
                 // **Scoped** (REV-96 §3.7): with a strip under it saying the weekly is tight,
                 // an unqualified "reset comes first" reads as *you are fine*, which is exactly
@@ -2497,7 +2571,7 @@ public enum DisplayFormatter {
         var subLineSeverity: HintSeverity?
         if moneyState == .noBackstop {
             if imminent, let eta = MoneyModel.etaTo100Minutes(snapshot: snapshot, forecast: forecast) {
-                subLine = "Blocks in ~\(Fmt.durationHM(eta)) — usage credits are off"
+                subLine = "Blocks \(Fmt.estimatedStop(eta, from: now)) — usage credits are off"
                 subLineSeverity = .warning
             } else if imminent {
                 // Imminent via the ≥98% no-burn fallback — no eta number to state.
@@ -2766,7 +2840,7 @@ public enum DisplayFormatter {
                 }
                     ?? "Usage is climbing quickly."
                 let pace = forecast?.runwayMinutes
-                    .map { " At this pace the window exhausts in ~\(Fmt.runwayLong($0, from: now))." }
+                    .map { " At this pace the window exhausts \(Fmt.estimatedStop($0, from: now))." }
                     ?? ""
                 return ("\(jump) If unexpected, check Codex for a runaway loop.\(pace)", .warning)
             }
@@ -2811,8 +2885,8 @@ public enum DisplayFormatter {
                 let primaryRate = Fmt.oneDecimal(rate * active[0].fraction)
                 text += " \(active[0].label) is the primary driver at ~\(primaryRate)% / min."
                 if let runway = forecast?.runwayMinutes {
-                    text += " At this combined pace the window exhausts in "
-                        + "~\(Fmt.runwayLong(runway, from: now))."
+                    text += " At this combined pace the window exhausts "
+                        + "\(Fmt.estimatedStop(runway, from: now))."
                 }
             }
             return (text, .warning)
@@ -3122,6 +3196,47 @@ public enum Fmt {
         return h > 0 ? "\(h)h\(String(format: "%02d", mm))m" : "\(mm)m"
     }
 
+    // MARK: Estimated durations in the popover (item 14 hands-on review)
+    //
+    // An estimate is printed no finer than it is known. Under six hours a runway keeps hours and
+    // minutes (`1h56m`, `38m`); from six hours to under 48 it is whole hours (`13h`); from 48
+    // hours on it is a date (`around Dec 12`) where the stop is a moment, or whole days (`about
+    // 3 days`) where it is a span. Each phrase carries **one** approximate marker of its own, so a
+    // caller never adds a second. The forecast keeps its minutes; only the words round. Reset
+    // clocks, countdowns and the menu bar are not estimates and keep their own forms.
+
+    /// Below this many minutes an estimate keeps its minutes.
+    static let estimateMinutePrecisionBelow = 6.0 * 60
+    /// From this many minutes an estimate is a date or a number of days.
+    static let estimateDayPrecisionFrom = 48.0 * 60
+
+    /// `1h56m` / `13h` / `3 days`: an estimated span with no marker, for a sentence that already
+    /// says `about`.
+    static func estimatedSpan(_ minutes: Double) -> String {
+        let m = max(0, minutes)
+        if m.rounded() < estimateMinutePrecisionBelow { return durationHM(m) }
+        if m < estimateDayPrecisionFrom {
+            // 47h40m rounds to 48h, still written in hours: the unit follows the band, not the
+            // rounded figure, so a number never jumps a unit at the boundary.
+            return "\(Int((m / 60).rounded()))h"
+        }
+        let days = max(2, Int((m / 1_440).rounded()))
+        return "\(days) days"
+    }
+
+    /// `~1h56m` / `~13h` / `about 3 days`: an estimated span with its one marker.
+    static func approxSpan(_ minutes: Double) -> String {
+        minutes >= estimateDayPrecisionFrom ? "about \(estimatedSpan(minutes))"
+                                            : "~\(estimatedSpan(minutes))"
+    }
+
+    /// `in ~1h56m` / `in ~13h` / `around Dec 12`: when an estimated stop arrives, `minutes` from
+    /// `now`. From 48 hours on the stop's date is named instead of a span.
+    static func estimatedStop(_ minutes: Double, from now: Date) -> String {
+        guard minutes >= estimateDayPrecisionFrom else { return "in \(approxSpan(minutes))" }
+        return "around \(monthDay(now.addingTimeInterval(minutes * 60)))"
+    }
+
     /// Compact relative age for a freshness stamp (§2.2a, D-21): "12s ago" (< 60s), "4m ago"
     /// (< 60m), "2h ago" beyond. The caller owns the amber threshold (2 min).
     static func relativeAge(_ seconds: TimeInterval) -> String {
@@ -3153,14 +3268,6 @@ public enum Fmt {
         daysUntil(date, from: now).map { "\($0) days" }
     }
 
-    /// D-63: a *runway* projection ("the window exhausts in ~…") in the same magnitude band as a
-    /// reset countdown — spelled-out days at ≥ 48h, the existing minute form below. Projecting the
-    /// minutes onto a date reuses `daysLong`/`daysUntil` rather than restating D-59's 48-hour
-    /// boundary and round-up rule, so a runway and a reset can never disagree about a duration.
-    /// No tilde — the call site owns the "~" and adds it exactly once (see `durationHM`).
-    static func runwayLong(_ minutes: Double, from now: Date) -> String {
-        daysLong(now.addingTimeInterval(minutes * 60), from: now) ?? "\(Int(minutes.rounded())) min"
-    }
 
     /// A **measured, past** span — how long a limit block locked you out (STEP_120): `7m`,
     /// `3h 25m`, `7d`. Sibling of `countdown`, not a variant of it, for two reasons that both bite:

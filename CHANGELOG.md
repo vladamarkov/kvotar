@@ -12,6 +12,12 @@ the line of their change.
   `Usage breakdown` opens by default; `Estimated token value` (local usage at published API rates,
   in USD), token details, forecast details and inactive usage credits start closed, and a prepaid
   balance stays readable on the closed credits row.
+- `Usage breakdown` shows a week's dates at the end of its title row (`This week` through the
+  weekly reset, `Last week` as recorded or assumed) and has a help button on every period that
+  says what the selected view counts. Estimated runways in the popover round to their precision:
+  minutes under 6 hours, whole hours to 2 days, then a date (`around Dec 12`). A calm week whose
+  recent usage projects an early stop shows the percentage and `Resets Dec 16`, with the projection
+  in Forecast details instead of a green `Won't make it`.
 - While usage credits are paying, the popover leads with the amount used this month, the cap and
   who pays, and the menu bar shows the currency symbol in place of the percentage (`CL € ↻38h00m`)
   instead of adding it at the end. The percentage returns as soon as credits stop paying.

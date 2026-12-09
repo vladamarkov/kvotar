@@ -431,7 +431,9 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
             lastEventAt: now.addingTimeInterval(-60), value: 0.7)
         let s = section(.thisWeek, .read(.available(week)))
         XCTAssertEqual(s.title, "USAGE BREAKDOWN · THIS WEEK")
-        XCTAssertNil(s.titleCard, "This week's title is inert")
+        // Item 14 (hands-on review): a week's title has help too; with no split it names none.
+        XCTAssertEqual(s.titleCard, ExplanationRegistry.breakdownWeekCard(
+            period: .thisWeek, tool: .claude, dates: nil, assumed: false, view: nil))
         XCTAssertFalse(s.showsRateRows)
         XCTAssertTrue(s.surfaces.isEmpty)
         XCTAssertEqual(s.projects.count, 5)

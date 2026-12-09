@@ -300,7 +300,30 @@ public struct LocalActivitySection: Sendable, Equatable {
     public var title: String {
         titleDates.map { titleName + Self.titleSeparator + $0 } ?? titleName
     }
-    /// The title's card on `Today`, `5-hour` and `This month`; `nil` (inert) elsewhere.
+    /// The popover header's dates (item 14, hands-on review): the inclusive local dates of a week
+    /// whose bounds are known, drawn compact at the end of the title row and spoken in full.
+    public struct HeaderDates: Sendable, Equatable {
+        /// `Dec 10–16`, `Nov 28–Dec 4`, `Dec 4`.
+        public let text: String
+        /// `December 10 to December 16`.
+        public let spoken: String
+
+        public init(text: String, spoken: String) {
+            self.text = text
+            self.spoken = spoken
+        }
+    }
+    /// `This week` through its known reset, `Last week` as read — ordinary, short, gapped or
+    /// assumed; `nil` for every other period and whenever the bounds are not known.
+    public let headerDates: HeaderDates?
+    /// What VoiceOver reads for the title row: `Usage breakdown, This week, December 10 to
+    /// December 16`.
+    public var spokenTitle: String {
+        ([Self.disclosureTitle, Self.label(for: period)] + [headerDates?.spoken].compactMap { $0 })
+            .joined(separator: ", ")
+    }
+    /// The title's card, on every period (`ExplanationRegistry.breakdownTitleCard`); a week's
+    /// follows its dates, its view and whether a provider split exists.
     public let titleCard: String?
     /// The period switch, in order.
     public let steps: [Step]
@@ -352,7 +375,8 @@ public struct LocalActivitySection: Sendable, Equatable {
     public let productView: ProductView?
 
     public init(period: LocalReportPeriod = .today, title: String? = nil,
-                titleDates: String? = nil, titleCard: String? = nil, steps: [Step] = [],
+                titleDates: String? = nil, headerDates: HeaderDates? = nil,
+                titleCard: String? = nil, steps: [Step] = [],
                 availability: Availability, statusCopy: String?, summary: LabeledRow?,
                 sinceLine: String? = nil, showsRateRows: Bool = true,
                 recentRate: String, cacheHit: String, surfaces: [SurfaceRow] = [],
@@ -365,6 +389,7 @@ public struct LocalActivitySection: Sendable, Equatable {
         self.period = period
         self.titleName = title ?? Self.title(for: period)
         self.titleDates = titleDates
+        self.headerDates = headerDates
         self.titleCard = titleCard
         self.steps = steps
         self.availability = availability

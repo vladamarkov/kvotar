@@ -572,9 +572,9 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
         return "\(mins) min"
     }
 
-    /// Runway ("~N left at this pace") in the same band. Deliberately **not** `Fmt.runwayLong`:
-    /// that rounds where this file has always truncated, and reusing it would move sub-day alert
-    /// text by up to a minute. The day band is shared; the sub-day arithmetic is not.
+    /// Runway ("~N left at this pace") in the same band. Deliberately **not** the popover's estimate
+    /// grammar (`Fmt.estimatedStop`): that rounds where this file has always truncated, and
+    /// reusing it would move alert text. The day band is shared; the sub-day arithmetic is not.
     private static func runwayIn(_ minutes: Double) -> String {
         if let days = Fmt.daysLong(Date().addingTimeInterval(minutes * 60), from: Date()) {
             return days

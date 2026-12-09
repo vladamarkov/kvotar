@@ -555,7 +555,8 @@ final class DisplayFormatterV46Tests: XCTestCase {
             tool: .codex, state: .elevated,
             snapshot: snapshot(tool: .codex, used: 30, resetMinutes: resetMin, windowSeconds: 604_800),
             forecast: forecast(tool: .codex, runway: 400), now: now)!
-        XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~6h40m")
+        // Item 14: from six hours an estimate is whole hours.
+        XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~7h")
         XCTAssertEqual(v.colour, .amber)
     }
 

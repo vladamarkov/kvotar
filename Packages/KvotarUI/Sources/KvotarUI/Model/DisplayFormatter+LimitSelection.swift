@@ -790,6 +790,7 @@ extension DisplayFormatter {
     static func heroDetailLines(_ hero: AccountLimitCandidate?, heroReason: HeroReason, tool: Tool,
                                 snapshot: QuotaSnapshot?, staleAsOf: Date?,
                                 verdictStatesReset: Bool = false,
+                                resetWithDate: Bool = false,
                                 now: Date) -> [DetailLine] {
         guard let hero else { return [] }
         switch hero.id {
@@ -810,7 +811,13 @@ extension DisplayFormatter {
             if case .weeklyLead = heroReason { heroIsTheBlock = true }
             // So does a weekly-only plan's week speaking its own tier under a monthly owner.
             if verdictStatesReset { heroIsTheBlock = true }
-            if !heroIsTheBlock, let text = heroResetLine(hero, now: now) {
+            // A calm week with no verdict line states its reset date once (item 14, as agreed:
+            // `Resets Dec 16`); the amber and red weekly warnings keep date and countdown.
+            if !heroIsTheBlock, resetWithDate, let reset = hero.resetsAt {
+                let element: ExplanationElement = hero.id == .primaryWindow ? .reset : .weeklyReset
+                lines.append(DetailLine(text: "Resets \(Fmt.monthDay(reset))",
+                                        explanation: element))
+            } else if !heroIsTheBlock, let text = heroResetLine(hero, now: now) {
                 let element: ExplanationElement = hero.id == .primaryWindow ? .reset : .weeklyReset
                 lines.append(DetailLine(text: text, explanation: element))
             }

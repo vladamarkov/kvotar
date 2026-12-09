@@ -71,9 +71,16 @@ extension DisplayFormatter {
         let burnLabel = i.burnSpan.map { "Burn (last \(Fmt.durationHM($0)))" } ?? "Burn"
         rows.append(LabeledRow(label: burnLabel, value: Fmt.burnRate2(burn, window: i.windowLength)))
         if let runway = i.runway, runway > 0 {
-            let stops = Fmt.clockDay(i.now.addingTimeInterval(runway * 60), from: i.now)
-            rows.append(LabeledRow(label: "Runway at this burn",
-                                   value: "~\(Fmt.durationHM(runway)) → stops ~\(stops)"))
+            // Item 14: under 48 hours the span and its stop clock; from 48 hours the stop's date
+            // alone (`around Dec 12`), one marker each.
+            let value: String
+            if runway >= Fmt.estimateDayPrecisionFrom {
+                value = "Stops \(Fmt.estimatedStop(runway, from: i.now))"
+            } else {
+                let stops = Fmt.clockDay(i.now.addingTimeInterval(runway * 60), from: i.now)
+                value = "\(Fmt.approxSpan(runway)) → stops ~\(stops)"
+            }
+            rows.append(LabeledRow(label: "Runway at this burn", value: value))
         } else {
             rows.append(LabeledRow(label: "Runway at this burn", value: "∞"))
         }
@@ -108,8 +115,12 @@ extension DisplayFormatter {
             // How far short of the reset the runway falls (item 14) — the resets-first branch
             // states its margin the same way.
             rows.append(LabeledRow(label: "Short of the reset by",
-                                   value: "~\(Fmt.durationHM(max(0, m - runway)))"))
-            comparison = "At this speed you run out in about \(Fmt.durationHM(runway)) — before the reset, which is \(cdSpaced ?? "some time") away."
+                                   value: Fmt.approxSpan(max(0, m - runway))))
+            // Prose keeps `about` under 48 hours; from 48 hours the stop's date (`around Dec 12`).
+            let when = runway >= Fmt.estimateDayPrecisionFrom
+                ? Fmt.estimatedStop(runway, from: i.now)
+                : "in about \(Fmt.estimatedSpan(runway))"
+            comparison = "At this speed you run out \(when) — before the reset, which is \(cdSpaced ?? "some time") away."
             // The burn threshold below which runway ≥ reset: remaining ÷ minutes-to-reset. The
             // next verdict is the D-46 held row, never "Safe" — the colour is held for
             // `deEscalationCalmPolls` after the danger passes.
@@ -117,7 +128,7 @@ extension DisplayFormatter {
         case .resetsFirst, .held:
             guard let runway = i.runway, let m = i.minutesToReset, m > 0 else { return nil }
             let margin = abs(runway - m)
-            comparison = "At this speed you have about \(Fmt.durationHM(runway)) left — the reset, \(cdSpaced ?? "some time") away, comes first by about \(Fmt.durationHM(margin))."
+            comparison = "At this speed you have about \(Fmt.estimatedSpan(runway)) left — the reset, \(cdSpaced ?? "some time") away, comes first by about \(Fmt.estimatedSpan(margin))."
             if kind == .held {
                 let next = margin < thinMarginMinutes ? "Safe, barely" : "Safe at this pace"
                 flip = "Reads *\(next)* once this pace holds a few more minutes"
@@ -137,7 +148,7 @@ extension DisplayFormatter {
             // Long-window held row (D-69 branch): its calm successor is the pace family, not the
             // burst grammar. Runway may be nil here (burn ≈ 0 with a live colour hold).
             if let runway = i.runway, let m = i.minutesToReset, m > 0 {
-                comparison = "At this speed you have about \(Fmt.durationHM(runway)) left — the reset, \(cdSpaced ?? "some time") away, comes first by about \(Fmt.durationHM(abs(runway - m)))."
+                comparison = "At this speed you have about \(Fmt.estimatedSpan(runway)) left — the reset, \(cdSpaced ?? "some time") away, comes first by about \(Fmt.estimatedSpan(abs(runway - m)))."
             } else {
                 comparison = "Nothing is burning, so the reset comes first."
             }

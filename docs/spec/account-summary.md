@@ -218,7 +218,8 @@ reconnecting, unknown, idle, the stale row) are grey.
 | 5a | A monthly hero over a populated window | The monthly family. No path reaches this row today: spend control (row 2) wins first (Known gaps) | |
 | 6 | Codex low-allowance shape | **No row** | |
 | 7 | The primary hero has not started | **No row** | |
-| 8 | Exhaustion before the reset (`exhaustionRunwayMinutes`) | `Won't make it — slow down or you'll stop in ~[runway]`; Claude with credits off or their cap spent: `Won't make it — you'll be blocked in ~[runway]` | `stops ~[clock] · resets [clock]` — the raw runway is in Forecast details since item 14 |
+| 7a | A calm week with a short-term projection: a long primary hero, its own weekly assessment calm, green, the burn projecting a stop before the reset, no `◔` runway (`calmWeekProjectedRunway`) | **No row**; the hero detail reads `Resets [date]`, and Forecast details `At the recent usage rate, quota could run out [stop].` (hands-on review, 2026-12-09) | |
+| 8 | Exhaustion before the reset (`exhaustionRunwayMinutes`) | `Won't make it — slow down or you'll stop [stop]`; Claude with credits off or their cap spent: `Won't make it — you'll be blocked [stop]`. `[stop]` is `in ~1h56m` under 6 h, `in ~13h` to 48 h, `around Dec 12` from 48 h (`Fmt.estimatedStop`) | `stops ~[clock] · resets [clock]`; from 48 h `resets [clock]` alone — the raw runway is in Forecast details since item 14 |
 | 9 | A window a day or wider, fresh, with a reset: a warning colour still held | `Was on track to run out — safe if this pace holds` | none |
 | 9a | … the pace clock fires | `Above pace — [used]% used` | none |
 | 9b | … otherwise | `On pace` | none |

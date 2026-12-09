@@ -1013,7 +1013,7 @@ final class DisplayFormatterTests: XCTestCase {
                                         fastBurnDelta: 24, now: now)
         XCTAssertEqual(cx.recommendation,
                        "Usage jumped +24% since the last check. If unexpected, check Codex for a "
-                       + "runaway loop. At this pace the window exhausts in ~22 min.")
+                       + "runaway loop. At this pace the window exhausts in ~22m.")
     }
 
     func testCodexOffMachineNamesPercentAndReset() {
@@ -1034,7 +1034,7 @@ final class DisplayFormatterTests: XCTestCase {
                                         now: now)
         XCTAssertEqual(cx.recommendation,
                        "Desktop and CLI are both active. Desktop is the primary driver at "
-                       + "~1.4% / min. At this combined pace the window exhausts in ~22 min.")
+                       + "~1.4% / min. At this combined pace the window exhausts in ~22m.")
     }
 
     // MARK: STEP_192 — the card names surfaces burning now, never `Unknown`, never a 0.0 rate
@@ -1090,7 +1090,7 @@ final class DisplayFormatterTests: XCTestCase {
                                         now: now)
         XCTAssertEqual(cx.recommendation,
                        "Desktop, CLI and IDE extension are all active. Desktop is the primary "
-                       + "driver at ~1.0% / min. At this combined pace the window exhausts in ~22 min.")
+                       + "driver at ~1.0% / min. At this combined pace the window exhausts in ~22m.")
     }
 
     // MARK: STEP_97 — D-63 hint countdowns follow the distance (§2.6/§2.8)
@@ -1120,8 +1120,8 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertEqual(cx.recommendation, "Finish your current task and pause new prompts.")
     }
 
-    /// The runway projection is a different quantity from a reset countdown but the same failure:
-    /// `Fmt.runwayLong` routes it through `daysLong` so the two can never disagree about a duration.
+    /// The runway projection is a different quantity from a reset countdown: from 48 hours it is
+    /// a date (`around Dec 14`, item 14), never `~43200 min` or a rounded-up day count.
     func testCodexFastBurnRunwaySpellsOutLongWindows() {
         let cx = DisplayFormatter.codex(state: .fastBurnSpike,
                                         snapshot: snapshotCodex(resetsInMin: 30 * 1440),
@@ -1130,7 +1130,8 @@ final class DisplayFormatterTests: XCTestCase {
                                         fastBurnDelta: 24, now: now)
         XCTAssertEqual(cx.recommendation,
                        "Usage jumped +24% since the last check. If unexpected, check Codex for a "
-                       + "runaway loop. At this pace the window exhausts in ~30 days.")
+                       + "runaway loop. At this pace the window exhausts around "
+                       + "\(Fmt.monthDay(now.addingTimeInterval(30 * 86_400))).")
     }
 
     /// D-63 extends D-59's band to the hint strings, so the boundary is D-59's: whole days at

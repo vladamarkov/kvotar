@@ -126,7 +126,8 @@ extension DisplayFormatter {
         let burn = factual ? nil : gatedBurn()
         // The raw rate leaves the anatomy: it is published once, above, or not at all when the
         // sample is too short to publish. The consequence (runway, stop, shortfall) stays.
-        let anatomy = h.verdict?.anatomy.map { a in
+        // A calm week with no verdict line still forecasts: its projection is the anatomy.
+        let anatomy = (h.verdict?.anatomy ?? h.projection).map { a in
             VerdictAnatomy(rows: a.rows.filter { !$0.label.hasPrefix("Burn") },
                            comparison: a.comparison, flip: a.flip)
         }

@@ -230,7 +230,7 @@ element each tagged place carries, and its live line.
 | E-22 Model limit | A model row in `OTHER LIMITS`; a per-model warning box under the verdict | — |
 | E-23 On this Mac | The project view's summary row, in every period | `·live`: the age of the newest request in the period; dropped when the period has none |
 | E-24 Most recent | The `◷` marker beside the most recent project | — |
-| E-25 Usage breakdown | The section title `USAGE BREAKDOWN · <PERIOD>` on `Today`, `5-hour` and `This month`; inert on `This week` and `Last week` | The whole card is one `E-25·period` row, like E-08 |
+| E-25 Usage breakdown | The help button on the `Usage breakdown` title row, every period (item 14 hands-on review) | The whole card is one `E-25·period` row, like E-08 |
 | E-26 By project | The `PROJECTS · TOKENS` heading of the project view; the `By project` button of the usage breakdown's view switch, a separate site, where the card shows on hover only: a click there only selects the project view ([usage breakdown, Decided 29](usage-breakdown.md#decided)) | — |
 | E-27 Product total | The product view's bar and its total line, two sites of one card; none when the split came with no weekly total | The whole card is one `E-27·variant` row: `·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, and Codex's `·codexWeek`, filled from the provider's figures and its own time or dates (`ExplanationRegistry.productCard`); `·codexWeek` drops "with data up to" with no `data_as_of`, and "OpenAI calls them approximate." unless the reply set its flag |
 | E-28 Coding agent | A `Claude Code`, `Codex CLI`, `Codex desktop` or `Codex exec` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
@@ -238,7 +238,7 @@ element each tagged place carries, and its live line.
 | E-30 Not reported | A product row reading `— not reported` | The whole card `E-30·notReported`, with the name |
 
 Section titles are never explainable, with one exception: the usage breakdown's title, which
-opens its E-25 card on the three periods that have one. A row with no element is inert: an
+opens its E-25 card on every period; a week's card (`E-25·week`, `ExplanationRegistry.breakdownWeekCard`) says what the week is with its dates — `This week` the account's current weekly quota cycle up to its reset, `Last week` the previous cycle (Codex: the latest finished week Kvotar knows of), an assumed `Last week` said to be assumed — then what each drawn view counts, the selected view first: Claude's `By product` as a percent of the whole weekly limit across every computer and app, Codex's as OpenAI's report for that finished week in percent of that week's limit, and `By project` as tokens recorded on this Mac. With no view switch it names no provider split. A row with no element is inert: an
 ordinary product row that is not a coding agent, a row reading `<1%` for a positive fraction,
 and a product row reading `—`, have none.
 Product rows are sited by position, so two rows with the same element keep their own places. (`RowView`,

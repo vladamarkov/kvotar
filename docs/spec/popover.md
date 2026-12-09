@@ -419,8 +419,8 @@ What the usage breakdown shows, in which period and with which cards, is
 
 **`USAGE BREAKDOWN · <PERIOD>`**, top to bottom:
 
-1. The title, in the section-title style. It opens its card on `Today`, `5-hour` and
-   `This month` and is inert on the two weeks.
+1. The title row: title, help button (a card on every period), a week's compact dates and the
+   chevron, on one line ([usage breakdown](usage-breakdown.md); item 14 hands-on review).
 2. The period switch, a small segmented control, always drawn: a reading that offers only
    `Today` shows that one step.
 3. In a period that has a split (Claude's weeks; Codex's `Last week` when OpenAI's finished
@@ -528,6 +528,21 @@ primary ink, separated by fine dividers on the warm neutral palette, with a 14 p
   hover and pins it on click or by its accessibility action (`About Usage breakdown`). Every
   explained element also offers `Show explanation` as an accessibility action. Spoken strings
   live in `CompactSpoken`.
+- **Estimates round by magnitude** (hands-on review, 2026-12-09). An estimated runway or stop in
+  the popover — verdict, Forecast details, credits sub-line, advice — keeps hours and minutes
+  under 6 h (`~1h56m`, `~38m`), is whole hours from 6 h to under 48 h (`~13h`), and from 48 h is
+  the stop's date (`around Dec 12`) or whole days for a span (`about 3 days`), one approximate
+  marker each (`Fmt.estimatedSpan`, `approxSpan`, `estimatedStop`). A line 1 that names the stop's
+  date drops line 2's `stops` clock. Reset clocks, countdowns, the menu bar, notifications and the
+  forecast's own minutes are unchanged.
+- **A calm week with a short-term projection** (hands-on review). When the hero is a long primary
+  (a weekly-only plan's seven-day week) whose own weekly assessment is calm, the verdict would be
+  green and the recent burn still projects exhaustion before the reset, the overview has no
+  verdict line: the percentage and `Resets Dec 16` once. Forecast details keeps the evidence
+  (weekly used, week elapsed, weekly reset) and `At the recent usage rate, quota could run out
+  around Dec 12.` (`calmWeekProjectedRunway`, `HeaderSection.projection`). A runway short enough
+  for the menu bar's `◔` slot is never quietened; amber and red weekly warnings, blocks, charging
+  and stale readings keep their own lines.
 - **One model, one amount.** A project with a single model whose amount is the project's own
   keeps the model's name and drops the repeated figure.
 - **Segmented choices.** The period and `By product | By project` switches are buttons on a

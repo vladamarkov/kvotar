@@ -348,6 +348,12 @@ public struct HeaderSection: Sendable {
     /// on a hand-built header (previews), which the view draws as a bare `Reading details`.
     public var details: DetailsDisclosure? = nil
 
+    /// A calm week's short-term projection (item 14, hands-on review): the evidence and the
+    /// conditional sentence Forecast details shows when the overview has no verdict because the
+    /// week is calm and only the recent burn projects a stop before the reset
+    /// (`DisplayFormatter.calmWeekProjectedRunway`). `nil` everywhere else.
+    public var projection: VerdictAnatomy? = nil
+
     /// The disclosure's title — `Forecast details` or `Reading details`.
     public var detailsTitle: String { details?.title ?? DetailsDisclosure.readingTitle }
 
