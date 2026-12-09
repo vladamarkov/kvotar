@@ -414,7 +414,7 @@ from different windows or transports. So the two-clause test alone decides:
 
 A poll that fails before normalization does not touch either pair; each pair serves both transports, so a switch between
 them keeps it; the monthly supplement does not touch them; a reading of another account clears both
-(`noteOwner`). (Tests `testWidthChangeIsNoPredecessor`, `testDelayedReplyOfTwoPlaceholdersStaysUnanchored`, `testGenuineStartKeepsItsDateWithAFastOrSlowReply`, `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`; for the secondary `CodexSecondaryPlaceholderTests`, `testSecondaryRawAnchorOfPreviousAccountIsNotCompared`, `CodexSecondaryPlaceholderStoreTests`)
+(`noteOwner`). (Tests `testWidthChangeIsNoPredecessor`, `testDelayedReplyOfTwoPlaceholdersStaysUnanchored`, `testSkewedClockAndSlowReplyMatrixStaysUnanchored`, `testGenuineStartKeepsItsDateWithAFastOrSlowReply`, `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`; for the secondary `CodexSecondaryPlaceholderTests`, `testSecondaryRawAnchorOfPreviousAccountIsNotCompared`, `CodexSecondaryPlaceholderStoreTests`)
 
 Reasons:
 
