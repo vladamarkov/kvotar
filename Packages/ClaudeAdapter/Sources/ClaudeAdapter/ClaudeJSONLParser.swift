@@ -36,6 +36,10 @@ struct ClaudeJSONLParser {
         let events: [TokenEvent]
         /// Every session id named by a line of the blob, token line or not, first seen first.
         let sessionIds: [String]
+        /// Beside each event, the time its own line carries; nil when the line has none or it
+        /// does not parse (the event's `recordedAt` then holds the read time). Only the live
+        /// worktree rule reads it (docs/spec/local-usage.md, "Worktrees").
+        var sourceTimes: [Date?] = []
     }
 
     /// Parses a blob in file order, keeping the owner of each session (decision record 0006).
@@ -49,6 +53,7 @@ struct ClaudeJSONLParser {
             return ParsedBlob(events: [], sessionIds: [])
         }
         var events: [TokenEvent] = []
+        var sourceTimes: [Date?] = []
         var sessionIds: [String] = []
         var seen: Set<String> = []
         for line in text.split(whereSeparator: \.isNewline) {
@@ -69,9 +74,10 @@ struct ClaudeJSONLParser {
             if var event = tokenEvent(from: raw, recordedAt: recordedAt) {
                 event.accountKey = owners[event.sessionId]
                 events.append(event)
+                sourceTimes.append(raw.timestamp.flatMap(Self.parseISOTimestamp))
             }
         }
-        return ParsedBlob(events: events, sessionIds: sessionIds)
+        return ParsedBlob(events: events, sessionIds: sessionIds, sourceTimes: sourceTimes)
     }
 
     /// Parses a single JSONL line into a `TokenEvent`, or `nil` when the event is not an
