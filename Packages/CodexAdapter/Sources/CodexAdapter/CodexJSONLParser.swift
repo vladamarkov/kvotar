@@ -75,6 +75,13 @@ struct CodexJSONLParser {
     /// observed), so chunks are accumulated until the first newline. The scan is capped so a file
     /// with no newline cannot drive an unbounded read. Nil when the file cannot be opened or has
     /// no complete first line.
+    /// The thread id a `session_meta` line names (`payload.id`), or nil.
+    func sessionMetaThreadId(_ data: Data) -> String? {
+        guard let raw = try? JSONDecoder().decode(RawEvent.self, from: data),
+              raw.type == "session_meta", let id = raw.payload?.id, !id.isEmpty else { return nil }
+        return id
+    }
+
     static func firstLine(ofFileAtPath path: String, roots: [URL]?) -> Data? {
         if case .line(let line) = readFirstLine(ofFileAtPath: path, roots: roots) { return line }
         return nil
@@ -124,6 +131,10 @@ struct CodexJSONLParser {
     /// across debounced flushes and backfill chunks (STEP_93 model, STEP_94 cumulative total).
     struct ParsedTokenBatch {
         let events: [TokenEvent]
+        /// Beside each event, its `token_count` line's own time; nil when the line has none or it
+        /// does not parse (the event's `recordedAt` then holds the read time). Only the live
+        /// worktree rule reads it (docs/spec/local-usage.md, "Worktrees").
+        var sourceTimes: [Date?] = []
         /// Model from the last `turn_context` line in this blob; `nil` when the blob had none.
         let lastTurnContextModel: String?
         /// Highest cumulative `total_token_usage.total_tokens` seen in this blob; `nil` when no
@@ -205,6 +216,7 @@ struct CodexJSONLParser {
                                     lastCumulativeTotal: nil)
         }
         var events: [TokenEvent] = []
+        var sourceTimes: [Date?] = []
         var turnContextModel: String? = nil
         var cumulativeTotal = carriedCumulativeTotal
         for line in text.split(whereSeparator: \.isNewline) {
@@ -261,11 +273,13 @@ struct CodexJSONLParser {
                 project: project, recordedAt: recordedAt
             ) {
                 events.append(event)
+                sourceTimes.append(raw.timestamp.flatMap(Self.parseISOTimestamp))
             }
         }
         // `cumulativeTotal` starts from the carry and never regresses, so returning it
         // unconditionally lets the adapter assign it straight back to its per-file cache.
-        return ParsedTokenBatch(events: events, lastTurnContextModel: turnContextModel,
+        return ParsedTokenBatch(events: events, sourceTimes: sourceTimes,
+                                lastTurnContextModel: turnContextModel,
                                 lastCumulativeTotal: cumulativeTotal)
     }
 
@@ -425,6 +439,8 @@ private struct RawPayload: Decodable {
     /// `"token_count"` on token events; absent on `session_meta` (its own line is identified by
     /// the top-level `type`, not a payload-level one).
     let type: String?
+    /// The thread id, on a `session_meta` line.
+    let id: String?
     /// `session_meta` only.
     let originator: String?
     /// `session_meta` only. Usually a plain string (`"vscode"`/`"desktop"`/`"cli"`), but confirmed
@@ -468,7 +484,7 @@ private struct RawPayload: Decodable {
     let creatorAccountId: String?
 
     private enum CodingKeys: String, CodingKey {
-        case type, originator, source, info, model
+        case type, id, originator, source, info, model
         case creatorUserId = "creator_user_id"
         case creatorAccountId = "creator_account_id"
         case threadSource = "thread_source"
@@ -479,6 +495,7 @@ private struct RawPayload: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decodeIfPresent(String.self, forKey: .type)
+        id = try? container.decodeIfPresent(String.self, forKey: .id)
         originator = try container.decodeIfPresent(String.self, forKey: .originator)
         source = try? container.decodeIfPresent(String.self, forKey: .source)
         info = try container.decodeIfPresent(RawInfo.self, forKey: .info)
