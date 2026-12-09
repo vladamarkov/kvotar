@@ -220,7 +220,7 @@ element each tagged place carries, and its live line.
 | E-11 Cache hit | The `Cache hit` row | — |
 | E-12 Usage credits | The `Usage credits` row of the credits card (Claude) | `·off`, `·on` (the wallet balance), `·orgManaged` (the organization's cap) |
 | E-13 7-day and 30-day | The `7-day` and `30-day` value rows | — |
-| E-14 Weekly reset | The weekly hero's reset line; the weekly row's reset in `OTHER LIMITS`, and the `Weekly resets` row, except on a not-started weekly, which has no date to call exact | — |
+| E-14 Weekly reset | The weekly hero's reset line; the weekly row's reset in `OTHER LIMITS`, and the `Weekly resets` row; only where a date is shown, never beside `not started` or `reset unknown` | — |
 | E-15 Left this month | A monthly hero; the monthly row in `OTHER LIMITS`; the strip on a monthly | The monthly tier line (`·aheadOfPace`, `·nearlySpent`) when there is one |
 | E-16 Pace | The monthly meter's organization-and-pace note | — |
 | E-17 Reset | The monthly row's reset in `OTHER LIMITS` | — |

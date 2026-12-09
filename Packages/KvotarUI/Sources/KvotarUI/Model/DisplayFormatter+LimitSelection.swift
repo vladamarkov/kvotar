@@ -667,10 +667,14 @@ extension DisplayFormatter {
         }
         let reset: String?
         let resetAccessibilityText: String?
+        // Every reset card says the date or time comes from the account and is exact, so a card
+        // is attached only beside a row that shows one — not `not started`, not `reset unknown`.
+        var showsDate = false
         if c.availability == .unanchored {
             reset = "not started"
             resetAccessibilityText = nil
         } else if let at = c.resetsAt, at > now {
+            showsDate = true
             let long = (c.periodSeconds ?? 0) >= 86_400 || c.id == .monthly
             var text = "resets " + (long ? Fmt.monthDay(at) : Fmt.clockDay(at, from: now))
             // `· day 4 of 7` on the weekly (UI Spec §2.3 per REV-96 §3.7) — the pace clock's
@@ -686,17 +690,14 @@ extension DisplayFormatter {
             resetAccessibilityText = nil
         }
         let element: ExplanationElement
-        let resetElement: ExplanationElement?
+        let dateCard: ExplanationElement?
         switch c.id {
-        case .primaryWindow: element = .primaryWindow; resetElement = .reset
-        case .secondaryWindow:
-            // The weekly reset card says the date is exact; beside a week that has not started
-            // there is no date, so the row opens no reset card.
-            element = .secondaryWindow
-            resetElement = c.availability == .unanchored ? nil : .weeklyReset
-        case .monthly: element = .monthlyUsed; resetElement = .monthlyReset
-        case .modelWindow: element = .scopedLimit; resetElement = nil
+        case .primaryWindow: element = .primaryWindow; dateCard = .reset
+        case .secondaryWindow: element = .secondaryWindow; dateCard = .weeklyReset
+        case .monthly: element = .monthlyUsed; dateCard = .monthlyReset
+        case .modelWindow: element = .scopedLimit; dateCard = nil
         }
+        let resetElement = showsDate ? dateCard : nil
         // A model allowance is quiet while healthy, amber from its own warning line and red only
         // when used up (item 14) — the selection's status, not the generic threshold ramp, so
         // the row agrees with the model's warning boundary (85 % used) and exhaustion (100 %).

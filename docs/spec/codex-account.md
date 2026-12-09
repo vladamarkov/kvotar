@@ -378,9 +378,12 @@ adapter drops a window's reset, and keeps its used percent and width, when all o
 1. Used percent is exactly 0, the width is known, and a reset is present.
 2. The reset is within 60 s (`QuotaSnapshot.resetJitterTolerance`) of exactly one width after the
    time Kvotar asked.
-3. **When the previous poll was placeholder-shaped:** drift is at most 5 s
-   (`anchorDriftTolerance`). Drift = (previous reset − previous time asked) − (this reset − this
-   time asked).
+3. **When the previous poll was placeholder-shaped, with the same width:** drift is at most 5 s
+   (`anchorDriftTolerance`) plus the longer reply time of the two polls. Drift = (previous reset −
+   previous time asked) − (this reset − this time asked), where *time asked* is when the quota
+   request was sent, not when the reply was read. The provider computes its placeholder somewhere
+   between sending and receiving, so drift a slow reply can explain is no evidence of a start
+   (an 8 s web reply once turned a placeholder into a date). No extra request is made.
 
 The result is the [not-started shape](quota-readings.md#not-started). On the main secondary (the
 weekly on Plus, Pro and Business) it is the same shape, read as `secondaryWindowIsUnanchored`: the
@@ -398,11 +401,13 @@ from different windows or transports. So the two-clause test alone decides:
 
 - on the first poll after launch (the pair is never stored across relaunches);
 - after any poll that was not placeholder-shaped: a live window with a fixed reset, a poll above
-  0 %, a null window, or a window without a width.
+  0 %, a null window, or a window without a width;
+- when the width changed since the pair was recorded (a 14-day placeholder followed by a seven-day
+  one is a first observation of the new width, not 7 days of drift).
 
-A failed poll does not touch either pair; each pair serves both transports, so a switch between
+A poll that fails before normalization does not touch either pair; each pair serves both transports, so a switch between
 them keeps it; the monthly supplement does not touch them; a reading of another account clears both
-(`noteOwner`). (Tests `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`; for the secondary `CodexSecondaryPlaceholderTests`, `testSecondaryRawAnchorOfPreviousAccountIsNotCompared`, `CodexSecondaryPlaceholderStoreTests`)
+(`noteOwner`). (Tests `testWidthChangeIsNoPredecessor`, `testDelayedReplyOfTwoPlaceholdersStaysUnanchored`, `testGenuineStartKeepsItsDateWithAFastOrSlowReply`, `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`; for the secondary `CodexSecondaryPlaceholderTests`, `testSecondaryRawAnchorOfPreviousAccountIsNotCompared`, `CodexSecondaryPlaceholderStoreTests`)
 
 Reasons:
 
@@ -410,10 +415,10 @@ Reasons:
 - **Why only a placeholder-shaped predecessor.** Drift only means something if the previous reading could have been a placeholder. Against a withdrawn live window, "drift" is hours, so the withdrawal would read as a new window and a false reset would be recorded. With the pair cleared, the withdrawal poll reads as not started, which the engine's withdrawn-window branch needs
   ([quota readings, Resets](quota-readings.md#resets); test
   `testLiveWindowThenWithdrawalReadsAnchoredThenUnanchored`).
-- **The cost, accepted.** On the first poll after launch, or after a non-placeholder poll, a
-  genuine start that began less than 60 s before the poll reads as not started for one poll; after
-  a placeholder poll, so does one that began less than 5 s before the poll. The adapter keeps one
-  pair of state per window.
+- **The cost, accepted.** On the first poll or after a non-candidate poll, a genuine start that
+  began less than 60 s before the poll reads as not started for one poll; after a placeholder
+  poll, so does one whose drift is at most 5 s plus the reply time. Recognition resumes at the next
+  informative reading. The adapter keeps one pair of state per window.
 - **Why drift on the secondary too, not two clauses as on model windows.** The weekly's reset feeds
   the weekly record, the weekly pace and the usage-breakdown week, so a genuine start hidden for a
   poll costs what it costs on the primary; the drift clause tells a 20 s-old start from the
@@ -477,7 +482,8 @@ Code that reads the plan:
 | Monthly supplement is gated on two plan strings | `isPeriodQuotaPlan` misses `enterprise_cbp_usage_based` and `self_serve_business_usage_based` | Decided 2: add both strings, with a test; after or with the refusal fix |
 | Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` | Accept a numeric string too, with a fixture; settle its meaning on the credits page |
 | The `usage_limited` signal has no time bound | Any such row, however old, sets over quota on every poll; whether Codex clears it is unverified | Check; if it can linger, bound it, for example to goals updated inside the current window |
-| The drift clause's real boundary on both windows | After a placeholder poll a genuine start less than 5 s old still reads as not started; after the first poll or a non-placeholder poll the 60 s two-clause fallback applies. The next poll resolves it | Accepted (see *The cost, accepted*) |
+| The drift clause's real boundary on both windows | After a placeholder poll a genuine start with at most 5 s of drift (plus the reply time) still reads as not started; on the first poll or after a non-candidate poll the 60 s two-clause fallback applies. Recognition resumes at the next informative reading | Accepted (see *The cost, accepted*) |
+| A poll rejected after normalization clears the secondary pair | When the RPC reading is normalized and the poll is then rejected (the monthly supplement cancelled, or the sign-in file changing during the call), normalization has already replaced the weekly's pair, so a genuine start right after can read *not started* for one poll | Accepted for now (rare, one poll late); fix by committing the new pair only once the poll is accepted, keeping the owner-switch boundary, with a test through the fetch entry point |
 | Placeholder weekly dates stored before this rule stay | Readings and weekly records already written from a sliding secondary reset are not rewritten | Accepted: no migration; new readings carry no placeholder date |
 | No captured not-started main secondary | The captured Plus start sequence has a seven-day primary and a null secondary; the secondary tests simulate the reported shape on both transports | Capture one when a fixture-only chance arises |
 | A restored not-started weekly reads *reset unknown* | `poll_snapshots` stores no secondary width, so before the first successful poll after launch the restored weekly fails `secondaryWindowIsUnanchored` | Accepted: no storage change, never infer a width from a zero; the first poll corrects it seconds after launch |
