@@ -274,14 +274,14 @@ struct CodexJSONLParser {
                 }
                 cumulativeTotal = cumulative
             }
-            if let event = tokenEvent(
+            if let (event, sourceTime) = timedTokenEvent(
                 from: raw, sessionId: sessionId, surfaceBucket: surfaceBucket,
                 originator: originator,
                 model: turnContextModel ?? carriedModel ?? sessionModel,
                 project: project, recordedAt: recordedAt
             ) {
                 events.append(event)
-                sourceTimes.append(raw.timestamp.flatMap(Self.parseISOTimestamp))
+                sourceTimes.append(sourceTime)
             }
         }
         // `cumulativeTotal` starts from the carry and never regresses, so returning it
@@ -311,7 +311,10 @@ struct CodexJSONLParser {
     /// `payload.type == "token_count"` (top-level `type` — `event_msg`/`response_item` — is not
     /// used for filtering, §8.4), or lacks the token/total-tokens data needed to key a dedup
     /// entry (the "null-info token event" case).
-    private func tokenEvent(
+    ///
+    /// Also returns the line's own time as parsed (nil when absent or unparseable), so the
+    /// live-request rule reuses the one parse instead of parsing the timestamp again.
+    private func timedTokenEvent(
         from raw: RawEvent,
         sessionId: String,
         surfaceBucket: String,
@@ -319,7 +322,7 @@ struct CodexJSONLParser {
         model: String?,
         project: String?,
         recordedAt: Date
-    ) -> TokenEvent? {
+    ) -> (event: TokenEvent, sourceTime: Date?)? {
         guard raw.payload?.type == "token_count" else { return nil }
         guard let usage = raw.payload?.info?.lastTokenUsage,
               let totalTokens = usage.totalTokens else { return nil }
@@ -335,9 +338,10 @@ struct CodexJSONLParser {
         // else fall back to parse time — a catch-up read of backlogged lines must not register
         // as a fake "now" spike in the 2-min rate windows. Lenient: the timestamp path is
         // spike-unconfirmed, so a differing format only means the fallback, never a lost event.
-        let eventAt = raw.timestamp.flatMap(Self.parseISOTimestamp) ?? recordedAt
+        let sourceTime = raw.timestamp.flatMap(Self.parseISOTimestamp)
+        let eventAt = sourceTime ?? recordedAt
 
-        return TokenEvent(
+        let event = TokenEvent(
             tool: .codex,
             sessionId: sessionId,
             project: project,
@@ -359,6 +363,7 @@ struct CodexJSONLParser {
             dedupKey: dedupKey,
             originator: originator
         )
+        return (event, sourceTime)
     }
 
     /// Codex JSONL timestamps observed as ISO8601; fractional and plain forms both accepted.
