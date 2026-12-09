@@ -147,7 +147,7 @@ phase.
 | **At risk** | *At this pace you run out before the window resets.* | on | `notification_at_risk_enabled` | `at_risk`, `bad_timing`, `limit_nearly_spent`, `limit_ahead_of_pace` (the weekly notices) |
 | **Fast burn** | *A big jump in a couple of minutes — a runaway agent or a loop.* | on | `notification_fast_burn_enabled` | `fast_burn_spike`, `off_machine_burn`, `multi_surface` |
 | **Over quota** | *When you hit a limit. Says when it resets.* | on | `notification_over_quota_enabled` | `over_quota`, `spend_control` |
-| **Window reset** | *When the main window resets. A heads-up shortly before if it turned amber or red.* | off | `notification_window_reset_enabled` | `window_reset_pre`, `window_reset_post` |
+| **Window reset** | *When the main window resets. A heads-up shortly before if it turned red.* | off | `notification_window_reset_enabled` | `window_reset_pre`, `window_reset_post` |
 
 - Footer: *macOS will ask once for permission next. Respects Focus and Do Not Disturb.*
 - Button: **Allow & continue**. This button makes the app's notification permission request

@@ -19,7 +19,7 @@ final class OnboardingNotificationsScreenTests: XCTestCase {
     func testWindowResetRowLine() {
         XCTAssertEqual(
             OnboardingNotificationsScreen.body(of: .windowReset),
-            "When the main window resets. A heads-up shortly before if it turned amber or red.")
+            "When the main window resets. A heads-up shortly before if it turned red.")
     }
 
     /// The two rows this change leaves alone, and no polling words anywhere on the screen.

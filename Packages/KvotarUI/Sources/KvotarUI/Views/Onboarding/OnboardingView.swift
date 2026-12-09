@@ -353,7 +353,7 @@ struct OnboardingNotificationsScreen: View {
         case .fastBurn: return "A big jump in a couple of minutes — a runaway agent or a loop."
         case .overQuota: return "When you hit a limit. Says when it resets."
         case .windowReset:
-            return "When the main window resets. A heads-up shortly before if it turned amber or red."
+            return "When the main window resets. A heads-up shortly before if it turned red."
         }
     }
 

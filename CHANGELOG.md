@@ -51,7 +51,7 @@ the line of their change.
   a reset date that moved forward on every reading, and no week is recorded until it really starts.
 - The first-run notification screen now says what the Over quota and Window reset notices actually
   do: *When you hit a limit. Says when it resets.* and *When the main window resets. A heads-up
-  shortly before if it turned amber or red.*
+  shortly before if it turned red.*
 
 ## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
 
