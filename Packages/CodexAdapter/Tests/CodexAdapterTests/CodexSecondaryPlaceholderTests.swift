@@ -213,10 +213,91 @@ final class CodexSecondaryPlaceholderTests: XCTestCase {
                      "with no predecessor the two-clause rule drops it: the contrast case")
     }
 
+    // MARK: A slow reply is no evidence of a start
+
+    /// Two placeholders generated 60 s apart; the second reply arrives 8 s after it was sent.
+    /// Judged from the time the request was sent, both are the placeholder — whether the provider
+    /// computed it as the request arrived or as the reply left.
+    func testDelayedReplyOfTwoPlaceholdersStaysUnanchored() async throws {
+        for generatedLate in [false, true] {
+            let adapter = makeAdapter()
+            _ = await adapter.normalize(
+                wham: try wham(primary: livePrimary(),
+                               secondary: (0, Self.t0 + Self.week, Self.week)),
+                now: date(Self.t0), requestedAt: date(Self.t0))
+            let sent = Self.t0 + 60
+            let received = sent + 8
+            let generated = generatedLate ? received : sent
+            let snap = await adapter.normalize(
+                wham: try wham(primary: livePrimary(),
+                               secondary: (0, generated + Self.week, Self.week)),
+                now: date(received), requestedAt: date(sent))
+            XCTAssertNil(snap.secondaryResetsAt, "generated late: \(generatedLate)")
+            XCTAssertTrue(snap.secondaryWindowIsUnanchored)
+        }
+    }
+
+    /// The same 8 s delay on the primary, through the shared classify step.
+    func testDelayedReplyKeepsThePrimaryPlaceholderUnanchored() async throws {
+        let adapter = makeAdapter()
+        _ = await adapter.normalize(
+            account: try accountRead(),
+            rateLimits: try rpc(primary: (0, Self.t0 + Self.fiveHours, Self.fiveHours),
+                                secondary: (3, Self.t0 + 86_400, Self.week)),
+            now: date(Self.t0), requestedAt: date(Self.t0))
+        let sent = Self.t0 + 60
+        let snap = await adapter.normalize(
+            account: try accountRead(),
+            rateLimits: try rpc(primary: (0, sent + Self.fiveHours, Self.fiveHours),
+                                secondary: (3, Self.t0 + 86_400, Self.week)),
+            now: date(sent + 8), requestedAt: date(sent))
+        XCTAssertTrue(snap.primaryWindowIsUnanchored)
+    }
+
+    /// A genuine 20 s-old start still keeps its date with a fast reply, and with an 8 s reply too:
+    /// 20 s of drift is more than the delay can explain.
+    func testGenuineStartKeepsItsDateWithAFastOrSlowReply() async throws {
+        for delay in [0, 8] {
+            let adapter = makeAdapter()
+            _ = await adapter.normalize(
+                wham: try wham(primary: livePrimary(),
+                               secondary: (0, Self.t0 + Self.week, Self.week)),
+                now: date(Self.t0), requestedAt: date(Self.t0))
+            let sent = Self.t0 + 60
+            let start = sent - 20
+            let snap = await adapter.normalize(
+                wham: try wham(primary: livePrimary(),
+                               secondary: (0, start + Self.week, Self.week)),
+                now: date(sent + delay), requestedAt: date(sent))
+            XCTAssertEqual(snap.secondaryResetsAt, date(start + Self.week), "delay \(delay) s")
+        }
+    }
+
+    // MARK: A change of width is a different window
+
+    func testWidthChangeIsNoPredecessor() async throws {
+        let adapter = makeAdapter()
+        let twoWeeks = 2 * Self.week
+        let first = await adapter.normalize(
+            account: try accountRead(),
+            rateLimits: try rpc(primary: livePrimary(),
+                                secondary: (0, Self.t0 + twoWeeks, twoWeeks)),
+            now: date(Self.t0))
+        let asked = Self.t0 + 60
+        let second = await adapter.normalize(
+            account: try accountRead(),
+            rateLimits: try rpc(primary: livePrimary(),
+                                secondary: (0, asked + Self.week, Self.week)),
+            now: date(asked))
+        XCTAssertNil(first.secondaryResetsAt)
+        XCTAssertNil(second.secondaryResetsAt,
+                     "a seven-day width after a 14-day one is a first observation, not drift")
+    }
+
     // MARK: The classify step itself
 
     func testClassifyRecordsOnlyAfterAPlaceholderShapedReading() {
-        var slot: CodexAccountAdapter.RawAnchor?
+        var slot: CodexAccountAdapter.AnchorSlot?
         let now = date(Self.t0)
         XCTAssertTrue(CodexAccountAdapter.classifyWindow(
             usedPct: 0, resetsAt: date(Self.t0 + Self.week), windowSeconds: Self.week,

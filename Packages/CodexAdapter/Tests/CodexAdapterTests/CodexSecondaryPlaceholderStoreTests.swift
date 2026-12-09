@@ -118,6 +118,33 @@ final class CodexSecondaryPlaceholderStoreTests: XCTestCase {
                       "nothing is announced — the reset events follow the primary, which held")
     }
 
+    /// A 14-day placeholder, then a seven-day one on the next poll: the width changed, so the
+    /// second is judged with no predecessor. Neither poll keeps a date or starts a week.
+    func testWidthChangeBetweenPlaceholdersRecordsNoWeek() async throws {
+        let adapter = makeAdapter()
+        let twoWeeks = 2 * Self.week
+        let polls: [(asked: Int, width: Int)] = [(Self.t0, twoWeeks), (Self.t0 + 60, Self.week)]
+        for poll in polls {
+            let limits = try JSONDecoder().decode(CodexRateLimits.self, from: Data("""
+            {"rateLimits": {"limitId": "codex", "planType": "plus",
+              "primary": {"windowDurationMins": 300, "usedPercent": 12,
+                          "resetsAt": \(Self.t0 + Self.fiveHours - 600)},
+              "secondary": {"windowDurationMins": \(poll.width / 60), "usedPercent": 0,
+                            "resetsAt": \(poll.asked + poll.width)}}}
+            """.utf8))
+            let snap = await adapter.normalize(account: try accountRead(), rateLimits: limits,
+                                               now: date(poll.asked), accountKey: Self.account)
+            try await store.writePoll(snapshot: snap, now: date(poll.asked))
+            XCTAssertNil(snap.secondaryResetsAt, "width \(poll.width)")
+            XCTAssertNil(snap.weeklyWindow)
+        }
+        let recorded = try await store.weeklyWindowOfLatestPoll(tool: .codex, account: Self.account)
+        XCTAssertNil(recorded, "no week was recorded")
+        let lookup = try await store.weeklyWindowLookup(tool: .codex, account: Self.account,
+                                                        resetNear: date(Self.t0 + 60 + Self.week))
+        XCTAssertEqual(lookup, .none)
+    }
+
     /// A used live week followed by a sliding zero: the zero carries no reset, so no wrong
     /// `early_reset` is logged against the old week.
     func testUsedWeekThenSlidingZeroLogsNoEarlyReset() async throws {
