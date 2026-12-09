@@ -902,21 +902,19 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// keying on `plan_type` is what D-34 rejected, and the grain varies by plan anyway (five
     /// hours on Plus/Pro/Business, 30 days on Free/Go — spike S2/S4).
     ///
-    /// `askedAt` is when this poll's request was sent (`nil`: `now`), and `replyAllowance` the
-    /// longest reply time of the two polls compared: the provider computes its placeholder at
-    /// some instant between sending and receiving, so a drift a reply delay can explain is no
-    /// evidence of a start. Both default to the instant-reply case.
+    /// The instant-reply form. The adapter's polls go through `classifyWindow`, which also allows
+    /// for the time a reply took.
     static func isUnanchoredWindow(
         usedPct: Double?, resetsAt: Date?, windowSeconds: Int?, now: Date,
-        previous: RawAnchor? = nil, askedAt: Date? = nil, replyAllowance: TimeInterval = 0
+        previous: RawAnchor? = nil
     ) -> Bool {
         guard isUnanchoredCandidate(usedPct: usedPct, resetsAt: resetsAt,
                                     windowSeconds: windowSeconds, now: now),
               let resetsAt else { return false }
         guard let previous else { return true }
         let drift = previous.resetsAt.timeIntervalSince(previous.askedAt)
-            - resetsAt.timeIntervalSince(askedAt ?? now)
-        return abs(drift) <= anchorDriftTolerance + max(0, replyAllowance)
+            - resetsAt.timeIntervalSince(now)
+        return abs(drift) <= anchorDriftTolerance
     }
 
     /// REV-57's original two clauses, on their own: 0% used, and a deadline sitting one window
@@ -957,36 +955,49 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// the next poll, in one step, so the verdict and the evidence it leaves can never come from
     /// different slots or transports. The pair is recorded straight off the payload, *before*
     /// `QuotaSnapshot` is built with the anchor nulled, and only after a placeholder-shaped
-    /// reading (see `isUnanchoredCandidate`). Anything else — a live window, or a payload carrying
-    /// no anchor at all (a provider null-window) — clears the pair: a stale pair from before the
-    /// gap would compare two unrelated windows. A poll that fails before normalization leaves the
-    /// pair as it was (one rejected after it does not: see codex-account.md, Known gaps).
+    /// reading. Anything else — a live window, or a payload carrying no anchor at all (a provider
+    /// null-window) — clears the pair: a stale pair from before the gap would compare two
+    /// unrelated windows. A poll that fails before normalization leaves the pair as it was (one
+    /// rejected after it does not: see codex-account.md, Known gaps).
     ///
-    /// A pair recorded under another width is no predecessor (the first observation of this
-    /// width), and the candidate test and the drift are both judged from `requestedAt`, the time
-    /// the request was sent, with the reply time of either poll allowed for.
+    /// **When the provider computed its reset is unknown**: some instant between `requestedAt`
+    /// (the request sent; `nil` = `now`) and `now` (the reply read), on a clock that may be off by
+    /// up to the 60 s band. So the reading is placeholder-shaped when `reset − width` falls in
+    /// `[sent − 60 s, received + 60 s]` (`isPlaceholderShaped`; with an instant reply this is the
+    /// two-clause test exactly). That one result decides both the verdict and whether the pair is
+    /// kept. The drift then compares `reset − sent` across the two polls, allowing the longer
+    /// reply time of the two; a pair recorded under another width is no predecessor (the first
+    /// observation of this width).
     static func classifyWindow(usedPct: Double?, resetsAt: Date?, windowSeconds: Int?,
                                now: Date, requestedAt: Date? = nil,
                                slot: inout AnchorSlot?) -> Bool {
-        let asked = min(requestedAt ?? now, now)
-        let replyDelay = now.timeIntervalSince(asked)
-        let previous = slot.flatMap { $0.windowSeconds == windowSeconds ? $0 : nil }
-        // One clock for all three: the candidate test, the drift and the recorded pair all read
-        // the time the request was sent. Read at receipt instead, a slow reply moves a
-        // placeholder near the 60 s band edge outside it and its date is kept.
-        let unanchored = isUnanchoredWindow(
-            usedPct: usedPct, resetsAt: resetsAt, windowSeconds: windowSeconds, now: asked,
-            previous: previous.map { (askedAt: $0.askedAt, resetsAt: $0.resetsAt) },
-            askedAt: asked, replyAllowance: max(replyDelay, previous?.replyDelay ?? 0))
-        if let resetsAt, let windowSeconds,
-           isUnanchoredCandidate(usedPct: usedPct, resetsAt: resetsAt,
-                                 windowSeconds: windowSeconds, now: asked) {
-            slot = AnchorSlot(askedAt: asked, resetsAt: resetsAt, windowSeconds: windowSeconds,
-                              replyDelay: replyDelay)
-        } else {
+        let sent = min(requestedAt ?? now, now)
+        let replyDelay = now.timeIntervalSince(sent)
+        guard let resetsAt, let windowSeconds,
+              isPlaceholderShaped(usedPct: usedPct, resetsAt: resetsAt,
+                                  windowSeconds: windowSeconds, sent: sent, received: now)
+        else {
             slot = nil
+            return false
         }
-        return unanchored
+        let previous = slot.flatMap { $0.windowSeconds == windowSeconds ? $0 : nil }
+        slot = AnchorSlot(askedAt: sent, resetsAt: resetsAt, windowSeconds: windowSeconds,
+                          replyDelay: replyDelay)
+        guard let previous else { return true }
+        let drift = previous.resetsAt.timeIntervalSince(previous.askedAt)
+            - resetsAt.timeIntervalSince(sent)
+        return abs(drift) <= anchorDriftTolerance + max(replyDelay, previous.replyDelay)
+    }
+
+    /// 0 % used, and `reset − width` (the instant the provider would have computed a placeholder
+    /// at) somewhere between the request sent and the reply read, give or take the 60 s band.
+    static func isPlaceholderShaped(usedPct: Double?, resetsAt: Date, windowSeconds: Int,
+                                    sent: Date, received: Date) -> Bool {
+        guard usedPct == 0 else { return false }
+        let generated = resetsAt.addingTimeInterval(-TimeInterval(windowSeconds))
+        let band = QuotaSnapshot.resetJitterTolerance
+        return generated >= sent.addingTimeInterval(-band)
+            && generated <= received.addingTimeInterval(band)
     }
 
     /// Logs the unanchored window on **transition only** — this state persists for as long as the
