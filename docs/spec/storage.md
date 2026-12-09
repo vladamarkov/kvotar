@@ -128,7 +128,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | | `codex_week_report_rows` | One `surface` row of a saved week: its place in OpenAI's order, its key and its basis points (nullable). Deleted with its week | Permanent | [Usage breakdown](usage-breakdown.md#what-is-saved) |
 | | `codex_history_accounts` | One row per account: when the history request was last attempted, "no report" until when, and whether it was refused | Permanent | [Usage breakdown](usage-breakdown.md#when-it-is-asked) |
 | | `claude_weekly_split_rows` | One product of the latest valid split of one Claude weekly window: key, display name, both percentages, the provider's start and as-of, the read time and the weekly used percent of the same reply | Permanent | [Usage breakdown](usage-breakdown.md#claudes-saved-split) |
-| Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account it belongs to | Permanent | [Local usage](local-usage.md) |
+| Local usage | `local_sessions` | One Claude Code or Codex session: project folder, model, surface, the account it belongs to, and, for a session in a linked git worktree, the repository its live work belongs to (`project_root`, nullable) | Permanent | [Local usage](local-usage.md) |
 | | `local_usage_events` | One request's token counts | Permanent | [Local usage](local-usage.md) |
 | | `session_summaries` | One session's totals, written once it has been idle 24 hours | Permanent | [Local usage](local-usage.md) |
 | | `unpriced_models` | One model the price table did not know | Permanent | [Estimated value](estimated-value.md) |
@@ -406,17 +406,18 @@ unapplied migration at launch, before the first read or write. GRDB records each
 identifier in its own `grdb_migrations` table; the newest one is what logs, `kvotar doctor` and
 diagnostics bundles report (`latestSchemaMigration`).
 
-**Today the schema is at `v30_codex_week_reports`, and `schema_version` is
-`"30"`.** The three newest:
+**Today the schema is at `v31_local_session_project_root`, and `schema_version` is
+`"31"`.** The three newest:
 
 | Migration | What it does |
 |---|---|
-| `v28_local_session_account` | Adds a nullable `account_key` on `local_sessions` and an index on `(tool, account_key, last_seen_at)`. `local_usage_events` and `session_summaries` do not change: an event's account is its session's |
 | `v29_weekly_windows_and_claude_split` | Adds `weekly_windows` (with the nullable exact twins `provider_started_at_exact` and `scheduled_reset_at_exact`), with an index on `(tool, account_key, scheduled_reset_at)`, `weekly_window_polls`, keyed by `poll_id`, and `claude_weekly_split_rows`, primary key `(window_id, position)`. All empty at first; nothing existing changes |
 | `v30_codex_week_reports` | Adds `codex_week_reports`, primary key `(account_key, period_id)`, `codex_week_report_rows`, primary key `(account_key, period_id, position)` with a cascading foreign key to its week, and `codex_history_accounts`, keyed by `account_key`. All empty at first; nothing existing changes |
+| `v31_local_session_project_root` | Adds a nullable `project_root` on `local_sessions`: the repository of a session that worked in a linked git worktree, filled only by the live path ([local usage](local-usage.md#worktrees)); the raw `project` is never changed. No backfill: past rows stay NULL. The usage reports group by `COALESCE(project_root, project)`; `session_summaries` does not change and keeps the raw folder |
 
-(Tests `SQLiteStoreTokenEventsTests.testV28KeepsSessions`, `SQLiteStoreWeeklyWindowsTests.testV29MigrationIsAdditive`,
-`SQLiteStoreCodexWeeksTests.testV30MigrationIsAdditive`)
+(Tests `SQLiteStoreWeeklyWindowsTests.testV29MigrationIsAdditive`,
+`SQLiteStoreCodexWeeksTests.testV30MigrationIsAdditive`,
+`SQLiteStoreProjectRootTests.testV31KeepsRawFoldersAndStartsEmpty`)
 
 ### Rules for a new migration
 
@@ -424,7 +425,7 @@ diagnostics bundles report (`latestSchemaMigration`).
    rename or remove one that has shipped. Reason: GRDB keys on the identifier string, so a database
    that already ran a migration never runs it again, and a renamed one runs twice.
 2. **Name it `v<N>_<what_it_does>`,** with N one more than the highest in the file (the next is
-   `v31_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
+   `v32_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
    and `v3_codex_desktop_surface_bucket` from work whose migrations were never registered here, so `v4` was named past
    them. Do not reuse those names.
 3. **End it by writing `schema_version`** = N, with `INSERT OR REPLACE INTO settings` (as every
@@ -455,15 +456,17 @@ commit:
 
 | Test file (`Packages/KvotarCore/Tests/KvotarCoreTests/`) | Pins |
 |---|---|
-| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"30"`, and the list of every table (add a new table here) |
-| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"30"` |
-| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"30"` |
-| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"30"` |
-| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"30"` |
-| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"30"` |
-| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"30"` |
-| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"30"` |
-| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v30_codex_week_reports"` |
+| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"31"`, and the list of every table (add a new table here) |
+| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"31"` |
+| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"31"` |
+| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"31"` |
+| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"31"` |
+| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"31"` |
+| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"31"` |
+| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"31"` |
+| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"31"` |
+| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"31"` |
+| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v31_local_session_project_root"` |
 
 ## The AgentPilot import
 
@@ -547,7 +550,7 @@ What the user sees when the lock is taken, and how a second copy hands off to th
 
 | Gap | Today | Proposed |
 |---|---|---|
-| The version pin is copied into nine test files | Each migration edits nine files by hand | One test constant read by each test, plus a test that it matches the last registered migration |
+| The version pin is copied into eleven test files | Each migration edits eleven files by hand | One test constant read by each test, plus a test that it matches the last registered migration |
 | `extra_usage_is_enabled` cannot say "unknown" | `writePoll` writes `0` when a reading has no extra-usage data, including every Codex row; the restore always builds `isEnabled = false`. The column comment says Claude-only | Write `NULL` and restore `nil`, with a test; check the readers of a restored reading first |
 | A lock-file failure takes the second-copy path | `acquire` returns `.alreadyRunning(pid: -1)` on an open or write failure, and the app hands off and quits, quits silently, or shows the conflict window | (Decided 1) Report a distinct lock error (not PID −1), show the real cause, do not poll; tests for the open and write failures |
 | A missing support folder runs unguarded | `PIDLock.defaultPath` fails, the app logs an error and polls with no lock | (Decided 2) Report the same lock error and do not poll; a test with no support folder |
@@ -575,7 +578,8 @@ Tests in `Packages/KvotarCore/Tests/KvotarCoreTests/`: `SQLiteStoreTests` (table
 settings audit, `v21`), `SQLiteStoreAccountsTests` (`v26`, accounts, the guarded series writes),
 `SQLiteStoreRetentionTests` (`v27`, retention per account), `SQLiteStoreWeeklyWindowsTests` (`v29`,
 the weekly-window record and the saved split), `SQLiteStoreCodexWeeksTests` (`v30`, Codex's
-saved weeks), `AccountKeyTests`, `SQLiteStorePollTests`,
+saved weeks), `SQLiteStoreProjectRootTests` (`v31`, the stored repository of a worktree
+session), `AccountKeyTests`, `SQLiteStorePollTests`,
 `SQLiteStoreQuotaSeriesTests` and `SQLiteStoreModelLimitSeriesTests` (migrating from the previous
 version), `SQLiteStoreTokenEventsTests` (`v19`), `SQLiteStoreQuotaLimitEventsTests` (`v11`,
 `v13`), `LegacyDataMigratorTests`, `PIDLockTests`, `CredentialTreesUntouchedTests`; and

@@ -54,6 +54,10 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     private var burnTier = BurnTierTracker()
     /// Quota-429 observations collected during `parse` (per path), drained by the flush's delta.
     private var pendingQuota429s: [Quota429Observation] = []
+    /// The repository of a live request in a linked worktree under `/private/tmp`, one pointer
+    /// read per (session, folder) per run (docs/spec/local-usage.md, "Worktrees"). Asked only by
+    /// the live path, never by the backfill.
+    private var worktreeRoots: WorktreeRootCache
 
     // Streams.
     public nonisolated let tokenEvents: AsyncStream<[TokenEvent]>
@@ -64,7 +68,9 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     private let writeContinuation: AsyncStream<LocalWrite>.Continuation
 
     public init(root: URL? = nil, debounceInterval: DispatchTimeInterval = .seconds(5),
-                diagnostics: DiagnosticsSink? = nil) {
+                diagnostics: DiagnosticsSink? = nil,
+                worktreeRoots: WorktreeRootCache = WorktreeRootCache()) {
+        self.worktreeRoots = worktreeRoots
         // Nil sink ⇒ the parser behaves exactly as it did before STEP_72 (every existing test).
         self.parser = ClaudeJSONLParser(
             onAnomaly: diagnostics.map { sink in { sink.recordAnomaly($0) } })
@@ -227,7 +233,8 @@ public actor ClaudeLocalAdapter: LocalAdapter {
 
     // MARK: - Parsing + emission (Claude-specific)
 
-    private func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
+    /// Internal, not private, so the worktree tests can drive the live path without a watcher.
+    func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
         let sourceFile = (path as NSString).lastPathComponent
         scanOwners(path)
         let blob = parser.parse(data, sourceFile: sourceFile, owners: &sessionOwners)
@@ -238,7 +245,21 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         }
         pendingQuota429s.append(contentsOf: parser.detectQuota429(
             data, sourceFile: sourceFile, owners: sessionOwners))
-        return blob.events
+        return withWorktreeRoots(blob)
+    }
+
+    /// The blob's events, each live request in a worktree folder given its repository. A newly
+    /// discovered file is read from its start, so its old requests are not live and cause no read.
+    private func withWorktreeRoots(_ blob: ClaudeJSONLParser.ParsedBlob) -> [TokenEvent] {
+        let now = Date()
+        return blob.events.enumerated().map { index, event in
+            let sourceTime = index < blob.sourceTimes.count ? blob.sourceTimes[index] : nil
+            var event = event
+            event.projectRoot = worktreeRoots.root(session: event.sessionId,
+                                                   folder: event.project,
+                                                   requestAt: sourceTime, now: now)
+            return event
+        }
     }
 
     private func emit(_ batch: [TokenEvent]) {

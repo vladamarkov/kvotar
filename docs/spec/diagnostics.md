@@ -240,7 +240,8 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   (`Packages/KvotarCore/Sources/KvotarCore/Diagnostics/ExplanationSnapshot.swift`)
 - `extended-payloads.json`: the redacted replies, the shapes, and the parse anomalies (file name only,
   not the full path). (`SQLiteStore.extendedDiagnosticsJSON`)
-- `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders,
+- `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders
+  (with, for a session in a git worktree, the repository folder Kvotar stored for it),
   months of usage, and every account Kvotar has seen (`known_accounts`: the digest, email and plan
   of each, the same digest in every export). It also holds each account's record of weekly
   windows, Claude's saved splits, product names and percentages included

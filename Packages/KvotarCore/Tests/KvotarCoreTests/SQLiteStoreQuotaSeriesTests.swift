@@ -237,7 +237,7 @@ final class SQLiteStoreQuotaSeriesTests: XCTestCase {
         let version = try pool.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
         }
-        XCTAssertEqual(version, "30")
+        XCTAssertEqual(version, "31")
     }
 
     /// The `v24` twin of the test above: a database written by a pre-`v24` build keeps every row
@@ -291,7 +291,7 @@ final class SQLiteStoreQuotaSeriesTests: XCTestCase {
         let version = try pool.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
         }
-        XCTAssertEqual(version, "30")
+        XCTAssertEqual(version, "31")
     }
 
     // MARK: The weekly window rides the same row (STEP_188 — REV-95 §3.1)

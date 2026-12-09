@@ -642,7 +642,7 @@ final class SQLiteStoreWeeklyWindowsTests: XCTestCase {
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM weekly_window_polls"), 0)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM claude_weekly_split_rows"), 0)
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "30")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "31")
         }
     }
 
