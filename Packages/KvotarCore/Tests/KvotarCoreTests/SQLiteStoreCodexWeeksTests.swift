@@ -122,7 +122,7 @@ final class SQLiteStoreCodexWeeksTests: XCTestCase {
                 XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)"), 0, table)
             }
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "30")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "31")
         }
     }
 

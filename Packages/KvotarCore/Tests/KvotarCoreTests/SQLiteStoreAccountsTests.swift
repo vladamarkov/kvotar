@@ -91,7 +91,7 @@ final class SQLiteStoreAccountsTests: XCTestCase {
 
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "30")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "31")
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM known_accounts"), 0)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_snapshots"), 1)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM quota_series"), 1)

@@ -34,7 +34,10 @@ extension SQLiteStore {
                     for event in events {
                         let tool = event.tool.rawValue
                         let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
-                        if try Self.duplicateExists(db, event: event) { continue }
+                        if try Self.duplicateExists(db, event: event) {
+                            try Self.fillProjectRoot(db, event: event)
+                            continue
+                        }
 
                         // local_sessions — upsert (rules on `upsertSession`).
                         try Self.upsertSession(db, event: event)
@@ -183,7 +186,10 @@ extension SQLiteStore {
                     var insertedTokens = 0
                     for event in events {
                         let tool = event.tool.rawValue
-                        if try Self.duplicateExists(db, event: event) { continue }
+                        if try Self.duplicateExists(db, event: event) {
+                            try Self.fillProjectRoot(db, event: event)
+                            continue
+                        }
 
                         let recordedAt = Int(event.recordedAt.timeIntervalSince1970)
                         try Self.upsertSession(db, event: event)
@@ -480,6 +486,12 @@ extension SQLiteStore {
     /// — must never rename the session it happens to land last in (REV-62 §4.3: one such line
     /// relabelled 196 genuine turns).
     ///
+    /// `project_root` (the repository of a worktree folder, docs/spec/local-usage.md "Worktrees")
+    /// follows the winning folder: an incoming folder that wins and differs brings its own root
+    /// (nil clears); the same folder fills a NULL root and never erases one, so an earlier
+    /// same-folder backfill request, which never carries a root, keeps a live root; a losing
+    /// folder changes nothing.
+    ///
     /// The session's account (decision record 0006) is written when the row is first stored and
     /// fills a NULL later; a stored account is never replaced. A file rewritten under the same
     /// path by another account keeps the first account in storage, and the case is logged.
@@ -499,14 +511,22 @@ extension SQLiteStore {
         try db.execute(sql: """
             INSERT INTO local_sessions (
                 session_id, tool, project, model, originator, surface_bucket,
-                started_at, last_seen_at, account_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                started_at, last_seen_at, account_key, project_root
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(session_id, tool) DO UPDATE SET
                 project = CASE
                     WHEN excluded.project IS NULL THEN local_sessions.project
                     WHEN local_sessions.project IS NULL THEN excluded.project
                     WHEN excluded.started_at < local_sessions.started_at THEN excluded.project
                     ELSE local_sessions.project
+                END,
+                project_root = CASE
+                    WHEN excluded.project IS NULL THEN local_sessions.project_root
+                    WHEN local_sessions.project IS NULL THEN excluded.project_root
+                    WHEN excluded.project = local_sessions.project
+                        THEN COALESCE(local_sessions.project_root, excluded.project_root)
+                    WHEN excluded.started_at < local_sessions.started_at THEN excluded.project_root
+                    ELSE local_sessions.project_root
                 END,
                 model = COALESCE(excluded.model, local_sessions.model),
                 originator = COALESCE(excluded.originator, local_sessions.originator),
@@ -520,7 +540,32 @@ extension SQLiteStore {
             """, arguments: [
                 event.sessionId, tool, event.project, event.attributableModel,
                 event.originator, event.surfaceBucket, startedAt, recordedAt,
-                event.accountKey?.rawValue,
+                event.accountKey?.rawValue, event.project == nil ? nil : event.projectRoot,
+            ])
+    }
+
+    /// The one change a skipped duplicate may make (docs/spec/local-usage.md "Worktrees"): a live
+    /// copy of a request already stored by the backfill brings the root the backfill could not
+    /// read, so both arrival orders store the same root. Tokens are never touched. It fills only
+    /// the event's own session row, only while that row has no root, and only when the row's
+    /// folder is the event's folder, or the row has no folder and this very session already
+    /// holds the request (its key, in either form). A request copied from another session (a
+    /// fork) fills nothing.
+    static func fillProjectRoot(_ db: Database, event: TokenEvent) throws {
+        guard let root = event.projectRoot, let project = event.project else { return }
+        try db.execute(sql: """
+            UPDATE local_sessions
+            SET project = COALESCE(project, :project), project_root = :root
+            WHERE session_id = :session AND tool = :tool AND project_root IS NULL
+              AND (project = :project
+                   OR (project IS NULL AND EXISTS(
+                       SELECT 1 FROM local_usage_events
+                       WHERE session_id = :session AND tool = :tool
+                         AND dedup_key IN (:key, :legacy))))
+            """, arguments: [
+                "project": project, "root": root, "session": event.sessionId,
+                "tool": event.tool.rawValue, "key": event.dedupKey,
+                "legacy": event.legacyDedupKey ?? event.dedupKey,
             ])
     }
 

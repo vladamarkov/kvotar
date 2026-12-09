@@ -435,4 +435,79 @@ final class DailyLocalReportReaderTests: XCTestCase {
         XCTAssertEqual(r.surfaces.map(\.tokens), [1_200, 400])
         XCTAssertEqual(r.surfaces.reduce(0) { $0 + $1.tokens }, r.totalTokens)
     }
+
+    // MARK: - Worktrees (docs/spec/local-usage.md, "Worktrees")
+
+    private func rooted(_ e: TokenEvent, _ root: String) -> TokenEvent {
+        var e = e
+        e.projectRoot = root
+        return e
+    }
+
+    /// A worktree session's tokens join its repository's row before the top-five cut: the repo
+    /// alone would be sixth, with its worktree it leads. A scratch temp session stays in
+    /// "(no project)", and the provider's total is unchanged.
+    func testWorktreeWorkJoinsItsRepositoryBeforeTheTopFiveCut() async throws {
+        let worktree = "/private/tmp/kvotar-factory/item-12"
+        var events: [TokenEvent] = []
+        for i in 1...5 {
+            events.append(event(session: "p\(i)a", key: "p\(i)a", project: "/u/p\(i)", at: 3600))
+            events.append(event(session: "p\(i)b", key: "p\(i)b", project: "/u/p\(i)", at: 3700))
+        }
+        events.append(event(session: "direct", key: "d", project: "/u/repo", at: 4000))
+        events.append(rooted(event(session: "wt", key: "w1", project: worktree, at: 5000), "/u/repo"))
+        events.append(rooted(event(session: "wt", key: "w2", project: worktree,
+                                   model: "claude-sonnet-5", at: 6000), "/u/repo"))
+        events.append(event(session: "scratch", key: "x", project: "/private/tmp/scratch", at: 4500))
+        let (r, _) = try await report(events)
+
+        XCTAssertEqual(r.projects.first?.name, "/u/repo")
+        XCTAssertEqual(r.projects.first?.tokens, 3_300)
+        XCTAssertEqual(r.projects.first?.models.compactMap(\.model).sorted(),
+                       ["claude-fable-5-1", "claude-sonnet-5"])
+        XCTAssertFalse(r.projects.contains { $0.name == worktree })
+        XCTAssertEqual(r.projects.first { $0.name == nil }?.tokens, 1_100)
+        XCTAssertEqual(r.totalTokens, 14 * 1_100, "only rows move; the total is unchanged")
+        XCTAssertEqual(r.sessionCount, 13)
+        let sel = r.periodSelection()
+        XCTAssertEqual(sel.rows.first?.name, "/u/repo")
+        XCTAssertEqual(sel.newest?.name, "/u/repo", "the worktree's request is the newest")
+        XCTAssertEqual(sel.newestIndexInRows, 0)
+    }
+
+    /// Codex rows regroup the same way, beside a direct-checkout Codex thread; a Claude session
+    /// in the same repository stays in Claude's own report.
+    func testCodexWorktreeThreadsJoinTheirRepositoryInTheCodexReport() async throws {
+        let (r, store) = try await report([
+            event(tool: .codex, session: "rollout-direct", key: "c1", project: "/u/repo",
+                  model: "gpt-5.5", at: 3600, input: 500, output: 50),
+            rooted(event(tool: .codex, session: "rollout-wt", key: "c2",
+                         project: "/private/tmp/kvotar-factory/item-12", model: "gpt-5.5",
+                         at: 3700, input: 700, output: 70), "/u/repo"),
+            event(tool: .claude, session: "claude", key: "k", project: "/u/repo", at: 3800),
+        ], tool: .codex)
+        XCTAssertEqual(r.projects.map(\.name), ["/u/repo"])
+        XCTAssertEqual(r.projects.first?.tokens, 1_320)
+        XCTAssertEqual(r.sessionCount, 2)
+        let claudeTotals = try await store.projectTotals(tool: .claude, since: .distantPast)
+        XCTAssertEqual(claudeTotals.map(\.totals.inputTokens), [1_000])
+    }
+
+    /// Another account's worktree session stays out of this account's report.
+    func testAnotherAccountsWorktreeSessionStaysOut() async throws {
+        let mine = AccountKey(rawValue: "mine-digest")
+        let theirs = AccountKey(rawValue: "theirs-digest")
+        var a = event(session: "a", key: "a", project: "/u/repo", at: 3600)
+        a.accountKey = mine
+        var b = rooted(event(session: "b", key: "b", project: "/private/tmp/w", at: 3700), "/u/repo")
+        b.accountKey = theirs
+        let (_, store) = try await makeEngine([a, b])
+        let value = EstimatedValueEngine(store: store, bundle: try pricingBundle())
+        await value.loadPricingTable()
+        let r = try await DailyLocalReportReader(store: store, valueEngine: value)
+            .report(tool: .claude, now: now, calendar: utc, owner: .only(mine))
+        XCTAssertEqual(r.projects.map(\.name), ["/u/repo"])
+        XCTAssertEqual(r.projects.first?.tokens, 1_100)
+        XCTAssertEqual(r.sessionCount, 1)
+    }
 }

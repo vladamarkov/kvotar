@@ -78,7 +78,7 @@ extension SQLiteStore {
         return try withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
-                    SELECT local_sessions.project AS project,
+                    SELECT \(Self.effectiveProject) AS project,
                            COUNT(DISTINCT local_usage_events.session_id) AS session_count,
                            \(Self.historySumColumns)
                     FROM local_usage_events
@@ -88,7 +88,7 @@ extension SQLiteStore {
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
                       AND (? IS NULL OR local_usage_events.recorded_at < ?)
                       \(filter.sessions())
-                    GROUP BY local_sessions.project
+                    GROUP BY \(Self.effectiveProject)
                     """, arguments: StatementArguments([tool.rawValue, start, end, end]
                                                        + filter.arguments))
                 .map { row in
@@ -106,7 +106,8 @@ extension SQLiteStore {
     /// `hourlyTokenTotalsByModel`, so the two fold to the same local days.
     public struct HourlyProjectTokenTotals: Sendable, Equatable {
         public let hourStart: Date
-        /// The stored launch working directory, exactly as recorded; `nil` where none was.
+        /// The effective project (`effectiveProject`): the stored repository of a worktree
+        /// session, else the stored working directory exactly as recorded; `nil` where none was.
         /// Grouping is the reader's job (`ProjectGrouping.canonical`).
         public let project: String?
         public let totals: ModelTokenTotals
@@ -131,7 +132,7 @@ extension SQLiteStore {
                 try Row.fetchAll(db, sql: """
                     SELECT (local_usage_events.recorded_at - local_usage_events.recorded_at % 3600)
                                AS hour_start,
-                           local_sessions.project AS project,
+                           \(Self.effectiveProject) AS project,
                            \(Self.historySumColumns)
                     FROM local_usage_events
                     JOIN local_sessions
@@ -139,7 +140,7 @@ extension SQLiteStore {
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
                       AND local_usage_events.recorded_at < ? \(filter.sessions())
-                    GROUP BY hour_start, local_sessions.project
+                    GROUP BY hour_start, \(Self.effectiveProject)
                     ORDER BY hour_start ASC
                     """, arguments: StatementArguments([tool.rawValue, start, end] + filter.arguments))
                 .map { row in
@@ -164,7 +165,7 @@ extension SQLiteStore {
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT local_usage_events.session_id AS session_id,
-                           local_sessions.project AS project,
+                           \(Self.effectiveProject) AS project,
                            local_sessions.model AS model,
                            MAX(local_usage_events.recorded_at) AS last_seen_at,
                            \(Self.historySumColumns)
