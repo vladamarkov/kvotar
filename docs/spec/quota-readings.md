@@ -153,7 +153,7 @@ Four shapes, each with a different meaning. Keep them apart.
 | Shape | Fields | Meaning | Pointer |
 |---|---|---|---|
 | Null window | used `nil` | The provider sent no window. Normal for an idle Codex account and for a Claude seat whose only limit is monthly. Not an error. | `QuotaSnapshot.isNullWindow` (both slots), `primaryUsedPct == nil` |
-| Not started | used `0`, reset `nil`, width known | The window exists but has not begun. Utilization is real (0 %); the deadline does not exist yet. | `QuotaSnapshot.primaryWindowIsUnanchored` |
+| Not started | used `0`, reset `nil`, width known | The window exists but has not begun. Utilization is real (0 %); the deadline does not exist yet. | `QuotaSnapshot.primaryWindowIsUnanchored`; the main secondary `secondaryWindowIsUnanchored` |
 | Expired | reset more than 60 s in the past | The window is over; its spend is forgiven. | `QuotaSnapshot.degradingExpiredWindows` |
 | Reset unreadable | used known, reset `nil`, not 0 % | A real window that cannot be dated. Keeps its utilization. Not "not started". | [Claude account](claude-account.md#the-five-hour-window-four-shapes) |
 
@@ -167,8 +167,12 @@ Both adapters produce the same shape; how is provider-specific. Claude sends it 
 started" and answers with a sliding placeholder reset, which its adapter recognises and drops
 ([Codex account](codex-account.md#the-placeholder-reset);
 `Packages/CodexAdapter/Sources/CodexAdapter/CodexAccountAdapter.swift`: `isUnanchoredWindow`).
-A model-allowance window uses the same shape test. (`DisplayFormatter+LimitSelection.swift`: the
-`unanchored` test in `selectLimit`)
+The Codex main secondary (the weekly) gets the same rule with its own predecessor, so it has the
+same shape; a weekly in it has no tier and no pace claim (`longLimitAssessments` needs a reset).
+`poll_snapshots` stores no secondary width, so a restored not-started weekly reads as an unknown
+reset until the first successful poll; a width is never inferred from a zero. A model-allowance
+window uses the same shape test. (`DisplayFormatter+LimitSelection.swift`: the `unanchored` tests
+in `selectLimit`)
 
 Everything downstream keys on the shape, never on the tool.
 

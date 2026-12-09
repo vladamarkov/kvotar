@@ -66,7 +66,7 @@ What this page does **not** own:
 | **Transport** | Which of the two produced a reading (`QuotaSnapshot.source`: `.appServerRPC` or `.wham`) |
 | **Placeholder reset** | A reset the provider computes as "now + width" on every request while no window has started |
 | **Placeholder-shaped** | A window at 0 % used, with a known width, whose reset sits within 60 s of exactly one width from the time Kvotar asked (`isUnanchoredCandidate`) |
-| **Raw anchor pair** | The previous poll's (time asked, reset reported) pair, kept by the adapter before it drops a placeholder reset (`lastRawAnchor`) |
+| **Raw anchor pair** | The previous poll's (time asked, reset reported) pair for one window, kept by the adapter before it drops a placeholder reset: one for the main primary (`lastRawAnchor`), one for the main secondary (`lastRawSecondaryAnchor`) |
 | **Drift** | How much `reset − time asked` changed between the raw anchor pair and this poll |
 | **Owner** | The account a reading belongs to: an `AccountKey`, the digest of a user id and a workspace id ([decision 0006](../decisions/0006-accounts.md)) |
 | **Sign-in file state** | What `~/.codex/auth.json` looks like right now: absent, unreadable, malformed, or present with its workspace id (`tokens.account_id`), plus a SHA-256 fingerprint of its bytes held in memory only (`CodexSignInFile`) |
@@ -219,7 +219,7 @@ wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `hi
 | Primary used % | `rateLimits.primary.usedPercent` | `rate_limit.primary_window.used_percent` |
 | Primary reset | `primary.resetsAt` (unix s), unless placeholder | `primary_window.reset_at` (unix s), unless placeholder |
 | Primary width | `primary.windowDurationMins` × 60 | `primary_window.limit_window_seconds` |
-| Secondary used %, reset, width | `secondary.…`, same keys and units | `secondary_window.…`, same keys and units |
+| Secondary used %, reset, width | `secondary.…`, same keys and units; reset unless placeholder | `secondary_window.…`, same keys and units; reset unless placeholder |
 | Over quota (`rateLimitReached`) | `rateLimitReachedType` is non-null; `nil` when both windows are null | `rate_limit.limit_reached` (missing = false); `nil` when `rate_limit` is null |
 | Spend control reached | `rateLimits.spendControlReached` | `spend_control.reached` |
 | Monthly limit | `rateLimits.individualLimit` | `spend_control.individual_limit` |
@@ -371,9 +371,9 @@ poll at a real start. (`modelWindow`; test `testRPCSparkFiveHourAnchorSurvivesWh
 both transports answer with `reset = time of request + window width`, recomputed on every request.
 Taken at face value, every "did the reset move?" check fires: it once produced a reset notification and an invented window-reset row on almost every poll. A window begins with the user's first request, never with a quota read.
 
-**The rule, applied to the main primary window on both transports.** The adapter drops the primary
-reset, and keeps the used percent and the width, when all of these hold
-(`CodexAccountAdapter.isUnanchoredWindow`):
+**The rule, applied to the main primary and the main secondary window on both transports.** The
+adapter drops a window's reset, and keeps its used percent and width, when all of these hold
+(`CodexAccountAdapter.isUnanchoredWindow`, through `classifyWindow`):
 
 1. Used percent is exactly 0, the width is known, and a reset is present.
 2. The reset is within 60 s (`QuotaSnapshot.resetJitterTolerance`) of exactly one width after the
@@ -382,21 +382,27 @@ reset, and keeps the used percent and the width, when all of these hold
    (`anchorDriftTolerance`). Drift = (previous reset − previous time asked) − (this reset − this
    time asked).
 
-The result is the [not-started shape](quota-readings.md#not-started). The
-main secondary window is never tested (see Known gaps). Rule W is ruled to apply to Codex and does
-not yet: see [quota readings, Decided 1](quota-readings.md#decided).
+The result is the [not-started shape](quota-readings.md#not-started). On the main secondary (the
+weekly on Plus, Pro and Business) it is the same shape, read as `secondaryWindowIsUnanchored`: the
+popover's weekly row says *not started*, with no date and no pace, and no weekly record, weekly
+pace or weekly history request is made from it. Each window has **its own raw anchor pair**, because
+the two start at different times and one shared pair would clear the other window's evidence.
+Rule W is ruled to apply to Codex and does not yet: see
+[quota readings, Decided 1](quota-readings.md#decided).
 
-**When the drift clause applies — exactly.** The raw anchor pair is recorded after every
-normalized poll, from the payload as received, but **only if that reading was placeholder-shaped**
-(clauses 1 and 2); otherwise it is cleared (`recordRawAnchor`). So the two-clause test alone
-decides:
+**When the drift clause applies — exactly.** Each window's raw anchor pair is recorded after every
+normalized poll, from the payload as received, but **only if that window's reading was
+placeholder-shaped** (clauses 1 and 2); otherwise it is cleared. One step classifies a window and
+updates its pair together (`classifyWindow`), so a verdict and the evidence it leaves cannot come
+from different windows or transports. So the two-clause test alone decides:
 
 - on the first poll after launch (the pair is never stored across relaunches);
 - after any poll that was not placeholder-shaped: a live window with a fixed reset, a poll above
   0 %, a null window, or a window without a width.
 
-A failed poll does not touch the pair; one slot serves both transports, so a switch between them
-keeps it; the monthly supplement does not touch it. (Tests `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`)
+A failed poll does not touch either pair; each pair serves both transports, so a switch between
+them keeps it; the monthly supplement does not touch them; a reading of another account clears both
+(`noteOwner`). (Tests `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`; for the secondary `CodexSecondaryPlaceholderTests`, `testSecondaryRawAnchorOfPreviousAccountIsNotCompared`, `CodexSecondaryPlaceholderStoreTests`)
 
 Reasons:
 
@@ -407,7 +413,11 @@ Reasons:
 - **The cost, accepted.** On the first poll after launch, or after a non-placeholder poll, a
   genuine start that began less than 60 s before the poll reads as not started for one poll; after
   a placeholder poll, so does one that began less than 5 s before the poll. The adapter keeps one
-  pair of state.
+  pair of state per window.
+- **Why drift on the secondary too, not two clauses as on model windows.** The weekly's reset feeds
+  the weekly record, the weekly pace and the usage-breakdown week, so a genuine start hidden for a
+  poll costs what it costs on the primary; the drift clause tells a 20 s-old start from the
+  placeholder whenever a placeholder poll came before it. The cost is one more in-memory pair.
 - **Why at the adapter.** Reset detection and notifications read the raw reading, so only the
   adapter covers them, the forecast, the display and storage at once (test
   `testUnanchoredPollSequenceFiresNoResetNotifications`).
@@ -467,7 +477,10 @@ Code that reads the plan:
 | Monthly supplement is gated on two plan strings | `isPeriodQuotaPlan` misses `enterprise_cbp_usage_based` and `self_serve_business_usage_based` | Decided 2: add both strings, with a test; after or with the refusal fix |
 | Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` | Accept a numeric string too, with a fixture; settle its meaning on the credits page |
 | The `usage_limited` signal has no time bound | Any such row, however old, sets over quota on every poll; whether Codex clears it is unverified | Check; if it can linger, bound it, for example to goals updated inside the current window |
-| The main secondary window is never tested for a placeholder | `normalize` keeps `secondary.resetsAt` as sent, unlike model-allowance windows. No reason is recorded; no not-started main secondary has been captured | Apply the two-clause test to the main secondary, as for model windows, with a test |
+| The drift clause's real boundary on both windows | After a placeholder poll a genuine start less than 5 s old still reads as not started; after the first poll or a non-placeholder poll the 60 s two-clause fallback applies. The next poll resolves it | Accepted (see *The cost, accepted*) |
+| Placeholder weekly dates stored before this rule stay | Readings and weekly records already written from a sliding secondary reset are not rewritten | Accepted: no migration; new readings carry no placeholder date |
+| No captured not-started main secondary | The captured Plus start sequence has a seven-day primary and a null secondary; the secondary tests simulate the reported shape on both transports | Capture one when a fixture-only chance arises |
+| A restored not-started weekly reads *reset unknown* | `poll_snapshots` stores no secondary width, so before the first successful poll after launch the restored weekly fails `secondaryWindowIsUnanchored` | Accepted: no storage change, never infer a width from a zero; the first poll corrects it seconds after launch |
 | App-server path never carries banked resets | `rateLimitResetCredits` is in the app-server body but not decoded | Decode it, with the existing fixture |
 | `account/read` decodes strictly | A wrong type in `account.email`, `planType` or `type` fails the app-server poll | Decode those fields leniently, like the rest |
 | The supplemented reading is tagged `.wham` | Windows came from the app-server | Moot once display-semantics Decided 2 lands; otherwise tag by the windows' source |
