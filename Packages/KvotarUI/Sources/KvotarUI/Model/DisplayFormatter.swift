@@ -2322,9 +2322,14 @@ public enum DisplayFormatter {
                                    explanationBridge: ExplanationRegistry.bridgeLine(
                                        utilization: limit.usedPercent)))
         }
+        // A not-started weekly says why it has no date, as the primary's row does, and opens no
+        // reset card: that card says the date is exact.
+        let noWeek = snapshot?.secondaryWindowIsUnanchored == true
         rows.append(LabeledRow(label: "Weekly resets",
-                               value: snapshot?.secondaryResetsAt.map(Fmt.monthDay) ?? "—",
-                               explanation: .weeklyReset))
+                               value: noWeek
+                                   ? "— (no window open)"
+                                   : snapshot?.secondaryResetsAt.map(Fmt.monthDay) ?? "—",
+                               explanation: noWeek ? nil : .weeklyReset))
         // A scoped limit's own reset row, only when it is a *different* deadline. Live, the scoped
         // and all-models resets land within a second of each other (12:59:59.577098 vs
         // .577548 on 2026-08-22), so the row is normally absent and `Weekly resets` speaks for

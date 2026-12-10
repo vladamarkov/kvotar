@@ -53,6 +53,11 @@ the line of their change.
   figure instead of a forecast, and the weekly row shows the time of its last reading.
 - *Weekly nearly spent* says `Your 5-hour window is fine.` only when the 5-hour window will in fact
   last until its reset.
+- A Codex weekly limit that has not started yet now says `not started` in the popover instead of
+  a reset date that moved forward on every reading, and no week is recorded until it really starts.
+- The first-run notification screen now says what the Over quota and Window reset notices actually
+  do: *When you hit a limit. Says when it resets.* and *When the main window resets. A heads-up
+  shortly before if it turned red.*
 
 ## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
 

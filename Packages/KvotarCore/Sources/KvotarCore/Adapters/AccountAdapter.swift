@@ -488,6 +488,18 @@ public struct QuotaSnapshot: Sendable, Equatable {
         primaryResetsAt == nil && primaryWindowSeconds != nil && primaryUsedPct == 0
     }
 
+    /// The same shape on the **main secondary** (the weekly on Plus / Pro / Business): the Codex
+    /// adapter drops the placeholder reset a not-started weekly is sent with and keeps the 0 % and
+    /// the width. `longLimitAssessments` already gives such a window no tier (no reset, no pace).
+    ///
+    /// **Does not survive a restore.** `poll_snapshots` stores no secondary width, so a restored
+    /// not-started secondary (used 0, reset nil, width nil) reads `false` and the display shows
+    /// an unknown reset until the first successful poll, seconds after launch. A width is never
+    /// inferred from a zero.
+    public var secondaryWindowIsUnanchored: Bool {
+        secondaryResetsAt == nil && secondaryWindowSeconds != nil && secondaryUsedPct == 0
+    }
+
     /// How wide the primary window is. **A read field with a fallback, not a constant** (REV-60):
     /// 18,000 s is Claude's true width (its usage endpoint reports none — since REV-80 the Claude
     /// adapter sets it itself, so the fallback now covers only a Codex payload that omits the

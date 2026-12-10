@@ -343,13 +343,17 @@ struct OnboardingNotificationsScreen: View {
     @State private var enabled: [NotificationGroup: Bool] = [:]
 
     /// The four user-facing groups over the nine engine events (§3a screen 4 table). Names come
-    /// from `NotificationGroup.label`; the one-line bodies are this screen's only copy.
-    private static func body(of group: NotificationGroup) -> String {
+    /// from `NotificationGroup.label`; the one-line bodies are this screen's only copy, and each
+    /// says only what the engine does: an Over quota notice says when the limit resets (it may
+    /// not have stopped the tool — Claude can carry on on credits), and both Window reset
+    /// notices follow the main window, the heads-up only after a warning state in that window.
+    static func body(of group: NotificationGroup) -> String {
         switch group {
         case .atRisk: return "At this pace you run out before the window resets."
         case .fastBurn: return "A big jump in a couple of minutes — a runaway agent or a loop."
-        case .overQuota: return "The tool has stopped. Tells you when it comes back."
-        case .windowReset: return "Fresh quota, only after a window where you were warned."
+        case .overQuota: return "When you hit a limit. Says when it resets."
+        case .windowReset:
+            return "When the main window resets. A heads-up shortly before if it turned red."
         }
     }
 

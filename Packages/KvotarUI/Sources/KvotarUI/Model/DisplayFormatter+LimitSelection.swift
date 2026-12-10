@@ -204,10 +204,15 @@ extension DisplayFormatter {
         // keeps its red — that is the D-35 exception, a block cannot un-happen while you wait.
         let weeklyBlockKnown = blocked && snapshot.blockEpisode?.limit == .secondary
 
+        // A not-started weekly (the adapter dropped its placeholder reset) reads as a not-started
+        // primary does: inline `not started`, no tier, no date.
+        let secondaryUnanchored = snapshot.secondaryWindowIsUnanchored
         let secondary: AccountLimitCandidate? = snapshot.secondaryUsedPct.map { used in
             let (status, reason): (LimitStatus, LimitStatusReason)
             if stale, !blocked {
                 (status, reason) = (.unknown, .stale)
+            } else if secondaryUnanchored {
+                (status, reason) = (.notStarted, .unanchored)
             } else if let tier = secondaryTier?.tier {
                 // Straight from the assessment — no second threshold here, which is what the old
                 // `state == .weeklyElevated` fork amounted to once the weekly gained real tiers.
@@ -231,7 +236,8 @@ extension DisplayFormatter {
                 cue: stale && !weeklyBlockKnown
                     ? .grey
                     : tieredCue(secondaryTier, stale: stale, fallback: Fmt.thresholdDot(used)),
-                availability: freshness, source: snapshot.source)
+                availability: secondaryUnanchored ? .unanchored : freshness,
+                source: snapshot.source)
         }
 
         let monthly: AccountLimitCandidate? = snapshot.monthlyLimit.map { m in
@@ -661,10 +667,14 @@ extension DisplayFormatter {
         }
         let reset: String?
         let resetAccessibilityText: String?
+        // Every reset card says the date or time comes from the account and is exact, so a card
+        // is attached only beside a row that shows one — not `not started`, not `reset unknown`.
+        var showsDate = false
         if c.availability == .unanchored {
             reset = "not started"
             resetAccessibilityText = nil
         } else if let at = c.resetsAt, at > now {
+            showsDate = true
             let long = (c.periodSeconds ?? 0) >= 86_400 || c.id == .monthly
             var text = "resets " + (long ? Fmt.monthDay(at) : Fmt.clockDay(at, from: now))
             // `· day 4 of 7` on the weekly (UI Spec §2.3 per REV-96 §3.7) — the pace clock's
@@ -680,13 +690,14 @@ extension DisplayFormatter {
             resetAccessibilityText = nil
         }
         let element: ExplanationElement
-        let resetElement: ExplanationElement?
+        let dateCard: ExplanationElement?
         switch c.id {
-        case .primaryWindow: element = .primaryWindow; resetElement = .reset
-        case .secondaryWindow: element = .secondaryWindow; resetElement = .weeklyReset
-        case .monthly: element = .monthlyUsed; resetElement = .monthlyReset
-        case .modelWindow: element = .scopedLimit; resetElement = nil
+        case .primaryWindow: element = .primaryWindow; dateCard = .reset
+        case .secondaryWindow: element = .secondaryWindow; dateCard = .weeklyReset
+        case .monthly: element = .monthlyUsed; dateCard = .monthlyReset
+        case .modelWindow: element = .scopedLimit; dateCard = nil
         }
+        let resetElement = showsDate ? dateCard : nil
         // A model allowance is quiet while healthy, amber from its own warning line and red only
         // when used up (item 14) — the selection's status, not the generic threshold ramp, so
         // the row agrees with the model's warning boundary (85 % used) and exhaustion (100 %).

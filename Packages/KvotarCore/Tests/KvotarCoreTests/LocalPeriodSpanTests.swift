@@ -190,6 +190,24 @@ final class LocalPeriodSpanTests: XCTestCase {
         }
     }
 
+    /// A not-started Codex weekly secondary (0 %, width, the placeholder reset dropped) beside a
+    /// live five-hour primary: no week has started, so both weeks' bounds are unknown and the
+    /// reading has no weekly window for the history request to ask about.
+    func testANotStartedWeeklySecondaryHasUnknownBounds() async {
+        let now = d("2026-11-06T12:00:00Z")
+        let s = QuotaSnapshot(tool: .codex, primaryUsedPct: 30,
+                              primaryResetsAt: now.addingTimeInterval(3_600),
+                              primaryWindowSeconds: 18_000, secondaryUsedPct: 0,
+                              secondaryResetsAt: nil, secondaryWindowSeconds: 604_800,
+                              rateLimitReached: false)
+        XCTAssertTrue(s.secondaryWindowIsUnanchored)
+        XCTAssertNil(s.weeklyWindow, "the history request's gate reads this: ineligible")
+        let thisWeek = await span(.thisWeek, s, now: now)
+        XCTAssertEqual(thisWeek, .unknownBounds)
+        let lastWeek = await span(.lastWeek, s, now: now)
+        XCTAssertEqual(lastWeek, .unknownBounds)
+    }
+
     /// A reset-less weekly primary beside a started weekly secondary: the secondary supplies the
     /// bounds.
     func testAStartedWeeklySecondaryStillBoundsTheWeek() async {

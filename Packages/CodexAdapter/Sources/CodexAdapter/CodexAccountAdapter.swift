@@ -46,7 +46,27 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// One slot serves both transports: a poll runs RPC **or** wham, never both — the monthly
     /// supplement calls `mergeWhamSupplement`, not `normalize(wham:)` — so the two can never
     /// interleave observations into this pair.
-    private var lastRawAnchor: (askedAt: Date, resetsAt: Date)?
+    private var lastRawAnchor: AnchorSlot?
+
+    /// The same raw pair for the **main secondary** (the weekly on Plus/Pro/Business), kept apart
+    /// from the primary's because the two windows start at different times: one shared slot would
+    /// clear the other window's evidence every poll. Recorded and cleared by the primary's rules —
+    /// both transports, never the monthly supplement, cleared on an account switch.
+    private var lastRawSecondaryAnchor: AnchorSlot?
+
+    /// One window's raw `(when we asked, what the provider said)` pair.
+    typealias RawAnchor = (askedAt: Date, resetsAt: Date)
+
+    /// What one window's slot keeps between polls: the raw pair, the width it was reported with
+    /// (a change of width is a different window, so it is no predecessor), and how long the
+    /// reply took (the provider computes its placeholder somewhere inside that span, so a slow
+    /// reply can explain that much drift on its own).
+    struct AnchorSlot: Equatable {
+        let askedAt: Date
+        let resetsAt: Date
+        let windowSeconds: Int
+        let replyDelay: TimeInterval
+    }
 
     // MARK: Account boundary (decision record 0006)
 
@@ -150,9 +170,10 @@ public actor CodexAccountAdapter: AccountAdapter {
         }
 
         switch outcome {
-        case .accepted(let account, let rateLimits, let owner):
+        case .accepted(let account, let rateLimits, let owner, let requestedAt):
             noteOwner(owner)
-            var snapshot = normalize(account: account, rateLimits: rateLimits, accountKey: owner)
+            var snapshot = normalize(account: account, rateLimits: rateLimits,
+                                     requestedAt: requestedAt, accountKey: owner)
             do {
                 snapshot = try await supplementMonthlyLimitIfNeeded(snapshot, file: file)
             } catch let error as AccountAdapterError {
@@ -181,7 +202,8 @@ public actor CodexAccountAdapter: AccountAdapter {
 
     private enum ChildOutcome {
         /// Both calls answered and the reading has an owner.
-        case accepted(CodexAccountRead, CodexRateLimits, AccountKey)
+        /// `requestedAt`: when the quota calls were sent, for the placeholder rule's drift.
+        case accepted(CodexAccountRead, CodexRateLimits, AccountKey, requestedAt: Date)
         /// The child did not answer, or its replies do not say whose they are. The web path reads
         /// the sign-in file itself and its reply names its own owner.
         /// `childAnswered`: the child replied and named no owner, as opposed to not replying.
@@ -222,6 +244,7 @@ public actor CodexAccountAdapter: AccountAdapter {
         while true {
             let account: CodexAccountRead
             let rateLimits: CodexRateLimits
+            let requestedAt = Date()
             do {
                 (account, rateLimits) = try await rpc.poll()
             } catch {
@@ -248,7 +271,7 @@ public actor CodexAccountAdapter: AccountAdapter {
             case .absent:
                 // The app-server answers and there is no file to check it against: one history,
                 // "account not identified", with no switch detection.
-                return .accepted(account, rateLimits, .unidentified)
+                return .accepted(account, rateLimits, .unidentified, requestedAt: requestedAt)
             case .unreadable, .malformed:
                 // Not the "not identified" mode: the file is there, Kvotar could not use it, and
                 // without it the child's workspace cannot be checked.
@@ -284,7 +307,8 @@ public actor CodexAccountAdapter: AccountAdapter {
                 }
                 mismatchPolls = 0
                 return .accepted(account, rateLimits, AccountKey.identified(
-                    tool: .codex, userId: userId, workspaceId: childWorkspace))
+                    tool: .codex, userId: userId, workspaceId: childWorkspace),
+                    requestedAt: requestedAt)
             }
 
             // Nothing from this reading is kept.
@@ -372,6 +396,7 @@ public actor CodexAccountAdapter: AccountAdapter {
         cachedEmail = nil
         cachedPlanType = nil
         lastRawAnchor = nil
+        lastRawSecondaryAnchor = nil
         wasUnanchored = false
     }
 
@@ -382,6 +407,7 @@ public actor CodexAccountAdapter: AccountAdapter {
     private func fetchViaWham(childAnsweredWithoutOwner: Bool = false) async throws -> QuotaSnapshot {
         let file = auth.signInFile()
         do {
+            let requestedAt = Date()
             let result = try await wham.fetchUsage()
             guard auth.signInFile().fingerprint == file.fingerprint else {
                 throw AccountAdapterError.ownerNotEstablished(
@@ -390,7 +416,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             let owner = try Self.webOwner(result)
             noteOwner(owner)
             let snapshot = applyUsageLimitedSignal(
-                to: normalize(wham: result.usage, headers: result.headers, accountKey: owner))
+                to: normalize(wham: result.usage, headers: result.headers,
+                              requestedAt: requestedAt, accountKey: owner))
             currentHealth = .healthy
             // Bound only to the token the request actually sent: the client's own read must be
             // the same file as the adapter's reads before and after the call, and the request
@@ -433,9 +460,12 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// the 2026-08-12 capture shows it on every `account/rateLimits/read` body, beside
     /// `rateLimitReachedType`. **Banked resets** (`rateLimitResetCredits`) are the half that
     /// remains wham-only here — the RPC body does carry them, but nothing below maps them.
-    /// An **unanchored** primary window loses its reset here (REV-57 §4/§5).
+    /// An **unanchored** primary or main secondary window loses its reset here (REV-57 §4/§5).
+    /// `requestedAt` is when the quota call was sent (`nil`: at `now`); the placeholder rule
+    /// judges drift from it, so a slow reply is not read as a window that started.
     func normalize(account: CodexAccountRead, rateLimits: CodexRateLimits,
-                   now: Date = Date(), accountKey: AccountKey? = nil) -> QuotaSnapshot {
+                   now: Date = Date(), requestedAt: Date? = nil,
+                   accountKey: AccountKey? = nil) -> QuotaSnapshot {
         mergeIdentity(email: account.account.email,
                       planType: account.account.planType ?? rateLimits.rateLimits.planType)
 
@@ -447,12 +477,19 @@ public actor CodexAccountAdapter: AccountAdapter {
         // the rule below and `QuotaSnapshot` speak one unit (REV-57 §4.1).
         let primaryWindowSeconds = primary?.windowDurationMins.map { $0 * 60 }
         let primaryResetsAt = Self.date(primary?.resetsAt)
-        let unanchored = Self.isUnanchoredWindow(
+        let unanchored = Self.classifyWindow(
             usedPct: primary?.usedPercent, resetsAt: primaryResetsAt,
-            windowSeconds: primaryWindowSeconds, now: now, previous: lastRawAnchor)
-        recordRawAnchor(resetsAt: primaryResetsAt, windowSeconds: primaryWindowSeconds,
-                        usedPct: primary?.usedPercent, askedAt: now)
+            windowSeconds: primaryWindowSeconds, now: now, requestedAt: requestedAt,
+            slot: &lastRawAnchor)
         noteUnanchored(unanchored, source: "RPC", windowSeconds: primaryWindowSeconds)
+        // The main secondary gets the same rule with its own predecessor: a not-started weekly
+        // is sent as `asked + width` too, and its reset feeds the weekly record and pace.
+        let secondaryWindowSeconds = secondary?.windowDurationMins.map { $0 * 60 }
+        let secondaryResetsAt = Self.date(secondary?.resetsAt)
+        let secondaryUnanchored = Self.classifyWindow(
+            usedPct: secondary?.usedPercent, resetsAt: secondaryResetsAt,
+            windowSeconds: secondaryWindowSeconds, now: now, requestedAt: requestedAt,
+            slot: &lastRawSecondaryAnchor)
 
         // D1: working assumption — validate when blocked-state captured.
         // RPC blocked shape is unconfirmed; when windows are null we treat it as healthy/no-active
@@ -473,10 +510,10 @@ public actor CodexAccountAdapter: AccountAdapter {
             primaryResetsAt: unanchored ? nil : primaryResetsAt,
             primaryWindowSeconds: primaryWindowSeconds,
             secondaryUsedPct: secondary?.usedPercent,
-            secondaryResetsAt: Self.date(secondary?.resetsAt),
+            secondaryResetsAt: secondaryUnanchored ? nil : secondaryResetsAt,
             // Same minutes → seconds normalization as the primary above (STEP_188): the wire has
             // always carried this and nothing read it.
-            secondaryWindowSeconds: secondary?.windowDurationMins.map { $0 * 60 },
+            secondaryWindowSeconds: secondaryWindowSeconds,
             rateLimitReached: reached,
             // Codex `credits`/`extra_usage` is Alpha-deferred (P2-7 / A2, §8.1 "Extra charge row
             // (Alpha)"): `credits` is null on Enterprise (the only validated plan), so `.disabled`
@@ -672,7 +709,8 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// `headers` are the rate-limit headers observed on the same response (Step 10, §9.2) — the
     /// RPC path has no HTTP headers, so `normalize(account:rateLimits:)` never populates these.
     func normalize(wham usage: CodexWhamUsage, headers: CodexRateLimitHeaders = .empty,
-                   now: Date = Date(), accountKey: AccountKey? = nil) -> QuotaSnapshot {
+                   now: Date = Date(), requestedAt: Date? = nil,
+                   accountKey: AccountKey? = nil) -> QuotaSnapshot {
         mergeIdentity(email: usage.email, planType: usage.planType)
 
         let rateLimit = usage.rateLimit
@@ -683,12 +721,18 @@ public actor CodexAccountAdapter: AccountAdapter {
         // minutes. Same rule, same units, so the two sources cannot disagree (REV-57 §5).
         let primaryWindowSeconds = primary?.limitWindowSeconds
         let primaryResetsAt = Self.date(primary?.resetAt)
-        let unanchored = Self.isUnanchoredWindow(
+        let unanchored = Self.classifyWindow(
             usedPct: primary?.usedPercent, resetsAt: primaryResetsAt,
-            windowSeconds: primaryWindowSeconds, now: now, previous: lastRawAnchor)
-        recordRawAnchor(resetsAt: primaryResetsAt, windowSeconds: primaryWindowSeconds,
-                        usedPct: primary?.usedPercent, askedAt: now)
+            windowSeconds: primaryWindowSeconds, now: now, requestedAt: requestedAt,
+            slot: &lastRawAnchor)
         noteUnanchored(unanchored, source: "wham", windowSeconds: primaryWindowSeconds)
+        // The main secondary, as on the RPC path: same rule, its own predecessor.
+        let secondaryWindowSeconds = secondary?.limitWindowSeconds
+        let secondaryResetsAt = Self.date(secondary?.resetAt)
+        let secondaryUnanchored = Self.classifyWindow(
+            usedPct: secondary?.usedPercent, resetsAt: secondaryResetsAt,
+            windowSeconds: secondaryWindowSeconds, now: now, requestedAt: requestedAt,
+            slot: &lastRawSecondaryAnchor)
 
         // D1: working assumption — validate when blocked-state captured.
         // `rate_limit: null` = healthy/no-active-window → nil (§8.3). Otherwise `limit_reached`
@@ -701,9 +745,9 @@ public actor CodexAccountAdapter: AccountAdapter {
             primaryResetsAt: unanchored ? nil : primaryResetsAt,
             primaryWindowSeconds: primaryWindowSeconds,
             secondaryUsedPct: secondary?.usedPercent,
-            secondaryResetsAt: Self.date(secondary?.resetAt),
+            secondaryResetsAt: secondaryUnanchored ? nil : secondaryResetsAt,
             // Already seconds on this transport, exactly as the primary width above (STEP_188).
-            secondaryWindowSeconds: secondary?.limitWindowSeconds,
+            secondaryWindowSeconds: secondaryWindowSeconds,
             rateLimitReached: reached,
             // Codex `credits`/`extra_usage` Alpha-deferred (P2-7 / A2, §8.1) — null on Enterprise,
             // so `.disabled` is intentional. See the RPC normalize path above.
@@ -857,9 +901,12 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// by construction, not by a tool check —
     /// keying on `plan_type` is what D-34 rejected, and the grain varies by plan anyway (five
     /// hours on Plus/Pro/Business, 30 days on Free/Go — spike S2/S4).
+    ///
+    /// The instant-reply form. The adapter's polls go through `classifyWindow`, which also allows
+    /// for the time a reply took.
     static func isUnanchoredWindow(
         usedPct: Double?, resetsAt: Date?, windowSeconds: Int?, now: Date,
-        previous: (askedAt: Date, resetsAt: Date)? = nil
+        previous: RawAnchor? = nil
     ) -> Bool {
         guard isUnanchoredCandidate(usedPct: usedPct, resetsAt: resetsAt,
                                     windowSeconds: windowSeconds, now: now),
@@ -904,21 +951,53 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// window start), never toward the notification storm.
     static let anchorDriftTolerance: TimeInterval = 5
 
-    /// Retains this poll's **raw** pair for the next poll's invariance clause — called with the
-    /// value straight off the payload, *before* `QuotaSnapshot` is built with the anchor nulled.
-    /// A payload carrying no anchor at all (a provider null-window) clears the pair: there is
-    /// nothing to be invariant about, and a stale pair from before the gap would compare two
-    /// unrelated windows.
-    private func recordRawAnchor(resetsAt: Date?, windowSeconds: Int?, usedPct: Double?,
-                                 askedAt: Date) {
-        guard let resetsAt,
-              Self.isUnanchoredCandidate(usedPct: usedPct, resetsAt: resetsAt,
-                                         windowSeconds: windowSeconds, now: askedAt)
+    /// Classifies one window against its own predecessor **and** retains this poll's raw pair for
+    /// the next poll, in one step, so the verdict and the evidence it leaves can never come from
+    /// different slots or transports. The pair is recorded straight off the payload, *before*
+    /// `QuotaSnapshot` is built with the anchor nulled, and only after a placeholder-shaped
+    /// reading. Anything else — a live window, or a payload carrying no anchor at all (a provider
+    /// null-window) — clears the pair: a stale pair from before the gap would compare two
+    /// unrelated windows. A poll that fails before normalization leaves the pair as it was (one
+    /// rejected after it does not: see codex-account.md, Known gaps).
+    ///
+    /// **When the provider computed its reset is unknown**: some instant between `requestedAt`
+    /// (the request sent; `nil` = `now`) and `now` (the reply read), on a clock that may be off by
+    /// up to the 60 s band. So the reading is placeholder-shaped when `reset − width` falls in
+    /// `[sent − 60 s, received + 60 s]` (`isPlaceholderShaped`; with an instant reply this is the
+    /// two-clause test exactly). That one result decides both the verdict and whether the pair is
+    /// kept. The drift then compares `reset − sent` across the two polls, allowing the longer
+    /// reply time of the two; a pair recorded under another width is no predecessor (the first
+    /// observation of this width).
+    static func classifyWindow(usedPct: Double?, resetsAt: Date?, windowSeconds: Int?,
+                               now: Date, requestedAt: Date? = nil,
+                               slot: inout AnchorSlot?) -> Bool {
+        let sent = min(requestedAt ?? now, now)
+        let replyDelay = now.timeIntervalSince(sent)
+        guard let resetsAt, let windowSeconds,
+              isPlaceholderShaped(usedPct: usedPct, resetsAt: resetsAt,
+                                  windowSeconds: windowSeconds, sent: sent, received: now)
         else {
-            lastRawAnchor = nil
-            return
+            slot = nil
+            return false
         }
-        lastRawAnchor = (askedAt: askedAt, resetsAt: resetsAt)
+        let previous = slot.flatMap { $0.windowSeconds == windowSeconds ? $0 : nil }
+        slot = AnchorSlot(askedAt: sent, resetsAt: resetsAt, windowSeconds: windowSeconds,
+                          replyDelay: replyDelay)
+        guard let previous else { return true }
+        let drift = previous.resetsAt.timeIntervalSince(previous.askedAt)
+            - resetsAt.timeIntervalSince(sent)
+        return abs(drift) <= anchorDriftTolerance + max(replyDelay, previous.replyDelay)
+    }
+
+    /// 0 % used, and `reset − width` (the instant the provider would have computed a placeholder
+    /// at) somewhere between the request sent and the reply read, give or take the 60 s band.
+    static func isPlaceholderShaped(usedPct: Double?, resetsAt: Date, windowSeconds: Int,
+                                    sent: Date, received: Date) -> Bool {
+        guard usedPct == 0 else { return false }
+        let generated = resetsAt.addingTimeInterval(-TimeInterval(windowSeconds))
+        let band = QuotaSnapshot.resetJitterTolerance
+        return generated >= sent.addingTimeInterval(-band)
+            && generated <= received.addingTimeInterval(band)
     }
 
     /// Logs the unanchored window on **transition only** — this state persists for as long as the
