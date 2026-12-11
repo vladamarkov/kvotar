@@ -150,9 +150,13 @@ public struct JSONLBackfillReader: Sendable {
     private let header: (@Sendable (Data) -> SessionHeader?)?
     /// The one read call, replaceable by tests to make a read fail part way.
     private let read: @Sendable (FileHandle, Int) throws -> Data?
+    /// Count slices that are not valid UTF-8 text (`FileRead.slicesNotText`). Only Codex's
+    /// one-time repairs use the count, so only Codex pays for the check.
+    private let checksSlicesAreText: Bool
 
     public init(roots: [URL], chunkSize: Int = 1 << 20, maxBatchEvents: Int = 2000,
                 includesCompressed: Bool = false, lineLimit: Int? = nil,
+                checksSlicesAreText: Bool = false,
                 header: (@Sendable (Data) -> SessionHeader?)? = nil,
                 read: @escaping @Sendable (FileHandle, Int) throws -> Data? = {
                     try $0.read(upToCount: $1)
@@ -162,6 +166,7 @@ public struct JSONLBackfillReader: Sendable {
         self.maxBatchEvents = maxBatchEvents
         self.includesCompressed = includesCompressed
         self.lineLimit = lineLimit
+        self.checksSlicesAreText = checksSlicesAreText
         self.header = header
         self.read = read
     }
@@ -175,6 +180,16 @@ public struct JSONLBackfillReader: Sendable {
     /// this is a guard against a decoded stream with no newline, accepted as such — a token line
     /// longer than this would be skipped and counted, not stored.
     public static let codexLineLimit = 64 << 20
+
+    /// The line limit each tool's backfill applies, the one rule both adapters use: Codex skips a
+    /// line longer than `cap` (`codexLineLimit` unless a test lowers it); Claude has none, at any
+    /// cap, because its countable line is a whole assistant message.
+    public static func lineLimit(for tool: Tool, cap: Int = codexLineLimit) -> Int? {
+        switch tool {
+        case .codex: return cap
+        case .claude: return nil
+        }
+    }
 
     /// Runs the sweep: every `.jsonl` under any root with mtime > `cutoff`, newest first, read
     /// whole in `chunkSize` slices split at line boundaries. `parse` converts newline-complete
@@ -331,7 +346,9 @@ public struct JSONLBackfillReader: Sendable {
                 fileHeader = header(line)
             }
             guard let complete else { continue }
-            if String(data: complete, encoding: .utf8) == nil { slicesNotText += 1 }
+            if checksSlicesAreText, String(data: complete, encoding: .utf8) == nil {
+                slicesNotText += 1
+            }
             let events = await parse(Chunk(data: complete, path: reader.path,
                                            isFirstChunk: isFirstChunk, header: fileHeader))
             isFirstChunk = false

@@ -188,7 +188,9 @@ public actor CodexLocalAdapter: LocalAdapter {
         write: @escaping @Sendable ([TokenEvent]) async -> JSONLBackfillReader.WriteCounts?
     ) async -> JSONLBackfillReader.Summary {
         let reader = JSONLBackfillReader(
-            roots: jsonlRoots, includesCompressed: true, lineLimit: backfillLineLimit,
+            roots: jsonlRoots, includesCompressed: true,
+            lineLimit: JSONLBackfillReader.lineLimit(for: .codex, cap: backfillLineLimit),
+            checksSlicesAreText: true,
             header: { line in CodexJSONLParser().sessionHeader(line) }, read: fileRead)
         return await reader.run(
             cutoff: cutoff,
