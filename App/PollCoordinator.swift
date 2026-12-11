@@ -181,6 +181,8 @@ final class PollCoordinator {
     var afterQuota429LookupForTesting: (() async -> Void)?
     /// Tests only: runs once the owner pass counts as running, before it reads any file.
     var whileOwnerPassRunsForTesting: ((Tool) async -> Void)?
+    /// Tests only: the launch backfill's watermark read fails, as a database read can.
+    var watermarkReadFailsForTesting = false
 
     /// True while the tool's owner pass runs and the live account is its first identified
     /// account, whose local read the pass will widen. Its local section then shows the loading
@@ -2727,12 +2729,23 @@ final class PollCoordinator {
     /// bound stored on the first attempt (`Self.zstCatchUpCutoffKey`: the earlier of the
     /// watermark cutoff and 90 days ago) and kept for every retry, so a retry covers the same
     /// range however far the watermark and the clock have moved. The done key is written only
-    /// when the sweep met nothing transient (`JSONLBackfillReader.Summary.complete`); otherwise
-    /// the next launch tries again, and rows already stored are skipped.
+    /// when the sweep met nothing transient (`JSONLBackfillReader.Summary.complete`) and the
+    /// task was not cancelled; otherwise the next launch tries again, and rows already stored
+    /// are skipped. Until the bound is stored the routine watermark does not move, because the
+    /// bound is computed from it: an absent watermark is a first install, but one that could
+    /// not be read starts no catch-up and moves nothing.
     func runBackfill(tool: Tool) async {
         guard let store else { return }
         let key = "jsonl_backfill_watermark_\(tool.rawValue)"
-        let stored = (try? await store.readSetting(key: key)) ?? nil
+        let stored: String?
+        var watermarkUnread = false
+        do {
+            if watermarkReadFailsForTesting { throw CocoaError(.fileReadUnknown) }
+            stored = try await store.readSetting(key: key)
+        } catch {
+            stored = nil
+            watermarkUnread = true
+        }
         let watermark = stored.flatMap { Int($0) }
             .map { Date(timeIntervalSince1970: TimeInterval($0)) }
         let sweepStart = clock()
@@ -2741,13 +2754,14 @@ final class PollCoordinator {
             try? await store.backfillTokenEvents(events)
         }
         let summary: JSONLBackfillReader.Summary
-        var catchUp: (cutoff: Date, stored: Bool)?
+        var catchUp = ZstCatchUp.done
         switch tool {
         case .claude: summary = await claudeLocal.backfillEvents(since: cutoff, write: write)
         case .codex:
-            catchUp = await zstCatchUpCutoff(store: store, cutoff: cutoff, now: sweepStart)
+            catchUp = await zstCatchUp(store: store, cutoff: cutoff, now: sweepStart,
+                                       mayStart: !watermarkUnread)
             summary = await codexLocal.backfillEvents(
-                since: cutoff, compressedSince: catchUp?.cutoff, write: write)
+                since: cutoff, compressedSince: catchUp.cutoff, write: write)
         }
         // The record STEP_95 task 4 asks for: the one-off jump in the 30-day figures after this
         // ships must be explainable from the log rather than alarming.
@@ -2765,18 +2779,47 @@ final class PollCoordinator {
                         "inserted": "\(summary.eventsInserted)",
                         "inserted_tokens": "\(summary.insertedTokens)",
                         "duration_s": "\(Int(Date().timeIntervalSince(sweepStart)))"]
-        if let catchUp {
-            metadata["compressed_catchup_cutoff"] = "\(Int(catchUp.cutoff.timeIntervalSince1970))"
+        if let bound = catchUp.cutoff {
+            metadata["compressed_catchup_cutoff"] = "\(Int(bound.timeIntervalSince1970))"
         }
+        metadata["slices_not_text"] = "\(summary.slicesNotText)"
         Logger.info("JSONL backfill complete", component: tool == .claude
                         ? .claudeLocalAdapter : .codexLocalAdapter,
                     metadata: metadata)
-        if let catchUp, catchUp.stored, summary.complete {
+        if case .pending(_, durable: true) = catchUp, summary.complete, !Task.isCancelled {
             try? await store.writeSetting(
                 key: Self.zstCatchUpDoneKey, value: String(Int(sweepStart.timeIntervalSince1970)))
         }
+        // The catch-up's range is computed from the watermark until its bound is stored: moving
+        // the watermark first would narrow the range a retry reads.
+        guard catchUp.keepsWatermark == false else { return }
         try? await store.writeSetting(
             key: key, value: String(Int(sweepStart.timeIntervalSince1970)))
+    }
+
+    /// Where the one-time read of compressed Codex sessions stands at a sweep.
+    enum ZstCatchUp: Equatable {
+        /// Done, or not a tool that has one.
+        case done
+        /// Not done: archives from `cutoff` are read. `durable` is false when the bound could
+        /// not be stored, so the sweep records nothing that would narrow a retry.
+        case pending(cutoff: Date, durable: Bool)
+        /// Whether it is done, or from where, is not known (a settings read failed): archives in
+        /// the routine range only, and nothing recorded.
+        case unknown
+
+        var cutoff: Date? {
+            if case .pending(let cutoff, _) = self { return cutoff }
+            return nil
+        }
+
+        /// True while a catch-up may still be owed but its bound is not stored.
+        var keepsWatermark: Bool {
+            switch self {
+            case .done, .pending(_, durable: true): return false
+            case .pending(_, durable: false), .unknown: return true
+            }
+        }
     }
 
     /// Set when the one-time read of compressed Codex sessions has finished with nothing
@@ -2786,29 +2829,29 @@ final class PollCoordinator {
     /// in place, unused, once the read is done.
     static let zstCatchUpCutoffKey = "jsonl_zst_catchup_cutoff_codex"
 
-    /// The catch-up's lower bound while it is not done, nil once it is. `stored` is false when
-    /// the bound could not be stored: the sweep still reads with it, but does not record the
-    /// catch-up as done, so a retry cannot start from a narrower range.
-    private func zstCatchUpCutoff(store: SQLiteStore, cutoff: Date,
-                                  now: Date) async -> (cutoff: Date, stored: Bool)? {
+    /// The catch-up's state at this sweep. A bound already stored is used as it is. Otherwise
+    /// the bound is set only when `mayStart` (the watermark it comes from was read, or is
+    /// absent on a first install), and stored before the sweep.
+    private func zstCatchUp(store: SQLiteStore, cutoff: Date, now: Date,
+                            mayStart: Bool) async -> ZstCatchUp {
         let done: String?
         let kept: String?
         do {
             done = try await store.readSetting(key: Self.zstCatchUpDoneKey)
             kept = try await store.readSetting(key: Self.zstCatchUpCutoffKey)
         } catch {
-            // Not known whether it is done, or from where: read archives in the routine range
-            // only, and record nothing.
-            return nil
+            return .unknown
         }
-        guard done == nil else { return nil }
+        guard done == nil else { return .done }
         if let kept, let seconds = Int(kept) {
-            return (Date(timeIntervalSince1970: TimeInterval(seconds)), true)
+            return .pending(cutoff: Date(timeIntervalSince1970: TimeInterval(seconds)),
+                            durable: true)
         }
+        guard mayStart else { return .unknown }
         let bound = min(cutoff, now.addingTimeInterval(-Self.backfillHorizon))
         let stored = (try? await store.writeSetting(
             key: Self.zstCatchUpCutoffKey, value: String(Int(bound.timeIntervalSince1970)))) != nil
-        return (bound, stored)
+        return .pending(cutoff: bound, durable: stored)
     }
 
     /// The sessions a one-time repair may delete from: each read exactly once in this repair's
@@ -2827,6 +2870,20 @@ final class PollCoordinator {
             whole[session] = list[0]
         }
         return whole
+    }
+
+    /// Whether a deleting repair may act on its sweep: not when a root could not be listed in
+    /// full (a session id that looks unique may have another file there, holding the rows a
+    /// deletion would judge) nor when the sweep was cancelled. The repair then deletes nothing
+    /// and leaves its key unset, so the next launch runs it again.
+    static func repairMayDelete(_ summary: JSONLBackfillReader.Summary, repair: String) -> Bool {
+        guard summary.listingFailed || summary.cancelled || Task.isCancelled else { return true }
+        Logger.warning("One-time repair deferred", component: .codexLocalAdapter,
+                       metadata: ["repair": repair,
+                                  "listing_failed": summary.listingFailed ? "true" : "false",
+                                  "cancelled": summary.cancelled || Task.isCancelled
+                                      ? "true" : "false"])
+        return false
     }
 
     /// STEP_93's one-shot attribution enrichment (user ruling 2026-08-12): re-read the 90-day
@@ -2900,6 +2957,7 @@ final class PollCoordinator {
             return JSONLBackfillReader.WriteCounts(inserted: 0, insertedTokens: 0)
         }
         let summary = await codexLocal.backfillEvents(since: .distantPast, write: collect)
+        guard Self.repairMayDelete(summary, repair: "Re-emission cleanup") else { return }
         // Only a session read whole in this sweep can show that a stored row is a re-record.
         let whole = Self.sessionsReadWhole(summary.files)
         let deleted = (try? await store.reconcileCodexReEmissions(
@@ -2946,6 +3004,7 @@ final class PollCoordinator {
             return JSONLBackfillReader.WriteCounts(inserted: 0, insertedTokens: 0)
         }
         let summary = await codexLocal.backfillEvents(since: .distantPast, write: collect)
+        guard Self.repairMayDelete(summary, repair: "Forked-history cleanup") else { return }
         // The fork marker of each session read whole, from that same read's header.
         let markerIds = Self.sessionsReadWhole(summary.files)
             .filter { $0.value.header?.forkMarkerAt != nil }.map(\.key)

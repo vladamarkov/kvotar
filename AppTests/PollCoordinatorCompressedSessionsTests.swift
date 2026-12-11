@@ -69,8 +69,20 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         store = nil
     }
 
-    private func makeCoordinator(lineLimit: Int = JSONLBackfillReader.codexLineLimit)
-        -> PollCoordinator {
+    /// Makes reads fail while `failing` is set, the way an I/O error or the decoder running out
+    /// of memory does (both end a read as failed).
+    private final class ReadGate: @unchecked Sendable {
+        var failing = false
+        var read: @Sendable (FileHandle, Int) throws -> Data? {
+            { handle, size in
+                if self.failing { throw CocoaError(.fileReadUnknown) }
+                return try handle.read(upToCount: size)
+            }
+        }
+    }
+
+    private func makeCoordinator(lineLimit: Int = JSONLBackfillReader.codexLineLimit,
+                                 gate: ReadGate? = nil) -> PollCoordinator {
         PollCoordinator(
             viewModel: viewModel, store: store, notificationPresenter: SilentPresenter(),
             claude: ScriptedAdapter(), codex: codex, codexRPC: CodexRPCClient(),
@@ -80,7 +92,8 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
                 metadataReader: CodexSQLiteMetadataReader(
                     statePath: directory.appendingPathComponent("state.sqlite"),
                     goalsPath: directory.appendingPathComponent("goals.sqlite")),
-                backfillLineLimit: lineLimit))
+                backfillLineLimit: lineLimit,
+                fileRead: gate?.read ?? { try $0.read(upToCount: $1) }))
     }
 
     // MARK: Session text
@@ -172,6 +185,17 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         try await store.readSetting(key: key)
     }
 
+    private func refuseSetting(_ key: String, _ refuse: Bool) async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: refuse ? """
+                    CREATE TRIGGER refuse_setting BEFORE INSERT ON settings WHEN NEW.key = '\(key)'
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """ : "DROP TRIGGER refuse_setting")
+            }
+        }
+    }
+
     private let doneKey = "jsonl_zst_catchup_done_codex"
     private let cutoffKey = "jsonl_zst_catchup_cutoff_codex"
     private let watermarkKey = "jsonl_backfill_watermark_codex"
@@ -219,11 +243,26 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
     /// clock moved on, so an archive outside a recomputed range is still read.
     func testCatchUpRetryKeepsItsFirstRange() async throws {
         let now = Date()
-        try await setWatermark(now.addingTimeInterval(-180 * 86_400))
+        let old = now.addingTimeInterval(-180 * 86_400)
+        try await setWatermark(old)
         try archive("rollout-120", header() + token(at: 60, cumulative: 10),
                     modified: now.addingTimeInterval(-120 * 86_400))
 
+        // The first attempt fails while setting up: the bound cannot be stored and the rows
+        // cannot be written. Nothing narrows the next attempt's range: the watermark it comes
+        // from stays where it was.
         try await refuseTokenInserts(true)
+        try await refuseSetting(cutoffKey, true)
+        await coordinator.runBackfill(tool: .codex)
+        let noBound = try await setting(cutoffKey)
+        XCTAssertNil(noBound)
+        var done = try await setting(doneKey)
+        XCTAssertNil(done)
+        let kept = try await setting(watermarkKey).flatMap { Int($0) }
+        XCTAssertEqual(kept, Int(old.timeIntervalSince1970), "the watermark did not move")
+        try await refuseSetting(cutoffKey, false)
+
+        // The second attempt stores the bound; its writes still fail.
         await coordinator.runBackfill(tool: .codex)
         let bound = try await setting(cutoffKey).flatMap { Int($0) }
         XCTAssertEqual(Double(bound ?? 0), now.addingTimeInterval(-180 * 86_400).timeIntervalSince1970,
@@ -237,8 +276,79 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         await coordinator.runBackfill(tool: .codex)
         let stored = try await keys("rollout-120")
         XCTAssertEqual(stored, ["rollout-120_\(stamp(60))_10"])
-        let done = try await setting(doneKey)
+        done = try await setting(doneKey)
         XCTAssertNotNil(done)
+    }
+
+    /// A watermark that could not be read is not a first install: no catch-up bound is set
+    /// from it and the watermark is left alone. Once it reads, the catch-up starts from it.
+    func testWatermarkThatCannotBeReadStartsNoCatchUp() async throws {
+        let now = Date()
+        try archive("rollout-120", header() + token(at: 60, cumulative: 10),
+                    modified: now.addingTimeInterval(-120 * 86_400))
+        coordinator.watermarkReadFailsForTesting = true
+
+        await coordinator.runBackfill(tool: .codex)
+        let bound = try await setting(cutoffKey)
+        XCTAssertNil(bound, "no bound from a watermark that was not read")
+        let done = try await setting(doneKey)
+        XCTAssertNil(done)
+        var stored = try await keys("rollout-120")
+        XCTAssertTrue(stored.isEmpty, "outside the 90-day routine range")
+
+        let unmoved = try await setting(watermarkKey)
+        XCTAssertNil(unmoved, "the watermark was left alone")
+
+        coordinator.watermarkReadFailsForTesting = false
+        try await setWatermark(now.addingTimeInterval(-180 * 86_400))
+        await coordinator.runBackfill(tool: .codex)
+        stored = try await keys("rollout-120")
+        XCTAssertEqual(stored.count, 1)
+        let finished = try await setting(doneKey)
+        XCTAssertNotNil(finished)
+    }
+
+    /// A sweep cancelled before it starts, with nothing to read, does not finish the catch-up.
+    func testCancelledSweepDoesNotFinishTheCatchUp() async throws {
+        try await setWatermark(Date().addingTimeInterval(-86_400))
+        let task = Task { await self.coordinator.runBackfill(tool: .codex) }
+        task.cancel()
+        await task.value
+        var done = try await setting(doneKey)
+        XCTAssertNil(done)
+        await coordinator.runBackfill(tool: .codex)
+        done = try await setting(doneKey)
+        XCTAssertNotNil(done, "the control: the same sweep uncancelled finishes it")
+    }
+
+    /// A read that fails part way (an I/O error, or the decoder out of memory) is transient:
+    /// neither the catch-up nor the owner pass is recorded as done until the archive reads.
+    func testTransientReadFailureKeepsTheCatchUpAndTheOwnerPassOpen() async throws {
+        let now = Date()
+        try await setWatermark(now.addingTimeInterval(-86_400))
+        try await store.writeSetting(key: "jsonl_account_tag_done_codex", value: "1700000000")
+        try archive("rollout-later", header(workspace: businessWorkspace)
+                        + token(at: 60, cumulative: 10),
+                    modified: now.addingTimeInterval(-20 * 86_400))
+        let gate = ReadGate()
+        gate.failing = true
+        coordinator = makeCoordinator(gate: gate)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        await coordinator.runBackfill(tool: .codex)
+        var ownerDone = try await setting("jsonl_account_tag_done_codex_v2")
+        var catchUpDone = try await setting(doneKey)
+        XCTAssertNil(ownerDone)
+        XCTAssertNil(catchUpDone)
+
+        gate.failing = false
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        await coordinator.runBackfill(tool: .codex)
+        ownerDone = try await setting("jsonl_account_tag_done_codex_v2")
+        catchUpDone = try await setting(doneKey)
+        XCTAssertNotNil(ownerDone)
+        XCTAssertNotNil(catchUpDone)
+        let owner = try await owner("rollout-later")
+        XCTAssertEqual(owner, business.rawValue)
     }
 
     /// An archive that cannot be opened is transient: the key stays unset, and once it can be
@@ -356,6 +466,51 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         XCTAssertEqual(goneRows.count, 1, "a marker from an earlier sweep deletes nothing")
     }
 
+    /// One line that is not valid UTF-8 makes the parser drop its whole slice, genuine turns
+    /// included: that read gives no authority to delete, and the stored genuine turn stays.
+    func testForkCleanupKeepsAGenuineTurnBesideALineThatIsNotText() async throws {
+        var bytes = Data((header(forked: true) + token(at: 1, cumulative: 10)
+                          + token(at: 60, cumulative: 20)).utf8)
+        bytes.append(contentsOf: [0x7B, 0xFF, 0x7D, 0x0A])
+        try ZstdTestFrame.make(bytes).write(to: sessions.appendingPathComponent("rollout-fork-bad.jsonl.zst"))
+        try await storedRow("rollout-fork-bad", at: 1)
+        try await storedRow("rollout-fork-bad", at: 60)
+
+        await coordinator.runCodexForkedHistoryCleanup()
+
+        let rows = try await keys("rollout-fork-bad")
+        XCTAssertTrue(rows.contains("rollout-fork-bad_\(stamp(60))_10"), "the genuine turn stays")
+        let exists = try await sessionExists("rollout-fork-bad")
+        XCTAssertTrue(exists)
+    }
+
+    /// A root that cannot be listed may hold another file of a session that looks unique, with
+    /// the rows a deletion would judge: both deleting repairs do nothing and stay unrecorded.
+    func testDeletingRepairsWaitWhenARootCannotBeListed() async throws {
+        // Visible: a fork whose clean parse keeps nothing, and a session missing a stored turn.
+        try archive("rollout-shared", header(forked: true) + token(at: 1, cumulative: 10))
+        try await storedRow("rollout-shared", at: 1)
+        // The genuine turn is in the archived copy only, behind a folder that cannot be listed.
+        try Data((header() + token(at: 1, cumulative: 10) + token(at: 120, cumulative: 20)).utf8)
+            .write(to: archived.appendingPathComponent("rollout-shared.jsonl"))
+        try await storedRow("rollout-shared", at: 120)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: archived.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                   ofItemAtPath: archived.path)
+        }
+
+        await coordinator.runCodexReEmissionCleanup()
+        await coordinator.runCodexForkedHistoryCleanup()
+
+        let rows = try await keys("rollout-shared")
+        XCTAssertEqual(rows.count, 2, "nothing deleted")
+        let reEmission = try await setting("jsonl_reemission_cleanup_done_codex")
+        let forked = try await setting("jsonl_forked_history_cleanup_done_codex")
+        XCTAssertNil(reEmission)
+        XCTAssertNil(forked)
+    }
+
     // MARK: The owner pass on upgrade
 
     /// Today's event of a session stored before owners were recorded (or with `account`).
@@ -444,6 +599,30 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         shown = await until { self.shownTokens == 117 }
         XCTAssertTrue(shown, "after: own, the old archive's and the unassigned session's "
                       + "(\(String(describing: shownTokens)))")
+    }
+
+    /// A link in a loop never names a file: under either name it is not a session file, in the
+    /// listing and when opened. Beside a readable archive of the same session and an unrelated
+    /// unassigned session, the pass completes.
+    func testLinkLoopDoesNotKeepTheOwnerPassOpen() async throws {
+        try await store.writeSetting(key: "jsonl_account_tag_done_codex", value: "1700000000")
+        for name in ["rollout-loop.jsonl.zst", "rollout-pair.jsonl"] {
+            let path = sessions.appendingPathComponent(name).path
+            try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: path)
+        }
+        try archive("rollout-pair", header(workspace: businessWorkspace))
+        try await todaysRow("rollout-pair", tokens: 5)
+        try Data(header().utf8).write(to: sessions.appendingPathComponent("rollout-untagged.jsonl"))
+        try await todaysRow("rollout-untagged", tokens: 3)
+
+        await coordinator.runSessionOwnerPass(tool: .codex)
+
+        let stamp = try await setting("jsonl_account_tag_done_codex_v2")
+        XCTAssertNotNil(stamp, "the pass completes")
+        let pair = try await owner("rollout-pair")
+        XCTAssertEqual(pair, business.rawValue)
+        let untagged = try await owner("rollout-untagged")
+        XCTAssertNil(untagged)
     }
 
     /// A failed owner write keeps the new key unset; the next launch finishes.

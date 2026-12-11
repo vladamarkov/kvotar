@@ -138,8 +138,11 @@ struct CodexJSONLParser {
     /// gone. The line must end within `SessionFile.headerLimit` decoded bytes, the rule the
     /// backfill applies to the same line. `readFirstLine` above stays plain-only: the account
     /// adapter's goal lookup reads paths from Codex's own database and does not read archives.
-    static func readLocalFirstLine(ofSessionAt path: String, roots: [URL]) -> SessionFile.FirstLineRead {
-        SessionFile.readFirstLine(ofSessionAt: path, roots: roots, compressed: true)
+    static func readLocalFirstLine(
+        ofSessionAt path: String, roots: [URL],
+        read: @escaping (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
+    ) -> SessionFile.FirstLineRead {
+        SessionFile.readFirstLine(ofSessionAt: path, roots: roots, compressed: true, read: read)
     }
 
     /// The header a `session_meta` line gives the backfill: `parseSessionMeta` and the thread

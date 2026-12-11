@@ -92,6 +92,9 @@ public actor CodexLocalAdapter: LocalAdapter {
     private var backfillTurnContextModel: [String: String] = [:]
     /// The most bytes the backfill keeps waiting for a newline (`JSONLBackfillReader`).
     private let backfillLineLimit: Int
+    /// The one read call of the backfill and the owner pass; tests replace it to make a read
+    /// fail the way an I/O error or the decoder running out of memory does.
+    private let fileRead: @Sendable (FileHandle, Int) throws -> Data?
 
     // Delta tracking (cumulative for the adapter's lifetime).
     private var seenSurfaceBuckets: Set<String> = []
@@ -125,10 +128,14 @@ public actor CodexLocalAdapter: LocalAdapter {
         debounceInterval: DispatchTimeInterval = .seconds(5),
         diagnostics: DiagnosticsSink? = nil,
         worktreeRoots: WorktreeRootCache = WorktreeRootCache(),
-        backfillLineLimit: Int = JSONLBackfillReader.codexLineLimit
+        backfillLineLimit: Int = JSONLBackfillReader.codexLineLimit,
+        fileRead: @escaping @Sendable (FileHandle, Int) throws -> Data? = {
+            try $0.read(upToCount: $1)
+        }
     ) {
         self.metadataReader = metadataReader
         self.backfillLineLimit = backfillLineLimit
+        self.fileRead = fileRead
         self.worktreeRoots = worktreeRoots
         // Nil sink ⇒ the parser behaves exactly as it did before STEP_72 (every existing test).
         self.parser = CodexJSONLParser(
@@ -182,7 +189,7 @@ public actor CodexLocalAdapter: LocalAdapter {
     ) async -> JSONLBackfillReader.Summary {
         let reader = JSONLBackfillReader(
             roots: jsonlRoots, includesCompressed: true, lineLimit: backfillLineLimit,
-            header: { line in CodexJSONLParser().sessionHeader(line) })
+            header: { line in CodexJSONLParser().sessionHeader(line) }, read: fileRead)
         return await reader.run(
             cutoff: cutoff,
             compressedCutoff: compressedSince,
@@ -213,11 +220,13 @@ public actor CodexLocalAdapter: LocalAdapter {
         write: @Sendable ([String: AccountKey]) async -> Bool
     ) async -> SessionOwnerSummary {
         let parser = CodexJSONLParser()
+        let fileRead = fileRead
         return await SessionOwnerPass.run(
             roots: jsonlRoots, batchSize: batchSize, refindsByName: true, compressed: true,
             beforeRead: beforeRead,
             read: { path in
-                switch CodexJSONLParser.readLocalFirstLine(ofSessionAt: path, roots: jsonlRoots) {
+                switch CodexJSONLParser.readLocalFirstLine(ofSessionAt: path, roots: jsonlRoots,
+                                                           read: fileRead) {
                 case .line(let line):
                     guard let account = parser.parseSessionMeta(line)?.account else {
                         return .owners([:])
