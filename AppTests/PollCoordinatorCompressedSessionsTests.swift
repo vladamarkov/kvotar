@@ -286,6 +286,8 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         let now = Date()
         try archive("rollout-120", header() + token(at: 60, cumulative: 10),
                     modified: now.addingTimeInterval(-120 * 86_400))
+        let old = now.addingTimeInterval(-180 * 86_400)
+        try await setWatermark(old)
         coordinator.watermarkReadFailsForTesting = true
 
         await coordinator.runBackfill(tool: .codex)
@@ -296,11 +298,10 @@ final class PollCoordinatorCompressedSessionsTests: XCTestCase {
         var stored = try await keys("rollout-120")
         XCTAssertTrue(stored.isEmpty, "outside the 90-day routine range")
 
-        let unmoved = try await setting(watermarkKey)
-        XCTAssertNil(unmoved, "the watermark was left alone")
+        let unmoved = try await setting(watermarkKey).flatMap { Int($0) }
+        XCTAssertEqual(unmoved, Int(old.timeIntervalSince1970), "the stored watermark survives")
 
         coordinator.watermarkReadFailsForTesting = false
-        try await setWatermark(now.addingTimeInterval(-180 * 86_400))
         await coordinator.runBackfill(tool: .codex)
         stored = try await keys("rollout-120")
         XCTAssertEqual(stored.count, 1)
