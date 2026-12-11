@@ -6,7 +6,8 @@ the line of their change.
 ## Unreleased
 
 - Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period
-  figures can rise once after this update.
+  figures can rise once after this update. A past session whose compressed file names another
+  account now counts for that account, so it can leave the first account's figures.
 
 ## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
 

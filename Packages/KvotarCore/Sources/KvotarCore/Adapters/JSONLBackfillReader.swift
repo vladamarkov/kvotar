@@ -43,8 +43,9 @@ public struct JSONLBackfillReader: Sendable {
         case clean
         /// Read to its end, but the last record has no newline yet: a write in progress.
         case unfinishedLastRecord
-        /// The compressed bytes are damaged. Whole lines before the damage were read; the rest
-        /// is lost for good.
+        /// The compressed bytes are damaged. Whole lines the decoder gave before it found the
+        /// damage were read (valid bytes in the same input read as the damage can be lost with
+        /// it); the rest is lost for good.
         case malformed
         /// Neither form of the session is there any more.
         case gone
