@@ -87,6 +87,7 @@ final class ZstdStreamReader {
                 input = chunk
                 inputPos = 0
             }
+            let flushing = outputWasFull
             var output = Data(count: outputSize)
             let result: (code: Int, consumed: Int, produced: Int) = output.withUnsafeMutableBytes { out in
                 input.withUnsafeBytes { inBytes in
@@ -101,7 +102,8 @@ final class ZstdStreamReader {
                 end = .malformed
                 return nil
             }
-            // The decoder always takes input or gives output; a call that did neither would
+            // The decoder always takes input or gives output, except when a call made only to
+            // empty its buffer finds nothing left; any other call that did neither would
             // repeat forever, so it is read as damage.
             let progressed = result.consumed != inputPos || result.produced > 0
                 || result.code == 0
@@ -112,7 +114,7 @@ final class ZstdStreamReader {
                 output.count = result.produced
                 return output
             }
-            if !progressed {
+            if !progressed && !flushing {
                 end = .malformed
                 return nil
             }
