@@ -117,6 +117,76 @@ final class NoContentStoredTests: XCTestCase {
         }
     }
 
+    /// The same rule for a compressed session: decoded in memory only. The marker reaches no
+    /// table, log or bundle, and no file appears under the roots or in the temporary folder
+    /// while the sweep runs (checked at every write, not only afterwards).
+    func testCompressedSessionContentReachesNoTableLogOrBundleAndNoFile() async throws {
+        let sessions = root.appendingPathComponent("sessions")
+        let file = sessions.appendingPathComponent(
+            "2026/01/01/rollout-2026-01-01T00-00-00-01900000-0000-7000-8000-0000000000ab.jsonl.zst")
+        try ZstdTestFrame.make(sessionMeta + turn("a") + turn("b")).write(to: file)
+        let store = try SQLiteStore(path: dbPath)
+        let adapter = CodexLocalAdapter(
+            roots: [sessions],
+            metadataReader: CodexSQLiteMetadataReader(
+                statePath: root.appendingPathComponent("state_5.sqlite"),
+                goalsPath: root.appendingPathComponent("goals_1.sqlite")),
+            diagnostics: LiveDiagnosticsSink(store: store))
+
+        let temporary = FileManager.default.temporaryDirectory
+        let sessionsBefore = Self.listing(sessions)
+        let temporaryBefore = Set(Self.listing(temporary, deep: false))
+        final class Seen: @unchecked Sendable { var created: [String] = [] }
+        let seen = Seen()
+        let summary = await adapter.backfillEvents(since: .distantPast) { events in
+            let underRoots = Self.listing(sessions)
+            seen.created += underRoots.filter { !sessionsBefore.contains($0) }
+            // A file the sweep might have written in the temporary folder would carry the
+            // session's name or the marker.
+            seen.created += Self.listing(temporary, deep: false)
+                .filter { !temporaryBefore.contains($0) && ($0.contains("rollout") || $0.contains("zst")) }
+            return (try? await store.backfillTokenEvents(events)) ?? .init(inserted: 0, insertedTokens: 0)
+        }
+        XCTAssertEqual(summary.eventsInserted, 2)
+        XCTAssertEqual(seen.created, [], "the sweep created a file")
+        XCTAssertEqual(Self.listing(sessions), sessionsBefore)
+
+        try await waitUntil { (try? self.count("parse_anomalies")) ?? 0 >= 1 }
+        let logURL = Logger.logFileURL(basename: logBasename)
+        let sentinel = "r1-probe-complete-\(UUID().uuidString)"
+        Logger.info(sentinel, component: .codexLocalAdapter)
+        try await waitUntil {
+            ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").contains(sentinel)
+        }
+        for (table, column) in try cellsContaining(marker) {
+            XCTFail("R1: content stored in \(table).\(column)")
+        }
+        XCTAssertFalse(try String(contentsOf: logURL, encoding: .utf8).contains(marker))
+
+        DiagnosticsCapture.setEnabled(false)
+        let bundleDirectory = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDirectory, withIntermediateDirectories: true)
+        let archive = try await DiagnosticsBundle.build(
+            store: store,
+            facts: .init(appVersion: "0.0.0 (0)", channel: .release,
+                         notificationAuthorization: "authorized", openAtLogin: false),
+            logDirectory: Logger.logDirectoryURL, destinationDirectory: bundleDirectory)
+        for path in try unzippedFiles(archive) {
+            let bytes = try Data(contentsOf: path)
+            XCTAssertNil(bytes.range(of: Data(marker.utf8)),
+                         "R1: content in the diagnostics bundle at \(path.lastPathComponent)")
+        }
+    }
+
+    /// Every path under `folder`, sorted.
+    private static func listing(_ folder: URL, deep: Bool = true) -> [String] {
+        if !deep {
+            return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        }
+        return (FileManager.default.enumerator(atPath: folder.path)?.allObjects as? [String] ?? [])
+            .sorted()
+    }
+
     // MARK: - Fixture
 
     private var sessionMeta: String {

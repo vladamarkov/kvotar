@@ -49,6 +49,37 @@ final class ClaudeLocalAdapterBackfillTests: XCTestCase {
                    recordedAt: Date(timeIntervalSince1970: 1_780_000_000), dedupKey: dedupKey)
     }
 
+    /// Claude's tree is never read for compressed files: only Codex compresses its logs, so a
+    /// `.jsonl.zst` under the Claude root is not read by the backfill or the owner pass.
+    func testCompressedFileUnderTheClaudeRootIsNotRead() async throws {
+        let text = assistantLine(request: "req-z", timestamp: "2026-07-05T08:00:00.000Z")
+        try ZstdTestFrame.make(text).write(to: root.appendingPathComponent("proj/session.jsonl.zst"))
+        let adapter = ClaudeLocalAdapter(root: root)
+        let summary = await adapter.backfillEvents(since: .distantPast) { _ in
+            XCTFail("nothing to write")
+            return nil
+        }
+        XCTAssertEqual(summary.filesScanned, 0)
+        XCTAssertEqual(summary.eventsParsed, 0)
+        let owners = await adapter.sessionOwners { _ in true }
+        XCTAssertEqual(owners.filesScanned, 0)
+    }
+
+    /// Claude's backfill has no line limit: its countable line is a whole assistant message,
+    /// and one far longer than the limit Codex's reader applies in its tests, and longer than a
+    /// read chunk, is still counted.
+    func testLongAssistantRecordIsCounted() async throws {
+        let content = String(repeating: "c", count: 3 << 20)
+        let long = #"{"type":"assistant","sessionId":"s1","requestId":"req-long","timestamp":"2026-07-05T08:00:00.000Z","cwd":"/home/u/proj","isSidechain":false,"message":{"id":"m-long","model":"claude-sonnet-4-6","content":[{"type":"text","text":"\#(content)"}],"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":20,"cache_read_input_tokens":10}}}"# + "\n"
+        try Data((long + assistantLine(request: "req-2", timestamp: "2026-07-05T08:05:00.000Z")).utf8)
+            .write(to: root.appendingPathComponent("proj/session.jsonl"))
+        let summary = await ClaudeLocalAdapter(root: root).backfillEvents(since: .distantPast) {
+            .init(inserted: $0.count, insertedTokens: 0)
+        }
+        XCTAssertEqual(summary.eventsParsed, 2)
+        XCTAssertEqual(summary.linesOverLimit, 0)
+    }
+
     /// Head and tail of the session are already in the store (the app was tailing, stopped,
     /// rejoined at end-of-file); the sweep must recover exactly the middle event.
     func testMidStreamGapIsFilledExactly() async throws {
