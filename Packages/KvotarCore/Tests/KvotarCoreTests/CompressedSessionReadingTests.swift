@@ -251,8 +251,34 @@ final class CompressedSessionReadingTests: XCTestCase {
         XCTAssertTrue(summary.complete)
     }
 
-    /// A corrupt block header: what came before is kept; the rest is abandoned.
+    /// A corrupt block header: what the decoder gave before it found the damage is kept; the
+    /// rest is abandoned. With a small valid first block and the damage in the next block's
+    /// header, both in one input read, the pinned decoder refuses the whole call: nothing of the
+    /// first block is given, so nothing is kept. The promise is only "lines decoded before the
+    /// damage was detected" (docs/spec/local-usage.md, Known gaps).
     func testCorruptFrameKeepsWhatCameBefore() async throws {
+        let first = Data(Self.text(["header", "turn-1"]).utf8)
+        var frame = Data([0x28, 0xB5, 0x2F, 0xFD, 0xE0])
+        var size = UInt64(first.count + 10).littleEndian
+        withUnsafeBytes(of: &size) { frame.append(contentsOf: $0) }
+        // A raw first block, not the last; then a block header of the reserved type 3.
+        let header = UInt32(first.count) << 3
+        frame.append(contentsOf: [UInt8(header & 0xFF), UInt8((header >> 8) & 0xFF),
+                                  UInt8((header >> 16) & 0xFF)])
+        frame.append(first)
+        let damaged = UInt32(10) << 3 | 0b110 | 1
+        frame.append(contentsOf: [UInt8(damaged & 0xFF), UInt8((damaged >> 8) & 0xFF),
+                                  UInt8((damaged >> 16) & 0xFF)])
+        frame.append(Data(repeating: 0x41, count: 10))
+        let (summary, keys) = try await sweepOne(frame)
+        XCTAssertEqual(keys, [], "nothing of the first block is given")
+        XCTAssertEqual(summary.files.map(\.end), [.malformed])
+        XCTAssertTrue(summary.complete)
+    }
+
+    /// The same damage after a large valid prefix spread over several input reads: what was
+    /// decoded in the reads before the damaged one is kept, in order.
+    func testCorruptFrameAfterALargePrefixKeepsTheEarlierReads() async throws {
         let lines = bigLines(3000)
         var frame = ZstdTestFrame.make(Self.text(lines))
         // The second block's header: type 3 is reserved and must be refused.
@@ -263,7 +289,6 @@ final class CompressedSessionReadingTests: XCTestCase {
         XCTAssertLessThan(keys.count, lines.count)
         XCTAssertEqual(keys, Array(lines.prefix(keys.count)))
         XCTAssertEqual(summary.files.map(\.end), [.malformed])
-        XCTAssertTrue(summary.complete)
     }
 
     /// Bytes after the frame that are not a frame: everything in the frame is read, and the
@@ -483,6 +508,145 @@ final class CompressedSessionReadingTests: XCTestCase {
         XCTAssertEqual(out.count, 200_000 + 5)
     }
 
+    /// A frame whose content ends exactly on the output buffer's edge is a clean end, alone,
+    /// at the end of the file, and with a real frame after it.
+    func testFrameEndingOnTheOutputBoundaryIsClean() throws {
+        let exact = ZstdTestFrame.make(Data(repeating: 0x61, count: 3 * 4096))
+        let tail = ZstdTestFrame.make("tail\n")
+        for (name, bytes, total) in [("one", exact, 3 * 4096), ("two", exact + tail, 3 * 4096 + 5)] {
+            let url = try write("\(name).jsonl.zst", bytes)
+            let decoder = try XCTUnwrap(ZstdStreamReader(handle: try FileHandle(forReadingFrom: url),
+                                                         outputSize: 4096))
+            var out = 0
+            while let chunk = decoder.next() { out += chunk.count }
+            XCTAssertEqual(decoder.end, .finished, name)
+            XCTAssertEqual(out, total, name)
+        }
+        // Through the session reader at its production slice size: 1 MiB decoded exactly.
+        let mib = Data((0..<(1 << 14)).map { _ in String(repeating: "m", count: 63) + "\n" }
+            .joined().utf8)
+        XCTAssertEqual(mib.count, 1 << 20)
+        try write("mib.jsonl.zst", ZstdTestFrame.make(mib))
+        guard case .success(let reader) = SessionFile.openSession(
+            root.appendingPathComponent("mib.jsonl.zst").path, roots: [root], compressed: true)
+        else { return XCTFail("opens") }
+        var read = 0
+        while let chunk = reader.next() { read += chunk.count }
+        XCTAssertEqual(read, 1 << 20)
+        XCTAssertEqual(reader.end, .clean)
+    }
+
+    /// The decoder running out of memory is transient, not damage; any other decoder error is
+    /// damage. Errors come back as the negated zstd error code (64: memory allocation, 20:
+    /// corruption detected).
+    func testDecoderOutOfMemoryIsAFailedReadNotDamage() {
+        XCTAssertEqual(ZstdStreamReader.end(afterError: -64), .readFailed)
+        XCTAssertEqual(ZstdStreamReader.end(afterError: -20), .malformed)
+    }
+
+    /// A slice that is not valid UTF-8 text takes away a read's standing as whole: the parser
+    /// gets nothing from it, so its other lines were not seen.
+    func testSliceThatIsNotTextIsNotAWholeRead() async throws {
+        var bytes = Data(Self.text(["good"]).utf8)
+        bytes.append(contentsOf: [0x62, 0xFF, 0x0A])
+        try write("s.jsonl.zst", ZstdTestFrame.make(bytes))
+        let summary = await sweep(codexReader(), collector: Collector())
+        XCTAssertEqual(summary.files.map(\.end), [.clean])
+        XCTAssertEqual(summary.files.first?.slicesNotText, 1)
+        XCTAssertEqual(summary.files.first?.readWhole, false)
+        XCTAssertEqual(summary.slicesNotText, 1)
+    }
+
+    /// Cancelled during the last file's write: the sweep is not reported complete. Nor is a
+    /// sweep cancelled before it starts with nothing to read.
+    func testCancellationDuringTheLastWriteIsNotComplete() async throws {
+        try write("s.jsonl.zst", ZstdTestFrame.make(Self.text(["only"])))
+        let roots: [URL] = [root]
+        // A child task, so the cancellation stays inside it.
+        async let cancelling = Self.sweepCancellingAtEachWrite(roots: roots)
+        let summary = await cancelling
+        XCTAssertEqual(summary.eventsInserted, 1, "every write finished")
+        XCTAssertTrue(summary.cancelled)
+        XCTAssertFalse(summary.complete)
+
+        try FileManager.default.removeItem(at: root.appendingPathComponent("s.jsonl.zst"))
+        async let empty = Self.sweepCancelledBeforeItStarts(roots: roots)
+        let none = await empty
+        XCTAssertEqual(none.files.count, 0)
+        XCTAssertFalse(none.complete)
+    }
+
+    private static func sweepCancellingAtEachWrite(roots: [URL]) async -> JSONLBackfillReader.Summary {
+        let reader = JSONLBackfillReader(roots: roots, includesCompressed: true)
+        return await reader.run(
+            cutoff: .distantPast, compressedCutoff: nil,
+            parse: { lineEvents($0) },
+            write: { batch in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return .init(inserted: batch.count, insertedTokens: batch.count)
+            })
+    }
+
+    private static func sweepCancelledBeforeItStarts(roots: [URL]) async -> JSONLBackfillReader.Summary {
+        withUnsafeCurrentTask { $0?.cancel() }
+        let reader = JSONLBackfillReader(roots: roots, includesCompressed: true)
+        return await reader.run(cutoff: .distantPast, compressedCutoff: nil,
+                                parse: { _ in [] }, write: { _ in nil })
+    }
+
+    /// A link that can never name a regular file (a loop) is not a session file, in the listing
+    /// and when opened, under either name; it does not hide the readable form, and the sweep
+    /// stays complete.
+    func testLinkLoopIsNotASessionFileEitherWay() async throws {
+        for name in ["loop.jsonl.zst", "pair.jsonl"] {
+            try FileManager.default.createSymbolicLink(
+                atPath: root.appendingPathComponent(name).path,
+                withDestinationPath: root.appendingPathComponent(name).path)
+        }
+        try write("pair.jsonl.zst", ZstdTestFrame.make(Self.text(["from-pair"])))
+        for name in ["loop.jsonl.zst", "pair.jsonl"] {
+            let path = root.appendingPathComponent(name).path
+            XCTAssertEqual(SessionFile.kind(path, roots: [root]), .notSession, name)
+            if case .failure(let failure) = SessionFile.openChecked(path, roots: [root]) {
+                XCTAssertEqual(failure, .gone, name)
+            } else {
+                XCTFail("\(name) must not open")
+            }
+        }
+        let collector = Collector()
+        let summary = await sweep(codexReader(), collector: collector)
+        let keys = await collector.keys
+        XCTAssertEqual(keys, ["from-pair"])
+        XCTAssertFalse(summary.listingFailed)
+        XCTAssertTrue(summary.complete)
+    }
+
+    /// A root that cannot be looked up for a reason other than its absence (a folder on its path
+    /// that cannot be entered) makes a file outside the other roots a failed open, not a gone
+    /// one, and an unknown kind.
+    func testRootLookupFailureIsNotGone() throws {
+        let real = root.appendingPathComponent("real", isDirectory: true)
+        let locked = root.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: locked.appendingPathComponent("root"), withDestinationURL: real)
+        let file = real.appendingPathComponent("s.jsonl")
+        try Data("a\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                   ofItemAtPath: locked.path)
+        }
+        let roots = [locked.appendingPathComponent("root")]
+        if case .failure(let failure) = SessionFile.openChecked(file.path, roots: roots) {
+            XCTAssertEqual(failure, .failed)
+        } else {
+            XCTFail("the root's lookup failed: not known to be inside it")
+        }
+        XCTAssertEqual(SessionFile.kind(file.path, roots: roots), .unknown)
+    }
+
     // MARK: The decoder-only rule
 
     /// The zstd library is imported in exactly one app source file, and every zstd name the
@@ -494,7 +658,7 @@ final class CompressedSessionReadingTests: XCTestCase {
         let allowed: Set<String> = [
             "ZSTD_createDCtx", "ZSTD_freeDCtx", "ZSTD_DCtx_setParameter", "ZSTD_d_windowLogMax",
             "ZSTD_decompressStream", "ZSTD_isError", "ZSTD_inBuffer", "ZSTD_outBuffer",
-            "ZSTD_WINDOWLOG_LIMIT_DEFAULT",
+            "ZSTD_WINDOWLOG_LIMIT_DEFAULT", "ZSTD_getErrorCode", "ZSTD_error_memory_allocation",
         ]
         var sources: [URL] = []
         for folder in ["App", "Packages"] {

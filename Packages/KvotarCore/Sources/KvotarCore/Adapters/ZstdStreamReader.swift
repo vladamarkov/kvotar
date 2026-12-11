@@ -11,14 +11,17 @@ import libzstd
 /// own default, so a damaged or hostile header cannot make the decoder reserve more.
 final class ZstdStreamReader {
 
-    /// How the stream ended. Bytes decoded before a failure were already handed out.
+    /// How the stream ended. Bytes the decoder gave before a failure were already handed out;
+    /// valid bytes in the same input read as the damage may never be given (the decoder can
+    /// refuse a whole call), so what is kept is what was decoded before the damage was found.
     enum End: Equatable, Sendable {
         /// Every frame was complete and the input is exhausted.
         case finished
         /// The bytes are not valid zstd: a decode error, a frame cut short, an empty file, or
         /// something after the last frame that is not one.
         case malformed
-        /// Reading the file failed: what it holds is not known.
+        /// Reading the file failed, or the decoder could not get memory: what it holds is not
+        /// known.
         case readFailed
     }
 
@@ -89,17 +92,20 @@ final class ZstdStreamReader {
             }
             let flushing = outputWasFull
             var output = Data(count: outputSize)
-            let result: (code: Int, consumed: Int, produced: Int) = output.withUnsafeMutableBytes { out in
-                input.withUnsafeBytes { inBytes in
-                    var inBuffer = ZSTD_inBuffer(src: inBytes.baseAddress, size: inBytes.count,
-                                                 pos: inputPos)
-                    var outBuffer = ZSTD_outBuffer(dst: out.baseAddress, size: out.count, pos: 0)
-                    let code = ZSTD_decompressStream(context, &outBuffer, &inBuffer)
-                    return (ZSTD_isError(code) != 0 ? -1 : Int(code), inBuffer.pos, outBuffer.pos)
+            let result: (code: Int, raw: Int, consumed: Int, produced: Int) =
+                output.withUnsafeMutableBytes { out in
+                    input.withUnsafeBytes { inBytes in
+                        var inBuffer = ZSTD_inBuffer(src: inBytes.baseAddress,
+                                                     size: inBytes.count, pos: inputPos)
+                        var outBuffer = ZSTD_outBuffer(dst: out.baseAddress, size: out.count,
+                                                       pos: 0)
+                        let code = ZSTD_decompressStream(context, &outBuffer, &inBuffer)
+                        return (ZSTD_isError(code) != 0 ? -1 : Int(code), Int(code),
+                                inBuffer.pos, outBuffer.pos)
+                    }
                 }
-            }
             guard result.code >= 0 else {
-                end = .malformed
+                end = Self.end(afterError: result.raw)
                 return nil
             }
             // The decoder always takes input or gives output, except when a call made only to
@@ -107,8 +113,12 @@ final class ZstdStreamReader {
             // repeat forever, so it is read as damage.
             let progressed = result.consumed != inputPos || result.produced > 0
                 || result.code == 0
+            // A call that only looked for more after a frame ended exactly on a full output
+            // (no input taken, nothing given, not 0) says nothing about that frame: it asks for
+            // the next frame's header. Only a call that moved, or said the frame is done,
+            // changes whether the last frame is complete.
+            if progressed { frameComplete = result.code == 0 }
             inputPos = result.consumed
-            frameComplete = result.code == 0
             outputWasFull = result.produced == outputSize
             if result.produced > 0 {
                 output.count = result.produced
@@ -119,5 +129,12 @@ final class ZstdStreamReader {
                 return nil
             }
         }
+    }
+
+    /// What a decoder error means for the file: a failure to get memory is transient (the same
+    /// file can be read later); every other error is damage in the bytes. `raw` is the value the
+    /// decoder returned.
+    static func end(afterError raw: Int) -> End {
+        ZSTD_getErrorCode(raw) == ZSTD_error_memory_allocation ? .readFailed : .malformed
     }
 }
