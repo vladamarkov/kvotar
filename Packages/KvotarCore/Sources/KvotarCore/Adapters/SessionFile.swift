@@ -37,26 +37,42 @@ public enum SessionFile {
     }
 
     /// What a listed path is: a session file, plainly not one (a special file, a link leaving the
-    /// roots, a link to nothing, or gone), or not known because looking it up failed.
+    /// roots, a link to nothing or in a loop, or gone), or not known because looking it up
+    /// failed. Opening (`openChecked`) gives the same answer: what is not a session file here is
+    /// gone there, so a listing and a read never disagree about one name.
     public enum Kind: Equatable, Sendable { case session, notSession, unknown }
 
     public static func kind(_ path: String, roots: [URL]?) -> Kind {
         var link = stat()
-        guard lstat(path, &link) == 0 else {
-            return errno == ENOENT || errno == ENOTDIR ? .notSession : .unknown
-        }
+        guard lstat(path, &link) == 0 else { return isMissing(errno) ? .notSession : .unknown }
         if resolve(path, roots: roots) != nil { return .session }
         // The entry exists but did not resolve to a session file: plainly not one when its
-        // target is gone or is not a regular file under the roots; unknown when the lookup
-        // itself failed.
-        guard let target = resolved(path) else {
-            return errno == ENOENT || errno == ENOTDIR ? .notSession : .unknown
-        }
+        // target is gone, a link loop, or not a regular file under the roots; unknown when the
+        // lookup itself failed.
+        guard let target = resolved(path) else { return isMissing(errno) ? .notSession : .unknown }
         var info = stat()
-        guard stat(target, &info) == 0 else {
-            return errno == ENOENT || errno == ENOTDIR ? .notSession : .unknown
+        guard stat(target, &info) == 0 else { return isMissing(errno) ? .notSession : .unknown }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { return .notSession }
+        switch inside(target, roots: roots) {
+        case .failure: return .unknown
+        case .success: return .notSession
         }
-        return .notSession
+    }
+
+    /// Whether the resolved `target` lies under one of the resolved roots; a failure when a
+    /// root could not be resolved for a reason other than its absence (permission, an I/O
+    /// error), so the answer is not known.
+    private static func inside(_ target: String, roots: [URL]?) -> Result<Bool, OpenFailure> {
+        guard let roots else { return .success(true) }
+        var unknown = false
+        for root in roots {
+            guard let base = resolved(root.path) else {
+                if !isMissing(errno) { unknown = true }
+                continue
+            }
+            if target.hasPrefix(base.hasSuffix("/") ? base : base + "/") { return .success(true) }
+        }
+        return unknown ? .failure(.failed) : .success(false)
     }
 
     /// True when `path` is a session file under `roots`.
@@ -124,11 +140,15 @@ public enum SessionFile {
         case failed
     }
 
+    /// Errors that say there is no file to read here, now or later: absent, a folder in the path
+    /// that is not one, or a link loop (a link that can never name a regular file).
     private static func isMissing(_ code: Int32) -> Bool {
         code == ENOENT || code == ENOTDIR || code == ELOOP
     }
 
     /// `open`, saying why when it fails, so a gone file and an unreadable one are not one nil.
+    /// Every lookup keeps its own cause: only an absent file, a link loop or a file that is not a
+    /// session file is gone; a lookup that failed for permission or I/O is a failed open.
     static func openChecked(_ path: String, roots: [URL]?) -> Result<FileHandle, OpenFailure> {
         var link = stat()
         guard lstat(path, &link) == 0 else { return .failure(isMissing(errno) ? .gone : .failed) }
@@ -137,8 +157,11 @@ public enum SessionFile {
         }
         var info = stat()
         guard stat(target, &info) == 0 else { return .failure(isMissing(errno) ? .gone : .failed) }
-        guard (info.st_mode & S_IFMT) == S_IFREG, resolve(path, roots: roots) == target else {
-            return .failure(.gone)
+        guard (info.st_mode & S_IFMT) == S_IFREG else { return .failure(.gone) }
+        switch inside(target, roots: roots) {
+        case .failure(let failure): return .failure(failure)
+        case .success(false): return .failure(.gone)
+        case .success(true): break
         }
         let descriptor = Darwin.open(target, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else { return .failure(isMissing(errno) ? .gone : .failed) }

@@ -62,17 +62,22 @@ public struct JSONLBackfillReader: Sendable {
         public let header: SessionHeader?
         public let end: FileEnd
         public let linesOverLimit: Int
+        /// Slices handed to `parse` that are not valid UTF-8 text. A parser that reads a slice
+        /// as text gets nothing from such a slice, so one bad byte hides every other line in it.
+        public let slicesNotText: Int
 
-        public init(path: String, header: SessionHeader?, end: FileEnd, linesOverLimit: Int) {
+        public init(path: String, header: SessionHeader?, end: FileEnd, linesOverLimit: Int,
+                    slicesNotText: Int = 0) {
             self.path = path
             self.header = header
             self.end = end
             self.linesOverLimit = linesOverLimit
+            self.slicesNotText = slicesNotText
         }
 
-        /// Read from its first byte to a clean end with no line skipped: every request the file
-        /// holds was handed to `parse`.
-        public var readWhole: Bool { end == .clean && linesOverLimit == 0 }
+        /// Read from its first byte to a clean end with no line skipped and every slice text:
+        /// every request the file holds reached the parser whole.
+        public var readWhole: Bool { end == .clean && linesOverLimit == 0 && slicesNotText == 0 }
     }
 
     /// One slice of a file handed to `parse`: whole lines only.
@@ -99,12 +104,15 @@ public struct JSONLBackfillReader: Sendable {
         public var filesUndecodable = 0
         /// Lines longer than the reader's line limit, skipped.
         public var linesOverLimit = 0
+        /// Slices that are not valid UTF-8 text (`FileRead.slicesNotText`).
+        public var slicesNotText = 0
         /// `write` calls that failed.
         public var writesFailed = 0
         /// A root that exists could not be listed in full, or a listed file could not be looked
         /// up.
         public var listingFailed = false
-        /// The task was cancelled and the sweep stopped between files.
+        /// The task was cancelled: the sweep stopped between files, or was cancelled by the time
+        /// it ended. Either way it is not known to be whole.
         public var cancelled = false
         public var eventsParsed = 0
         public var eventsInserted = 0
@@ -204,6 +212,9 @@ public struct JSONLBackfillReader: Sendable {
             if Task.isCancelled { summary.cancelled = true; break }
             await sweepFile(path, parse: parse, write: write, into: &summary)
         }
+        // Sampled again at the end: a cancellation during the last file's writes, or before a
+        // sweep with nothing to read, must not report the sweep complete.
+        if Task.isCancelled { summary.cancelled = true }
         return summary
     }
 
@@ -312,12 +323,14 @@ public struct JSONLBackfillReader: Sendable {
         var fileHeader: SessionHeader?
         var pending: [TokenEvent] = []
         var isFirstChunk = true
+        var slicesNotText = 0
         while let chunk = reader.next() {
             let complete = lines.feed(chunk)
             if let header, case .line(let line)? = lines.takeFirstLine() {
                 fileHeader = header(line)
             }
             guard let complete else { continue }
+            if String(data: complete, encoding: .utf8) == nil { slicesNotText += 1 }
             let events = await parse(Chunk(data: complete, path: reader.path,
                                            isFirstChunk: isFirstChunk, header: fileHeader))
             isFirstChunk = false
@@ -331,6 +344,7 @@ public struct JSONLBackfillReader: Sendable {
         }
         await flush(pending, write: write, into: &summary)
         summary.linesOverLimit += lines.linesOverLimit
+        summary.slicesNotText += slicesNotText
         let end: FileEnd
         switch reader.end {
         case .clean?, nil: end = lines.hasUnfinishedRecord ? .unfinishedLastRecord : .clean
@@ -342,7 +356,8 @@ public struct JSONLBackfillReader: Sendable {
             summary.filesUnreadable += 1
         }
         summary.files.append(FileRead(path: reader.path, header: fileHeader, end: end,
-                                      linesOverLimit: lines.linesOverLimit))
+                                      linesOverLimit: lines.linesOverLimit,
+                                      slicesNotText: slicesNotText))
     }
 
     private func flush(
