@@ -1,5 +1,6 @@
 import XCTest
 import KvotarCore
+import KvotarUI
 
 // STEP_140 (REV-77 / D-97): notification copy tests — every body says *left*. The presenter's
 // source file is compiled directly into this bundle (there is no app-hosted test target; this
@@ -143,6 +144,50 @@ final class UserNotificationPresenterTests: XCTestCase {
         let b = body(decision(.overQuota, tool: .codex, util: 100,
                               resetsAt: Date().addingTimeInterval(45 * 60 + 5)))
         XCTAssertEqual(b, "0% left · Codex CLI will block new requests. Resets in 45 min.")
+    }
+
+    // The notification's `% left` rounds the same figure the popover shows: `100 − used`,
+    // rounded, not the used figure truncated first. At 85.8 % used the popover says 14%.
+    func testFractionalReadingRoundsLikeThePopover() {
+        let reset = Date().addingTimeInterval(11 * 60)
+        XCTAssertTrue(body(decision(.atRisk, util: 85.8, runway: 11.4, resetsAt: reset))
+            .hasPrefix("14% left · "), "85.8")
+        XCTAssertTrue(body(decision(.atRisk, util: 57.6, runway: 11.4, resetsAt: reset))
+            .hasPrefix("42% left · "), "57.6")
+    }
+
+    // Every body that prints the level prints the popover's own string for it, so the two can
+    // never round apart again (including the boundaries: just below one percent left, just above
+    // nothing used, and past the limit).
+    func testEveryLevelBodyPrintsThePopoversFigure() {
+        let reset = Date().addingTimeInterval(45 * 60 + 5)
+        for util in [85.8, 57.6, 99.6, 0.4, 104.3] {
+            let left = "\(Fmt.percentLeft(util)) left"
+            let bodies: [(String, String)] = [
+                ("at risk", body(decision(.atRisk, util: util, runway: 11.4, resetsAt: reset))),
+                ("bad timing", body(decision(.badTiming, util: util, resetsAt: reset))),
+                ("over quota", body(decision(.overQuota, variant: "case_3", util: util,
+                                             resetsAt: reset))),
+                ("over quota case 2", body(decision(.overQuota, variant: "case_2", util: util,
+                                                    resetsAt: reset, credits: 3.2))),
+                ("over quota Codex", body(decision(.overQuota, tool: .codex, util: util,
+                                                   resetsAt: reset))),
+                ("off machine Claude", body(decision(.offMachineBurn, util: util,
+                                                     resetsAt: reset))),
+                ("off machine Codex", body(decision(.offMachineBurn, tool: .codex, util: util,
+                                                    resetsAt: reset))),
+            ]
+            for (name, b) in bodies {
+                XCTAssertTrue(b.contains(left + " "), "\(name) at \(util): \(b)")
+            }
+        }
+    }
+
+    // The floor holds for a fractional reading past the limit.
+    func testFractionalOverQuotaStillSaysZeroLeft() {
+        let b = body(decision(.overQuota, variant: "case_3", util: 104.3,
+                              resetsAt: Date().addingTimeInterval(45 * 60 + 5)))
+        XCTAssertEqual(b, "0% left · hard block. Resets in 45 min.")
     }
 
     // Spec §4.1 event 6: `Likely Claude Desktop here, claude.ai, or another computer. [X]% left ·
