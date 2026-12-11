@@ -550,11 +550,16 @@ final class CompressedSessionReadingTests: XCTestCase {
         var bytes = Data(Self.text(["good"]).utf8)
         bytes.append(contentsOf: [0x62, 0xFF, 0x0A])
         try write("s.jsonl.zst", ZstdTestFrame.make(bytes))
-        let summary = await sweep(codexReader(), collector: Collector())
+        let checking = JSONLBackfillReader(roots: [root], includesCompressed: true,
+                                           checksSlicesAreText: true)
+        let summary = await sweep(checking, collector: Collector())
         XCTAssertEqual(summary.files.map(\.end), [.clean])
         XCTAssertEqual(summary.files.first?.slicesNotText, 1)
         XCTAssertEqual(summary.files.first?.readWhole, false)
         XCTAssertEqual(summary.slicesNotText, 1)
+        // A reader that does not ask (Claude's) pays for no check and counts nothing.
+        let unchecked = await sweep(codexReader(), collector: Collector())
+        XCTAssertEqual(unchecked.slicesNotText, 0)
     }
 
     /// Cancelled during the last file's write: the sweep is not reported complete. Nor is a
@@ -619,6 +624,26 @@ final class CompressedSessionReadingTests: XCTestCase {
         XCTAssertEqual(keys, ["from-pair"])
         XCTAssertFalse(summary.listingFailed)
         XCTAssertTrue(summary.complete)
+    }
+
+    /// The listing classifies a path in one lookup. A healthy archive is a session file; when
+    /// that lookup fails for a reason other than absence, the answer is unknown (the sweep is
+    /// then incomplete), never "not a session file", even if a second lookup would succeed.
+    func testKindDecidesFromOneLookup() throws {
+        let url = try write("s.jsonl.zst", ZstdTestFrame.make(Self.text(["a"])))
+        XCTAssertEqual(SessionFile.kind(url.path, roots: [root]), .session)
+        final class Calls: @unchecked Sendable { var count = 0 }
+        let calls = Calls()
+        let failsOnce: (String) -> Result<String, SessionFile.LookupError> = { path in
+            calls.count += 1
+            return calls.count == 1 ? .failure(.init(code: EACCES)) : SessionFile.resolvedChecked(path)
+        }
+        XCTAssertEqual(SessionFile.kind(url.path, roots: [root], resolving: failsOnce), .unknown)
+        XCTAssertEqual(calls.count, 1, "one lookup")
+        XCTAssertEqual(SessionFile.kind(url.path, roots: [root], resolving: failsOnce), .session)
+        XCTAssertEqual(
+            SessionFile.kind(url.path, roots: [root], resolving: { _ in .failure(.init(code: ELOOP)) }),
+            .notSession)
     }
 
     /// A root that cannot be looked up for a reason other than its absence (a folder on its path

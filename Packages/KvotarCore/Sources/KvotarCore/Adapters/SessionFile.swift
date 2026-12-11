@@ -43,20 +43,39 @@ public enum SessionFile {
     public enum Kind: Equatable, Sendable { case session, notSession, unknown }
 
     public static func kind(_ path: String, roots: [URL]?) -> Kind {
+        kind(path, roots: roots, resolving: resolvedChecked)
+    }
+
+    /// `kind` in one lookup of the path: every answer comes from the same resolution, so a
+    /// failed lookup stays unknown and a regular file found under a root is a session file.
+    /// `resolving` is replaceable by tests, to make the lookup fail the way a folder that cannot
+    /// be entered does.
+    static func kind(_ path: String, roots: [URL]?,
+                     resolving: (String) -> Result<String, LookupError>) -> Kind {
         var link = stat()
         guard lstat(path, &link) == 0 else { return isMissing(errno) ? .notSession : .unknown }
-        if resolve(path, roots: roots) != nil { return .session }
-        // The entry exists but did not resolve to a session file: plainly not one when its
-        // target is gone, a link loop, or not a regular file under the roots; unknown when the
-        // lookup itself failed.
-        guard let target = resolved(path) else { return isMissing(errno) ? .notSession : .unknown }
+        let target: String
+        switch resolving(path) {
+        case .success(let found): target = found
+        case .failure(let error): return isMissing(error.code) ? .notSession : .unknown
+        }
         var info = stat()
         guard stat(target, &info) == 0 else { return isMissing(errno) ? .notSession : .unknown }
         guard (info.st_mode & S_IFMT) == S_IFREG else { return .notSession }
         switch inside(target, roots: roots) {
         case .failure: return .unknown
-        case .success: return .notSession
+        case .success(true): return .session
+        case .success(false): return .notSession
         }
+    }
+
+    /// The `errno` a path lookup stopped with.
+    struct LookupError: Error, Equatable { let code: Int32 }
+
+    /// `resolved`, with the error that stopped it.
+    static func resolvedChecked(_ path: String) -> Result<String, LookupError> {
+        if let target = resolved(path) { return .success(target) }
+        return .failure(LookupError(code: errno))
     }
 
     /// Whether the resolved `target` lies under one of the resolved roots; a failure when a
