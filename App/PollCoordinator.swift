@@ -2791,14 +2791,18 @@ final class PollCoordinator {
     /// catch-up as done, so a retry cannot start from a narrower range.
     private func zstCatchUpCutoff(store: SQLiteStore, cutoff: Date,
                                   now: Date) async -> (cutoff: Date, stored: Bool)? {
-        guard let done = try? await store.readSetting(key: Self.zstCatchUpDoneKey) else {
-            // Not known whether it is done: read archives in the routine range only, and
-            // record nothing.
+        let done: String?
+        let kept: String?
+        do {
+            done = try await store.readSetting(key: Self.zstCatchUpDoneKey)
+            kept = try await store.readSetting(key: Self.zstCatchUpCutoffKey)
+        } catch {
+            // Not known whether it is done, or from where: read archives in the routine range
+            // only, and record nothing.
             return nil
         }
         guard done == nil else { return nil }
-        let kept = (try? await store.readSetting(key: Self.zstCatchUpCutoffKey))
-        if let value = kept ?? nil, let seconds = Int(value) {
+        if let kept, let seconds = Int(kept) {
             return (Date(timeIntervalSince1970: TimeInterval(seconds)), true)
         }
         let bound = min(cutoff, now.addingTimeInterval(-Self.backfillHorizon))
