@@ -66,10 +66,11 @@ final class ClaudeLocalAdapterBackfillTests: XCTestCase {
     }
 
     /// Claude's backfill has no line limit: its countable line is a whole assistant message,
-    /// and one far longer than the limit Codex's reader applies in its tests, and longer than a
-    /// read chunk, is still counted.
+    /// and one longer than the cap Codex's reader applies in production
+    /// (`JSONLBackfillReader.codexLineLimit`), and longer than a read chunk, is still counted.
+    /// Wiring the Codex cap into Claude would skip it.
     func testLongAssistantRecordIsCounted() async throws {
-        let content = String(repeating: "c", count: 3 << 20)
+        let content = String(repeating: "c", count: JSONLBackfillReader.codexLineLimit + (1 << 20))
         let long = #"{"type":"assistant","sessionId":"s1","requestId":"req-long","timestamp":"2026-07-05T08:00:00.000Z","cwd":"/home/u/proj","isSidechain":false,"message":{"id":"m-long","model":"claude-sonnet-4-6","content":[{"type":"text","text":"\#(content)"}],"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":20,"cache_read_input_tokens":10}}}"# + "\n"
         try Data((long + assistantLine(request: "req-2", timestamp: "2026-07-05T08:05:00.000Z")).utf8)
             .write(to: root.appendingPathComponent("proj/session.jsonl"))
