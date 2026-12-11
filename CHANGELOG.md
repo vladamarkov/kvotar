@@ -5,6 +5,9 @@ the line of their change.
 
 ## Unreleased
 
+- A notification and the popover now show the same `% left` for a limit; the notification could
+  read one percent higher.
+
 ## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
 
 - Resting the pointer on `By product` in `Usage breakdown` shows a card saying what the product

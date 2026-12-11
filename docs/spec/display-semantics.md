@@ -130,7 +130,7 @@ bare row value).
 
 **One rounding for one figure.** A row and the card that explains it, and a notification and the
 popover, must print the same figure the same way, so they all call `Fmt.percent` /
-`Fmt.percentNumber`. Notifications break this today (see Known gaps).
+`Fmt.percentNumber`. A notification's `% left` calls `Fmt.percentLeft`, as the popover does.
 
 Digits are tabular (monospaced) wherever numbers sit in rows or the menu bar, so the width does not
 jump as values change.
@@ -310,10 +310,10 @@ so two surfaces showing one fact call one function.
 | `UserNotificationPresenter` | Notification titles and bodies | `App/UserNotificationPresenter.swift` |
 | `CLIFormat` | The CLI `status` line | `Packages/KvotarCLI/Sources/KvotarCLI/CLIFormat.swift` |
 
-`Fmt` is internal to `KvotarUI` except `percent`, `daysLong`, `monthDay` and `money`, which the
-notification presenter uses so an alert and the popover round and name a figure the same way. The
-CLI cannot depend on `KvotarUI`, so `CLIFormat` restates a small slice of the grammar; it drifts
-(see Known gaps).
+`Fmt` is internal to `KvotarUI` except `percent`, `percentLeft`, `daysLong`, `monthDay` and
+`money`, which the notification presenter uses so an alert and the popover round and name a figure
+the same way. The CLI cannot depend on `KvotarUI`, so `CLIFormat` restates a small slice of the
+grammar; it drifts (see Known gaps).
 
 **Cross-surface agreement.** When two surfaces must agree, they call one function rather than each
 deriving the answer: the menu-bar runway and the popover verdict read one exhaustion decision
@@ -343,7 +343,6 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 | `0% left` before the stop | Plain rounding prints `0%` above 99.5 % used while the limit is not reached | Decided 3: `<1%` until usage reaches 100 %, in `Fmt.remaining`, with tests |
 | Red row boundary: `>` or `≥` 85 | `Fmt.thresholdDot` turns red **above** 85 % used, matching the row-colour table in the record; the record for the low-allowance repaint says `≥ 85`. The one function paints every primary, weekly and per-model row dot and the low-allowance repaint | Keep `> 85` and correct the low-allowance wording. If `≥ 85` is wanted, change `thresholdDot` itself, never `lowAllowanceDot` alone, so the boundary stays single |
 | Stale rows keep their colour | The weekly row greys while stale (2026-12-08); the five-hour and model rows still take their threshold dot, so a stale 90 %-used five-hour row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
-| Notification percent truncates | `coreBody` prints `100 − Int(utilization)`; the popover rounds `100 − utilization`. At 57.6 % used the alert says `43% left`, the menu bar `42%`. Visible only on fractional inputs (monthly meters, recomputed figures) | Use `Fmt.percentLeft` in `coreBody` |
 | Notification clock | `resetTime` uses the system short time style; `weekdayClock`, `Fmt.clock` and `CLIFormat.clock` use a 12-hour form | Decided 1: one formatter that follows the Mac's 12/24-hour setting on every human-facing surface; CLI JSON stays fixed |
 | Unknown reset in notifications | A missing reset prints `a few min` (`resetIn`) or `Resets at reset time.` (`resetTime`): an invented or empty claim | Drop the reset clause when the reset is unknown |
 | `tomorrow` on a non-adjacent day | `Fmt.clockDay` adds `tomorrow` to any future date that is not today and under 48 hours, so Monday 23:00 → Wednesday 22:00 reads `10:00 pm tomorrow` | Check for the next calendar day; otherwise use `monthDay` |
