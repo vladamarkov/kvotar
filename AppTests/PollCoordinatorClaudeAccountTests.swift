@@ -730,7 +730,7 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(ownerB, accountB.rawValue)
         XCTAssertNil(ownerU)
         let claudeStamp = try await store.readSetting(key: "jsonl_account_tag_done_claude")
-        let codexStamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        let codexStamp = try await store.readSetting(key: "jsonl_account_tag_done_codex_v2")
         XCTAssertNotNil(claudeStamp)
         XCTAssertNil(codexStamp)
         XCTAssertEqual(refreshes, 1)

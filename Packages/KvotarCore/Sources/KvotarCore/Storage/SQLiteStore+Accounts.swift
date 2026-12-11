@@ -70,10 +70,18 @@ extension SQLiteStore {
     }
 
     /// The `settings` key the tool's one-time pass over its past session files writes when it
-    /// is complete (`jsonl_account_tag_done_codex`, `jsonl_account_tag_done_claude`). Before it,
-    /// a session with no owner may still be another account's.
+    /// is complete (`jsonl_account_tag_done_codex_v2`, `jsonl_account_tag_done_claude`). Before
+    /// it, a session with no owner may still be another account's.
+    ///
+    /// Codex's key has a second version: the pass first ran over plain `.jsonl` files only, and
+    /// sessions Codex had already compressed (`.jsonl.zst`) were never read for their owner. The
+    /// new key makes the pass run once more on upgrade, now reading those files too; the first
+    /// key stays behind in `settings`, unused.
     public static func sessionOwnerPassKey(tool: Tool) -> String {
-        "jsonl_account_tag_done_\(tool.rawValue)"
+        switch tool {
+        case .codex: "jsonl_account_tag_done_codex_v2"
+        case .claude: "jsonl_account_tag_done_claude"
+        }
     }
 
     /// The tool's first identified account: the `known_accounts` row of kind `identified` written

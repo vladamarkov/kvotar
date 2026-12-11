@@ -46,7 +46,9 @@ public struct SessionOwnerSummary: Sendable {
 /// shared by both tools: each supplies how one file is read for its owners.
 ///
 /// Every `.jsonl` file under the roots is visited, whatever its modification time and whatever
-/// the backfill watermark says. Owners are handed to `write` in batches of up to `batchSize`;
+/// the backfill watermark says. With `compressed` (Codex) a `.jsonl.zst` is a session file too:
+/// one path per session is listed, the `.jsonl` when it is a session file, else the
+/// `.jsonl.zst`, and `read` is expected to open the other form when the listed one is gone. Owners are handed to `write` in batches of up to `batchSize`;
 /// `write` returns false when it could not store a batch. Where two files name the same session,
 /// the first file read gives its owner (the store never replaces a stored owner either). Touches
 /// no token count, so it can run beside the live watcher, and it can be stopped and run again.
@@ -64,6 +66,7 @@ public enum SessionOwnerPass {
         roots: [URL],
         batchSize: Int = 500,
         refindsByName: Bool = false,
+        compressed: Bool = false,
         beforeRead: (@Sendable (String) -> Void)? = nil,
         read: (String) -> SessionOwnerRead,
         write: @Sendable ([String: AccountKey]) async -> Bool
@@ -84,7 +87,7 @@ public enum SessionOwnerPass {
                 pending.removeAll()
             }
         }
-        let listing = sessionFiles(under: roots)
+        let listing = sessionFiles(under: roots, compressed: compressed)
         summary.listingFailed = listing.failed
         for path in listing.paths {
             // A cancelled task stops between files, so whoever waits for the pass is released.
@@ -100,9 +103,12 @@ public enum SessionOwnerPass {
         }
         if !notOpened.isEmpty, !summary.stopped {
             // Where each of those file names is now, under any root.
-            let again = sessionFiles(under: roots)
+            let again = sessionFiles(under: roots, compressed: compressed)
             if again.failed { summary.listingFailed = true }
-            let byName = Dictionary(grouping: again.paths) { ($0 as NSString).lastPathComponent }
+            // By the plain name, so a session found again under either form is the same one.
+            let byName = Dictionary(grouping: again.paths) {
+                SessionFile.plainPath(($0 as NSString).lastPathComponent)
+            }
             // A file gone from its place may be a new name in the second listing (a rename
             // inside the root). Unless it is found again by its name, a path the first listing
             // did not have was not read: the pass is not known to be whole.
@@ -110,13 +116,13 @@ public enum SessionOwnerPass {
             var unseen = Set(again.paths.filter { !listed.contains($0) })
             for path in notOpened {
                 // Still in its place: this very file could not be read.
-                var info = stat()
-                if lstat(path, &info) == 0 || (errno != ENOENT && errno != ENOTDIR) {
+                if Self.stillThere(path, compressed: compressed) {
                     summary.filesUnreadable += 1
                     continue
                 }
                 let candidates = refindsByName
-                    ? byName[(path as NSString).lastPathComponent] ?? [] : []
+                    ? byName[SessionFile.plainPath((path as NSString).lastPathComponent)] ?? []
+                    : []
                 var outcome: SessionOwnerRead = .notOpened
                 for candidate in candidates {
                     unseen.remove(candidate)
@@ -129,7 +135,7 @@ public enum SessionOwnerPass {
                 case .readFailed: summary.filesUnreadable += 1
                 case .notOpened:
                     let stillThere = candidates.contains {
-                        FileManager.default.fileExists(atPath: $0)
+                        Self.stillThere($0, compressed: compressed)
                     }
                     if stillThere { summary.filesUnreadable += 1 } else { summary.filesGone += 1 }
                 }
@@ -140,12 +146,25 @@ public enum SessionOwnerPass {
         return summary
     }
 
+    /// True when `path`, or with `compressed` its other form, still has an entry in its folder.
+    private static func stillThere(_ path: String, compressed: Bool) -> Bool {
+        var names = [path]
+        if compressed, let sibling = SessionFile.siblingPath(path) { names.append(sibling) }
+        return names.contains { name in
+            var info = stat()
+            return lstat(name, &info) == 0 || (errno != ENOENT && errno != ENOTDIR)
+        }
+    }
+
     /// Every `.jsonl` path under the roots, whatever its modification time; hidden files and
     /// folders are skipped, as the watcher skips them, and so is anything that is not a session
     /// file (`SessionFile`): a special file, or a link that leaves the root. A root that does not exist contributes
     /// nothing. Any other answer that leaves the root unlisted — it cannot be looked up (a parent
     /// that cannot be entered), it is not a folder, or it cannot be listed in full — sets `failed`.
-    static func sessionFiles(under roots: [URL]) -> (paths: [String], failed: Bool) {
+    /// With `compressed`, one path per session across its two forms: the `.jsonl` when it is a
+    /// session file, else the `.jsonl.zst`.
+    static func sessionFiles(under roots: [URL],
+                             compressed: Bool = false) -> (paths: [String], failed: Bool) {
         final class Failure: @unchecked Sendable { var seen = false }
         let failure = Failure()
         var paths: [String] = []
@@ -165,15 +184,28 @@ public enum SessionOwnerPass {
                 failure.seen = true
                 continue
             }
-            for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+            var archives: [String] = []
+            var plain: Set<String> = []
+            for case let url as URL in enumerator {
+                let isPlain = url.pathExtension == "jsonl"
+                guard isPlain || (compressed && SessionFile.isCompressedName(url.path))
+                else { continue }
                 switch SessionFile.kind(url.path, roots: [root]) {
-                case .session: paths.append(url.path)
+                case .session:
+                    if isPlain {
+                        paths.append(url.path)
+                        plain.insert(url.path)
+                    } else {
+                        archives.append(url.path)
+                    }
                 case .notSession: continue
                 // A path that could not be looked up may be a session file: the listing is
                 // not known to be whole.
                 case .unknown: failure.seen = true
                 }
             }
+            // An archive stands for its session only when the plain file is not a session file.
+            paths += archives.filter { !plain.contains(SessionFile.plainPath($0)) }
         }
         return (paths, failure.seen)
     }

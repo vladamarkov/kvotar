@@ -557,7 +557,8 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             let after = try toolReport(await reader.report(now: now))
             XCTAssertEqual(after.totalTokens, 8_000)
         }
-        XCTAssertEqual(SQLiteStore.sessionOwnerPassKey(tool: .codex), "jsonl_account_tag_done_codex")
+        XCTAssertEqual(SQLiteStore.sessionOwnerPassKey(tool: .codex),
+                       "jsonl_account_tag_done_codex_v2")
         XCTAssertEqual(SQLiteStore.sessionOwnerPassKey(tool: .claude),
                        "jsonl_account_tag_done_claude")
     }
