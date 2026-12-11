@@ -63,6 +63,7 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// The sites of the product view's tagged elements: constant, or by position, never a
     /// product's name or figure.
     public static let byProjectButtonSite = "view switch by project"
+    public static let byProductButtonSite = "view switch by product"
     public static let productBarSite = "product bar"
     public static let productTotalSite = "product total"
     public static func productRowSite(_ index: Int) -> String { "product row \(index + 1)" }
@@ -473,6 +474,7 @@ public struct LocalActivitySection: Sendable, Equatable {
     /// Whether `target` is one of the targets `drawsProductTarget` answers for.
     public static func ownsProductTarget(_ target: ExplanationTarget) -> Bool {
         if target.element == .byProject { return target.site == byProjectButtonSite }
+        if target.element == .byProduct { return target.site == byProductButtonSite }
         return [.productTotal, .productAgent, .productLessThanOne,
                 .productNotReported].contains(target.element)
     }
@@ -488,6 +490,7 @@ public struct LocalActivitySection: Sendable, Equatable {
         if element == .byProject, target.site == Self.byProjectButtonSite {
             return viewSwitch != nil && byProjectCard != nil
         }
+        if element == .byProduct { return viewSwitch != nil }
         guard view == .product, let productView else { return false }
         switch target.site {
         case Self.productBarSite: return element == .productTotal && productView.totalCard != nil

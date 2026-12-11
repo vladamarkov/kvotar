@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+- Resting the pointer on `By product` in `Usage breakdown` shows a card saying what the product
+  split counts, like the one on `By project`.
 - The Claude and Codex popovers have a compact layout. The limit the menu bar warns about leads,
   with its reset date and time left once; every other limit, including each Fable or Spark
   window, is a row that says how much is `left` and stays visible with everything else closed. A

@@ -84,7 +84,7 @@ item 32 on 2026-12-08. **All seven steps, A to G, are built,** on one branch, in
     nothing can be shown there until the week ends.
 29. **A view switch segment's click has one job, switching the view** (maintainer,
     2026-12-07). A click on `By project` or `By product` only selects the view and pins
-    nothing; the `By project` card shows on hover only. Pinning on rows, the total, the bar and
+    nothing; the `By project` and `By product` cards show on hover only. Pinning on rows, the total, the bar and
     the heading is unchanged. Reason: in the real popover a click that also opened a card read
     as two actions for one click.
 30. **One clock style per screen** (maintainer, 2026-12-07). The product view's times, the
@@ -307,7 +307,7 @@ the rows of the chosen view.
   It is not kept across a relaunch.
 - **A click on either segment only selects its view; it pins nothing** (Decided 29). Resting
   on `By project` peeks its card (the `By project` card in [Hover cards](#hover-cards)) at the
-  button's own site. `By product` has no card.
+  button's own site; resting on `By product` peeks its card (E-31) the same way.
 - **With the off switch off** there is no switch and the project view is drawn in every period
   ([The off switch](#the-off-switch)).
 - **Whether a period has a split is decided by what was received or saved** for that account and
@@ -755,6 +755,8 @@ the existing ones. `[agent]` is
 | The title, on `This month`, Codex | **Usage breakdown.** Credits used in this billing cycle, from your account. Tokens and threads are Codex work on this Mac since the reset. Elsewhere is an estimate. |
 | The summary line | **On this Mac.** [agent] work on this Mac, read from its session files. Shows tokens and sessions, not percent of the limit. Other computers are not included. (Codex: `threads` for `sessions`.) |
 | `PROJECTS · TOKENS`, and the `By project` button | **By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit. |
+| The `By product` button (Claude) | **By product.** Anthropic's split of the weekly limit: each row is a percent of the whole limit, across every computer and app signed in to this account. |
+| The `By product` button (Codex) | **By product.** OpenAI's report for a finished week: each row is a percent of that week's limit, across every computer signed in to this account. |
 | The Elsewhere row, a window estimate | **Elsewhere.** The account meter rose when Kvotar saw no [agent] activity on this Mac. It can miss usage elsewhere while you're coding here. *Estimate · of the 5-hour limit* (on `This week`: *of the weekly limit*) |
 | The Elsewhere row, `—` | **Elsewhere.** Kvotar doesn't have a current estimate for this window. |
 | The Elsewhere row, monthly, Claude | **Elsewhere.** Money spent while Kvotar saw no Claude Code work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here. |

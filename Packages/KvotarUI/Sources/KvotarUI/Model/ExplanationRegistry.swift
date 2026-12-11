@@ -91,6 +91,8 @@ public enum ExplanationElement: String, CaseIterable, Sendable, Hashable {
     case productLessThanOne
     /// E-30 — a product row reading `— not reported`. Whole card `·notReported`.
     case productNotReported
+    /// E-31 — the `By product` button of the view switch, on hover only, like E-26's button.
+    case byProduct
 
     /// The spec's row ID (`E-01` …), for tests and logs.
     public var specID: String {
@@ -317,6 +319,11 @@ public enum ExplanationRegistry {
 
         case (.byProject, .claude), (.byProject, .codex):
             return "**By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit."
+
+        case (.byProduct, .claude):
+            return "**By product.** Anthropic's split of the weekly limit: each row is a percent of the whole limit, across every computer and app signed in to this account."
+        case (.byProduct, .codex):
+            return "**By product.** OpenAI's report for a finished week: each row is a percent of that week's limit, across every computer signed in to this account."
 
         case (.productTotal, _), (.productAgent, _), (.productLessThanOne, _),
              (.productNotReported, _):

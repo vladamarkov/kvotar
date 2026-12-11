@@ -101,8 +101,8 @@ gesture; two timings would make them disagree.
   `HeaderSectionView`)
 - **Click to pin.** A click pins the card; a second click on the same element releases it; a click
   on another element pins that one instead. While a card is pinned, no peek opens. One
-  exception: the `By project` segment of the usage breakdown's view switch, whose click only
-  switches the view, so its card is hover-only (maintainer, 2026-12-07;
+  exception: the `By project` and `By product` segments of the usage breakdown's view switch, whose
+  click only switches the view, so their cards are hover-only (maintainer, 2026-12-07;
   [usage breakdown, Decided 29](usage-breakdown.md#decided)). Since item 14 the `Usage breakdown`
   title row toggles its section, and its card lives on the info button beside the title, which
   shows it on hover and pins it on click. Every explained element also offers the card as an
@@ -236,6 +236,7 @@ element each tagged place carries, and its live line.
 | E-28 Coding agent | A `Claude Code`, `Codex CLI`, `Codex desktop` or `Codex exec` product row with an ordinary value, a whole percent | The whole card `E-28·agent`, with the product's name |
 | E-29 Less than one | A Claude product row reading `<1%` for a reported 0 % beside a usage share above zero | The whole card `E-29·lessThanOne`, with the name and the share |
 | E-30 Not reported | A product row reading `— not reported` | The whole card `E-30·notReported`, with the name |
+| E-31 By product | The `By product` button of the usage breakdown's view switch, on hover only like the `By project` button ([usage breakdown, Decided 29](usage-breakdown.md#decided)) | — |
 
 Section titles are never explainable, with one exception: the usage breakdown's title, which
 opens its E-25 card on every period; a week's card (`E-25·week`, `ExplanationRegistry.breakdownWeekCard`) says what the week is with its dates — `This week` the account's current weekly quota cycle up to its reset, `Last week` the previous cycle (Codex: the latest finished week Kvotar knows of), an assumed `Last week` said to be assumed — then what each drawn view counts, the selected view first: Claude's `By product` as a percent of the whole weekly limit across every computer and app, Codex's as OpenAI's report for that finished week in percent of that week's limit, and `By project` as tokens recorded on this Mac. With no view switch it names no provider split. A row with no element is inert: an
@@ -366,6 +367,7 @@ that tool. `[name]` is a placeholder the formatter fills.
 | **E-28·agent** | A coding-agent product row with an ordinary value — the whole card | **[product].** Reported by Anthropic. Includes [product] on every computer signed in to this account. | **[product].** Reported by OpenAI. Includes [product] on every computer signed in to this account. |
 | **E-29·lessThanOne** | A Claude `<1%` product row for a reported 0% beside a usage share above zero — the whole card | **[product].** Anthropic reported 0% of the weekly limit and [share]% of this week's usage. | — |
 | **E-30·notReported** | A `— not reported` product row — the whole card | **[product].** Anthropic sent no figure for this product. | **[product].** OpenAI sent no figure for this product. |
+| **E-31** | `By product` button of the usage breakdown's view switch | **By product.** Anthropic's split of the weekly limit: each row is a percent of the whole limit, across every computer and app signed in to this account. | **By product.** OpenAI's report for a finished week: each row is a percent of that week's limit, across every computer signed in to this account. |
 
 **How the test reads it.** `ExplanationRegistryTests` loads the fixture from the test bundle,
 keeps every line that starts `| **E-`, and splits each on ` | ` into four cells. Then:

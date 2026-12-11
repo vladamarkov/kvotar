@@ -113,9 +113,9 @@ final class ExplanationRegistryTests: XCTestCase {
         .verdictDetail, .breakdownTitle, .productTotal, .productAgent, .productLessThanOne,
         .productNotReported]
 
-    func testSpecTableHasTwentyFourFixedRowsAndTheIDsMatch() throws {
+    func testSpecTableHasTwentyFiveFixedRowsAndTheIDsMatch() throws {
         let rows = fixedRows(try spec())
-        XCTAssertEqual(rows.count, 24)
+        XCTAssertEqual(rows.count, 25)
         XCTAssertEqual(Set(rows.keys),
                        Set(ExplanationElement.allCases.map(\.specID))
                         .subtracting(["E-08", "E-25"]).subtracting(Self.productElementIDs))
@@ -578,6 +578,8 @@ final class ExplanationRegistryTests: XCTestCase {
         XCTAssertEqual(ExplanationElement.productAgent.specID, "E-28")
         XCTAssertEqual(ExplanationElement.productLessThanOne.specID, "E-29")
         XCTAssertEqual(ExplanationElement.productNotReported.specID, "E-30")
-        XCTAssertEqual(ExplanationElement.allCases.count, 30)
+        // Appended for the `By product` button of the view switch.
+        XCTAssertEqual(ExplanationElement.byProduct.specID, "E-31")
+        XCTAssertEqual(ExplanationElement.allCases.count, 31)
     }
 }

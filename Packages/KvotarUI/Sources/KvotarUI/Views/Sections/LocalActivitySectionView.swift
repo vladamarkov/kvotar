@@ -169,12 +169,14 @@ struct LocalActivitySectionView: View {
     }
 
     /// `By product | By project`, drawn as a segmented control like the period switch. Each
-    /// segment is its own target so the `By project` one can carry its card (E-26) at its own
+    /// segment is its own target so each can carry its card (`By project`: E-26) at its own
     /// site, on hover only: resting on it peeks, and its click only selects the project view
-    /// (`AppViewModel.selectView`). `By product` has no card; its click only selects.
+    /// (`AppViewModel.selectView`). `By product` carries its card (E-31) the same way.
     private var viewSwitch: some View {
         HStack(spacing: 2) {
             viewSegment(.product, label: LocalActivitySection.byProductLabel)
+                .explainable(.byProduct, site: LocalActivitySection.byProductButtonSite,
+                             body: card(.byProduct), pinsOnClick: false)
             viewSegment(.project, label: LocalActivitySection.byProjectLabel)
                 .explainable(.byProject, site: LocalActivitySection.byProjectButtonSite,
                              body: explanation == nil ? nil : section.byProjectCard,

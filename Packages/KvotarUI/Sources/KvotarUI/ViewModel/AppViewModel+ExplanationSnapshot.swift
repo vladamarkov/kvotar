@@ -244,6 +244,10 @@ private struct ExplanationWalk {
             add(.breakdownTitle, site: LocalActivitySection.titleSite, label: nil,
                 value: section.title, live: nil, card: card)
         }
+        if section.viewSwitch != nil {
+            add(.byProduct, site: LocalActivitySection.byProductButtonSite,
+                label: LocalActivitySection.byProductLabel, value: "", live: nil)
+        }
         if section.viewSwitch != nil, let card = section.byProjectCard {
             add(.byProject, site: LocalActivitySection.byProjectButtonSite,
                 label: LocalActivitySection.byProjectLabel, value: "", live: nil, card: card)
