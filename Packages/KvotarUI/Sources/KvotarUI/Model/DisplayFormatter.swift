@@ -3022,7 +3022,8 @@ public enum Fmt {
 
     /// `remaining` as the displayed string — `42%` for a utilization of 58, `0%` for anything at
     /// or past 100. Rates, deltas, shares and the monthly money row keep calling `percent`.
-    static func percentLeft(_ util: Double) -> String { percent(remaining(util)) }
+    /// `public` so a notification's `% left` rounds the same figure the popover shows.
+    public static func percentLeft(_ util: Double) -> String { percent(remaining(util)) }
 
     /// The bare rounded number `percent` prints, sign stripped. The §5.2 live templates write
     /// their own sign after the placeholder — `[used]% used`, `≈[off]%` — so filling one with

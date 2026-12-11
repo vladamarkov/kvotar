@@ -296,7 +296,7 @@ final class UserNotificationPresenter: NSObject, NotificationPresenter, UNUserNo
     }
 
     private static func coreBody(for d: NotificationDecision) -> String {
-        let pct = d.utilizationPct.map { "\(max(0, 100 - Int($0)))% left" }
+        let pct = d.utilizationPct.map { "\(Fmt.percentLeft($0)) left" }
         switch d.eventType {
         case .atRisk:
             let left = d.runwayMinutes.map { "runs out in ~\(runwayIn($0)) at this pace" } ?? "at risk"
