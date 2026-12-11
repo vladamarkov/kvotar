@@ -58,7 +58,8 @@ What this page does **not** own:
 ## What the CLI is
 
 - **A separate Swift package executable, `kvotar`, not part of the app.** It depends on
-  `KvotarCore`, swift-argument-parser and GRDB, nothing else. Reason: the app's build stays
+  `KvotarCore`, swift-argument-parser and GRDB, nothing else (and, through `KvotarCore`, the zstd
+  decoder the app uses for compressed Codex session logs). Reason: the app's build stays
   independent of it, and with no dependency on the adapters it cannot call a provider or read a
   credential. (`Packages/KvotarCLI/Package.swift`; [ARCHITECTURE.md](../../ARCHITECTURE.md#the-cli))
 - **It reads what the running app saved; it never fetches.** `status` reports the newest saved

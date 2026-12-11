@@ -390,7 +390,7 @@ The keys in use, by owner:
 | `last_open_snapshot_<tool>` (`.<account key>`) | [explanations](explanations.md) |
 | `monthly_attrib_accum_<tool>` (`.<account key>`) | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | `usage_breakdown_products_enabled`: absent is on, `false` is off, any other value is on; one value for the whole app | [usage breakdown](usage-breakdown.md#the-off-switch) |
-| `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_<tool>` | [Local usage](local-usage.md) |
+| `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_claude`, `jsonl_account_tag_done_codex_v2` (the owner pass; `jsonl_account_tag_done_codex`, its first version, stays unused), `jsonl_zst_catchup_done_codex` and `jsonl_zst_catchup_cutoff_codex` (the one-time read of compressed Codex sessions and its stored lower bound, kept unused once done) | [Local usage](local-usage.md) |
 
 The notification preferences and `poll_cooldown_until.<tool>` stay per tool. A key written before
 accounts were tracked keeps its plain name and is read by no account; the four notification keys

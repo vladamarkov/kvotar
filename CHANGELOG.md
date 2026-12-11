@@ -5,6 +5,9 @@ the line of their change.
 
 ## Unreleased
 
+- Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period
+  figures can rise once after this update.
+
 ## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
 
 - Resting the pointer on `By product` in `Usage breakdown` shows a card saying what the product

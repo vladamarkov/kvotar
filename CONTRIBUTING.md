@@ -108,5 +108,5 @@ like the rest of the repository. The name "Kvotar" is reserved for official rele
 [TRADEMARK.md](TRADEMARK.md).
 
 There is no `NOTICE` file. Apache-2.0 asks for one only when the work already carries one, and none
-of the bundled third-party components (Sparkle, GRDB.swift, swift-argument-parser, whose licenses are
-in `Resources/THIRD_PARTY_NOTICES`) ships a NOTICE file.
+of the bundled third-party components (Sparkle, GRDB.swift, Zstandard, swift-argument-parser, whose
+licenses are in `Resources/THIRD_PARTY_NOTICES`) ships a NOTICE file.

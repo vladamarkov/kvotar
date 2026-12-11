@@ -168,6 +168,11 @@ pins the version. A Sparkle upgrade changes this pin and the version named in
 `Resources/THIRD_PARTY_NOTICES` together. Only the `Kvotar` target links Sparkle; the `KvotarTests`
 target compiles app sources without it.
 
+The zstd library, which reads compressed Codex session logs, is a dependency of `KvotarCore`, pinned
+with `exact:` in `Packages/KvotarCore/Package.swift` and recorded in each package's
+`Package.resolved`. An upgrade changes that pin and the version named in
+`Resources/THIRD_PARTY_NOTICES` together.
+
 `make check` allows the feed's host only in `App/Info.plist` (R3 in
 [safety checks](../safety-checks.md#static-checks-make-check)).
 
