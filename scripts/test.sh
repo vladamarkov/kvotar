@@ -52,7 +52,12 @@ run_suite() {
             RC=$?
         fi
     else
-        if swift test --package-path "Packages/$suite" --scratch-path "$BUILD/$suite" \
+        # One scratch folder for all five packages: they share KvotarCore and its dependencies,
+        # and a folder each compiled that shared code five times. --force-resolved-versions
+        # keeps each package on its own Package.resolved: without it, a package that finds
+        # another's checkout in the shared folder resolves again and rewrites its lock file.
+        if swift test --package-path "Packages/$suite" --scratch-path "$BUILD/packages" \
+            --force-resolved-versions \
             > "$log" 2>&1; then
             RC=0
         else

@@ -21,8 +21,8 @@ struct ToolStatus {
 /// (REV-33), because `classify` treats a monotone-safe block as a fact with an expiry.
 enum StatusReader {
     static func read(tool: Tool, from store: SQLiteStore, now: Date = Date()) async throws -> ToolStatus {
-        // The last reading of the account the tool is on. A tool that names no account, or has
-        // none proven yet, reads its rows that name none. One read for both, so a first proof
+        // The last reading of the account the tool is on. A tool with no account proven yet
+        // reads its rows that name none. One read for both, so a first proof
         // in between cannot pair an unowned row with the new account's pointer.
         let latest = try await store.readLiveAccountsLatestPollSnapshot(tool: tool).latest
         let snapshot = latest?.snapshot

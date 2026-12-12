@@ -140,7 +140,7 @@ final class DisplayFormatterScopedLimitsTests: XCTestCase {
                                             snapshot: claudeSnapshot(scoped: [fable()]),
                                             forecast: nil, now: now)
         let group = try XCTUnwrap(state.otherLimits?.modelGroups.first { $0.name == "Fable" })
-        XCTAssertEqual(group.rows.map(\.value), ["90%"])
+        XCTAssertEqual(group.rows.map(\.value), ["90% left"])
         XCTAssertEqual(group.rows.map(\.explanation), [.scopedLimit])
     }
 

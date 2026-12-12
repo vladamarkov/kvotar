@@ -1,8 +1,8 @@
 import Foundation
 
 /// The weekly notification ladder — **50 → 25 → 10 → 0 % left** (Baseline §16, REV-106 —
-/// STEP_232; the third mark is 15 on a seven-day primary, where that tab turns red —
-/// STEP_238). The two lower rungs are shipped events (9 `limit_nearly_spent`, 3 `over_quota`);
+/// STEP_232), the same four marks for the secondary weekly and a seven-day primary (owner
+/// ruling 2026-12-08; the primary's third mark used to be 15, where Bad timing turned it red). The two lower rungs are shipped events (9 `limit_nearly_spent`, 3 `over_quota`);
 /// this type is the two upper ones, event 10 `limit_ahead_of_pace`, and the key that remembers
 /// how far down a weekly instance has already been announced.
 ///

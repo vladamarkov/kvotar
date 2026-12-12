@@ -155,6 +155,9 @@ public enum HeroReason: Hashable, Sendable {
     case stateWarning
     /// A more urgent non-primary limit was promoted over a calm primary.
     case promoted
+    /// The secondary weekly owns the menu-bar warning, so it leads the popover (owner ruling
+    /// 2026-12-08).
+    case weeklyLead(DisplayFormatter.WeeklyLead)
     /// No warning: the populated primary.
     case primaryDefault
     /// No warning and no primary: the weekly.
@@ -170,6 +173,10 @@ public struct AccountLimitSelection: Hashable, Sendable {
     public let hero: AccountLimitCandidate?
     public let heroReason: HeroReason
     public let others: [AccountLimitCandidate]
+    /// The reading's one display decision (`DisplayDecision`) the selection was made from —
+    /// carried so the header, its verdict and strip, and the rows read it rather than deciding
+    /// again. `nil` only on hand-built selections (previews, tests).
+    public let decision: DisplayDecision?
 
     /// True only when the hero is the primary window — the one series `ForecastEngine` measures
     /// (Baseline §15.2). A secondary or model hero inherits no burn and no runway.
@@ -178,10 +185,11 @@ public struct AccountLimitSelection: Hashable, Sendable {
     public static let empty = AccountLimitSelection(hero: nil, heroReason: .none, others: [])
 
     public init(hero: AccountLimitCandidate?, heroReason: HeroReason,
-                others: [AccountLimitCandidate]) {
+                others: [AccountLimitCandidate], decision: DisplayDecision? = nil) {
         self.hero = hero
         self.heroReason = heroReason
         self.others = others
+        self.decision = decision
     }
 }
 
@@ -216,8 +224,8 @@ public struct ModelLimitWarning: Equatable, Sendable {
     }
 }
 
-/// One aligned header fact — `Quota burn` → `Low · 0.3% / min` or
-/// `Not seen locally · ≈12% (est.)` — with the interval and unit it belongs to stated, so a
+/// One aligned header fact — `Quota burn` → `Low · 0.3% / min` — with the interval and unit it
+/// belongs to stated, so a
 /// five-hour figure can never be read as a weekly one (Baseline §15.2 "scope of header facts").
 public struct HeaderFact: Hashable, Sendable {
     public enum Availability: Hashable, Sendable {
@@ -314,6 +322,13 @@ public struct OtherLimitRow: Sendable, Equatable {
     /// which of three rows it meant. Never set in a block — there the blocking limit has the hero,
     /// and nothing in this section is the thing being talked about.
     public let isHighlighted: Bool
+    /// True on a stale weekly row (owner ruling 2026-12-08): the last figure, dated, in muted
+    /// ink, with a grey dot and no tier word.
+    public let isStale: Bool
+    /// A model allowance's own state in words (`Running low`, `Used up`), drawn beside its reset
+    /// so the row's colour is never the only carrier of the warning (item 14). `nil` on a quiet
+    /// row and on every account limit.
+    public let note: String?
 
     public init(id: AccountLimitID, label: String, value: String, cue: StatusDot?,
                 detail: String? = nil, reset: String?, resetAccessibilityText: String? = nil,
@@ -323,7 +338,9 @@ public struct OtherLimitRow: Sendable, Equatable {
                 explanationBridge: ExplanationLive? = nil,
                 resetExplanation: ExplanationElement? = nil,
                 isBlocked: Bool = false,
-                isHighlighted: Bool = false) {
+                isHighlighted: Bool = false,
+                isStale: Bool = false,
+                note: String? = nil) {
         self.id = id
         self.label = label
         self.value = value
@@ -338,6 +355,14 @@ public struct OtherLimitRow: Sendable, Equatable {
         self.resetExplanation = resetExplanation
         self.isBlocked = isBlocked
         self.isHighlighted = isHighlighted
+        self.isStale = isStale
+        self.note = note
+    }
+
+    /// True on a model allowance the overview draws as a tinted warning row: fresh, and at or
+    /// past the model's own warning line. The tone is the formatter's (`cue`), never the view's.
+    public var isModelWarning: Bool {
+        id.isModelWindow && !isStale && (cue == .amber || cue == .red)
     }
 }
 

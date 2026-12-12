@@ -111,6 +111,39 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    // MARK: The usage breakdown's product colours
+
+    /// A product's chip sits on the popover base and its segment on the meter track: each is a
+    /// graphical object, so 3:1 on both, in both appearances.
+    func testProductColoursReadAsGraphics() {
+        XCTAssertGreaterThanOrEqual(Theme.productPalette.count, 4)
+        for (index, colour) in Theme.productPalette.enumerated() {
+            assertReadable(colour, on: Theme.card, "product colour \(index) chip", atLeast: 3.0)
+            assertReadable(colour, on: Theme.meterTrack, "product colour \(index) segment",
+                           atLeast: 3.0)
+        }
+        XCTAssertEqual(Theme.product(Theme.productPalette.count), Theme.product(0), "cycles")
+    }
+
+    /// No product colour is, or nearly is, a status colour: a product never reads as a verdict.
+    func testNoProductColourIsAStatusColour() {
+        for dark in [false, true] {
+            for (index, colour) in Theme.productPalette.enumerated() {
+                let p = srgb(colour, dark: dark)
+                for (hue, name) in [(Theme.green, "green"), (Theme.amber, "amber"),
+                                    (Theme.red, "red"), (Theme.blue, "blue"),
+                                    (Theme.grey, "grey")] {
+                    let h = srgb(hue, dark: dark)
+                    let distance = ((p.r - h.r) * (p.r - h.r) + (p.g - h.g) * (p.g - h.g)
+                                    + (p.b - h.b) * (p.b - h.b)).squareRoot()
+                    XCTAssertGreaterThan(distance, 0.15,
+                                         "product colour \(index) is close to \(name) "
+                                         + "in \(dark ? "dark" : "light")")
+                }
+            }
+        }
+    }
+
     // MARK: Tinted boxes — each fill with its own text
 
     /// The recommendation box, the delta line and the burn pill. The fills were re-derived in
@@ -195,6 +228,13 @@ final class ThemeContrastTests: XCTestCase {
 
     /// Selection is neutral by REV-92 §4 — the active-tab underline must not be a status hue, or
     /// the tab bar starts making a claim the dot beside it also makes.
+    /// Item 14's segmented choices: white text on the medium-gray selected segment, and the
+    /// unselected labels on the recessed track, both readable in both modes.
+    func testCompactSegmentsAreReadable() {
+        assertReadable(Theme.segmentSelectedText, on: Theme.segmentSelected, "selected segment")
+        assertReadable(Theme.textSecondary, on: Theme.segmentTrack, "unselected segment")
+    }
+
     func testTabUnderlineIsNeutralAndVisible() {
         for hue in [Theme.green, Theme.amber, Theme.red, Theme.blue] {
             for dark in [false, true] {

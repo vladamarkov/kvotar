@@ -16,7 +16,7 @@ extension SQLiteStore {
     /// column's documented value list (§17.1). `dismissed_at` starts null.
     /// `account` on these four is the exact owner (decision record 0006): a row belongs to the
     /// account it fired for, and caps, cooldowns and dismissals read that account's rows only.
-    /// Nil is a tool that names no account; its rows carry none.
+    /// Nil is no account proven yet; its rows carry none.
     public func writeNotificationEvent(
         tool: Tool,
         eventType: NotificationEventType,

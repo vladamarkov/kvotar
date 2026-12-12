@@ -106,6 +106,16 @@ done < <(echo "$SOURCES" | xargs grep -n -o -I -E -- 'https?://[A-Za-z0-9.-]+(/D
 LAUNCHERS='(ClaudeAdapter/KeychainTokenProvider|CodexAdapter/CodexProcessTransportLive|CodexAdapter/CodexRPCSeams|KvotarCore/Diagnostics/DiagnosticsBundle|KvotarCLI/BundleReader)\.swift$'
 scan R2/R4 "" 'Process\(\)|NSTask|posix_spawn' "process launch outside the known sites" "$LAUNCHERS"
 
+# --- Project grouping is text only ---------------------------------------------------------------
+# Grouping folders into project rows never asks the disk: even a path-tidying call can consult the
+# file system for `/private` paths, and any access under ~/Documents raises a macOS prompt
+# (docs/spec/local-usage.md, "Worktrees").
+GROUPING=Packages/KvotarCore/Sources/KvotarCore/History/ProjectGrouping.swift
+while IFS= read -r hit; do
+    line="${hit%%:*}"
+    fail "TXT $GROUPING:$line: file-system call in the text-only project grouping"
+done < <(grep -n -E 'FileManager|standardizingPath|resolvingSymlinks|fileExists|realpath|URL\(fileURLWithPath' "$GROUPING" 2>/dev/null)
+
 # --- Exceptions must still match something -----------------------------------------------------
 if [ -f "$EXCEPTIONS" ]; then
     n=0

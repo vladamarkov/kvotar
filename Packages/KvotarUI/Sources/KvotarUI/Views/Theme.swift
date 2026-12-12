@@ -42,6 +42,14 @@ enum Theme {
     /// The 2 pt underline under the active provider tab. Neutral by REV-92 §4 — selection is not
     /// a status, so it must not borrow a status hue or the hero's ink.
     static let tabUnderline = dyn(light: 0x302C29, dark: 0xE8E2DC)
+    /// The recessed track behind a compact segmented choice (item 14).
+    static let segmentTrack = dyn(light: 0xEFECE9, dark: 0x34312E)
+    /// The selected segment: medium gray with white text (item 14). Both modes keep white text
+    /// above 4.5:1 (`ThemeContrastTests`).
+    static let segmentSelected = dyn(light: 0x6A6560, dark: 0x6E6964)
+    static let segmentSelectedText = dyn(light: 0xFFFFFF, dark: 0xFFFFFF)
+    /// The overview's horizontal inset — a little more room than the old 13 pt (item 14).
+    static let sectionInset: CGFloat = 14
     /// The unfilled part of the header quota meter.
     static let meterTrack = dyn(light: 0xDFDBD7, dark: 0x4A4642)
 
@@ -86,6 +94,23 @@ enum Theme {
     // (The §0.7 categorical palette retired with D-71 — these are new tokens, not its revival.)
     static let claudeAccent = dyn(light: 0x185FA5, dark: 0x6FB0EE)
     static let codexAccent = dyn(light: 0x0F766E, dark: 0x5EC4B6)
+
+    /// The usage breakdown's product colours, in order: a row's chip and its bar segment take
+    /// the colour of the row's position, cycling past the end. None of them is a status colour
+    /// (green, amber, red, grey), so a product never reads as a verdict.
+    static let productPalette: [Color] = [
+        dyn(light: 0x5B4FC4, dark: 0x9D94F0),   // indigo
+        dyn(light: 0x0F766E, dark: 0x5EC4B6),   // teal
+        dyn(light: 0xA8327F, dark: 0xE58BCB),   // magenta
+        dyn(light: 0x7A5C2E, dark: 0xD4B27A),   // bronze
+        dyn(light: 0x8A4FA0, dark: 0xC99BE0),   // plum
+    ]
+
+    /// The product colour for a row at `index`.
+    static func product(_ index: Int) -> Color {
+        productPalette[((index % productPalette.count) + productPalette.count)
+                       % productPalette.count]
+    }
 
     /// The accent for a tool's bars and tags.
     static func accent(_ tool: Tool) -> Color {

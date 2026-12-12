@@ -18,10 +18,17 @@ public struct CodexURLSessionFetcher: CodexHTTPFetcher {
         self.init(timeout: timeout, protocolClasses: nil)
     }
 
+    /// A fetcher that follows no redirect: a 3xx reply is handed back as it is, and the caller
+    /// treats it as a failure. Used by the weekly history request, whose token must reach only
+    /// the one address it was meant for.
+    public static func noRedirects(timeout: TimeInterval = 10) -> CodexURLSessionFetcher {
+        CodexURLSessionFetcher(timeout: timeout, protocolClasses: nil, followsRedirects: false)
+    }
+
     /// One session lives as long as the app and serves whichever account is signed in, so it must
     /// keep nothing of one account for the next: no response cache, no cookies. The request
     /// headers carry the sign-in on every call.
-    init(timeout: TimeInterval, protocolClasses: [AnyClass]?) {
+    init(timeout: TimeInterval, protocolClasses: [AnyClass]?, followsRedirects: Bool = true) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.waitsForConnectivity = false
@@ -30,7 +37,9 @@ public struct CodexURLSessionFetcher: CodexHTTPFetcher {
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         if let protocolClasses { config.protocolClasses = protocolClasses }
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config,
+                                  delegate: followsRedirects ? nil : RefusesRedirects(),
+                                  delegateQueue: nil)
     }
 
     public func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
@@ -51,4 +60,13 @@ public struct CodexURLSessionFetcher: CodexHTTPFetcher {
     /// `Kvotar/<version>` from the host app bundle (`CFBundleShortVersionString`).
     private static let userAgent =
         "Kvotar/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")"
+}
+
+/// Answers every redirect with "do not follow": the 3xx reply itself completes the task.
+private final class RefusesRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        nil
+    }
 }

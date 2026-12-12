@@ -36,38 +36,34 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
 
     // MARK: Same-limit identity
 
-    /// **REV-96 §2.4 (STEP_194) replaces the weekly promotion with a strip.** A nearly-spent
-    /// weekly no longer takes the header: the five-hour number the reader is spending against
-    /// keeps it, its verdict is scoped to say so, and the weekly speaks in one red line under it.
-    func testNearlySpentWeeklyKeepsTheFiveHourHeroAndTakesAStrip() {
+    /// **A red weekly leads the popover** (owner ruling 2026-12-08): the weekly is the hero in
+    /// its own red, its verdict is about the week, there is no strip, and the five-hour stays a
+    /// row with its percentage, its own colour and its reset.
+    func testNearlySpentWeeklyLeadsThePopoverAndKeepsTheFiveHourAsARow() {
         let s = snapshot(used: 0, weekly: 91)
         let header = DisplayFormatter.header(tool: .claude, state: .limitNearlySpent, snapshot: s,
                                              forecast: forecast(), now: now)
-        XCTAssertEqual(header.limit?.id, .primaryWindow)
-        XCTAssertEqual(header.heroText, "100%", "the number is the five-hour's, whole")
-        XCTAssertEqual(header.limitCaption, "5-hour quota left")
-        XCTAssertEqual(header.heroExplanation, .heroPercent)
-        XCTAssertEqual(header.verdict?.line1, "Safe at this pace — 5-hour reset comes first",
-                       "scoped, so it cannot be read as *you are fine*")
-        XCTAssertEqual(header.verdict?.colour, .green,
-                       "a weekly rank must not paint a sentence about the five-hour window red")
-        let strip = try! XCTUnwrap(header.longLimitStrip)
-        XCTAssertEqual(strip.limitID, .secondaryWindow)
-        XCTAssertEqual(strip.cue, .red)
-        XCTAssertEqual(strip.text, "Weekly nearly spent — 9% left for 5 days, resets "
-                       + Fmt.monthDay(now.addingTimeInterval(5 * 86_400)))
-        // The weekly sits in Other Limits with its place in the week — and **without** the tier
-        // word, because the strip four lines above it is about this row (REV-98 §2.5(c)).
+        XCTAssertEqual(header.limit?.id, .secondaryWindow)
+        XCTAssertEqual(header.heroText, "9%")
+        XCTAssertEqual(header.limitCaption, "Weekly quota left")
+        XCTAssertEqual(header.heroExplanation, .secondaryWindow)
+        XCTAssertEqual(header.verdict?.line1,
+                       "Nearly spent. At this week’s pace, it will run out early.")
+        XCTAssertTrue(header.verdict?.line2?.hasPrefix("Resets ") == true
+            && header.verdict?.line2?.hasSuffix(" · in 5 days") == true)
+        XCTAssertEqual(header.verdict?.colour, .red)
+        XCTAssertEqual(header.heroCue, .red, "the hero's colour is the hero limit's")
+        XCTAssertNil(header.longLimitStrip, "the weekly's verdict is the hero's; no strip")
+        XCTAssertTrue(header.heroDetails.isEmpty, "the reset is in the verdict's detail, once")
         let state = DisplayFormatter.claude(state: .limitNearlySpent, snapshot: s,
                                             forecast: forecast(),
                                             localAttribution: nil, now: now)
-        XCTAssertEqual(state.otherLimits?.rows.map(\.id), [.secondaryWindow])
-        XCTAssertEqual(state.otherLimits?.rows[0].value, "9%")
-        XCTAssertEqual(state.otherLimits?.rows[0].isHighlighted, true)
-        XCTAssertEqual(state.otherLimits?.rows[0].cue, .red, "the row takes the strip's tier")
-        XCTAssertEqual(state.otherLimits?.rows[0].reset,
-                       "resets \(Fmt.monthDay(now.addingTimeInterval(5 * 86_400))) · day 3 of 7")
-        XCTAssertEqual(state.otherLimits?.rows[0].explanation, .secondaryWindow)
+        XCTAssertEqual(state.otherLimits?.rows.map(\.id), [.primaryWindow])
+        let row = try! XCTUnwrap(state.otherLimits?.rows.first)
+        XCTAssertEqual(row.label, "5-hour quota")
+        XCTAssertEqual(row.value, "100% left")
+        XCTAssertEqual(row.cue, .green)
+        XCTAssertEqual(row.reset, "resets \(Fmt.clockDay(s.primaryResetsAt!, from: now))")
     }
 
     func testPrimaryHeroIsUnchangedFromBeforeAndListsTheWeekly() {
@@ -81,9 +77,9 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         XCTAssertEqual(header.verdict?.family, .resetsFirst)
         let state = DisplayFormatter.claude(state: .healthy, snapshot: s, forecast: forecast(),
                                             localAttribution: nil, now: now)
-        XCTAssertEqual(state.otherLimits?.rows.map(\.label), ["Weekly"])
+        XCTAssertEqual(state.otherLimits?.rows.map(\.label), ["Weekly quota"])
         // The tier and the week's position join the row (REV-96 §3.7 — STEP_194).
-        XCTAssertEqual(state.otherLimits?.rows[0].value, "70% · on pace")
+        XCTAssertEqual(state.otherLimits?.rows[0].value, "70% left · on pace")
         XCTAssertEqual(state.otherLimits?.rows[0].reset,
                        "resets \(Fmt.monthDay(now.addingTimeInterval(5 * 86_400))) · day 3 of 7")
     }
@@ -109,10 +105,14 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         let group = try! XCTUnwrap(state.otherLimits?.modelGroups.first)
         XCTAssertEqual(group.name, "GPT-5.3-Codex-Spark")
         XCTAssertTrue(group.showsHeading)
-        XCTAssertEqual(group.rows.map(\.label), ["5-hour", "Weekly"])
+        // Item 14: the window at its warning line comes first, and every balance says `left`.
+        XCTAssertEqual(group.rows.map(\.label), ["Weekly quota", "5-hour quota"])
         XCTAssertEqual(group.rows[0].explanation, .scopedLimit)
-        XCTAssertEqual(group.rows[0].value, "97%")
-        XCTAssertEqual(group.rows[1].value, "8%")
+        XCTAssertEqual(group.rows[0].value, "8% left")
+        XCTAssertEqual(group.rows[0].cue, .amber)
+        XCTAssertEqual(group.rows[0].note, "Running low · only this model")
+        XCTAssertEqual(group.rows[1].value, "97% left")
+        XCTAssertNil(group.rows[1].cue, "a healthy model window is a quiet row")
     }
 
     func testFableWarningDoesNotReplaceTheFiveHourAccountSummary() {
@@ -129,8 +129,8 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                        ["⚠ Fable weekly · 3% left"])
         let group = try! XCTUnwrap(state.otherLimits?.modelGroups.first)
         XCTAssertFalse(group.showsHeading)
-        XCTAssertEqual(group.rows.map(\.label), ["Fable weekly"])
-        XCTAssertEqual(group.rows.map(\.value), ["3%"])
+        XCTAssertEqual(group.rows.map(\.label), ["Fable weekly quota"])
+        XCTAssertEqual(group.rows.map(\.value), ["3% left"])
     }
 
     func testMainWeeklyAndBothSparkWindowsRemainVisible() {
@@ -146,8 +146,8 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                        ["⚠ GPT-5.3-Codex-Spark weekly · 3% left"])
         let group = try! XCTUnwrap(state.otherLimits?.modelGroups.first)
         XCTAssertTrue(group.showsHeading)
-        XCTAssertEqual(group.rows.map(\.label), ["5-hour", "Weekly"])
-        XCTAssertEqual(group.rows.map(\.value), ["100%", "3%"])
+        XCTAssertEqual(group.rows.map(\.label), ["Weekly quota", "5-hour quota"])
+        XCTAssertEqual(group.rows.map(\.value), ["3% left", "100% left"])
     }
 
     func testUnknownAccountHeaderCanCarryAFreshModelWarningButNotAStaleOne() {
@@ -213,7 +213,7 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                                            snapshot: snapshot(tool: .codex, weekly: nil, models: [notStarted]),
                                            forecast: forecast(.codex), localAttribution: nil, now: now)
         let row = try! XCTUnwrap(state.otherLimits?.modelGroups.first?.rows.first)
-        XCTAssertEqual(row.value, "100%")
+        XCTAssertEqual(row.value, "100% left")
         XCTAssertEqual(row.reset, "not started")
     }
 
@@ -233,19 +233,21 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
         XCTAssertEqual(burn.label, "Quota burn · 5-hour", "the interval is named when it is not the hero's")
         XCTAssertEqual(burn.intervalLabel, "5-hour")
         XCTAssertEqual(burn.value, "Low · 0.2% / min")
-        let notSeen = try! XCTUnwrap(state.header?.notSeenLocally)
-        XCTAssertEqual(notSeen.limitID, .primaryWindow)
-        XCTAssertEqual(notSeen.label, "Not seen locally · 5-hour")
-        XCTAssertEqual(notSeen.value, "≈12% (est.)")
+        // The estimate measures the five-hour window: no row under `This week`, where the
+        // section opens; under `5-hour` it is there.
+        XCTAssertEqual(state.localActivity?.period, .thisWeek)
+        XCTAssertNil(state.localActivity?.elsewhere)
+        let fiveHour = DisplayFormatter.claude(state: .overQuota, snapshot: s, forecast: forecast(),
+                                               localAttribution: nil, offMachine: off,
+                                               period: .fiveHour, now: now)
+        XCTAssertEqual(fiveHour.localActivity?.elsewhere?.value, "≈12% of limit (est.)")
     }
 
     func testHeaderFactsUnderThePrimaryHeroUseTheSpecLabels() {
         let state = DisplayFormatter.claude(state: .healthy, snapshot: snapshot(), forecast: forecast(),
                                             localAttribution: nil, offMachine: nil, now: now)
         XCTAssertEqual(state.header?.accountBurn?.label, "Quota burn")
-        XCTAssertEqual(state.header?.notSeenLocally?.label, "Not seen locally")
-        XCTAssertEqual(state.header?.notSeenLocally?.value, "—", "unknown, never zero")
-        XCTAssertEqual(state.header?.notSeenLocally?.availability, .unknown)
+        XCTAssertEqual(state.localActivity?.elsewhere?.value, "—", "unknown, never zero")
     }
 
     func testUnknownBurnIsUnknownAndLowAllowanceIsInapplicable() {
@@ -270,6 +272,6 @@ final class DisplayFormatterOtherLimitsTests: XCTestCase {
                                             localAttribution: nil, staleAsOf: now.addingTimeInterval(-900),
                                             now: now)
         XCTAssertNil(state.header?.accountBurn)
-        XCTAssertEqual(state.header?.notSeenLocally?.value, "—")
+        XCTAssertEqual(state.localActivity?.elsewhere?.value, "—")
     }
 }

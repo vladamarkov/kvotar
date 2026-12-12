@@ -1,0 +1,24 @@
+{
+  "five_hour": {
+    "resets_at": "2026-11-06T15:00:00.000000+00:00",
+    "utilization": 12.0
+  },
+  "seven_day": {
+    "resets_at": "2026-11-10T09:00:00.000000+00:00",
+    "utilization": 44.0
+  },
+  "extra_usage": {
+    "is_enabled": false,
+    "monthly_limit": null,
+    "used_credits": null,
+    "utilization": null,
+    "currency": null,
+    "disabled_reason": null
+  },
+  "seven_day_breakdown": {
+    "as_of": "2026-11-06T11:58:00Z",
+    "rows": {
+      "key": "claude_code"
+    }
+  }
+}

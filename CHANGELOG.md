@@ -5,6 +5,86 @@ the line of their change.
 
 ## Unreleased
 
+- A notification and the popover now show the same `% left` for a limit; the notification could
+  read one percent higher.
+
+## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
+
+- Resting the pointer on `By product` in `Usage breakdown` shows a card saying what the product
+  split counts, like the one on `By project`.
+- The Claude and Codex popovers have a compact layout. The limit the menu bar warns about leads,
+  with its reset date and time left once; every other limit, including each Fable or Spark
+  window, is a row that says how much is `left` and stays visible with everything else closed. A
+  model allowance is quiet while healthy, amber from 85% used and red only when used up.
+  `Usage breakdown` opens by default; `Estimated token value` (local usage at published API rates,
+  in USD), token details, forecast details and inactive usage credits start closed, and a prepaid
+  balance stays readable on the closed credits row.
+- `Usage breakdown` shows a week's dates at the end of its title row (`This week` through the
+  weekly reset, `Last week` as recorded or assumed) and has a help button on every period that
+  says what the selected view counts. Estimated runways in the popover round to their precision:
+  minutes under 6 hours, whole hours to 2 days, then a date (`around Dec 12`). A calm week whose
+  recent usage projects an early stop shows the percentage and `Resets Dec 16`, with the projection
+  in Forecast details instead of a green `Won't make it`.
+- While usage credits are paying, the popover leads with the amount used this month, the cap and
+  who pays, and the menu bar shows the currency symbol in place of the percentage (`CL € ↻38h00m`)
+  instead of adding it at the end. The percentage returns as soon as credits stop paying.
+- The popover's local activity card is now `Usage breakdown`, with a period switch (`5-hour`,
+  `Today`, `This week`, `Last week`, `This month`, as your account has them) showing this Mac's top
+  five projects for that period. The estimate of usage from elsewhere moved from the header into
+  the card, as an `Elsewhere` row under the period it measures. On Claude's `This week` and
+  `Last week` the card opens on Anthropic's own split of the weekly limit by product, with a
+  `By product | By project` switch to go back to this Mac's projects.
+- Agent work in a git worktree now counts under the repository it was made from in the
+  `Usage breakdown` projects and in History, for Claude Code and Codex. Claude's own worktrees
+  (`<repo>/.claude/worktrees/…`), past ones included, join their repository's row. A worktree in
+  `/private/tmp` that a session is working in right now is recognised by reading the one-line
+  `.git` file in that folder; nothing outside `/private/tmp` is opened, so no permission prompt
+  appears.
+- On Codex's `Last week`, the card can now show OpenAI's own split of that finished week by
+  product (`Codex CLI`, `Codex desktop`, `Work web` and others). Kvotar asks
+  `chatgpt.com` for it at most once a day, after a successful reading.
+- A weekly limit running ahead of its week now stays in the menu bar as amber `wk30%` beside the
+  5-hour percentage, in place of the reset countdown, until it is back on pace; it pulses briefly
+  when the warning starts instead of flashing a reminder every minute. A weekly turns red, and
+  sends *weekly nearly spent*, only when 10% or less is left and the pace would use it up before
+  the reset, so 9% left a few hours before the reset no longer alarms. Both Claude and Codex.
+- The popover now opens on the limit the menu bar is warning about: while the weekly shows amber
+  `wk30%` or red `⚠wk 9%`, the weekly leads with its own verdict, such as `At this week’s pace, it
+  will run out before reset.`, and the 5-hour window moves to a row whose colour says whether it
+  will last until its reset. A spent weekly reads `Weekly quota exhausted.` with the time until it
+  resets. `⚠wk` is drawn in red, and a short runway such as `◔~20m` in its dot's colour.
+- A Codex plan with only a weekly limit now follows the same weekly rule: amber when it runs ahead
+  of its week, red at 10% or less left with the pace against it, and no longer warns about bad
+  timing at 85%.
+- When the reading is old, the popover says `Last reading at 9:15 pm.` with a grey `Last known`
+  figure instead of a forecast, and the weekly row shows the time of its last reading.
+- *Weekly nearly spent* says `Your 5-hour window is fine.` only when the 5-hour window will in fact
+  last until its reset.
+- A Codex weekly limit that has not started yet now says `not started` in the popover instead of
+  a reset date that moved forward on every reading, and no week is recorded until it really starts.
+- The first-run notification screen now says what the Over quota and Window reset notices actually
+  do: *When you hit a limit. Says when it resets.* and *When the main window resets. A heads-up
+  shortly before if it turned red.*
+
+## [0.3.0 beta.14 (23)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.14) — 2026-12-06
+
+- Kvotar follows a Claude account switch, such as moving to another organisation under the same
+  login, without a restart. The popover says `Claude account changed` with the new account's email
+  and plan, History marks the switch, and no notification is sent for it. A Claude app reconnect
+  that leads to the switch shows as one change.
+- Each Claude account keeps its own quota history, forecast, notifications and local activity, and
+  picks them up again when you switch back. Local activity is counted under the account each Claude
+  Code session names. Quota history recorded before this version, and past sessions that name no
+  account, are shown under the first account Kvotar identifies. Switching between Claude accounts
+  has been checked only with test data.
+- The local activity card on the Claude tab ends with `Activity is grouped by Claude account.`
+- After this update the Claude forecast starts again from new readings. A block, a limit warning
+  or a notice that a window resets soon, already sent before the update, is not sent again.
+- At the first launch after this update, local activity shows as loading, and History waits, until
+  Kvotar has finished reading which account each past session belongs to.
+- If Claude's profile cannot be read for your sign-in, Kvotar keeps showing the Claude reading as
+  one unnamed account instead of none.
+
 ## [0.3.0 beta.13 (22)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.13) — 2026-12-06
 
 - Kvotar follows a Codex account switch, such as moving between a personal and a Business

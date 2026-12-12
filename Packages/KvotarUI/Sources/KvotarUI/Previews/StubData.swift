@@ -20,8 +20,6 @@ enum Stub {
                        burnLabel: String = "Quota burn",
                        burn: String? = "Low · 0.4% / min",
                        burnTier: String? = "low",
-                       notSeenLabel: String = "Not seen locally",
-                       notSeen: String? = nil,
                        modelWarnings: [ModelLimitWarning] = [],
                        heroElement: ExplanationElement = .heroPercent,
                        limit: AccountLimitCandidate? = nil,
@@ -38,11 +36,6 @@ enum Stub {
                 HeaderFact(limitID: .primaryWindow, label: burnLabel, value: $0, dot: .green,
                            intervalLabel: "5-hour", availability: .shown, explanation: .burn,
                            tier: burnTier)
-            },
-            notSeenLocally: notSeen.map {
-                HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: $0, dot: .grey,
-                           intervalLabel: "5-hour", availability: .shown,
-                           explanation: .offMachine)
             },
             modelWarnings: modelWarnings,
             heroDetails: details, sourceTag: source, heroCue: heroCue, longLimitStrip: strip)
@@ -75,7 +68,14 @@ enum Stub {
         OtherLimitsSection(rows: rows, modelGroups: models, sourceTag: source)
     }
 
-    /// A populated `LOCAL ACTIVITY · TODAY`.
+    /// The period switch of an account with a five-hour and a weekly window, on `Today`.
+    static let steps: [LocalActivitySection.Step] =
+        [LocalReportPeriod.fiveHour, .today, .thisWeek, .lastWeek].map {
+            LocalActivitySection.Step(period: $0, label: LocalActivitySection.label(for: $0),
+                                      isSelected: $0 == .today)
+        }
+
+    /// A populated `USAGE BREAKDOWN · TODAY`.
     static func local(tool: Tool, tokens: String = "496k", sessions: String = "1 session",
                       rate: String = "—", cache: String = "94%",
                       projects: [LocalActivitySection.ProjectRow]? = nil,
@@ -93,21 +93,22 @@ enum Stub {
         let projectRows = projects ?? defaultProjects(tool: tool, total: tokenCount(tokens),
                                                       hidden: moreCount)
         return LocalActivitySection(
+            titleCard: ExplanationRegistry.breakdownTitleCard(period: .today, tool: tool),
+            steps: steps,
             availability: .available, statusCopy: nil,
-            summary: LabeledRow(label: tool == .claude ? "Claude Code" : "Codex",
+            summary: LabeledRow(label: LocalActivitySection.summaryLabel,
                                 value: "\(tokens) tokens · \(sessions)",
                                 explanation: .localActivity),
             recentRate: rate, cacheHit: cache, surfaces: surfaces,
-            projects: projectRows, moreCount: moreCount,
+            projects: projectRows,
+            projectsCard: ExplanationRegistry.card(.byProject, tool: tool),
+            moreCount: moreCount,
+            overflow: moreCount > 0 ? .opensHistory(label: "\(moreCount) more projects") : nil,
             valueRows: [LabeledRow(label: "Today", value: rows[0]),
                         LabeledRow(label: "7-day", value: rows[1]),
                         LabeledRow(label: "30-day", value: rows[2])],
             valueNote: organization ? LocalActivitySection.organizationValueNote
                                     : LocalActivitySection.valueNote,
-            overflowLabel: moreCount > 0 ? "\(moreCount) more projects" : nil,
-            sourceTag: SourceTag(base: tool == .claude ? "Source: Claude Code JSONL"
-                                                       : "Source: Codex JSONL · originator field",
-                                 age: "35s ago"),
             lastEventAt: nil, readAt: nil)
     }
 
@@ -156,12 +157,13 @@ enum Stub {
     static func local(_ availability: LocalActivitySection.Availability,
                       copy: String) -> LocalActivitySection {
         LocalActivitySection(
+            steps: steps,
             availability: availability, statusCopy: copy, summary: nil,
             recentRate: "—", cacheHit: "—", projects: [], moreCount: 0,
             valueRows: [LabeledRow(label: "Today", value: "—"),
                         LabeledRow(label: "7-day", value: "—"),
                         LabeledRow(label: "30-day", value: "—")],
-            valueNote: LocalActivitySection.valueNote, overflowLabel: nil, sourceTag: nil,
+            valueNote: LocalActivitySection.valueNote,
             lastEventAt: nil, readAt: nil)
     }
 
@@ -170,12 +172,13 @@ enum Stub {
         let base = local(tool: tool, tokens: "1.2M", sessions: tool == .claude ? "3 sessions"
                                                                                : "3 threads")
         return LocalActivitySection(
+            titleCard: base.titleCard, steps: steps,
             availability: .staleRetained(asOf: Date(timeIntervalSince1970: 1_757_500_000)),
             statusCopy: "As of 4:26 pm · couldn’t refresh",
             summary: base.summary,
             recentRate: "—", cacheHit: base.cacheHit, projects: base.projects,
-            moreCount: base.moreCount, valueRows: base.valueRows, valueNote: base.valueNote,
-            overflowLabel: base.overflowLabel, sourceTag: base.sourceTag,
+            projectsCard: base.projectsCard, moreCount: base.moreCount, overflow: base.overflow,
+            valueRows: base.valueRows, valueNote: base.valueNote,
             lastEventAt: nil, readAt: nil)
     }
 
@@ -214,7 +217,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "62%", progress: 0.62, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Safe at this pace — reset comes first",
                                                    colour: .green,
-                                                   line2: "resets 9:47 pm · in 1h52m · runway ~2h35m"),
+                                                   line2: "resets 9:47 pm · in 1h52m"),
                             plan: "Pro"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(tool: .claude))
@@ -226,7 +229,7 @@ extension ClaudeDisplayState {
             verdict: HeaderVerdict(
                 line1: "Won't make it — slow down or you'll stop in ~38m",
                 colour: .amber,
-                line2: "stops ~7:53 pm · resets 8:20 pm · runway ~38m",
+                line2: "stops ~7:53 pm · resets 8:20 pm",
                 family: .exhaustion,
                 anatomy: VerdictAnatomy(rows: [
                     LabeledRow(label: "Remaining", value: "32% of window"),
@@ -239,8 +242,7 @@ extension ClaudeDisplayState {
             // STEP_180: was `1.8% / min`, which contradicted the anatomy beneath it — 32% left
             // at 1.8 is 18 minutes, not the ~38m the runway, the stop time and the flip threshold
             // all agree on. The rate the rest of this fixture implies is 0.84.
-            plan: "Pro", burn: "Mid · 0.84% / min", burnTier: "mid",
-            notSeen: "≈15% (est.)"),
+            plan: "Pro", burn: "Mid · 0.84% / min", burnTier: "mid"),
         otherLimits: Stub.otherLimits([
             Stub.limitRow(.secondaryWindow, "Weekly quota", "69% left", reset: "resets Jun 12"),
         ]),
@@ -252,7 +254,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "13%", progress: 0.13, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Won't make it — slow down or you'll stop in ~11m",
                                                    colour: .red,
-                                                   line2: "stops ~9:00 pm · resets 9:47 pm · runway ~11m"),
+                                                   line2: "stops ~9:00 pm · resets 9:47 pm"),
                             // STEP_180: was `3.2% / min`, which spends 13% in four minutes, not
                             // the ~11m stated beside it. 1.2 is the rate that reaches 9:00 pm.
                             plan: "Pro", burn: "High · 1.2% / min",
@@ -265,7 +267,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "22%", progress: 0.22, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Bad timing — the reset is a long way off",
                                                    colour: .amber,
-                                                   line2: "resets 11:20 pm · in 3h 40m · runway ~26m"),
+                                                   line2: "resets 11:20 pm · in 3h 40m"),
                             // STEP_180: was `1.1% / min` — 22% at that rate is 20 minutes, and it
                             // is 3.3× a five-hour window's even pace, which is the `high` tier,
                             // not `mid`. 0.85 gives the stated ~26m and stays mid.
@@ -343,7 +345,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "48%", progress: 0.48, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Burning fast — 4 subagents running",
                                                    colour: .amber,
-                                                   line2: "resets 9:47 pm · runway ~22m"),
+                                                   line2: "resets 9:47 pm"),
                             plan: "Max", burn: "High · 2.4% / min",
                             burnTier: "high"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
@@ -357,7 +359,7 @@ extension ClaudeDisplayState {
                                                    colour: .amber,
                                                    line2: "resets 9:47 pm · in 2h 10m"),
                             plan: "Max", burn: "Mid · 0.9% / min",
-                            burnTier: "mid", notSeen: "≈31% (est.)"),
+                            burnTier: "mid"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(tool: .claude, tokens: "120k"))
 
@@ -368,12 +370,11 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "71%", progress: 0.71, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Safe at this pace — 5-hour reset comes first",
                                                    colour: .green,
-                                                   line2: "resets 4:50 pm · in 3h46m · runway ~4h",
+                                                   line2: "resets 4:50 pm · in 3h46m",
                                                    family: .resetsFirst),
                             plan: "Max",
                             details: [],
                             burnLabel: "Quota burn", burn: "Low · 0.4% / min", burnTier: "low",
-                            notSeen: nil,
                             limit: Stub.candidate(.primaryWindow, used: 29),
                             strip: LongLimitStrip(
                                 limitID: .secondaryWindow,
@@ -401,16 +402,13 @@ extension ClaudeDisplayState {
             hero: "6%", progress: 0.06, caption: "5-hour quota left",
             verdict: HeaderVerdict(line1: "Won't make it — slow down or you'll stop in ~5m",
                                    colour: .red,
-                                   line2: "stops ~3:41 pm · resets 4:58 pm · runway ~5m",
+                                   line2: "stops ~3:41 pm · resets 4:58 pm",
                                    family: .exhaustion),
             plan: "Team",
-            details: [DetailLine(text: "resets 4:58 pm · in 1h 22m", explanation: .reset)],
             burn: "High · 1.2% / min", burnTier: "high",
-            notSeen: "≈9% (est.)",
             source: SourceTag(base: "Source: Claude account · exact", age: "6m ago",
                               ageIsAmber: true)),
-        recommendation: "About five minutes left in this window, and it resets in an hour and "
-            + "twenty. A good moment to finish the thought rather than start one.",
+        recommendation: "Finish your current task and pause new prompts.",
         recommendationSeverity: .danger,
         otherLimits: Stub.otherLimits([
             Stub.limitRow(.secondaryWindow, "Weekly quota", "44% left", cue: .green,
@@ -436,7 +434,6 @@ extension ClaudeDisplayState {
                                                  explanation: .weeklyReset)],
                             burnLabel: "Quota burn · Weekly", burn: "Low · 0.6% / hr",
                             burnTier: "low",
-                            notSeenLabel: "Not seen locally · weekly", notSeen: "≈4% (est.)",
                             heroElement: .secondaryWindow,
                             limit: Stub.candidate(.secondaryWindow, name: "Weekly quota",
                                                   used: 77)),
@@ -464,7 +461,6 @@ extension ClaudeDisplayState {
                                                  explanation: .weeklyReset)],
                             burnLabel: "Quota burn · 5-hour", burn: "No measurable burn",
                             burnTier: "none",
-                            notSeenLabel: "Not seen locally · 5-hour", notSeen: nil,
                             heroElement: .secondaryWindow,
                             limit: Stub.candidate(.secondaryWindow, name: "Weekly quota",
                                                   used: 100)),
@@ -481,7 +477,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "62%", progress: 0.62, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Safe at this pace — reset comes first",
                                                    colour: .green,
-                                                   line2: "resets 9:47 pm · in 1h52m · runway ~2h35m"),
+                                                   line2: "resets 9:47 pm · in 1h52m"),
                             plan: "Pro"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.localRetained(tool: .claude))
@@ -492,7 +488,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "62%", progress: 0.62, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Safe at this pace — reset comes first",
                                                    colour: .green,
-                                                   line2: "resets 9:47 pm · in 1h52m · runway ~2h35m"),
+                                                   line2: "resets 9:47 pm · in 1h52m"),
                             plan: "Pro"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(.loading, copy: LocalActivitySection.loadingCopy))
@@ -503,7 +499,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "62%", progress: 0.62, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Safe at this pace — reset comes first",
                                                    colour: .green,
-                                                   line2: "resets 9:47 pm · in 1h52m · runway ~2h35m"),
+                                                   line2: "resets 9:47 pm · in 1h52m"),
                             plan: "Pro"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(.unavailable, copy: LocalActivitySection.unavailableCopy))
@@ -516,7 +512,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "——", progress: 1, caption: nil,
                             verdict: HeaderVerdict(line1: "No active session", colour: .grey,
                                                    line2: nil),
-                            plan: "Pro", burn: nil, burnTier: nil, notSeen: nil,
+                            plan: "Pro", burn: nil, burnTier: nil,
                             source: "Source: Claude account · exact"),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(.empty, copy: LocalActivitySection.emptyCopy))
@@ -527,7 +523,7 @@ extension ClaudeDisplayState {
                             verdict: HeaderVerdict(line1: "No fresh reading — showing last known",
                                                    colour: .grey,
                                                    line2: "as of 2:36 am · lower bound"),
-                            plan: "Pro", badge: .stale, burn: nil, burnTier: nil, notSeen: nil,
+                            plan: "Pro", badge: .stale, burn: nil, burnTier: nil,
                             source: SourceTag(base: "Source: Claude account · as of 2:36 am")),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows,
                                       source: SourceTag(base: "Source: Claude account · as of 2:36 am")),
@@ -541,7 +537,7 @@ extension ClaudeDisplayState {
                                                    colour: .green, line2: nil),
                             plan: "Max", details: [DetailLine(text: "not started",
                                                               explanation: .reset)],
-                            burn: nil, burnTier: nil, notSeen: nil),
+                            burn: nil, burnTier: nil),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(tool: .claude, tokens: "1.8M", sessions: "4 sessions"))
 
@@ -552,7 +548,7 @@ extension ClaudeDisplayState {
                                                    colour: .green, line2: nil),
                             plan: "Pro", details: [DetailLine(text: "not started",
                                                               explanation: .reset)],
-                            burn: nil, burnTier: nil, notSeen: nil),
+                            burn: nil, burnTier: nil),
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows),
         localActivity: Stub.local(tool: .claude, tokens: "310k"))
 
@@ -561,7 +557,7 @@ extension ClaudeDisplayState {
         header: Stub.header(hero: "41%", progress: 0.41, caption: "5-hour quota left",
                             verdict: HeaderVerdict(line1: "Reconnecting…", colour: .grey,
                                                    line2: "as of 2:36 am · lower bound"),
-                            plan: "Pro", badge: .stale, burn: nil, burnTier: nil, notSeen: nil,
+                            plan: "Pro", badge: .stale, burn: nil, burnTier: nil,
                             source: SourceTag(base: "Source: Claude account · as of 2:36 am")),
         sourceFreeze: .reconnecting,
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows,
@@ -574,7 +570,7 @@ extension ClaudeDisplayState {
                             verdict: HeaderVerdict(line1: "Claude sign-in expired — open Claude Code to reconnect.",
                                                    colour: .grey,
                                                    line2: "as of 2:36 am · lower bound"),
-                            plan: "Pro", badge: .stale, burn: nil, burnTier: nil, notSeen: nil,
+                            plan: "Pro", badge: .stale, burn: nil, burnTier: nil,
                             source: SourceTag(base: "Source: Claude account · as of 2:36 am")),
         sourceFreeze: .signInExpired,
         otherLimits: Stub.otherLimits(Stub.claudeWeeklyRows,
@@ -607,10 +603,6 @@ extension ClaudeDisplayState {
                            intervalLabel: "Monthly", availability: .shown,
                            explanation: .spendRate, tier: "low")
             },
-            notSeenLocally: HeaderFact(limitID: .monthly, label: "Not seen locally",
-                                       value: "≈$104.20 (est.)", dot: .grey,
-                                       intervalLabel: "Monthly", availability: .shown,
-                                       explanation: .monthlyOffMachine),
             heroDetails: [DetailLine(text: meta, explanation: .monthlyPace)],
             sourceTag: source)
     }
@@ -643,7 +635,7 @@ extension ClaudeDisplayState {
                                                  colour: .amber,
                                                  line2: "~$5.22/day · $110.40 of $120.00",
                                                  family: .monthly),
-                          meta: "Set by your organization · ~$5.22/day · runs out ~Sep 24"),
+                          meta: "Set by your organization · ~$5.22/day · runs out around Sep 24"),
         recommendation: "Ask your admin to raise the monthly limit, or slow down until Oct 1.",
         recommendationURL: URL(string: "https://claude.ai/new#settings/usage"),
         localActivity: Stub.local(tool: .claude, organization: true))
@@ -699,8 +691,6 @@ extension CodexDisplayState {
                                burnLabel: String = "Quota burn",
                                burn: String? = "Low · 0.5% / min",
                                burnTier: String? = "low",
-                               notSeenLabel: String = "Not seen locally",
-                               notSeen: String? = nil,
                                modelWarnings: [ModelLimitWarning] = [],
                                heroElement: ExplanationElement = .heroPercent,
                                limit: AccountLimitCandidate? = nil,
@@ -708,7 +698,6 @@ extension CodexDisplayState {
         Stub.header(hero: hero, progress: progress, caption: caption, verdict: verdict,
                     plan: plan, badge: badge, email: "user@example.org", details: details,
                     burnLabel: burnLabel, burn: burn, burnTier: burnTier,
-                    notSeenLabel: notSeenLabel, notSeen: notSeen,
                     modelWarnings: modelWarnings, heroElement: heroElement,
                     limit: limit, source: source)
     }
@@ -731,7 +720,7 @@ extension CodexDisplayState {
         header: header(hero: "74%", progress: 0.74, caption: "5-hour quota left",
                        verdict: HeaderVerdict(line1: "Safe at this pace — reset comes first",
                                               colour: .green,
-                                              line2: "resets 9:40 pm · in 2h 05m · runway ~3h"),
+                                              line2: "resets 9:40 pm · in 2h 05m"),
                        plan: "Pro"),
         windowGrain: "5-hour",
         otherLimits: Stub.otherLimits([weeklyRow], models: [sparkGroup],
@@ -744,7 +733,7 @@ extension CodexDisplayState {
         header: header(hero: "34%", progress: 0.34, caption: "5-hour quota left",
                        verdict: HeaderVerdict(line1: "Won't make it — slow down or you'll stop in ~24m",
                                               colour: .amber,
-                                              line2: "stops ~8:04 pm · resets 9:40 pm · runway ~24m"),
+                                              line2: "stops ~8:04 pm · resets 9:40 pm"),
                        plan: "Pro", burn: "Mid · 1.4% / min",
                        burnTier: "mid"),
         windowGrain: "5-hour",
@@ -756,7 +745,7 @@ extension CodexDisplayState {
         header: header(hero: "11%", progress: 0.11, caption: "5-hour quota left",
                        verdict: HeaderVerdict(line1: "Won't make it — slow down or you'll stop in ~8m",
                                               colour: .red,
-                                              line2: "stops ~7:48 pm · resets 9:40 pm · runway ~8m"),
+                                              line2: "stops ~7:48 pm · resets 9:40 pm"),
                        plan: "Pro", burn: "High · 2.9% / min",
                        burnTier: "high"),
         windowGrain: "5-hour",
@@ -768,7 +757,7 @@ extension CodexDisplayState {
         header: header(hero: "19%", progress: 0.19, caption: "5-hour quota left",
                        verdict: HeaderVerdict(line1: "Bad timing — the reset is a long way off",
                                               colour: .amber,
-                                              line2: "resets 11:40 pm · in 4h 05m · runway ~30m"),
+                                              line2: "resets 11:40 pm · in 4h 05m"),
                        plan: "Pro", burn: "Mid · 0.8% / min",
                        burnTier: "mid"),
         windowGrain: "5-hour",
@@ -784,7 +773,7 @@ extension CodexDisplayState {
                        verdict: HeaderVerdict(line1: "Safe at this pace",
                                               colour: .green, line2: "resets 9:40 pm"),
                        plan: "Pro",
-                       details: [], burn: nil, burnTier: nil, notSeen: nil,
+                       details: [], burn: nil, burnTier: nil,
                        modelWarnings: [ModelLimitWarning(
                            id: .modelWindow(allowance: "spark", slot: .secondary),
                            headline: "⚠ GPT-5.3-Codex-Spark weekly · 3% left",
@@ -828,7 +817,7 @@ extension CodexDisplayState {
                        details: [DetailLine(
                            text: "Workspace limit · shared across ChatGPT and Codex · spend control reached",
                            explanation: .monthlyPace)],
-                       burn: nil, burnTier: nil, notSeen: nil,
+                       burn: nil, burnTier: nil,
                        heroElement: .monthlyUsed),
         creditsSpend: CreditsSpendSection(rows: [
             LabeledRow(label: "Plan", value: "Business"),
@@ -843,7 +832,7 @@ extension CodexDisplayState {
         header: header(hero: "——", progress: 1, caption: nil,
                        verdict: HeaderVerdict(line1: "No active session", colour: .grey,
                                               line2: nil),
-                       plan: "Pro", burn: nil, burnTier: nil, notSeen: nil),
+                       plan: "Pro", burn: nil, burnTier: nil),
         nullWindowNote: "Account quota windows are null (healthy idle). Showing local token data.",
         localActivity: Stub.local(.empty, copy: LocalActivitySection.emptyCopy))
 
@@ -858,7 +847,7 @@ extension CodexDisplayState {
                        details: [DetailLine(
                            text: "Workspace limit · shared across ChatGPT and Codex · spend control reached",
                            explanation: .monthlyPace)],
-                       burn: nil, burnTier: nil, notSeen: nil,
+                       burn: nil, burnTier: nil,
                        heroElement: .monthlyUsed),
         creditsSpend: CreditsSpendSection(rows: [
             LabeledRow(label: "Plan", value: "Enterprise"),
@@ -883,7 +872,7 @@ extension CodexDisplayState {
         header: header(hero: "52%", progress: 0.52, caption: "5-hour quota left",
                        verdict: HeaderVerdict(line1: "Burning fast — 2 subagents running",
                                               colour: .amber,
-                                              line2: "resets 9:40 pm · runway ~28m"),
+                                              line2: "resets 9:40 pm"),
                        plan: "Pro", burn: "High · 2.1% / min",
                        burnTier: "high"),
         windowGrain: "5-hour",
@@ -897,7 +886,7 @@ extension CodexDisplayState {
                                               colour: .amber,
                                               line2: "resets 9:40 pm · in 2h 05m"),
                        plan: "Pro", burn: "Mid · 0.7% / min",
-                       burnTier: "mid", notSeen: "≈28% (est.)"),
+                       burnTier: "mid"),
         windowGrain: "5-hour",
         otherLimits: Stub.otherLimits([weeklyRow], source: Stub.codexSource),
         localActivity: Stub.local(tool: .codex, tokens: "90k"))
@@ -917,7 +906,6 @@ extension CodexDisplayState {
                            text: "Workspace limit · shared across ChatGPT and Codex · ~158 credits/day · on pace",
                            explanation: .monthlyPace)],
                        burn: "Low · ~14 credits/hr", burnTier: "low",
-                       notSeen: "≈310 credits (est.)",
                        heroElement: .monthlyUsed),
         creditsSpend: CreditsSpendSection(rows: [
             LabeledRow(label: "Plan", value: "Enterprise"),
@@ -936,7 +924,7 @@ extension CodexDisplayState {
                        details: [DetailLine(
                            text: "Workspace limit · shared across ChatGPT and Codex · ~158 credits/day · on pace",
                            explanation: .monthlyPace)],
-                       burn: nil, burnTier: nil, notSeen: nil, heroElement: .monthlyUsed),
+                       burn: nil, burnTier: nil, heroElement: .monthlyUsed),
         creditsSpend: CreditsSpendSection(rows: [
             LabeledRow(label: "Plan", value: "Enterprise"),
             LabeledRow(label: "Spend control", value: "Active"),
@@ -949,7 +937,7 @@ extension CodexDisplayState {
         header: header(hero: "3%", progress: 0.03, caption: "Monthly quota left",
                        verdict: nil, plan: "Go",
                        details: [DetailLine(text: "resets in 29 days", explanation: .reset)],
-                       burn: nil, burnTier: nil, notSeen: nil),
+                       burn: nil, burnTier: nil),
         quotaNote: CodexDisplayState.unpublishedLimitNote,
         quotaNoteURL: URL(string: "https://chatgpt.com/#pricing"),
         windowGrain: "Monthly",
@@ -961,7 +949,7 @@ extension CodexDisplayState {
         header: header(hero: "0%", progress: 0, caption: "Monthly quota left",
                        verdict: HeaderVerdict(line1: "Out of quota — blocked until the reset",
                                               colour: .red, line2: "resets in 29 days"),
-                       plan: "Go", burn: nil, burnTier: nil, notSeen: nil),
+                       plan: "Go", burn: nil, burnTier: nil),
         quotaNote: CodexDisplayState.unpublishedLimitNote,
         quotaNoteURL: URL(string: "https://chatgpt.com/#pricing"),
         recommendation: "New Codex requests are blocked until the window resets in 29 days.",

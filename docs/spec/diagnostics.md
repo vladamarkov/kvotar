@@ -48,7 +48,12 @@ off.
 ### What the log never contains
 
 Prompt, code, transcript or tool-output text; response bodies; JSONL line contents beyond metadata;
-an email address in plain text (it is written as `email=<redacted>`). The log does contain the
+an email address in plain text (it is written as `email=<redacted>`); a raw account, organisation
+or workspace id, or a session file's owner line. A failed Claude profile or prepaid request is
+logged by its error domain and code, and a credential read's error by its category, status and
+endpoint only, because a transport error's text carries the request URL and the prepaid URL holds
+the organisation id (`ClaudeAccountAdapter.errorTag`, `readErrorTag`; tests
+`testNoRawIdInTheLogOrAnyTable`, `ClaudeSessionOwnerTests.testNoRawIdInAnyTableOrTheLog`). The log does contain the
 user's home folder path. In builds compiled without `DEBUG` (the Release configuration, whatever the
 channel) the metadata half of each unified-log (`os_log`) line is marked private. (`Logger.emitOSLog`)
 
@@ -104,7 +109,12 @@ changes and no request or reply is altered (`AppDelegate`, where `LiveDiagnostic
 
 - Claude `/api/oauth/usage`, `/api/oauth/profile` and the prepaid-credits call (one wrapper on the
   HTTP fetcher);
-- Codex `wham/usage` (the Codex HTTP fetcher);
+- Codex `wham/usage` (the Codex HTTP fetcher); the weekly history request has its own fetcher,
+  which is never wrapped, so its replies are not captured
+  ([usage breakdown](usage-breakdown.md#diagnostics); `CodexAdapterComposition.webClient`; test
+  `CodexHistoryRequestTests.testAHistoryReplyIsNeverCaptured`). Its refusal record holds no
+  headers and no body, the standing-rejection watch does not see it, and its log lines hold a
+  status, a fixed failure category and counts, never a member name;
 - Codex app-server replies to `account/read` and `account/rateLimits/read` (an `onResponse` hook on
   `CodexRPCClient`).
 
@@ -129,7 +139,9 @@ Every reply passes `DiagnosticsPayloadSanitizer` on its way to the database
   database's own account tables hold only a digest of those ids
   ([decision 0006](../decisions/0006-accounts.md)); a captured reply is the one place the raw ids
   are kept, under the consent window and its expiry
-  ([decision 0004](../decisions/0004-diagnostics-consent-and-redaction.md)).
+  ([decision 0004](../decisions/0004-diagnostics-consent-and-redaction.md)). Claude's account and
+  organisation ids are `uuid` fields, so they are redacted even there; the digest made from them
+  is the only form Kvotar keeps.
 - **Why `uuid` and not `organization`:** the profile's `account.uuid`, `organization.uuid` and
   `application.uuid` are identifiers. `organization` names an object; redacting it would collapse
   the whole object, change the shape and destroy the plan fields the adapter reads.
@@ -220,14 +232,22 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   They contain the home folder path and no prompts, code, transcripts, bodies or emails.
 - `explanation-snapshot.json`: what the popover was showing, element by element, for **tagged**
   elements only, except E-06, the local-app rows (an [explanations](explanations.md#known-gaps)
-  Known gap). Untagged rows (project names, model rows, email, plan badge) are not in it. Its key
+  Known gap). Untagged rows (project names, model rows, email, plan badge) are not in it. The
+  usage breakdown's product view is recorded by element ID and constant site only, with an empty
+  value and the unfilled card, never a product name, figure or filled card
+  ([explanations](explanations.md#the-diagnostics-snapshot)). Its key
   names avoid the sanitizer's fragments, and a test checks that against the sanitizer's own list.
   (`Packages/KvotarCore/Sources/KvotarCore/Diagnostics/ExplanationSnapshot.swift`)
 - `extended-payloads.json`: the redacted replies, the shapes, and the parse anomalies (file name only,
   not the full path). (`SQLiteStore.extendedDiagnosticsJSON`)
-- `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders,
+- `kvotar.db`: a consistent `VACUUM INTO` copy, **not redacted**: account emails, project folders
+  (with, for a session in a git worktree, the repository folder Kvotar stored for it),
   months of usage, and every account Kvotar has seen (`known_accounts`: the digest, email and plan
-  of each, the same digest in every export). That is why it is behind the consent window. If the copy fails, the manifest
+  of each, the same digest in every export). It also holds each account's record of weekly
+  windows, Claude's saved splits, product names and percentages included
+  ([usage breakdown](usage-breakdown.md#claudes-saved-split)), and Codex's saved finished weeks
+  with OpenAI's week ids, product keys and figures
+  ([usage breakdown](usage-breakdown.md#what-is-saved)); the default bundle holds none of them. That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.
 
@@ -254,7 +274,7 @@ kvotar import <bundle>...                          # read bundles into a separat
 `import --print-queries` prints the starter queries for the analysis database. The two that read
 quota readings (the utilization series, and whether a forecast's time to 100 % came true) keep, per
 tester, only the account in that tester's `accounts` row with the newest `updated_at`, and grade a
-forecast only against readings of its own account; on a corpus built from bundles made before accounts were tracked every reading
+forecast only against readings of its own account, for either tool; on a corpus built from bundles made before accounts were tracked every reading
 counts. Bundles from before and after the v27 rollup rebuild import into one analysis database.
 (`StarterQueries.swift`; tests `StarterQueriesAccountTests.testStarterQueriesRunOnAnOldCorpusAndAMixedOne`,
 `testUtilizationSeriesReadsTheLiveAccount`, `testVerdictCorrectnessReadsTheLiveAccount`,

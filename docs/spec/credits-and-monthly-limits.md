@@ -15,11 +15,11 @@ The maintainer ruled on these on 2026-10-04 (STEP_263). The code does not follow
 has a row in *Known gaps* below, which a later agreed issue closes.
 
 1. **The monthly split's hover cards are deleted, and its rows do not come back.** Delete the
-   `This machine` and `Unattributed` cards and the unused `Elsewhere` card text (keeping the
-   element id, which the `Not seen locally` fact still uses), and fix `MonthlyAttribution`'s doc
+   `This machine` and `Unattributed` cards (keeping E-19, which the usage breakdown's monthly
+   `Elsewhere` row uses, with its own card), and fix `MonthlyAttribution`'s doc
    comment. Reason: the rows went away with the retired Monthly section, and only the elsewhere
    share is shown; a card nothing can open, one titled with an internal name, is dead copy.
-   Today: the three card texts are still in `ExplanationRegistry`, none renders, and the doc
+   Today: the two card texts are still in `ExplanationRegistry`, neither renders, and the doc
    comment still describes rows on a Monthly card.
 
 ## About this page
@@ -151,6 +151,16 @@ Reason: the card's amber and the glyph must agree poll for poll, so they read on
   what happens past that seat's limit has not been observed, and an armed or charging claim from
   an unverified source would be a false money claim.
 - **The glyph is display-only;** it never changes the state.
+- **Charging replaces the percentage (item 14).** While the reading is `charging` the menu bar
+  shows the currency symbol in the percentage slot instead of appending the glyph, and the
+  popover leads with the money used this month, the cap and who pays (`ChargingLead`). Both read
+  the reading's own money state, so a spent cap or credits switched off restores the quota lead
+  and the percentage at once; the glyph's hold below applies only to the trailing glyph
+  ([menu bar](menu-bar.md#charging-takes-the-percentage-slot-item-14),
+  [popover](popover.md#the-compact-layout-item-14)).
+- **A measured hourly monthly rate stands alone (item 14).** Early in a cycle, before a daily
+  average exists, an hourly rate that passes its own evidence gate is still published in the
+  monthly's Forecast details; the unavailable daily figure is omitted.
 
 **The glyph's hold.** A hotter glyph is adopted at once. A cooler one is adopted only after 2
 consecutive poll-triggered evaluations agree (`StateEngine.glyphDemotePolls`); local-file and
@@ -314,7 +324,7 @@ claim no reading while one is held.
 | Stale, sign-in expired | `Claude sign-in expired — open Claude Code to reconnect.` | `as of [time] · [used] of [limit] · lower bound` | Grey |
 | Stale, refused | `Reconnecting…` | same | Grey |
 | Stale, other | `No fresh reading — showing last known` | same | Grey |
-| Forecast runs out early | `At this pace, runs out in ~[runway] — [lead] before reset` | detail | Forecast dot |
+| Forecast runs out early | `At this pace, runs out [stop] — [lead] before reset`. `[stop]` is `in ~3h20m` under 6 h, `in ~13h` to 48 h, `around Jul 18` from 48 h (`monthlyRunsOut`, `Fmt.estimatedStop`); `[lead]` is `~5h` or `about 14 days` (`Fmt.approxSpan`) | detail | Forecast dot |
 | 90 % used or more | `Nearly at the monthly limit — resets [date]` | detail | Red |
 | Otherwise | `On pace — resets [date] ([days])` | detail | Forecast dot |
 
@@ -323,10 +333,10 @@ claim no reading while one is held.
   verified.
 - **Meta line** under the hero (`monthlyMetaLine`): `Set by your organization` (Claude) or
   `Workspace limit · shared across ChatGPT and Codex` (Codex), then `spend limit reached` /
-  `spend control reached`, `pace suspended` while stale, or the pace word (`runs out ~[date]`
-  when the forecast gate is met, else `on pace`; nothing in the first day of the cycle, when there
-  is no pace yet). Under the hero the per-day amount is left out,
-  since the verdict above states it; on an `OTHER LIMITS` row it is included.
+  `spend control reached`, `pace suspended` while stale, or the pace word (`runs out [stop]`, the
+  verdict's estimate, when the forecast gate is met, else `on pace`; nothing in the first day of
+  the cycle, when there is no pace yet). Under the hero the per-day amount is left out, since the
+  verdict above states it; on an `OTHER LIMITS` row it is included.
 - **Stale:** the kept percent is a lower bound (a month's usage only rises), and every pace claim
   is suspended. A month that rolled over unseen falls to the unknown form, by the expiry rule of
   [quota readings](quota-readings.md#expired). (Tests `testMonthlyStaleKeepsLowerBoundAndSuspendsPace`,
@@ -349,7 +359,7 @@ claim no reading while one is held.
   `testMonthlyStaleMenuBarNeverShowsRunwaySlot`)
 - **Long-limit strip** for a monthly in the amber or red tier while it is not the hero: a money
   meter states the amount left (`[name] … — €3.90 left for 12 days, resets [date]`), and an amber
-  monthly whose forecast gate is met ends `runs out ~[date]` instead of the reset
+  monthly whose forecast gate is met ends `runs out [stop]` instead of the reset
   (`longLimitStrip`).
 - **Near-cap recommendation** (`monthlyNearCap`, at 90 % used or more, not reached, monthly
   layout only): Codex `Monthly workspace limit nearly reached — [left] left with [days] until
@@ -365,9 +375,13 @@ claim no reading while one is held.
   `~14 credits/hr`), with a tier word. No rate yet, or a stale reading: the fact is not shown.
   A measured zero reads `No measurable burn`; a positive rate below one unit reads `<1 credit/hr`
   or `<$0.01/hr`. (`headerFacts`; test `testMonthlyBurnDistinguishesZeroFromASubPrecisionPositive`)
-- **`Not seen locally`** is the split's Elsewhere amount: `≈[amount] (est.)`, `<1 credit (est.)`
-  for a positive amount below one unit, hidden at zero, `—` when unknown or stale.
-  (test `testMonthlyNotSeenLocallyHidesZeroAndBoundsASmallPositive`)
+- **The Elsewhere amount is no longer a header fact.** It is the `Elsewhere` row of the
+  [usage breakdown](usage-breakdown.md#the-elsewhere-row) under `This month`: `≈[amount] (est.)`
+  (`≈$12.40 (est.)`), `<1 credit (est.)` or `<$0.01 (est.)` for a positive amount below one unit,
+  absent at zero, `—` when unknown or stale. The row opens the E-19 card, `—` included.
+  (`DisplayFormatter.elsewhereRow`; tests
+  `DisplayFormatterMonthlyTests.testMonthlyElsewhereHidesZeroAndBoundsASmallPositive`,
+  `DisplayFormatterElsewhereRowTests.testMonthlyAmountInDollarsAndCredits`)
 
 ## The monthly forecast
 
@@ -451,6 +465,14 @@ by design.
 - A reset that moves by more than 60 s is a new cycle and starts the buckets at zero.
 - The running totals are saved per tool under `monthly_attrib_accum_<tool>`
   ([storage](storage.md#the-settings-table)) because a month outlives many launches.
+- While a tool's one-time pass over past sessions runs for its first account, local activity is
+  not known ([local usage](local-usage.md#sessions-by-account)): a rise measured across the pass,
+  or by the first poll after it, moves the high-water mark and stays in the residual
+  (`record(attributes: false)`; test
+  `PollCoordinatorClaudeAccountTests.testMonthlyRiseAcrossThePassStaysUnattributed`). That a rise
+  spans the pass is held in memory, per tool, until that account's next monthly reading: if Kvotar
+  quits first, or another monthly account of the same tool polls first, the outstanding rise can be
+  booked as Elsewhere for the rest of the cycle (Known gaps). The monthly total stays correct.
 - It runs on every successful poll whose reading has a monthly limit, windows or not. Between polls
   the stored split is read without advancing (`current(for:)`), so nothing is filed to an
   interval no poll measured.
@@ -461,8 +483,8 @@ by design.
 `testSumInvariantAcrossMixedSequence`, `testPersistenceResumesMidCycle`,
 `testPerToolAccumulatorsAreIndependent`)
 
-**What users see.** Only the elsewhere share, as the `Not seen locally` fact on a monthly hero
-(above), always hedged `≈ … (est.)`: each rise is exact but which bucket it lands in is inferred
+**What users see.** Only the elsewhere share, as the `Elsewhere` row under the usage breakdown's
+`This month` (above), always hedged `≈ … (est.)`: each rise is exact but which bucket it lands in is inferred
 from timing, and how promptly the Claude meter updates is unverified. The diagnostics bundle's
 explanation snapshot carries all three amounts. No surface shows the split's own labels, and the
 rows do not return (Decided 1). `offMachine` and `unattributed` are internal names
@@ -485,8 +507,9 @@ rows do not return (Decided 1). `offMachine` and `unattributed` are internal nam
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| A rise across an owner pass can be booked as Elsewhere | The note that a monthly rise spans a running owner pass is kept in memory, per tool. If Kvotar quits, or another monthly account of the same tool polls, before that account's next monthly reading, the outstanding rise can be booked as Elsewhere for the rest of the cycle. The monthly total is unaffected | Accept (once, at the first launch after an update), or keep the note per account and across a relaunch |
 | No credits or monthly limit for a Codex Business account | A Business workspace reports plan `team`, which falls under "other plans": no credits section, and no observed monthly limit to show ([decision 0006](../decisions/0006-accounts.md)) | Proposal: decide credits and the monthly limit for a Business account once one has real usage to read |
-| Orphan split cards | `ExplanationElement.thisMachine` and `.unattributed` have cards but no row uses them, and the `.monthlyOffMachine` registry body never renders (the `Not seen locally` fact passes its own body). `MonthlyAttribution`'s doc still describes rows on a Monthly card | (Decided 1) Delete the `This machine` and `Unattributed` cards and the unused `Elsewhere` text, keeping the element id; fix the doc |
+| Orphan split cards | `ExplanationElement.thisMachine` and `.unattributed` have cards but no row uses them. `MonthlyAttribution`'s doc still describes rows on a Monthly card | (Decided 1) Delete the `This machine` and `Unattributed` cards; fix the doc |
 | An internal name as user copy | The `.unattributed` card text opens `**Unattributed.**` (`ExplanationRegistry`), the internal name the maintainer ruled out of copy | (Decided 1) Deleted with the card |
 | Codex credits balance | `"0"` decodes as missing and reads `unavailable`; a number prints with `Fmt.dollarValue` (the estimated-value formatter) as dollars; `hasCredits` and `unlimited` are not decoded | Decide nothing until a capture with a non-zero balance exists (ruled 2026-10-04); then pick the unit and wording. The decoding fix is [Codex account](codex-account.md#known-gaps)'s |
 | Codex section gated on a plan string | Shown only for exactly `enterprise` | [Codex account Decided 1](codex-account.md#decided) |

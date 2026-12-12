@@ -25,7 +25,7 @@ final class AppViewModelGlanceTests: XCTestCase {
 
     func testGlanceBeforeAnyDataIsAllNull() {
         let vm = AppViewModel()
-        let glance = vm.glance(now: now)
+        let glance = try! XCTUnwrap(vm.glance(now: now))
         XCTAssertEqual(glance.tab, vm.activeTab)
         XCTAssertNil(glance.claudeState, "loading is unknown — never an invented state string")
         XCTAssertNil(glance.claudeUsedPct)
@@ -37,7 +37,7 @@ final class AppViewModelGlanceTests: XCTestCase {
         let vm = AppViewModel()
         vm.apply(tool: .claude, snapshot: snapshot(tool: .claude, used: 38),
                  forecast: forecast(.claude), state: .healthy, now: now)
-        let glance = vm.glance(now: now)
+        let glance = try! XCTUnwrap(vm.glance(now: now))
         XCTAssertEqual(glance.claudeState, "healthy")
         XCTAssertEqual(glance.claudeUsedPct, 38,
                        "must equal the rendered hero (\(vm.claudeState.header?.heroText ?? "—"))")
@@ -50,7 +50,7 @@ final class AppViewModelGlanceTests: XCTestCase {
         vm.applyCached(tool: .claude, state: .overQuota,
                        snapshot: snapshot(tool: .claude, used: 104),
                        asOf: now.addingTimeInterval(-20 * 60), now: now)
-        let glance = vm.glance(now: now)
+        let glance = try! XCTUnwrap(vm.glance(now: now))
         XCTAssertEqual(glance.claudeState, "over_quota",
                        "the stale-kept classification is what is shown (R33-1)")
         XCTAssertEqual(glance.claudeUsedPct, 104)
@@ -62,7 +62,7 @@ final class AppViewModelGlanceTests: XCTestCase {
         let vm = AppViewModel()
         vm.apply(tool: .claude, snapshot: snapshot(tool: .claude, used: 62, resetsIn: 600),
                  forecast: forecast(.claude), state: .healthy, now: now)
-        let glance = vm.glance(now: now.addingTimeInterval(3600))
+        let glance = try! XCTUnwrap(vm.glance(now: now.addingTimeInterval(3600)))
         XCTAssertEqual(glance.claudeState, "healthy")
         XCTAssertNil(glance.claudeUsedPct,
                      "an expired primary window is a null window, in the glance row too")
@@ -73,7 +73,7 @@ final class AppViewModelGlanceTests: XCTestCase {
         vm.apply(tool: .codex, snapshot: snapshot(tool: .codex, used: 91),
                  forecast: forecast(.codex), state: .atRisk, now: now)
         vm.selectDefaultTab(now: now)
-        let glance = vm.glance(now: now)
+        let glance = try! XCTUnwrap(vm.glance(now: now))
         XCTAssertEqual(glance.tab, .codex, "§15.1 urgency default — the tab actually presented")
         XCTAssertEqual(glance.codexState, "at_risk")
         XCTAssertEqual(glance.codexUsedPct, 91)

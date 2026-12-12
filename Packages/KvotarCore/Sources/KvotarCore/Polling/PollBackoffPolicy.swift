@@ -148,11 +148,16 @@ public struct PollBackoffPolicy: Sendable, Equatable {
     ///   honors `min(value, retryAfterCap)` and does not elevate the steady interval; from the
     ///   second consecutive 429 the rung floors the wait (burst damping) and the advertised value
     ///   is honored up to `retryAfterAbsoluteCap` (Change E — the genuine Enterprise `2009`).
-    public mutating func rateLimited(retryAfter: Int, now: Date) -> RateLimitStep {
+    ///
+    /// `burstDamping` false (a 429 from the Claude profile, not the usage endpoint): a repeat
+    /// non-zero countdown is not floored by the rung, so the hold never outlasts the wait the
+    /// endpoint stated. A zero still takes the plain retry.
+    public mutating func rateLimited(retryAfter: Int, now: Date,
+                                     burstDamping: Bool = true) -> RateLimitStep {
         decay(now: now)              // weigh recovery earned so far before adding this evidence
         consecutive429s += 1
         let rateShaped = retryAfter <= 0
-        let holdsTheRung = rateShaped || consecutive429s >= 2
+        let holdsTheRung = rateShaped || (burstDamping && consecutive429s >= 2)
         if holdsTheRung { rung = Self.ladder.count - 1 }
         if rung > 0 { rungEnteredAt = now }
         let cap = consecutive429s == 1 ? Self.retryAfterCap : Self.retryAfterAbsoluteCap

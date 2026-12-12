@@ -1,6 +1,6 @@
 ---
 summary: How Kvotar reads Codex quota — finding and starting the local `codex app-server`, the `wham/usage` web fallback, what is sent with the token, which payload fields become a reading, the placeholder-reset rule and exactly when its drift clause applies, model allowances, how plan_type strings (Free, Go, Plus, Pro, Enterprise, Business) are read, and whose account a reading belongs to: the identity fields, the proof rule and the restarts of the app-server child.
-read_when: Changing CodexAccountAdapter (normalize, isUnanchoredWindow, isUnanchoredCandidate, recordRawAnchor, anchorDriftTolerance, additionalLimits, the monthly supplement, applyUsageLimitedSignal), CodexRPCClient or CodexProcessTransportLive (launch arguments, initialize, restarts, timeouts), CodexWhamHTTPClient or CodexURLSessionFetcher (headers, status mapping), CodexRPCResponses or CodexWhamResponses (decoding), the owner of a reading (readChild, webOwner, noteOwner, CodexSignInFile, the child's restart rules), CodexBinaryCandidates or DefaultCodexBinaryLocator, or any code that reads a Codex plan_type.
+read_when: Changing CodexAccountAdapter (normalize, isUnanchoredWindow, isUnanchoredCandidate, recordRawAnchor, anchorDriftTolerance, additionalLimits, the monthly supplement, applyUsageLimitedSignal), CodexRPCClient or CodexProcessTransportLive (launch arguments, initialize, restarts, timeouts), CodexWhamHTTPClient or CodexURLSessionFetcher (headers, status mapping, the weekly history request), CodexRPCResponses or CodexWhamResponses (decoding), the owner of a reading (readChild, webOwner, noteOwner, CodexSignInFile, the child's restart rules), CodexBinaryCandidates or DefaultCodexBinaryLocator, or any code that reads a Codex plan_type.
 ---
 
 # Codex account
@@ -66,7 +66,7 @@ What this page does **not** own:
 | **Transport** | Which of the two produced a reading (`QuotaSnapshot.source`: `.appServerRPC` or `.wham`) |
 | **Placeholder reset** | A reset the provider computes as "now + width" on every request while no window has started |
 | **Placeholder-shaped** | A window at 0 % used, with a known width, whose reset sits within 60 s of exactly one width from the time Kvotar asked (`isUnanchoredCandidate`) |
-| **Raw anchor pair** | The previous poll's (time asked, reset reported) pair, kept by the adapter before it drops a placeholder reset (`lastRawAnchor`) |
+| **Raw anchor pair** | The previous poll's (time asked, reset reported) pair for one window, kept by the adapter before it drops a placeholder reset: one for the main primary (`lastRawAnchor`), one for the main secondary (`lastRawSecondaryAnchor`) |
 | **Drift** | How much `reset − time asked` changed between the raw anchor pair and this poll |
 | **Owner** | The account a reading belongs to: an `AccountKey`, the digest of a user id and a workspace id ([decision 0006](../decisions/0006-accounts.md)) |
 | **Sign-in file state** | What `~/.codex/auth.json` looks like right now: absent, unreadable, malformed, or present with its workspace id (`tokens.account_id`), plus a SHA-256 fingerprint of its bytes held in memory only (`CodexSignInFile`) |
@@ -165,6 +165,53 @@ tests `testPoll429UsesRetryAfter`, `testExpiredToken401`).
 carried on the reading and stored with the poll. Absent headers are fine. (`parseRateLimitHeaders`; test
 `testRateLimitHeadersCaptured`)
 
+## The weekly history request
+
+One more web request, for the usage breakdown's finished weeks only
+([usage breakdown](usage-breakdown.md#codexs-weekly-history), which owns when it is asked, what
+is saved and what is shown): `GET https://chatgpt.com/backend-api/wham/usage/plan_limit_history?days=7`
+with `Authorization: Bearer <access token>`, `ChatGPT-Account-Id: <workspace>` and
+`User-Agent: Kvotar/<version>`. No body, no cookie, nothing cached, and **no redirect is
+followed**: a 3xx reply is a failure. It has its own fetcher, which the diagnostics capture
+wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `historyURL`,
+`CodexURLSessionFetcher.noRedirects()`, `CodexAdapterComposition.webClient`; tests
+`CodexHistoryRequestTests.testAnEligibleHistoryRequestIsOneGetToOneAddress`,
+`testARedirectIsNotFollowedAndCountsAsAFailure`, `testAHistoryReplyIsNeverCaptured`)
+
+- **It is built from the binding alone.** The adapter keeps, in memory only, the proof of its
+  last accepted reading (`CodexHistoryBinding`): the account key, the workspace the sign-in
+  file named, the fingerprint of that file and a serial. It is set only by an identified
+  reading of a file that names a workspace: on the app-server path from the file that passed
+  the owner checks, on the web path only when the fingerprint of the read that supplied the
+  request's bearer (`CodexWhamResult.sentFingerprint`) equals the adapter's reads before and
+  after the call. It is cleared when a poll starts. (`CodexAccountAdapter`; tests
+  `testTheWebReadingIsBoundToTheTokenItSent`, `testNoWorkspaceInTheFileGivesNoBinding`,
+  `testANewPollClearsTheBinding`)
+- **One read of the sign-in file supplies the token.** Its fingerprint and workspace must be the
+  binding's, or nothing is sent; the same read records the file's identity
+  (`CodexSignInIdentity`: the file's device, inode, size, modification and change time by
+  `fstat` of the descriptor its bytes came from, which `lstat` of the path must match, and the
+  Codex home folder's device and inode; never its timestamps). A sign-in path or Codex home
+  that is a link has no identity, so the reading gets no binding and no request is made. After the reply the file is read again: a changed
+  fingerprint discards it. The identity is compared again inside the store's accepting write
+  (`CodexHistoryFetch.stillValid`). (`CodexAuthFileReader.signInRead()`, `identityNow()`; tests
+  `testASecondSignInInTheSameWorkspaceGetsNoRequest`,
+  `testAFileChangedDuringTheRequestSavesNothing`,
+  `testASwitchThereAndBackFailsTheIdentityCheck`, `testASignOutFailsTheIdentityCheck`)
+- **Status:** 2xx decodes; 401 and 403 are a refusal; 404 is "no report"; 429 keeps
+  `Retry-After` as sent, an absent header staying absent; a 3xx, a 5xx, any other status, a
+  timeout and a body that is not a JSON object are failures with a fixed category. The log line
+  holds the status, the category and counts, never an id, a figure or a member name.
+  (`historyOutcome`; test `testStatusesMapToOutcomes`)
+- **The decode is lenient.** Every field is optional and each period decodes on its own; a
+  period with no usable id is dropped. The id is `id`, else `period_id`; times are ISO-8601 with
+  or without a fraction, or unix seconds. Only the total and the `surface` group are read.
+  (`CodexPlanLimitHistory`; tests `testTheDecodeIsLenientAndReadsOnlyTheSurfaceGroup`,
+  `testEveryFieldAbsentInTurn`)
+- **The coordinator sees a serial, never the token, the workspace or the fingerprint**
+  (`CodexHistoryReading`: `historyBindingSerial(for:)`, `fetchWeeklyHistory(serial:)`, and
+  `signInChanges()`, how many times this process saw the sign-in file change between polls).
+
 ## From payload to reading
 
 | Reading field | App-server (`account/rateLimits/read`, camelCase) | Web fallback (snake_case) |
@@ -172,7 +219,7 @@ carried on the reading and stored with the poll. Absent headers are fine. (`pars
 | Primary used % | `rateLimits.primary.usedPercent` | `rate_limit.primary_window.used_percent` |
 | Primary reset | `primary.resetsAt` (unix s), unless placeholder | `primary_window.reset_at` (unix s), unless placeholder |
 | Primary width | `primary.windowDurationMins` × 60 | `primary_window.limit_window_seconds` |
-| Secondary used %, reset, width | `secondary.…`, same keys and units | `secondary_window.…`, same keys and units |
+| Secondary used %, reset, width | `secondary.…`, same keys and units; reset unless placeholder | `secondary_window.…`, same keys and units; reset unless placeholder |
 | Over quota (`rateLimitReached`) | `rateLimitReachedType` is non-null; `nil` when both windows are null | `rate_limit.limit_reached` (missing = false); `nil` when `rate_limit` is null |
 | Spend control reached | `rateLimits.spendControlReached` | `spend_control.reached` |
 | Monthly limit | `rateLimits.individualLimit` | `spend_control.individual_limit` |
@@ -324,32 +371,50 @@ poll at a real start. (`modelWindow`; test `testRPCSparkFiveHourAnchorSurvivesWh
 both transports answer with `reset = time of request + window width`, recomputed on every request.
 Taken at face value, every "did the reset move?" check fires: it once produced a reset notification and an invented window-reset row on almost every poll. A window begins with the user's first request, never with a quota read.
 
-**The rule, applied to the main primary window on both transports.** The adapter drops the primary
-reset, and keeps the used percent and the width, when all of these hold
-(`CodexAccountAdapter.isUnanchoredWindow`):
+**The rule, applied to the main primary and the main secondary window on both transports.** The
+adapter drops a window's reset, and keeps its used percent and width, when all of these hold
+(`CodexAccountAdapter.classifyWindow`):
 
 1. Used percent is exactly 0, the width is known, and a reset is present.
-2. The reset is within 60 s (`QuotaSnapshot.resetJitterTolerance`) of exactly one width after the
-   time Kvotar asked.
-3. **When the previous poll was placeholder-shaped:** drift is at most 5 s
-   (`anchorDriftTolerance`). Drift = (previous reset − previous time asked) − (this reset − this
-   time asked).
+2. **The reset could be a placeholder computed during this request.** Kvotar does not know the
+   instant the provider computed it: somewhere between sending the request and reading the reply,
+   on a clock that can be off. So the test is an interval: reset − width falls between 60 s
+   (`QuotaSnapshot.resetJitterTolerance`) before the request was sent and 60 s after the reply was
+   read (`isPlaceholderShaped`). With an instant reply this is the old "within 60 s of one width
+   after the time asked". A single instant, first the reply time and then the send time, let a
+   slow reply on a skewed clock (55 s behind or ahead, an 8 s reply) push a placeholder out of the
+   band and keep its date.
+3. **When the previous poll was placeholder-shaped, with the same width:** drift is at most 5 s
+   (`anchorDriftTolerance`) plus the longer reply time of the two polls. Drift = (previous reset −
+   previous time sent) − (this reset − this time sent). A drift a slow reply can explain is no
+   evidence of a start. No extra request is made.
 
-The result is the [not-started shape](quota-readings.md#not-started). The
-main secondary window is never tested (see Known gaps). Rule W is ruled to apply to Codex and does
-not yet: see [quota readings, Decided 1](quota-readings.md#decided).
+Clause 2's one result decides both the verdict and whether the reading is kept as the next poll's
+predecessor.
 
-**When the drift clause applies — exactly.** The raw anchor pair is recorded after every
-normalized poll, from the payload as received, but **only if that reading was placeholder-shaped**
-(clauses 1 and 2); otherwise it is cleared (`recordRawAnchor`). So the two-clause test alone
-decides:
+The result is the [not-started shape](quota-readings.md#not-started). On the main secondary (the
+weekly on Plus, Pro and Business) it is the same shape, read as `secondaryWindowIsUnanchored`: the
+popover's weekly row says *not started*, with no date and no pace, and no weekly record, weekly
+pace or weekly history request is made from it. Each window has **its own raw anchor pair**, because
+the two start at different times and one shared pair would clear the other window's evidence.
+Rule W is ruled to apply to Codex and does not yet: see
+[quota readings, Decided 1](quota-readings.md#decided).
+
+**When the drift clause applies — exactly.** Each window's raw anchor pair is recorded after every
+normalized poll, from the payload as received, but **only if that window's reading was
+placeholder-shaped** (clauses 1 and 2); otherwise it is cleared. One step classifies a window and
+updates its pair together (`classifyWindow`), so a verdict and the evidence it leaves cannot come
+from different windows or transports. So the two-clause test alone decides:
 
 - on the first poll after launch (the pair is never stored across relaunches);
 - after any poll that was not placeholder-shaped: a live window with a fixed reset, a poll above
-  0 %, a null window, or a window without a width.
+  0 %, a null window, or a window without a width;
+- when the width changed since the pair was recorded (a 14-day placeholder followed by a seven-day
+  one is a first observation of the new width, not 7 days of drift).
 
-A failed poll does not touch the pair; one slot serves both transports, so a switch between them
-keeps it; the monthly supplement does not touch it. (Tests `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`)
+A poll that fails before normalization does not touch either pair; each pair serves both transports, so a switch between
+them keeps it; the monthly supplement does not touch them; a reading of another account clears both
+(`noteOwner`). (Tests `testWidthChangeIsNoPredecessor`, `testDelayedReplyOfTwoPlaceholdersStaysUnanchored`, `testSkewedClockAndSlowReplyMatrixStaysUnanchored`, `testGenuineStartKeepsItsDateWithAFastOrSlowReply`, `testFirstPollWithoutAPredecessorFallsBackToTwoClauses`, `testRealAnchorSurvivesTheWindowStart`, `testAnchorDriftToleranceBoundary`, `testUnanchoredToleranceBoundary`; for the secondary `CodexSecondaryPlaceholderTests`, `testSecondaryRawAnchorOfPreviousAccountIsNotCompared`, `CodexSecondaryPlaceholderStoreTests`)
 
 Reasons:
 
@@ -357,10 +422,14 @@ Reasons:
 - **Why only a placeholder-shaped predecessor.** Drift only means something if the previous reading could have been a placeholder. Against a withdrawn live window, "drift" is hours, so the withdrawal would read as a new window and a false reset would be recorded. With the pair cleared, the withdrawal poll reads as not started, which the engine's withdrawn-window branch needs
   ([quota readings, Resets](quota-readings.md#resets); test
   `testLiveWindowThenWithdrawalReadsAnchoredThenUnanchored`).
-- **The cost, accepted.** On the first poll after launch, or after a non-placeholder poll, a
-  genuine start that began less than 60 s before the poll reads as not started for one poll; after
-  a placeholder poll, so does one that began less than 5 s before the poll. The adapter keeps one
-  pair of state.
+- **The cost, accepted.** On the first poll or after a non-candidate poll, a genuine start that
+  began less than 60 s before the poll reads as not started for one poll; after a placeholder
+  poll, so does one whose drift is at most 5 s plus the reply time. Recognition resumes at the next
+  informative reading. The adapter keeps one pair of state per window.
+- **Why drift on the secondary too, not two clauses as on model windows.** The weekly's reset feeds
+  the weekly record, the weekly pace and the usage-breakdown week, so a genuine start hidden for a
+  poll costs what it costs on the primary; the drift clause tells a 20 s-old start from the
+  placeholder whenever a placeholder poll came before it. The cost is one more in-memory pair.
 - **Why at the adapter.** Reset detection and notifications read the raw reading, so only the
   adapter covers them, the forecast, the display and storage at once (test
   `testUnanchoredPollSequenceFiresNoResetNotifications`).
@@ -420,7 +489,13 @@ Code that reads the plan:
 | Monthly supplement is gated on two plan strings | `isPeriodQuotaPlan` misses `enterprise_cbp_usage_based` and `self_serve_business_usage_based` | Decided 2: add both strings, with a test; after or with the refusal fix |
 | Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` | Accept a numeric string too, with a fixture; settle its meaning on the credits page |
 | The `usage_limited` signal has no time bound | Any such row, however old, sets over quota on every poll; whether Codex clears it is unverified | Check; if it can linger, bound it, for example to goals updated inside the current window |
-| The main secondary window is never tested for a placeholder | `normalize` keeps `secondary.resetsAt` as sent, unlike model-allowance windows. No reason is recorded; no not-started main secondary has been captured | Apply the two-clause test to the main secondary, as for model windows, with a test |
+| The drift clause's real boundary on both windows | After a placeholder poll a genuine start with at most 5 s of drift (plus the reply time) still reads as not started; on the first poll or after a non-candidate poll the 60 s two-clause fallback applies. Recognition resumes at the next informative reading | Accepted (see *The cost, accepted*) |
+| App-server timing starts before the quota call | The app-server path takes its request time on entry to `rpc.poll()`, which includes a child start and the account lookup before the quota call; that span counts as reply time, so it widens both the clause 2 interval and the drift allowance and can postpone recognising a genuine start by a poll | Accepted; take the time just before the quota call inside the client if it is ever seen to matter |
+| Exact-time help beside other dateless text | Outside this change: the primary hero's `not started` line can still open the exact-time reset card, and the test-only `quotaRows` builder can attach the weekly date card to a bare `—` | Gate those on a shown date as the Other Limits rows now are |
+| A poll rejected after normalization clears the secondary pair | When the RPC reading is normalized and the poll is then rejected (the monthly supplement cancelled, or the sign-in file changing during the call), normalization has already replaced the weekly's pair, so a genuine start right after can read *not started* for one poll | Accepted for now (rare, one poll late); fix by committing the new pair only once the poll is accepted, keeping the owner-switch boundary, with a test through the fetch entry point |
+| Placeholder weekly dates stored before this rule stay | Readings and weekly records already written from a sliding secondary reset are not rewritten | Accepted: no migration; new readings carry no placeholder date |
+| No captured not-started main secondary | The captured Plus start sequence has a seven-day primary and a null secondary; the secondary tests simulate the reported shape on both transports | Capture one when a fixture-only chance arises |
+| A restored not-started weekly reads *reset unknown* | `poll_snapshots` stores no secondary width, so before the first successful poll after launch the restored weekly fails `secondaryWindowIsUnanchored` | Accepted: no storage change, never infer a width from a zero; the first poll corrects it seconds after launch |
 | App-server path never carries banked resets | `rateLimitResetCredits` is in the app-server body but not decoded | Decode it, with the existing fixture |
 | `account/read` decodes strictly | A wrong type in `account.email`, `planType` or `type` fails the app-server poll | Decode those fields leniently, like the rest |
 | The supplemented reading is tagged `.wham` | Windows came from the app-server | Moot once display-semantics Decided 2 lands; otherwise tag by the windows' source |
@@ -429,6 +504,7 @@ Code that reads the plan:
 | One email in two workspaces on the same plan reads alike | The switch line and History name an account by email and plan only | Proposal: add the workspace name, which `account/read` already returns (`account.workspaceName`), to the account name |
 | Only the signed-in workspace is read | One login's other workspace is read only after a switch in Codex | Proposal, its own decision: read the other workspace live under the same login (`ChatGPT-Account-Id`), with a shared request budget, and a refusal there never marking the live login signed out |
 | Stale code comments | `CodexRPCClient.ClientError.unavailable` promises a "Codex Desktop not installed" UI (withdrawn, never built). `CodexRPCClient.init` says one fresh restart attempt after the cooldown (the count resets). `CodexWhamSeams` says the headers serve "proactive slowdown" (deleted). `normalize(account:rateLimits:)` calls Enterprise the only validated plan | Fix with the next change to each file |
+| The weekly history request is unproven live | Built on invented fixtures; the reply's id field and time format are read leniently | One authorised live read on the maintainer's account |
 
 ## Code and tests
 
@@ -440,6 +516,7 @@ Code that reads the plan:
 | App-server client, handshake, restarts, timeouts | `Packages/CodexAdapter/Sources/CodexAdapter/CodexRPCClient.swift`, `CodexRPCSeams.swift` (locator), `CodexProcessTransportLive.swift` (launch arguments) |
 | Payload shapes and the decoding rule | `Packages/CodexAdapter/Sources/CodexAdapter/CodexRPCResponses.swift`, `CodexWhamResponses.swift` |
 | Web request and status mapping | `Packages/CodexAdapter/Sources/CodexAdapter/CodexWhamHTTPClient.swift`, `CodexHTTPFetcher.swift` |
+| The weekly history request, its decode and the binding | `CodexWhamHTTPClient.fetchPlanLimitHistory`, `CodexPlanLimitHistory.swift`, `CodexHistoryBinding` in `CodexWhamSeams.swift`, `CodexHistoryReading` in `CodexAccountAdapter.swift`, `CodexAdapterComposition.swift` |
 | Binary candidates | `Packages/KvotarCore/Sources/KvotarCore/Adapters/CodexBinaryCandidates.swift` |
 | Wiring (bundle lookup, capture, adapter) | `App/AppDelegate.swift` |
-| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`; fixtures in `TestFixtures/` |
+| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`, `CodexHistoryRequestTests`; fixtures in `TestFixtures/` |

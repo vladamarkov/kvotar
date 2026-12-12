@@ -62,16 +62,20 @@ final class DisplayFormatterV46Tests: XCTestCase {
         XCTAssertEqual(green.dot, .green)
     }
 
-    func testLimitAheadOfPaceKeepsTheOrdinaryStringOnCodex() {
+    /// A Codex weekly ahead of its pace under a five-hour window takes the slot as the steady
+    /// weekly slot, exactly as Claude's does (owner ruling 2026-12-08): the five-hour percentage
+    /// stays, and the countdown it replaces is what the slot reserves.
+    func testLimitAheadOfPaceTakesTheSlotOnCodex() {
         let s = snapshot(tool: .codex, used: 24, secondary: 88, secondaryResetDays: 3,
                          resetMinutes: 124)
         let amber = DisplayFormatter.toolMenuBar(tool: .codex, state: .limitAheadOfPace,
                                                  snapshot: s, forecast: nil, now: now)
-        XCTAssertEqual(amber.fullString, "CX 76% ↻2h04m")
-        XCTAssertEqual(
-            amber.fullString,
-            DisplayFormatter.toolMenuBar(tool: .codex, state: .healthy, snapshot: s,
-                                         forecast: nil, now: now).fullString)
+        XCTAssertEqual(amber.fullString, "CX 76% wk12%")
+        XCTAssertEqual(amber.timeSlotTone, .weekly)
+        XCTAssertEqual(amber.timeSlotReserve, ["↻4h59m", "wk50%", "↻2h04m"])
+        XCTAssertEqual(amber.percentText,
+                       DisplayFormatter.toolMenuBar(tool: .codex, state: .healthy, snapshot: s,
+                                                    forecast: nil, now: now).percentText)
     }
 
     /// **Red takes the bar** (REV-100 §2.1 / D-124 — STEP_210): the long limit's left percent and
@@ -199,7 +203,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 38, resetMinutes: 112), forecast: forecast(runway: 155), now: now)!
         XCTAssertEqual(v.line1, "Safe at this pace — reset comes first")
         XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(112)) · in \(cd(112)) · runway ~2h35m")
+        XCTAssertEqual(v.line2, "resets \(clock(112)) · in \(cd(112))")
     }
 
     func testVerdictExhaustsBeforeResetAmber() {
@@ -210,7 +214,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 68, resetMinutes: 134, extraUsage: creditsOn), forecast: forecast(runway: 18), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~18m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134)) · runway ~18m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134))")
     }
 
     func testVerdictExhaustsBeforeResetRedInCriticalState() {
@@ -234,7 +238,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(runway: 18), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — you'll be blocked in ~18m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134)) · runway ~18m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(18)) · resets \(clock(134))")
     }
 
     func testVerdictNothingBurningWhenRunwayInfinite() {
@@ -261,25 +265,35 @@ final class DisplayFormatterV46Tests: XCTestCase {
         XCTAssertEqual(v.line2, "resets \(clock(127)) · in \(cd(127))")
     }
 
-    /// The "Tight — N% of the weekly left" row is retired (REV-96 §2.4/§3.7 — STEP_194): the
-    /// five-hour verdict keeps the header, scoped, and the weekly gets one line under it.
-    func testNearlySpentWeeklyScopesTheFiveHourVerdict() {
+    /// A red weekly leads the popover with the week's own verdict (owner ruling 2026-12-08):
+    /// red, about the week, with the time to the weekly reset as its detail — and no strip.
+    func testNearlySpentWeeklyTakesTheVerdict() {
         let s = snapshot(used: 22, secondary: 91, secondaryResetDays: 3, resetMinutes: 180)
         let v = DisplayFormatter.headerVerdict(
             tool: .claude, state: .limitNearlySpent, snapshot: s,
             forecast: forecast(runway: 260), now: now)!
-        XCTAssertEqual(v.line1, "Safe at this pace — 5-hour reset comes first")
-        XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(180)) · in \(cd(180)) · runway ~4h20m")
+        XCTAssertEqual(v.line1, "Nearly spent. At this week’s pace, it will run out early.")
+        XCTAssertEqual(v.colour, .red)
+        XCTAssertTrue(v.line2?.hasPrefix("Resets ") == true
+            && v.line2?.hasSuffix(" · in 3 days") == true)
+        XCTAssertEqual(v.family, .weeklyWarning)
         let selection = DisplayFormatter.selectLimit(tool: .claude, state: .limitNearlySpent,
                                                      snapshot: s, forecast: forecast(runway: 260),
                                                      now: now)
-        let strip = try! XCTUnwrap(DisplayFormatter.longLimitStrip(
+        XCTAssertNil(DisplayFormatter.longLimitStrip(
             tool: .claude, state: .limitNearlySpent, selection: selection, snapshot: s,
             staleAsOf: nil, now: now))
-        XCTAssertEqual(strip.text, "Weekly nearly spent — 9% left for 3 days, resets "
-                       + Fmt.monthDay(now.addingTimeInterval(3 * 86_400)))
-        XCTAssertEqual(strip.cue, .red)
+    }
+
+    /// The weekly's time words follow the display's one grammar: a countdown under 48 hours,
+    /// whole days rounded up above.
+    func testTheWeeklyVerdictsTimeWordsFollowTheCountdownBand() {
+        let s = snapshot(used: 22, secondary: 93, secondaryResetDays: 1, resetMinutes: 180)
+        let v = DisplayFormatter.headerVerdict(
+            tool: .claude, state: .limitNearlySpent, snapshot: s,
+            forecast: forecast(runway: 260), now: now)!
+        XCTAssertTrue(v.line2?.hasPrefix("Resets ") == true
+            && v.line2?.hasSuffix(" · in 24h 0m") == true)
     }
 
     func testVerdictOverQuotaClaudeAccruing() {
@@ -410,7 +424,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 78, resetMinutes: 240, extraUsage: creditsOn), forecast: forecast(runway: 30), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~30m")
         XCTAssertEqual(v.colour, .red)
-        XCTAssertEqual(v.line2, "stops ~\(clock(30)) · resets \(clock(240)) · runway ~30m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(30)) · resets \(clock(240))")
     }
 
     func testVerdictFastBurnSpikeExhaustsBeforeResetAmber() {
@@ -420,7 +434,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 61, resetMinutes: 120, extraUsage: creditsOn), forecast: forecast(runway: 8), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~8m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(8)) · resets \(clock(120)) · runway ~8m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(8)) · resets \(clock(120))")
     }
 
     func testVerdictOffMachineBurnExhaustsBeforeResetAmber() {
@@ -431,7 +445,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 66, resetMinutes: 150, extraUsage: creditsOn), forecast: forecast(runway: 40), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~40m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(40)) · resets \(clock(150)) · runway ~40m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(40)) · resets \(clock(150))")
     }
 
     func testVerdictCodexMultiSurfaceExhaustsBeforeResetAmber() {
@@ -444,7 +458,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(tool: .codex, used: 63, resetMinutes: 130), forecast: forecast(tool: .codex, runway: 25), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~25m")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "stops ~\(clock(25)) · resets \(clock(130)) · runway ~25m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(25)) · resets \(clock(130))")
     }
 
     func testVerdictCodexEnterpriseHealthyResetsFirst() {
@@ -456,7 +470,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(tool: .codex, runway: 300), now: now)!
         XCTAssertEqual(v.line1, "Safe at this pace — reset comes first")
         XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(130)) · in \(cd(130)) · runway ~5h00m")
+        XCTAssertEqual(v.line2, "resets \(clock(130)) · in \(cd(130))")
     }
 
     func testVerdictCodexTightForecastAtRiskRed() {
@@ -467,7 +481,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(tool: .codex, used: 89, resetMinutes: 118), forecast: forecast(tool: .codex, runway: 100), now: now)!
         XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~1h40m")
         XCTAssertEqual(v.colour, .red)
-        XCTAssertEqual(v.line2, "stops ~\(clock(100)) · resets \(clock(118)) · runway ~1h40m")
+        XCTAssertEqual(v.line2, "stops ~\(clock(100)) · resets \(clock(118))")
     }
 
     // MARK: Pace gate + long-window pace verdicts (REV-65/D-69)
@@ -541,7 +555,8 @@ final class DisplayFormatterV46Tests: XCTestCase {
             tool: .codex, state: .elevated,
             snapshot: snapshot(tool: .codex, used: 30, resetMinutes: resetMin, windowSeconds: 604_800),
             forecast: forecast(tool: .codex, runway: 400), now: now)!
-        XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~6h40m")
+        // Item 14: from six hours an estimate is whole hours.
+        XCTAssertEqual(v.line1, "Won't make it — slow down or you'll stop in ~7h")
         XCTAssertEqual(v.colour, .amber)
     }
 
@@ -549,10 +564,10 @@ final class DisplayFormatterV46Tests: XCTestCase {
         // §1.3 carries the pace condition, so the ◔ slot and the §2.2a verdict cannot disagree:
         // a 40-minute runway on an under-pace weekly window keeps the ↻ reset form.
         let resetMin = 6.0 * 24 * 60
-        let slot = DisplayFormatter.menuBarTimeSlot(
+        let slot = DisplayFormatter.menuBarSlot(
             state: .elevated,
             snapshot: snapshot(tool: .codex, used: 5, resetMinutes: resetMin, windowSeconds: 604_800),
-            forecast: forecast(tool: .codex, runway: 40), now: now)
+            forecast: forecast(tool: .codex, runway: 40), now: now).text
         XCTAssertEqual(slot, "↻6d", "under pace → reset countdown, never the runway slot")
     }
 
@@ -563,24 +578,25 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(tool: .codex, used: 72, resetMinutes: 95), forecast: forecast(tool: .codex, runway: 250), now: now)!
         XCTAssertEqual(v.line1, "Safe at this pace — reset comes first")
         XCTAssertEqual(v.colour, .green)
-        XCTAssertEqual(v.line2, "resets \(clock(95)) · in \(cd(95)) · runway ~4h10m")
+        XCTAssertEqual(v.line2, "resets \(clock(95)) · in \(cd(95))")
     }
 
-    /// Codex takes the same strip from the same derivation — one rule, both tools.
-    func testCodexWeeklyAheadOfPaceTakesTheSameStrip() {
+    /// Codex takes the same lead from the same derivation — one rule, both tools: an amber
+    /// weekly over a five-hour window holds the bar's slot and leads the popover.
+    func testCodexWeeklyAheadOfPaceLeadsThePopover() {
         let s = snapshot(tool: .codex, used: 24, secondary: 70, secondaryResetDays: 4,
                          resetMinutes: 130)
-        let selection = DisplayFormatter.selectLimit(tool: .codex, state: .limitAheadOfPace,
-                                                     snapshot: s,
-                                                     forecast: forecast(tool: .codex, runway: 260),
-                                                     now: now)
-        XCTAssertEqual(selection.hero?.id, .primaryWindow)
-        let strip = try! XCTUnwrap(DisplayFormatter.longLimitStrip(
-            tool: .codex, state: .limitAheadOfPace, selection: selection, snapshot: s,
-            staleAsOf: nil, now: now))
-        XCTAssertEqual(strip.text, "Weekly won't last the week at this rate — 30% left for 4 "
-                       + "days, resets " + Fmt.monthDay(now.addingTimeInterval(4 * 86_400)))
-        XCTAssertEqual(strip.cue, .amber)
+        let header = DisplayFormatter.header(tool: .codex, state: .limitAheadOfPace, snapshot: s,
+                                             forecast: forecast(tool: .codex, runway: 260),
+                                             now: now)
+        XCTAssertEqual(header.limit?.id, .secondaryWindow)
+        XCTAssertEqual(header.limitCaption, "Weekly quota left")
+        XCTAssertEqual(header.verdict?.line1, "At this week’s pace, it will run out before reset.")
+        XCTAssertTrue(header.verdict?.line2?.hasPrefix("Resets ") == true
+            && header.verdict?.line2?.hasSuffix(" · in 4 days") == true)
+        XCTAssertEqual(header.verdict?.colour, .amber)
+        XCTAssertEqual(header.heroCue, .amber)
+        XCTAssertNil(header.longLimitStrip)
     }
 
     /// Regression: the runway verdict never double-prefixes the tilde (the prototype `~~38m` bug).
@@ -607,7 +623,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             forecast: forecast(runway: reset + DisplayFormatter.thinMarginMinutes - 1), now: now)!
         XCTAssertEqual(barely.line1, "Safe, barely — reset beats you by ~29m")
         XCTAssertEqual(barely.colour, .green)
-        XCTAssertEqual(barely.line2, "resets \(clock(120)) · in \(cd(120)) · runway ~2h29m")
+        XCTAssertEqual(barely.line2, "resets \(clock(120)) · in \(cd(120))")
         let comfortable = DisplayFormatter.headerVerdict(
             tool: .claude, state: .healthy,
             snapshot: snapshot(used: 38, resetMinutes: reset),
@@ -629,7 +645,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 46, resetMinutes: 124), forecast: forecast(runway: 202), now: now)!
         XCTAssertEqual(v.line1, "Was on track to run out — safe if this pace holds")
         XCTAssertEqual(v.colour, .amber)
-        XCTAssertEqual(v.line2, "resets \(clock(124)) · in \(cd(124)) · runway ~3h22m")
+        XCTAssertEqual(v.line2, "resets \(clock(124)) · in \(cd(124))")
     }
 
     /// D-46 **pre-empts D-31**: "Safe, barely" is a copy variant *within* green, so a held warning
@@ -688,7 +704,7 @@ final class DisplayFormatterV46Tests: XCTestCase {
             snapshot: snapshot(used: 68, resetMinutes: 950, windowSeconds: 64_800, extraUsage: creditsOn),
             forecast: forecast(runway: 930), now: now)!
         XCTAssertEqual(v.line2,
-                       "stops ~\(clock(930)) tomorrow · resets \(clock(950)) tomorrow · runway ~15h30m")
+                       "stops ~\(clock(930)) tomorrow · resets \(clock(950)) tomorrow")
     }
 
     func testClockDayFormatter() {
@@ -765,19 +781,20 @@ final class DisplayFormatterV46Tests: XCTestCase {
 
     // MARK: The long-limit signal chain (REV-96 §2.4 — STEP_194)
 
-    /// Three surfaces, one assessment: the tab dot goes red for the weekly, the header keeps the
-    /// five-hour number and a green scoped verdict, and the red line sits between them.
+    /// Three surfaces, one assessment: the tab dot goes red for the weekly, and the header leads
+    /// with the weekly in the same red (owner ruling 2026-12-08).
     func testNearlySpentWeeklySignalChain() {
         let c = DisplayFormatter.claude(
             state: .limitNearlySpent,
             snapshot: snapshot(used: 22, secondary: 91, secondaryResetDays: 3, resetMinutes: 180),
             forecast: forecast(runway: 260), now: now)
         XCTAssertEqual(c.dot, .red, "the account-level cue follows the limit")
-        XCTAssertEqual(c.header?.limitCaption, "5-hour quota left")
-        XCTAssertEqual(c.header?.heroText, "78%")
-        XCTAssertEqual(c.header?.verdict?.colour, .green,
-                       "the sentence is about the five-hour window and stays true to it")
-        XCTAssertEqual(c.header?.longLimitStrip?.cue, .red)
+        XCTAssertEqual(c.header?.limitCaption, "Weekly quota left")
+        XCTAssertEqual(c.header?.heroText, "9%")
+        XCTAssertEqual(c.header?.verdict?.colour, .red)
+        XCTAssertEqual(c.header?.heroCue, .red)
+        XCTAssertNil(c.header?.longLimitStrip)
+        XCTAssertEqual(c.otherLimits?.rows.first?.id, .primaryWindow)
     }
 
     // MARK: Per-source freshness stamps (§2.2a, D-21)

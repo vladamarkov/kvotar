@@ -29,7 +29,7 @@ public struct ForecastLogEntry: Sendable, Equatable {
     }
 
     public let tool: Tool
-    /// The account the reading belongs to (decision record 0006); nil for a tool that names none.
+    /// The account the reading belongs to (decision record 0006); nil before the tool's account is proven.
     public var accountKey: AccountKey? = nil
     public let computedAt: Date
     public let primaryUsedPct: Double?

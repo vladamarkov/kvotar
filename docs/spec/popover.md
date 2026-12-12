@@ -11,10 +11,10 @@ read_when: Changing PopoverView, ClaudePopoverContent, CodexPopoverContent, Stat
    recommendation, because both notes describe the account's own allowance. The record's order
    has the recommendation directly under the header. The maintainer keeps it where it is for now
    and will decide later: keep, or move it below the recommendation?
-2. **Term: `LOCAL ACTIVITY · ESTIMATED VALUE`.** The value section's title says *estimated
-   value*; [estimated value](estimated-value.md#rejected-alternatives) calls `Est. token value`
-   the one label, and the Codex credits section uses it. This is one of the open term
-   differences; the page describes today's code and does not settle it.
+2. **Term: `Estimated token value`.** Settled by the maintainer's compact-popover approval
+   (2026-12-09): the value disclosure is titled `Estimated token value`, subtitled
+   `Local usage at published API rates · USD`. The Codex credits section still says
+   `Est. token value`; aligning it is not part of that change.
 3. **Term: "Spend control" in recommendation copy.** The generic spend-control box reads
    `Spend control limit reached. …`, using the words as a condition, while
    [state](state.md#the-states) names a state *Spend control*. Also one of the open term
@@ -245,13 +245,12 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | # | Section | Shown | Content owned by |
 |---|---|---|---|
 | 0 | The "since you last looked" line | Only on the open where it passed its gate | [explanations](explanations.md) |
-| 1 | Header | Always | [account summary](account-summary.md) |
+| 1 | Overview: the header, then every other limit as a row, then `Forecast details` / `Reading details` | Always | [account summary](account-summary.md); the compact layout below |
 | 2 | Codex notes card (Codex tab only) | On the low-allowance shape, or a null window without a monthly limit | This page, below |
 | 3 | Recommendation | When the builder returns a sentence | This page, below |
-| 4 | `OTHER LIMITS` | When there is any limit besides the hero | [account summary](account-summary.md) |
-| 5 | `LOCAL ACTIVITY · TODAY` | Always | Layout here; figures [local usage](local-usage.md#todays-local-report) |
-| 6 | `LOCAL ACTIVITY · ESTIMATED VALUE` | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
-| 7 | Credits: `USAGE CREDITS` card (Claude) or `CREDITS / SPEND` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
+| 4 | `Usage breakdown` disclosure, open by default | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
+| 5 | `Estimated token value` disclosure, closed by default | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
+| 6 | Credits: `Usage credits` disclosure (Claude) or `Credits / spend` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
 | 8 | `History · last 30 days ›` footer | Always | This page, below |
 
 (`Packages/KvotarUI/Sources/KvotarUI/Views/ClaudePopoverContent.swift`,
@@ -306,7 +305,8 @@ Tests: `PopoverViewportTests` (`testAvailableHeightIsTheRoomUnderTheStatusItem`,
 ## While it is open
 
 - **Opening does not poll.** It refreshes the local daily report
-  ([polling](polling.md#extra-polls)) and acknowledges the menu-bar reminders ([menu bar](menu-bar.md#acknowledgement)). (`PollCoordinator.popoverOpened`)
+  ([polling](polling.md#extra-polls)) and acknowledges the menu-bar reminders ([menu bar](menu-bar.md#acknowledgement)):
+  a running weekly pulse stops, and the steady weekly slot stays. (`PollCoordinator.popoverOpened`)
 - **The age stamps keep moving.** Each ordinary open re-renders both tools against the current
   time, and a 30-second timer does it again while the surface stays up, so a source tag ages and
   turns amber in place ([display semantics](display-semantics.md#fresh-and-stale)).
@@ -329,25 +329,26 @@ A short piece of advice, one to three sentences, in a tinted box with a warning 
    the state.
 3. **The state**, in the table below. Every other state — Elevated, Limit nearly spent, Limit
    ahead of pace, Healthy, Null window, Idle — has no box. Reason: the header already says what
-   those mean; a long-limit warning is said by the strip under the verdict, and a box repeating it
-   would be a third copy of one fact.
+   those mean; a weekly warning is said by the weekly leading the header (or its coloured row), a
+   monthly one by the strip under the verdict, and a box repeating it would be a third copy of one
+   fact.
 
 | State or condition | Tool | Severity | Copy |
 |---|---|---|---|
-| Credits paying | Claude | warning | `Operating on usage credits. $3.20 of $20.00 used this month · still accruing. Window resets in 2h 10m.` The amounts clause falls back to the used amount alone, or to `Charges are accruing` |
-| At risk | both | danger | `Finish your current task and pause new prompts. Quota resets at 4:10 pm — 58 minutes away.` |
+| Credits paying | Claude | — | No box since item 14: the overview leads with the charging lead (amount, cap, payer), which is what the box restated. The builder still composes `Operating on usage credits. …`; `claude()` drops it while the lead shows |
+| At risk | both | danger | `Finish your current task and pause new prompts.` The stop and reset clocks are the verdict's (item 14) |
 | Bad timing | both | danger | `With 13% left and 3h 25m until reset, you risk hitting the limit before your quota refreshes.` |
-| Over quota | Codex | danger | `New Codex requests are blocked until the weekly resets in 2 days.` |
-| Over quota, credits used earlier, now off | Claude | danger | `Credits were used earlier this window ($3.20 of $20.00 · last observed). New requests are now blocked. Window resets in 48m.` |
-| Over quota, no credits | Claude | danger | `New requests are blocked until the 5-hour window resets in 48m. Any task currently running can complete.` |
+| Over quota | Codex | danger | `New Codex requests are blocked until the weekly resets.` The time to the reset is the verdict's, stated once (item 14) |
+| Over quota, credits used earlier, now off | Claude | danger | `Credits were used earlier this window ($3.20 of $20.00 · last observed). New requests are now blocked.` The window's reset is the verdict's (item 14) |
+| Over quota, no credits | Claude | danger | `New requests are blocked until the 5-hour window resets. Any task currently running can complete.` The time to the reset is the verdict's line 2, stated once (item 14) |
 | Spend control, monthly layout | Codex | danger | `Monthly workspace limit reached. New requests are blocked until the limit resets Aug 1 — 16d away.` |
 | Spend control with a monthly limit | Claude | danger | `Monthly spend limit reached — ask your workspace admin. Resets Aug 1.` |
 | Spend control, otherwise | Codex (and, if reachable, Claude without a monthly limit) | danger | `Spend control limit reached. New Codex requests may be blocked until credits are replenished.` |
 | Fast burn spike | Claude | warning | `2 subagents running on claude-sonnet-4-6 are driving fast usage. If unexpected, check Claude Code for a runaway tool loop.`; without both a subagent count and a model, `Usage is climbing quickly. If unexpected, check Claude Code for a runaway tool loop.` |
-| Fast burn spike | Codex | warning | `Usage jumped +21% since the last check. If unexpected, check Codex for a runaway loop. At this pace the window exhausts in ~38 min.` (without a jump the first sentence reads `Usage is climbing quickly.`; the pace clause drops out when unknown) |
+| Fast burn spike | Codex | warning | `Usage jumped +21% since the last check. If unexpected, check Codex for a runaway loop. At this pace the window exhausts in ~38m.` (without a jump the first sentence reads `Usage is climbing quickly.`; the pace clause drops out when unknown) |
 | Off-machine burn | Claude | warning | `Claude Code is idle on this machine. Usage may be from Claude Desktop here, claude.ai, mobile, or Claude Code on another machine.` |
 | Off-machine burn | Codex | warning | `Codex is idle on all local surfaces. Usage is likely from another machine or Codex Web. 13% left · resets at 4:10 pm.` (the last sentence needs the percent and the reset) |
-| Multi-surface | Codex | warning | `Desktop and CLI are both active. Desktop is the primary driver at ~0.8% / min. At this combined pace the window exhausts in ~72 min.` |
+| Multi-surface | Codex | warning | `Desktop and CLI are both active. Desktop is the primary driver at ~0.8% / min. At this combined pace the window exhausts in ~1h12m.` |
 
 Figures above are invented. The rules behind the copy:
 
@@ -355,10 +356,14 @@ Figures above are invented. The rules behind the copy:
   `the 5-hour window`, `the weekly`, `the monthly limit`, or `the window` for a primary that is
   not five hours wide or when no block episode names one ([state](state.md#blocks-are-episodes)).
   Reason: the five-hour reset frees nothing while a weekly holds.
-- **Durations follow the distance:** below 48 hours the spaced countdown (`7h 24m`, `48m`), from
-  48 hours whole days spelled out and rounded up (`3 days`). The At-risk sentence keeps
-  `[N] minutes`, and a runway projection reads `~22 min` below 48 hours (`Fmt.runwayLong`). The
-  two Codex monthly sentences (reached, near-cap) use the compact `16d` (`40h` under two days; `Fmt.dayScale`).
+- **Durations follow the distance:** a time to a reset is the spaced countdown below 48 hours
+  (`7h 24m`, `48m`) and whole days spelled out and rounded up from 48 hours (`3 days`). The
+  At-risk sentence keeps `[N] minutes`. A projected stop is an estimate, not a countdown, and
+  follows the popover's estimate grammar ([compact layout](#the-compact-layout-item-14),
+  *Estimates round by magnitude*): `exhausts in ~38m`, `in ~13h`, `around Dec 12`
+  (`Fmt.estimatedStop`). The two Codex monthly sentences (reached, near-cap) count to a reset and
+  use the compact `16d` (`40h` under two days; `Fmt.dayScale`). Notifications keep their own
+  wording ([notifications](notifications.md)).
   ([display semantics](display-semantics.md#time-and-reset-wording))
 - **Multi-surface names only the surfaces burning now** — a local event inside the idle gap
   [state](state.md#when-state-is-evaluated) uses — never `Unknown`, and all of them:
@@ -410,52 +415,148 @@ Claude has no notes card.
 
 ## The local-activity sections
 
-The figures, the Today population, which projects show and why the surface rows appear only on
-Codex are [local usage's](local-usage.md#todays-local-report). This section owns what is drawn
-and its strings. (`Packages/KvotarUI/Sources/KvotarUI/Model/LocalActivitySection.swift`,
+What the usage breakdown shows, in which period and with which cards, is
+[usage breakdown's](usage-breakdown.md#the-section); its figures are
+[local usage's](local-usage.md#todays-local-report). This section owns how it is drawn.
+(`Packages/KvotarUI/Sources/KvotarUI/Model/LocalActivitySection.swift`,
 `Packages/KvotarUI/Sources/KvotarUI/Views/Sections/LocalActivitySectionView.swift`)
 
-**`LOCAL ACTIVITY · TODAY`**, top to bottom:
+**`USAGE BREAKDOWN · <PERIOD>`**, top to bottom:
 
-1. A status line, when there is no live summary:
+1. The title row: title, help button (a card on every period), a week's compact dates and the
+   chevron, on one line ([usage breakdown](usage-breakdown.md); item 14 hands-on review).
+2. The period switch, a small segmented control, always drawn: a reading that offers only
+   `Today` shows that one step.
+3. In a period that has a split (Claude's weeks; Codex's `Last week` when OpenAI's finished
+   week matches it, for a reading proven in this launch), the view switch `By product | By project`,
+   the same segmented style. Its `By project` segment carries the `By project` card at its own
+   place, on hover only: a click selects the project view and pins nothing. It is not drawn without a split
+   or with the off switch off.
 
-   | Situation | Line |
-   |---|---|
-   | No report yet | `Loading local activity…` |
-   | A successful read that found nothing today | `No local activity observed today` |
-   | The read failed, nothing kept | `Local activity unavailable` |
-   | The read failed, earlier numbers kept | `As of 9:47 pm · couldn’t refresh`, above the kept numbers |
+   **The product view** replaces everything below the switches: a bar against the whole weekly
+   limit, one segment per product in the row's colour; the total `46% used` with
+   `of the weekly limit` on the right (a saved split: `46% used · split as of Tue 10 Nov, 2:03 am`
+   alone; a Codex finished week: `22% used` with `week ending 11 Nov` on the right); the column heading `Product` and `Weekly limit used` in the sub-heading style; and one
+   row per product: a colour chip, the name and a whole percent. The colours come by row
+   position from a fixed palette with none of the status colours. The bar and the total open the
+   total's card; a row opens its card only when its value has one.
 
-   Reason: an empty day, a failed read and a stale read are three different facts; none is shown
-   as a zero or as yesterday.
-2. The summary row: the collector (`Claude Code` or `Codex`) on the left, `1.2M tokens · 3
-   sessions` (Codex: `threads`) on the right.
-3. Codex only, with two or more apps today: one indented row per app (`Desktop`, `CLI`,
-   `IDE extension`, `Unknown app`), styled like a project's model rows.
-4. With the summary: `Recent local rate` (`~2.3k tokens/min`, or `—`) and `Cache hit` (`71%`, or `—`).
-5. `TOP PROJECTS · BY OBSERVED TOKENS`, then each shown project: its name (the full path in the
-   tooltip), its tokens, and its model rows indented beneath (`(no project)`, `Unknown model`
-   when a name is missing).
-6. `N more projects ›` in action blue, when projects are hidden (see *Links to History*).
-7. The source tag of the newest local event (`Source: Claude Code JSONL · 35s ago`; Codex
-   `Source: Codex JSONL · originator field`).
+   **The project view** is the rows that follow. A known week with no split puts one muted line
+   above it (`No product breakdown available for this week.`, `No saved breakdown for last
+   week.`; Codex, `Last week` only: `No breakdown for last week.`). Codex's `This week` has no
+   line.
+4. The status line in place of the summary (`Loading local activity…`, the nothing-recorded line,
+   `Local activity unavailable`), or the summary row `On this Mac` with
+   `1.2M tokens · 3 sessions` (Codex: `threads`). After a failed refresh the dated line
+   `As of 9:47 pm · couldn’t refresh` sits under the kept totals.
+5. On `This month`, the muted `since the limit reset on 1 Nov` line, also when nothing was
+   recorded on this Mac and only the Elsewhere estimate is drawn.
+6. On `5-hour` and `Today`: Codex's app rows (two or more apps), styled like a project's model
+   rows, then `Recent local rate` and `Cache hit`.
+7. `PROJECTS · TOKENS` in the small-caps sub-heading style, then up to five projects: name (the
+   full path in the tooltip), tokens, and on `5-hour` and `Today` their model rows indented
+   beneath.
+8. `N more projects ›` in action blue when projects are hidden: on `Today` a link (see *Links to
+   History*); in every other period it opens the hidden rows in place and disappears. The
+   expansion closes when the period changes.
+9. The `Elsewhere` row, in the period whose window it measures: a small hatched chip, the label
+   and the estimate (`≈4% of limit (est.)`, `≈$12.40 (est.)`, `—`).
+
+The section has no source tag.
 
 **The recency marker** `◷` sits beside at most one project and at most one app: the one with the
-newest event today. It is neutral grey, never a status colour, and VoiceOver reads it as `Most
-recently observed activity`. Reason: it means observed recency, not a running process or editor
-focus.
+newest request in the period, and only on a shown row. It is neutral grey, never a status colour,
+and VoiceOver reads it as `Most recently observed activity`. Reason: it means observed recency,
+not a running process or editor focus.
 
-**`LOCAL ACTIVITY · ESTIMATED VALUE`** shows the `Today`, `7-day` and `30-day` rows and the value
-note under them, on every plan. What the rows and the note say is
-[estimated value's](estimated-value.md#spans-and-where-each-figure-shows). The title is
-Question 2.
+**`Estimated token value`** is a disclosure, closed by default, subtitled
+`Local usage at published API rates · USD`. Open, it shows the `Today`, `7-day` and `30-day` rows
+and the value note under them, on every plan, whatever period the breakdown shows. What the rows
+and the note say is [estimated value's](estimated-value.md#spans-and-where-each-figure-shows).
 
-Tests: `DisplayFormatterLocalActivityTests` (`testNoReportYetIsLoading`,
-`testFreshEmptyReadSaysNothingObservedNotZeroSessions`, `testUnavailableWithNothingRetained`,
-`testFailedRefreshKeepsRetainedNumbersUnderADatedQualifier`,
-`testPopulatedSummaryRowsMarkerAndOverflow`, `testCodexUsesThreadsAndSingularForms`,
-`testOverflowLabelIsComposedAndAbsentWhenNothingIsHidden`, `testTwoAppDayNamesBothAndMarksTheMostRecent`,
-`testUnknownBucketRendersAsUnknownApp`, `testClaudeRendersNoSurfaceRows`).
+## The compact layout (item 14)
+
+The maintainer approved the compact design on 2026-12-09. Section titles are sentence case in
+primary ink, separated by fine dividers on the warm neutral palette, with a 14 pt inset.
+
+- **Overview.** The caption (`Weekly quota left`) is the title above the hero number, the plan is
+  quiet text at the right, the email under it. Under the verdict, every other limit is a row:
+  label naming its window (`5-hour quota`, `Fable weekly quota`), value saying `left`, reset (and
+  any state words) on a muted line beneath. A model window at its warning line or used up is a
+  tinted row in its tone; a healthy one is quiet. A warned window reads before its healthy
+  companion. These rows replace the `OTHER LIMITS` section and are visible with every disclosure
+  closed. (`OverviewLimitsView` in `OtherLimitsSectionView.swift`.)
+- **Forecast details / Reading details.** A closed disclosure at the foot of the overview, decided
+  as one value by the formatter (`DetailsDisclosure`, `DisplayFormatter.detailsDisclosure`) from
+  the verdict that was drawn, the selected limit, its published evidence and its freshness.
+  - *Title.* `Forecast details` only where something is forecast: a runway, a pace, a monthly
+    daily pace. `Reading details` for a block, a spend stop, a charging lead, a reached monthly,
+    a condition (sign-in, reconnecting, idle, measuring) and any stale reading.
+  - *Closed.* The reading's age once at the right (`35s ago`, amber when older than expected). A
+    stale reading shows its as-of stamp there only when the verdict above does not already say
+    when it last knew. Spoken: `Forecast details, Read 35s ago, collapsed`.
+  - *Open.* Evidence in its own units — a monthly's `Daily pace` (`~166 credits/day`), `Used`
+    (amount of cap) and `Resets` (date and time left); the leading limit's measured burn, only
+    when it passes the display-evidence gate (a separately measured hourly monthly rate keeps its
+    own units); the verdict's inputs with the raw rate row removed, so a rate is printed once or
+    not at all; then the technical source line. The closed age steps aside when open.
+  - *Evidence.* An exhaustion runway states how far short of the reset it falls
+    (`Short of the reset by ~1h40m`). The weekly anatomy reads the same assessment the headline
+    was chosen from, so a reopen as the calendar catches up cannot contradict a retained verdict.
+    A weekly block states its real cause — the whole allowance used — not the 90 % line.
+- **Charging lead.** While credits are confirmed paying on a fresh reading the overview opens on
+  `Usage credits · Charging now`, the amount used this month, the cap, who pays, and the cap's
+  reset where known (`ChargingLead`). The spent quota follows as a row with its reset; other rows
+  say `Included usage resumes at the weekly reset` instead of `blocked`. A spent cap, credits off,
+  armed credits, a prepaid balance alone and any stale or historical reading keep the quota lead.
+  The lead and the menu bar's currency slot read one decision (`DisplayFormatter.confirmsCharging`)
+  on the effective reading: a spent window past its reset no longer confirms charging, and a
+  historical reading (the Claude app source stopped) takes the bar's slot back at once
+  (`ToolMenuBarDisplay.chargingUnderlay`, `AppViewModel.effectiveMenu`). Past any window's reset
+  the whole live presentation — the bar, its glyph (the reset bypasses the hold) and spoken label,
+  the popover's verdict, recommendation and credit status — is re-read from the windows still in
+  force and the engine's own classifier (`AppViewModel.effectiveLive`), at the latest render's
+  time; a historical reading keeps its own policy. A missing amount reads
+  `Amount not reported` — with the reported cap — on the lead and in the credit details alike.
+- **Disclosures.** `Usage breakdown` opens expanded; `Token details` (recent local rate, cache
+  hit), `Estimated token value` and `Forecast details` start closed. The Claude credits card is a
+  disclosure titled `Usage credits · <status>` (`Usage credit details` while charging, since the
+  lead already says it) that keeps a reported prepaid balance visible while closed and spoken
+  (`Usage credits · Off, Prepaid $30.24`). It opens by default only when credits are on **and
+  about to pay** — a crossing forecast before the reset on a fresh reading
+  (`CreditsCardSection.aboutToPay`); a calm enabled meter stays closed. Open or closed is
+  transient view state, reset with the tab; nothing is stored.
+- **Header rows and help.** The whole disclosure row — title, trailing fact, chevron — toggles on
+  click and from the keyboard; its title and subtitle take the free width first. Where a section
+  title has an explanation (`Usage breakdown`), a small info button beside it shows the card on
+  hover and pins it on click or by its accessibility action (`About Usage breakdown`). Every
+  explained element also offers `Show explanation` as an accessibility action. Spoken strings
+  live in `CompactSpoken`.
+- **Estimates round by magnitude** (hands-on review, 2026-12-09). An estimated runway or stop in
+  the popover — verdict, Forecast details, credits sub-line, advice, and the monthly forecast on
+  its verdict, meta line and strip — keeps hours and minutes under 6 h (`~1h56m`, `~38m`), is
+  whole hours from 6 h to under 48 h (`~13h`), and from 48 h is the stop's date
+  (`around Dec 12`) or whole days for a span (`about 3 days`), one approximate marker each
+  (`Fmt.estimatedSpan`, `approxSpan`, `estimatedStop`). A monthly that runs out early reads
+  `At this pace, runs out around Jul 18 — about 14 days before reset`; its lead before the reset
+  is a span with its own marker. A line 1 that names the stop's date drops line 2's `stops`
+  clock. Reset clocks, countdowns, the menu bar (`◔~5d`), notifications (`~11 min`) and the
+  forecast's own minutes are unchanged.
+- **A calm week with a short-term projection** (hands-on review). When the hero is a long primary
+  (a weekly-only plan's seven-day week) whose own weekly assessment is calm, the verdict would be
+  green and the recent burn still projects exhaustion before the reset, the overview has no
+  verdict line: the percentage and `Resets Dec 16` once. Forecast details keeps the evidence
+  (weekly used, week elapsed, weekly reset) and `At the recent usage rate, quota could run out
+  around Dec 12.` (`calmWeekProjectedRunway`, `HeaderSection.projection`). A runway short enough
+  for the menu bar's `◔` slot is never quietened; amber and red weekly warnings, blocks, charging
+  and stale readings keep their own lines.
+- **One model, one amount.** A project with a single model whose amount is the project's own
+  keeps the model's name and drops the repeated figure.
+- **Segmented choices.** The period and `By product | By project` switches are buttons on a
+  recessed track; the selected one is medium gray with white text (`CompactSegments`).
+
+Tests: `DisplayFormatterLocalActivityTests`, `DisplayFormatterElsewhereRowTests`,
+`UsageBreakdownPeriodsTests`, `UsageBreakdownOverflowTests`, `AppViewModelUsageBreakdownTests`.
 
 ## Links to History
 
@@ -466,9 +567,11 @@ Both links close the active surface (popover or app window) before History opens
   darker blue under the pointer. It opens History with no destination, which today is the weekly
   recap (`AppViewModel.openHistory`; `HistoryViewModel.prepareForOpen`). Its label is to
   change (Decided 1).
-- **`N more projects ›`** opens History on this tool's local day, at the project breakdown. The day
-  is the one the section's report describes, so the click and the numbers above it cannot name
-  different days; with no report it is today. (`AppViewModel.openProjectHistory`)
+- **`N more projects ›` on `Today`** opens History on this tool's local day, at the project
+  breakdown. The day is the one the section's report describes, so the click and the numbers
+  above it cannot name different days; with no report it is today.
+  (`AppViewModel.openProjectHistory`) In every other period the same label expands the list in
+  place and opens nothing.
 
 Where each lands and what History shows there is [History window](history.md)'s.
 
@@ -533,7 +636,8 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 - **Releasing a hover card when its row scrolls out of view.** Dropped once the card moved inside
   the scroll body: a card glued to its row cannot be left behind.
 - **An appearance picker.** The popover follows the Mac.
-- **A weekly-elevated recommendation.** Retired with that state; the long-limit strip says it.
+- **A weekly-elevated recommendation.** Retired with that state; a weekly that owns the menu-bar
+  warning now leads the header ([account summary](account-summary.md#which-limit-is-the-hero)).
 - **Always showing every core section with dashes.** A dogfooding rule (absence meant a bug); the
   current order shows a section only when it has something to say, except the header and the two
   local sections.

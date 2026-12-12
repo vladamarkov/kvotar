@@ -37,9 +37,11 @@ promise about every app version or chat-only sign-in.
   Existing CLI credentials win only after same-identity verification; expired CLI credentials
   never trigger a new Desktop connection. Changed Desktop identity stops the source until an
   explicit Connect again. The durable binding is a digest, never a token or a key.
-- An explicit rebind records one identity-free `account_rebound` history event and clears
-  transient forecast/account caches. Existing history is retained with a marker; it is not
-  partitioned into separate per-account tables.
+- An explicit rebind records one `account_rebound` history event and clears transient
+  forecast/account caches. The event holds no binding identity; since Claude accounts were
+  tracked ([0006](0006-accounts.md)) it names the arrived account's key, the digest a switch
+  holds, so History folds it into the switch it led to. Existing history is retained with a
+  marker; each account's rows are kept apart by their account column under 0006.
 
 ## Non-goals
 

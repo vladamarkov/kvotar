@@ -39,29 +39,30 @@ public struct AccountKey: Sendable, Hashable, Codable, RawRepresentable {
     }
 
     /// A `settings` key that holds one account's state: the plain key with the account key as a
-    /// suffix, and the plain key itself for a tool that names no account.
+    /// suffix, and the plain key itself with no account (before the tool's account is proven).
     public static func settingsKey(_ base: String, account: AccountKey?) -> String {
         account.map { "\(base).\($0.rawValue)" } ?? base
     }
 
-    /// Whose local sessions a local read for `tool` takes, as a local reader's `owner:`
-    /// parameter. The one place that decides it: an identified live Codex account reads its own
-    /// sessions, so a session started by another account adds nothing to it; the tool's first
-    /// identified account (`firstAccount`) also reads every session that names no account,
-    /// whatever its date. This is not the quota side's adoption mark: the first account reads
-    /// those sessions whether or not there were old quota rows to adopt. Claude, the "account
-    /// not identified" mode and a Codex with no account proven yet read every session of the
-    /// tool (nil), as before accounts were tracked.
+    /// Whose local sessions a local read takes, as a local reader's `owner:` parameter, for
+    /// either tool; `live`, `firstAccount` and `ownersAssigned` are that tool's. The one place
+    /// that decides it: an identified live account reads its own sessions, so a session started
+    /// by another account adds nothing to it; the tool's first identified account
+    /// (`firstAccount`) also reads every session that names no account, whatever its date. This
+    /// is not the quota side's adoption mark: the first account reads those sessions whether or
+    /// not there were old quota rows to adopt. The "account not identified" mode and a tool with
+    /// no account proven yet read every session of the tool (nil), as before accounts were
+    /// tracked.
     ///
     /// `firstAccount` is stored state that never changes (the first account stays the first):
     /// the caller reads it where it learns the live account, not per query.
     ///
-    /// `ownersAssigned`: the one-time pass over past session files is recorded as complete
-    /// (`SQLiteStore.sessionOwnerPassKey`). Until then a session with no owner may be one whose
-    /// file names another account, so the first account reads only its own.
-    public static func localOwner(tool: Tool, live: AccountKey?, firstAccount: Bool,
+    /// `ownersAssigned`: the tool's one-time pass over past session files is recorded as
+    /// complete (`SQLiteStore.sessionOwnerPassKey(tool:)`). Until then a session with no owner
+    /// may be one whose file names another account, so the first account reads only its own.
+    public static func localOwner(live: AccountKey?, firstAccount: Bool,
                                   ownersAssigned: Bool) -> LocalOwner? {
-        guard tool == .codex, let live, !live.isUnidentified else { return nil }
+        guard let live, !live.isUnidentified else { return nil }
         return firstAccount && ownersAssigned ? .withUnowned(live) : .only(live)
     }
 }

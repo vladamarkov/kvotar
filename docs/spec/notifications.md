@@ -1,6 +1,6 @@
 ---
 summary: The current rules for Kvotar's quota notifications — the eleven kinds, state kept per account and the silent baseline after an account switch, when each fires and what suppresses it, the two firing paths and the one-per-cycle arbitration, caps, cooldowns, block episodes and the per-instance keys, the weekly ladder, the low-allowance gate, what a switched-off group does inside the engine, when permission is requested and read, delivery (sound, Focus, the one action, withdrawal at reset) and every title and body.
-read_when: Changing NotificationEngine (evaluateCycle, the Path 1 or Path 2 candidates, a cap, cooldown or priority constant, blockDecision, nearlySpentDecision, ladderCandidates, handleWindowReset, markDismissed, windowStart, resetAccount, establishBaseline, recoverBaseline), NotificationEventType or its arbitrationPriority, NotificationGroup's effect in the engine, NotificationDecision, NotificationSignal or the PollCoordinator code that builds it, WeeklyLadder, WindowFact as a notification input, QuotaSnapshot.weeklyForNotifications, SQLiteStore+Notifications, UserNotificationPresenter (copy, sound, withdrawal, the action, requestAuthorization), NotificationFixture, AppDelegate's presenter wiring or refreshNotificationAuthorization, or the meaning of the block_episode.*, nearly_spent.*, ladder.*, prereset_seen.* or notification_project_name_enabled settings rows.
+read_when: Changing NotificationEngine (evaluateCycle, the Path 1 or Path 2 candidates, a cap, cooldown or priority constant, blockDecision, nearlySpentDecision, ladderCandidates, handleWindowReset, markDismissed, windowStart, resetAccount, establishBaseline, recoverBaseline), NotificationEventType or its arbitrationPriority, NotificationGroup's effect in the engine, NotificationDecision, NotificationSignal or the PollCoordinator code that builds it, WeeklyLadder, WindowFact as a notification input, QuotaSnapshot.weeklyAssessment, SQLiteStore+Notifications, UserNotificationPresenter (copy, sound, withdrawal, the action, requestAuthorization), NotificationFixture, AppDelegate's presenter wiring or refreshNotificationAuthorization, or the meaning of the block_episode.*, nearly_spent.*, ladder.*, prereset_seen.* or notification_project_name_enabled settings rows.
 ---
 
 # Notifications
@@ -88,7 +88,7 @@ a clock bucket of that width. (`NotificationEngine.windowStart`, `fallbackWindow
 | Window changed (`window_changed`) | 2 | A window fact this poll recorded (one candidate per fact) | No cap; a fact that loses arbitration is not offered again | — | 2 | none (always on) | no | no |
 | At risk (`at_risk`) | 1, re-arm on 2 | The tool enters At risk; re-arm below | 2 per window, first fire and re-arm together | — | 3 | At risk | yes | yes |
 | Limit nearly spent (`limit_nearly_spent`) | 1; 2 on a seven-day primary | The tool enters Limit nearly spent; on a seven-day primary see [the ladder](#the-weekly-ladder) | Once per limit instance | — | 4 | At risk | yes | no |
-| Bad timing (`bad_timing`) | 1 | The tool enters Bad timing, except on a seven-day primary | 1 per window | — | 5 | At risk | yes | yes |
+| Bad timing (`bad_timing`) | 1 | The tool enters Bad timing (never a state on a seven-day primary — [state](state.md)) | 1 per window | — | 5 | At risk | yes | yes |
 | Limit ahead of pace (`limit_ahead_of_pace`) | 2 | A weekly ahead of pace stands on a ladder step deeper than any announced | Once per step per weekly instance | — | 6 | At risk | no | no |
 | Fast burn spike (`fast_burn_spike`) | 2 | The poll-pair rise is at least 20 points | 2 per window | 10 min | 7 | Fast burn | no | yes |
 | Off-machine burn (`off_machine_burn`) | 2 | Rising at least 2 points over the last two polls while local activity is confirmed idle, on two consecutive poll signals | 3 per window | 20 min | 8 | Fast burn | no | yes |
@@ -146,6 +146,13 @@ their own thresholds, is on [state](state.md#thresholds); the deltas and runway 
   or a relaunch. There is no per-window cap on purpose: the window bucket is five hours, and a
   weekly warning keyed to it would re-arm every few hours. While a five-hour red state holds the
   tool, there is no transition into Limit nearly spent; when that calms, the transition fires it.
+  On the secondary weekly the state needs a pace that runs out before the reset as well as 90 %
+  ([state](state.md#long-limits-as-states)), so 9 % left with three hours to go sends nothing; a
+  weekly that is red, calms as the week catches up, and runs ahead again before the same reset
+  sends one notice, not two, and so does one that goes stale and comes back.
+  (`WeeklyLadderTests.testNearlySpentOnceThroughRecoveryAndReEntryInOneWeek`,
+  `testNineLeftWithThreeHoursToGoSendsNothing`, `testAWeeklyCalmOnArrivalThatQualifiesLaterNotifies`,
+  `testAStaleGapAndAFreshReturnSendNoSecondAlert`)
   (`nearlySpentDecision`; `testNearlySpentFiresOncePerLimitInstance`,
   `testNearlySpentIsSilentAfterARelaunchInTheSameInstance`,
   `testNearlySpentFiresAgainOnTheNextInstance`, `testNearlySpentDoesNotRefireOnResetJitter`,
@@ -169,7 +176,11 @@ their own thresholds, is on [state](state.md#thresholds); the deltas and runway 
   `testMultiSurfaceCappedAtTwoPerWindow`)
 - **Window resets soon** needs a warning-tier state (At risk, Bad timing, Over quota, Spend
   control — [state](state.md#severity)) seen on any poll of this window by this process, and is
-  never offered on the process's first poll of the tool. (`windowResetPreCandidate`;
+  never offered on the process's first poll of the tool. **On a seven-day primary the weekly's
+  red tier arms it too** (coordinator decision, 2026-12-08): Bad timing used to arm it there at
+  85 %, and a user whose week was red still gets the reset-soon notice. An amber week does not.
+  (`WeeklyLadderTests.testARedSevenDayPrimaryArmsTheResetSoonNotice`,
+  `testAnAmberSevenDayPrimaryDoesNotArmTheResetSoonNotice`) (`windowResetPreCandidate`;
   `testWindowResetPreFiresWhenWarningAndCloseToReset`)
 - **Window has reset** needs all of: the window key changed, the reset moved later by more than
   60 s (`minResetAdvanceForRollover`), the previous poll still saw an open window, and the new
@@ -263,27 +274,47 @@ signal, so the first fresh poll that finds a weekly past an unannounced mark ann
 A restored reading never does. (`WeeklyLadderTests.testAFirstReadingPastTheSecondMarkSendsOnlyThatStep`)
 
 **The restored reading is the live account's own** ([quota readings](quota-readings.md#fresh-and-stale-readings)).
-A Codex with no account proven yet restores nothing, so no block can notify from rows recorded
+A tool with no account proven yet restores nothing, so no block can notify from rows recorded
 before accounts were tracked (test
-`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`).
+`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`). What
+was already sent before the update is carried to the first identified account instead
+([Accounts](#accounts)).
 
 ## Accounts
 
-**Notification state is kept per account** ([decision 0006](../decisions/0006-accounts.md)). The
+**Notification state is kept per account**, for both tools ([decision 0006](../decisions/0006-accounts.md)). The
 engine stays keyed by tool and is pointed at one account at a time (`resetAccount`), at launch
 with the live account and at every verified switch; what it held in memory for the previous
 account is dropped, and nothing stored is deleted.
 
 - **Settings keys** that hold one account's state (`block_episode.*`, `nearly_spent.*`,
-  `ladder.*`, `prereset_seen.*`) take the account key as a suffix for every Codex account, the
+  `ladder.*`, `prereset_seen.*`) take the account key as a suffix for every account, the
   unidentified one included. So a returning account resumes its own episodes, and no account
-  starts from state recorded for another or before accounts were tracked. Claude's keys are
-  unchanged. (tests `NotificationEngineAccountTests.testEachAccountKeepsAndResumesItsOwnEpisode`,
-  `testToolWithoutAccountKeepsPlainSettingsKeys`, `testUnidentifiedStartsWithFreshSettingsState`)
+  starts from state recorded for another. An engine pointed at no account (before the first
+  proof) uses the plain keys. (tests `NotificationEngineAccountTests.testEachAccountKeepsAndResumesItsOwnEpisode`,
+  `testToolWithoutAccountKeepsPlainSettingsKeys`, `testUnidentifiedStartsWithFreshSettingsState`;
+  the engine's account tests run for both tools)
+- **The update carries what was already sent, once.** In the poll transaction that writes a
+  tool's first identified account, the plain keys `block_episode.<tool>`, `prereset_seen.<tool>`,
+  `nearly_spent.<tool>.<limit>` and `ladder.<tool>.<limit>` (`NotificationEngine.accountSettingsKeys`)
+  are copied to that account's own keys, never over a value it already has; and when a *Window
+  resets soon* notice was sent in the current window with no account, the window is marked as past
+  its pre-reset notice for the account. The plain keys stay as they are. Never for the unidentified
+  account or a later account. So a block, a nearly-spent warning, a weekly step or a pre-reset
+  notice told before the update is not told again after it. The same code serves Codex; a Codex
+  user who already had an identified account has nothing left to carry. Not carried: a capped
+  notice of the window of the update (At risk, Bad timing, Spend control, Fast burn) can be sent
+  once more in that window (Known gaps). (`SQLiteStore.writeAccount`; tests
+  `SQLiteStoreAccountsTests.testFirstIdentifiedAccountInheritsThePlainNotificationState`,
+  `testRelaunchDoesNotCarryTwice`, `testCarryNeverReplacesTheAccountsOwnValue`,
+  `testPreResetSentBeforeTheUpdateMarksTheWindowForTheFirstAccount`,
+  `PollCoordinatorClaudeAccountTests.testBlockToldBeforeTheUpdateIsNotToldAgainAtFirstIdentification`,
+  `PollCoordinatorAccountSwitchTests.testBlockToldBeforeTheUpdateIsNotToldAgainAtFirstProof`)
 - **Caps, cooldowns and the At risk re-arm** count only the live account's `notification_events`
   rows (`notification_events.account_key`). (test `testNotificationCapsAreCountedPerAccount`)
 - **A switch sends no notification on any path.** The first account ever proven on an install is
-  not a switch and notifies as usual.
+  not a switch and notifies as usual. For Claude, a switch from the "account not identified" mode
+  to a named account is a switch.
 
 **The silent baseline.** The first poll after a switch sends nothing, also when the account
 arrived at is already blocked, nearly spent, past a weekly step or inside the last minutes before
@@ -319,7 +350,9 @@ fired takes its account once: its row and its episode, nearly-spent or ladder va
 under that account's keys, and if the account changed meanwhile it is not shown
 (`NotificationEngine.fire`; test `testNoticeInFlightAcrossASwitchStaysAsAndIsNotShown`). A window reset carries the
 account and the reset time of the window that ended (`WindowReset`); one queued across a switch is
-dropped. A returning account is compared only with its own last reading, so what changed while it
+dropped. A successful Claude app reconnect drops a cycle or a notice already in delivery for the
+previous account before the new source's first reading (`invalidateDelivery`; test
+`PollCoordinatorClaudeAccountTests.testReconnectDropsANoticeAboutToBeDelivered`). A returning account is compared only with its own last reading, so what changed while it
 was away is recorded in History and sends nothing on the return poll. (tests
 `testCycleSuspendedAcrossASwitchSendsNothing`, `testQueuedResetOfPreviousAccountIsDropped`,
 `testResetNamesTheWindowThatEnded`,
@@ -327,15 +360,17 @@ was away is recorded in History and sends nothing on the return poll. (tests
 
 ## The weekly ladder
 
-Every weekly warns on the way down: **50 → 25 → 10 → 0 % left**, and **50 → 25 → 15 → 0** on a
-seven-day primary. The first two marks are event 10, `limit_ahead_of_pace`; the third is event 9,
+Every weekly warns on the way down: **50 → 25 → 10 → 0 % left**, the secondary weekly and a
+seven-day primary alike (maintainer ruling 2026-12-08: one weekly rule). The first two marks are
+event 10, `limit_ahead_of_pace`; the third is event 9,
 `limit_nearly_spent`; the last is Over quota. (`Notifications/WeeklyLadder.swift`)
 
-**Which windows are a weekly.** `QuotaSnapshot.weeklyForNotifications`: the secondary window as
+**Which windows are a weekly.** `QuotaSnapshot.weeklyAssessment`: the secondary window as
 the long-limit assessment builds it, else a primary whose reported width is exactly seven days,
 anchored, on a shape that is not low-allowance. Never a monthly limit, a per-model allowance, the
 30-day Free / Go primary or an unanchored weekly. The engine is its only reader; the long-limit
-readers on screen still exclude the primary ([state](state.md#long-limits-as-states)). The pace
+readers in the strip and the rows still exclude the primary
+([state](state.md#long-limits-as-states)). The pace
 input for a seven-day primary is [forecast](forecast.md#the-pace-clock)'s.
 (`WeeklyLadderTests.testTheSecondaryIsTheWeeklyExactlyAsTheLongLimitAssessesIt`,
 `testASevenDayPrimaryIsTheWeekly`, `testTheLongLimitReadersStillExcludeThePrimary`,
@@ -373,25 +408,30 @@ input for a seven-day primary is [forecast](forecast.md#the-pace-clock)'s.
   to be stopped". (`testEventTenSitsBelowBadTimingAndAboveFastBurnInTheAtRiskGroup`,
   `testEventTenFollowsTheAtRiskSwitch`)
 
-**On a seven-day primary, Bad timing and Limit nearly spent change places.**
+**On a seven-day primary, event 9 has one owner: the ladder.**
 
-- `bad_timing` is not sent there (`reason=weekly_primary`); the **state** is untouched and the
-  tab still turns red at 85 %. Reason: "85 % with the reset ≥ 90 min away" is a predicament on a
-  five-hour window and only a position on a week. At risk is unchanged.
-  (`testBadTimingIsNotSentOnASevenDayPrimary`, `testBadTimingStillFiresOnAFiveHourPrimary`,
+- The primary is tiered by the one weekly rule ([state](state.md#long-limits-as-states)), so its
+  red line is the secondary's: 90 % used and a pace past 100 %. Bad timing is no longer a state
+  there, so it is never sent; At risk is unchanged.
+  (`testBadTimingIsNotAStateOnASevenDayPrimary`, `testBadTimingStillFiresOnAFiveHourPrimary`,
   `testAtRiskStillFiresOnASevenDayPrimary`)
-- `limit_nearly_spent` is decided on the poll signal at `weeklyPrimaryNearlySpentPct`, which is
-  Bad timing's line (85 % used, 15 % left), once per instance under `nearly_spent.<tool>.primary`.
-  There is no transition to ride, because Bad timing outranks Limit nearly spent on this shape.
-  Reason: the notice arrives with the red state. The secondary weekly keeps 90 %, where its own
-  red state is. (`testASevenDayPrimaryIsNearlySpentAtTheLineItsTabTurnsRedAt`,
+- `limit_nearly_spent` is decided on a **fresh poll signal** only, once per instance under
+  `nearly_spent.<tool>.primary`, and offered again on the next poll after it loses arbitration.
+  The rank-5b transition reaches this shape now too, but `nearlySpentDecision` declines it
+  (`reason=ladder_owns_primary`): a transition can happen without a poll (a local evaluation, a
+  restore), and two paths would send it twice or early.
+  (`testNearlySpentOnASevenDayPrimaryWaitsForAFreshPoll`,
+  `testNearlySpentOnASevenDayPrimaryFollowsALostArbitrationOnce`,
   `testNearlySpentOnASevenDayPrimaryFiresOncePerInstance`)
-- **Accepted:** this position test has no reset-distance gate, so in a week's last 90 minutes the
-  notice can come without the red state.
+- **A week already announced at the old 85 % line is not announced again.** The key holds the
+  instance, not the threshold, and there is no migration.
+  (`testAWeekAnnouncedAtTheOldLineIsNotAnnouncedAgain`)
+- The weekly-only notice has no five-hour sentence: there is no five-hour window.
 
 **The switch.** `WeeklyLadder.isEnabled` is `true`. Set to `false`, every decision is still made
-and logged (`Ladder would send …`, `Ladder would suppress bad_timing`), no key is written,
-nothing is delivered, and events 2 and 9 behave as they did before the ladder. It is the revert
+and logged (`Ladder would send …`), no key is written and nothing is delivered; the secondary
+weekly's event 9 still rides its transition, and a seven-day primary sends nothing, because the
+ladder is its only owner. It is the revert
 target. (`testTheShippedSwitchIsOn`, `testWithTheSwitchOffNothingChanges`,
 `testWithTheSwitchOffTheLadderWritesAndSendsNothing`)
 
@@ -464,12 +504,12 @@ Inside the engine:
   block delivery; a failed delivery is logged and undoes nothing. Reason: a block or a weekly
   warning that fired must stay fired across a crash or relaunch. (`NotificationEngine.fire`)
 - **One identifier per tool, event and window** (`stableRequestID` =
-  `<tool>-<event_type>-<window_start>`; for a tool that names its account, followed by `-` and the
+  `<tool>-<event_type>-<window_start>`; for a notice decided for an account, followed by `-` and the
   first 16 characters of the account key, because two accounts can share a window start). A
   re-fire in the same window replaces the banner in place instead of stacking.
   (`testStableRequestIDFormat`, `testRefireProducesSameStableRequestID`)
 - **A notice carries its account and window.** The delivered notification's user info holds the
-  tool, the event, the window start and, for a tool that names its account, the account key (the
+  tool, the event, the window start and, when it was decided for an account, the account key (the
   digest, never an id or email). macOS keeps it with the notice in Notification Center.
 - **Standard delivery only.** No interruption level is set, so every notice is the standard
   level. Time Sensitive delivery is deferred and absent; Critical is not used. Kvotar has no
@@ -488,7 +528,7 @@ Inside the engine:
 - **Any response is an acknowledgement.** Opening or dismissing a notice calls `markDismissed`,
   which sets `dismissed_at` on the latest row of that tool and event in the window and account the
   notice names, whichever account is live by then. A notice with no window (delivered by an earlier
-  version) marks the current window for Claude and nothing for Codex, whose row cannot be told.
+  version) marks nothing, for either tool: whose row it is cannot be told.
   Only the At risk re-arm reads it. So `dismissed_at` means *opened or dismissed*.
   (`didReceive`, `onAcknowledge`, `PollCoordinator.dismissal`;
   `SQLiteStoreNotificationsTests.testMarkDismissedUpdatesMostRecent`,
@@ -570,8 +610,17 @@ Rules behind the copy:
 - **The window is named by its reported width**, `5-hour` when none is reported (in practice
   only a Codex payload missing its width; the Claude provider reports no width and the Claude adapter sets five hours). (`DisplayFormatter.windowGrain`; `testWindowChangedBodiesNameWidthsNeverSizes`)
 - **The nearly-spent weekly tail** *Your 5-hour window is fine.* appears only on a secondary
-  weekly while the primary is under 90 % used; never on a seven-day primary, which has no
-  five-hour window. (`testNearlySpentDropsTheReassuranceWhenTheFiveHourIsAlsoHot`,
+  weekly, and only where the **five-hour assessment** says the reset comes first with measured
+  evidence: a runway at least as long as the time to the reset, or a measured zero burn, with
+  room left (`FiveHourAssessment.isFine`). A window that runs out before its reset — 70 % used,
+  ten minutes of runway, the reset two hours out — gets no tail, and neither does one with no
+  burn measured yet; a seven-day primary never does, having no five-hour window. The same
+  assessment colours the popover's `5-hour` row ([account summary](account-summary.md)), so the
+  banner and the row cannot disagree. It travels on the transition and the decision
+  (`StateChange.fiveHour`, `NotificationDecision.fiveHour`).
+  (`State/FiveHourAssessment.swift`; `FiveHourAssessmentTests`;
+  `testNearlySpentDropsTheReassuranceWhenTheFiveHourRunsOutFirst`,
+  `testNearlySpentSaysNothingAboutTheFiveHourWithoutEvidence`,
   `testNearlySpentOnAWeeklyOnlyAccountHasNoFiveHourSentence`)
 - **The ladder body is a per-day budget, never a run-out date.** Budget = percent left ÷ days to
   the reset; average = used ÷ days elapsed, dropped while less than one day has elapsed. No
@@ -595,7 +644,7 @@ at its default. Frames start 10 s after launch, 20 s apart. Read once, never sto
 |---|---|
 | `ladder-steps` | A Claude weekly off pace: `half`, then `quarter`, then nothing on a repeat reading |
 | `weekly-only-nearly-spent` | A Codex seven-day primary at 92 % on its first reading: Limit nearly spent alone, once |
-| `weekly-only-bad-timing` | A Codex seven-day primary crossing 85 %: Limit nearly spent in place of Bad timing |
+| `weekly-only-red-line` | A Codex seven-day primary at 85 % then 91 %, ahead of its week: the quarter step, then Limit nearly spent at the red line. Each frame is classified by a throwaway production `StateEngine`; no state is supplied by hand |
 
 An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, under `#if DEBUG`;
 `NotificationFixtureTests`)
@@ -632,15 +681,14 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 | Countdown form | Notification countdowns print `45 min` and `2h 5m` (`resetIn`), runway `~11 min` and `~125 min` (minutes up to 48 hours); elsewhere the sub-hour countdown is `43m` (`Fmt.countdown`) and the record says `48m` | Decide on [display semantics](display-semantics.md#time-and-reset-wording); then use `Fmt.countdown` here or record `min` as the notification form |
 | Project-name opt-out has no control | The key is read at launch; no menu, window or command sets it (kept hidden by ruling) | Add a control only with a future settings surface; until then this page is where the key is documented |
 | `dismissed_at` means opened or dismissed | Any response marks the row; the column name and the record say "dismissed" | Keep the behaviour (an opened notice was seen); say "acknowledged" in the next comment touching `markDismissed` and in [storage](storage.md#tables-by-purpose) |
-| Screen 4 Over quota line over-promises | The first-run window says *Tells you when it comes back.*; no Over quota event sends such a notice, and the end of a weekly or monthly block sends nothing | A later agreed issue changes the first-run copy ([first-run window](first-run-window.md#screen-4--when-should-kvotar-interrupt-you-onboardingnotificationsscreen)) to match the engine |
-| Screen 4 Window reset line over-promises | The first-run window says *Fresh quota, only after a window where you were warned.*; only the pre-reset notice needs a warning, the post-reset notice fires on any reset the app watched | A later agreed issue changes the first-run copy to match the engine |
 | No *Window has reset* across a relaunch | Rollover detection is in memory, so a reset while Kvotar was not running sends nothing | Accept and keep, or persist the last reset per tool; owner's call |
 | Red line reached unannounced, then relaunch | "Reached" is remembered across a relaunch only through event 9's key. If the group was off (or a block came first), the app relaunched and the provider lowered the reading in the same week, an early step could follow | Accepted in the record; no such sequence observed. Persist "reached" if one is |
 | History blocks depend on a switch | `limitHits` reads `over_quota` rows only, so the Over quota group off means no blocks in History, and Spend control blocks never appear | Ruled 2026-12-04: History reads its own stop record, which no switch touches ([stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)); not built yet |
+| A capped notice may repeat in the window of the update | Per-window caps count `notification_events` per account, and rows sent before the update name no account; the carry covers the block, nearly-spent, weekly step and pre-reset notices only, so At risk, Bad timing, Spend control or Fast burn sent in the window of the update can be sent once more in that window | Accept (once, at the update) or carry the window's capped rows too |
 | An arrival on a blocked account is silent | The first poll after a switch sends nothing, also when the account arrived at is already blocked; the block shows in the popover and the menu bar ([Accounts](#accounts)) | Proposal, only if the silence hides something: a block notification on arrival |
 | Duplicate thresholds | `NotificationEngine.fastBurnDeltaPct` (20) and `offMachineDeltaPct` (2) copy `StateEngine`'s constants of the same meaning | Point the engine at the `StateEngine` constants with its next change |
 | Multi-surface's 120 s delta | Often finds only one sample at the 120 s cadence | On [forecast](forecast.md#known-gaps) |
-| Notification percent, clock, unknown reset, copy-rule sweep | Truncated percent, system clock style, `a few min` for an unknown reset, most bodies not swept | On [display semantics](display-semantics.md#known-gaps) |
+| Notification clock, unknown reset, copy-rule sweep | System clock style, `a few min` for an unknown reset, most bodies not swept | On [display semantics](display-semantics.md#known-gaps) |
 | Stale comments | `NotificationTypes`: `NotificationDecision.windowStart` says "the 5-hour window", `deltaPct` "the 2-minute window", `NotificationSignal` "input to `handlePoll`", `isLowAllowanceShape` "Over quota as the only kind"; `UserNotificationPresenter` says "nine" events; `includeProjectName` and `AppDelegate` say a toggle UI is coming in a later numbered step; `LongLimitAssessment.Tier.aheadOfPace` says "it never notifies"; `SQLiteStore.limitHits` says one row per window (it is one per episode); the `NotificationEngine` type comment and the `StateEvaluation` comment in `AppState.swift` say launching into a warning never notifies (true only without a saved reading); `NotificationDecision.primaryWindowSeconds` says `nil` on Claude | Fix with the next change to each file |
 
 ## Code and tests
@@ -649,9 +697,9 @@ Under `Packages/KvotarCore/Sources/KvotarCore/`: `Notifications/NotificationEngi
 `Notifications/NotificationTypes.swift` (events, priorities, groups, decision, signal, presenter
 protocol), `Notifications/WeeklyLadder.swift`, `Notifications/WindowFact.swift`,
 `Storage/SQLiteStore+Notifications.swift`, `Storage/SQLiteStore+Accounts.swift` (`isBaselinePending`,
-`commitBaseline`), `WindowReset` in `State/StateEngine.swift`, `QuotaSnapshot.weeklyForNotifications` in
-`Adapters/AccountAdapter.swift`, `StateEngine.weeklySecondNoticePct` and
-`weeklyPrimaryNearlySpentPct` in `State/StateEngine.swift`, `LongLimitAssessment`'s
+`commitBaseline`), `WindowReset` in `State/StateEngine.swift`, `QuotaSnapshot.weeklyAssessment` in
+`Adapters/AccountAdapter.swift`, `StateEngine.weeklySecondNoticePct` in
+`State/StateEngine.swift`, `FiveHourAssessment` in `State/FiveHourAssessment.swift`, `LongLimitAssessment`'s
 nearly-spent key in `State/LongLimitAssessment.swift`, `BlockEpisode` in
 `State/BlockEpisode.swift`.
 

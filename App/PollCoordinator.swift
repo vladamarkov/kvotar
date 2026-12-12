@@ -35,6 +35,9 @@ final class PollCoordinator {
     /// Held concretely (not just inside `codex`) so its `app-server` subprocess can be reaped on
     /// quit — `CodexAccountAdapter` exposes no shutdown seam through the `AccountAdapter` protocol.
     private let codexRPC: CodexRPCClient
+    /// Codex's weekly history request (docs/spec/usage-breakdown.md, "Codex's weekly history"):
+    /// the Codex adapter itself when it can make it.
+    private let codexHistory: (any CodexHistoryReading)?
     /// Local JSONL adapters — held as their concrete types so their `deltaSignals` streams can
     /// be consumed (the §13.1 Trigger 2 wiring, STEP_26) and their `backfillEvents` sweeps driven
     /// (STEP_95 — deliberately not on the `LocalAdapter` protocol, so mocks and engines are
@@ -76,6 +79,16 @@ final class PollCoordinator {
     /// `polled_at` of the restored row — the stale render's "as of" before any live success,
     /// and the persisted poll clock the first poll of each tool respects (R33-5).
     private var restoredAt: [Tool: Date] = [:]
+    /// The newest stored poll time of a tool whose readings were not restored (no account proven
+    /// yet): the persisted poll clock only, for the first poll's delay. Nothing else of that row
+    /// is restored.
+    private var restoredPollClock: [Tool: Date] = [:]
+    /// The last poll an automatic trigger (wake, turn alignment, the session tripwire) measures
+    /// its floor against: this process's, else the previous process's, whether its reading was
+    /// restored or only its poll time.
+    private func lastPollTime(_ tool: Tool) -> Date? {
+        lastPollAt[tool] ?? restoredAt[tool] ?? restoredPollClock[tool]
+    }
     /// Tools currently showing the stale (past-TTL) render, with the state that render carries —
     /// routes JSONL-delta re-renders through the stale path so a delta can't strip the "as of"
     /// marker, and re-applies when the stale classification changes (a stale-kept block expiring
@@ -137,8 +150,7 @@ final class PollCoordinator {
     private var shadowTablesAnchor: [Tool: Date] = [:]
     private var shadowTablesBuilt: Set<Tool> = []
     /// The account each tool is on, as last committed (decision record 0006). Restored at launch
-    /// from the store. Absent for a tool that has named none: Claude, and Codex before its first
-    /// proven reading.
+    /// from the store. Absent for a tool before its first proven reading.
     private(set) var liveAccount: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account, so its local reads also
     /// take the sessions that name no account. Read from the store where the live account is
@@ -146,9 +158,46 @@ final class PollCoordinator {
     /// failed read is tried again at the account's next successful poll, and until then the
     /// account reads its own sessions only.
     private var liveIsFirstAccount: [Tool: Bool] = [:]
-    /// The one-time pass over past Codex session files is recorded as complete: only then does
-    /// the first account read the sessions with no owner (`AccountKey.localOwner`).
-    private var sessionOwnersAssigned = false
+    /// The tools whose one-time pass over past session files is recorded as complete: only then
+    /// does the tool's first account read the sessions with no owner (`AccountKey.localOwner`).
+    private var sessionOwnersAssigned: Set<Tool> = []
+    /// Tools whose owner pass is running. Until it ends, a first account's sessions with no
+    /// owner are not read yet, so its local figures would be partial: none is shown, stored or
+    /// notified (`holdsLocalRead`).
+    private var ownerPassRunning: Set<Tool> = []
+    /// Raised when a tool's owner pass starts and when its hold ends: a local read begun under
+    /// another value read the other side of that change and is not published.
+    private var localReadEpoch: [Tool: Int] = [:]
+    /// Tools whose next monthly rise spans a running owner pass, and stays unattributed.
+    private var monthlyPassSpanned: Set<Tool> = []
+    /// Called when an owner pass starts holding the live account's local reads (an open History
+    /// then leaves its content and waits).
+    var onOwnerPassHoldStarted: (() -> Void)?
+    /// Tests only: runs after a History report is read, before it is checked and returned.
+    var afterHistoryReadForTesting: (() async -> Void)?
+    /// Tests only: sees the inputs a poll hands the state engine.
+    var onStateInputsForTesting: ((StateInputs) -> Void)?
+    /// Tests only: runs after a session limit event's stored-owner lookup, before its write.
+    var afterQuota429LookupForTesting: (() async -> Void)?
+    /// Tests only: runs once the owner pass counts as running, before it reads any file.
+    var whileOwnerPassRunsForTesting: ((Tool) async -> Void)?
+
+    /// True while the tool's owner pass runs and the live account is its first identified
+    /// account, whose local read the pass will widen. Its local section then shows the loading
+    /// state, History waits, and no local input from the partial read is stored or notified.
+    func holdsLocalRead(_ tool: Tool) -> Bool {
+        ownerPassRunning.contains(tool) && liveAccount[tool] != nil
+            && liveIsFirstAccount[tool] == true
+    }
+
+    /// True while the tool's owner pass runs and the live account is identified, first or not:
+    /// its own sessions may still have no owner, so its local read is partial. The state, the
+    /// forecast row, the window split on screen and the notification inputs then take no local
+    /// input, so missing local work cannot read as Elsewhere.
+    func localReadPartial(_ tool: Tool) -> Bool {
+        guard ownerPassRunning.contains(tool), let live = liveAccount[tool] else { return false }
+        return !live.isUnidentified
+    }
     /// Raised each time a tool's account is activated. Work started for a tool captures it and
     /// drops its result when it has moved. The account key alone would not do: after A → B → A
     /// it matches again.
@@ -176,6 +225,45 @@ final class PollCoordinator {
     /// Reads asked for while a switch was being published: they start once it is done, when the
     /// attribution engine reads the incoming account's sessions.
     private var dailyRefreshAfterPublish: Set<Tool> = []
+    /// One read at a time per tool and Usage breakdown period, like today's report.
+    private struct PeriodSlot: Hashable {
+        let tool: Tool
+        let period: LocalReportPeriod
+    }
+    private var periodRefreshInFlight: Set<PeriodSlot> = []
+    private var periodRefreshPending: Set<PeriodSlot> = []
+    /// The coordinator's last number for a reading of each tool, raised with every new reading
+    /// (a poll, a launch restore); spans resolved for another number are never handed over.
+    private var readingSerial: [Tool: Int] = [:]
+    /// The reading the view model shows for each tool, as it was handed over: its number,
+    /// snapshot, poll time and whether it is the launch restore. A redraw, an expiry and a lookup
+    /// retry are bound to it, never to the values a poll still in progress has assigned.
+    private struct PublishedReading {
+        let serial: Int
+        let snapshot: QuotaSnapshot
+        let polledAt: Date?
+        let restored: Bool
+        /// Codex: the adapter held a history binding for this reading (a proven live reading);
+        /// never for a restored one. Without it Codex's `Last week` shows no products.
+        var historyBound = false
+        /// The history number the reading was published under.
+        var historyNumber = 0
+    }
+    private var published: [Tool: PublishedReading] = [:]
+    /// A resolution of the reading's spans under way, per tool.
+    private var spansRefreshInFlight: Set<Tool> = []
+    /// Raised each time a poll of the tool begins its write: a product retry is handed over
+    /// only when no poll has written since it began.
+    private var pollWrites: [Tool: Int] = [:]
+    /// A product retry under way, per tool.
+    private var productRetryInFlight: Set<Tool> = []
+    /// The number of the last read of the hidden setting, so an older read never lands over a
+    /// newer one.
+    private var productsSettingRead = 0
+    /// The tools with a poll that has begun its write and has neither published nor finished:
+    /// a product retry for the reading on screen waits for it, since it brings its own. Polls of
+    /// one tool run one at a time.
+    private var pollWriteOpen: Set<Tool> = []
     /// The next local-midnight refresh, re-armed after each fire and on wake / calendar change.
     private var midnightRefresh: Task<Void, Never>?
 
@@ -200,13 +288,11 @@ final class PollCoordinator {
         presenter.onAcknowledge = { [weak notificationEngine] tool, event, account, window in
             Task {
                 // A notice names the account and window it fired for; one delivered before that
-                // was carried falls back to the live account's current window.
-                switch PollCoordinator.dismissal(tool: tool, window: window) {
+                // was carried marks nothing.
+                switch PollCoordinator.dismissal(window: window) {
                 case .namedWindow(let window):
                     await notificationEngine?.markDismissed(tool: tool, eventType: event,
                                                             account: account, windowStart: window)
-                case .currentWindow:
-                    await notificationEngine?.markDismissed(tool: tool, eventType: event)
                 case .none:
                     break
                 }
@@ -215,16 +301,13 @@ final class PollCoordinator {
     }
 
     /// Which notification row a dismissed notice marks.
-    enum Dismissal: Equatable { case namedWindow(Int), currentWindow, none }
+    enum Dismissal: Equatable { case namedWindow(Int), none }
 
     /// A notice names the window it fired for. One with no window was delivered before that
-    /// was carried: for a tool that names no account it marks the current window, as before.
-    /// For a tool that names its account, whose row it is cannot be told, and marking the live
-    /// account's current one could re-arm a notice that was never dismissed, so nothing is
-    /// marked.
-    nonisolated static func dismissal(tool: Tool, window: Int?) -> Dismissal {
-        if let window { return .namedWindow(window) }
-        return namesAccounts(tool) ? .none : .currentWindow
+    /// was carried: whose row it is cannot be told, and marking the live account's current one
+    /// could re-arm a notice that was never dismissed, so nothing is marked.
+    nonisolated static func dismissal(window: Int?) -> Dismissal {
+        window.map(Dismissal.namedWindow) ?? .none
     }
 
     /// The designated initializer. The app goes through the one above; tests come here with a
@@ -248,6 +331,7 @@ final class PollCoordinator {
         self.claude = claude
         self.codex = codex
         self.codexRPC = codexRPC
+        self.codexHistory = codex as? any CodexHistoryReading
         // §17.1 `parse_anomalies` (STEP_72): the sink is the local adapters' only diagnostics
         // dependency — they hand it undecodable JSONL lines (field **names** only, never values).
         self.claudeLocal = claudeLocal
@@ -281,8 +365,76 @@ final class PollCoordinator {
     var duringPublishForTesting: (() async -> Void)?
     /// Tests only: called with the local attribution of every redraw from the cached reading.
     var onCachedRedrawForTesting: ((Tool, LocalAttribution?) -> Void)?
+    /// Awaited by a cached redraw (a local delta's, a failed poll's stale one) after its reads,
+    /// before it decides whether to draw. Tests only.
+    var beforeCachedRedrawForTesting: ((Tool) async -> Void)?
+    /// Called each time a re-resolution of a reading's spans finishes. Tests only.
+    var spansResolvedForTesting: ((Tool) -> Void)?
+    /// Tests only: runs after a product retry has read, before its hand-over is checked.
+    var beforeProductRetryDeliveryForTesting: ((Tool) async -> Void)?
+    /// Tests only: how many product retries have read.
+    var productRetriesForTesting = 0
+    /// Tests only: runs when a product retry has started, before its read.
+    var beforeProductRetryReadForTesting: ((Tool) async -> Void)?
+
+    // MARK: Codex's weekly history (docs/spec/usage-breakdown.md, "Codex's weekly history")
+
+    /// Codex's history step after a poll: given the poll's due time and a way to hand an
+    /// accepted 429's wait to the sleeper running it, returns a later deadline, or nil.
+    typealias HistoryStep = @MainActor (Date, @escaping @Sendable (Date) -> Void) async -> Date?
+
+    /// The longest a history request may run, and never past the ordinary poll's due time.
+    var historyDeadline: TimeInterval = 10
+    /// The positive jitter added to the 120-second wait after a history 429 with a zero or
+    /// absent `Retry-After`. Injected in tests.
+    var historyJitter: () -> TimeInterval = { .random(in: 0...5) }
+    /// Raised only when an accepted history write changed what is saved. A reading remembers the
+    /// number it was published under; a product retry never hands over across a change.
+    private(set) var historyNumber: [Tool: Int] = [:]
+    /// A history request is under way.
+    private var historyInFlight: Set<Tool> = []
+    /// A history outcome is being written and recorded: from just before the accepting write is
+    /// submitted until the number is raised (or not).
+    private var historyChanging: Set<Tool> = []
+    /// The revocation of the history ticket in hand: Re-check, stop and an account switch revoke
+    /// it, so a write still queued changes nothing.
+    private var historyRevocation: SQLiteStore.CodexHistoryRevocation?
+    /// Per refused account, the adapter's count of sign-in changes when the refusal was seen in
+    /// this process (or first noticed after a launch). A higher count, then a proven reading of
+    /// that account, lifts the refusal.
+    private var historyRefusalBaseline: [AccountKey: Int] = [:]
+    /// The wait an accepted history 429 with a zero or absent `Retry-After` set (one with a
+    /// value sets the hold instead). Read by the ordinary poll's guard.
+    private var historyPollNotBefore: Date?
+    /// The accepting write in progress: its deadline and its ticket's revocation. It holds the
+    /// ordinary poll only while it can still land.
+    private var historyAcceptance: (deadline: Date, revocation: SQLiteStore.CodexHistoryRevocation)?
+    /// A Re-check cut the wait short: the next ordinary poll goes through a hold, as before.
+    private var recheckBypass: Set<Tool> = []
+    /// Successful polls in this launch, per tool: the first is busy.
+    private var successfulPolls: [Tool: Int] = [:]
+    /// Tests only: runs after the delivery checks, just before the accepting write.
+    var beforeHistoryAcceptForTesting: (() async -> Void)?
+    /// Tests only: the outcome of every history request that reached its delivery checks.
+    var onHistoryOutcomeForTesting: ((CodexHistoryOutcome, Bool) -> Void)?
+    /// Awaited by a successful poll right after it cached its snapshot, before its reading is
+    /// handed over. Tests only.
+    var afterPollCachedForTesting: ((Tool) async -> Void)?
     /// Tests only: called with every daily report a finished read hands to the view model.
     var onDailyReportAppliedForTesting: ((Tool, DailyLocalReportState) -> Void)?
+    /// Tests only: called with every period report a finished read hands to the view model.
+    var onPeriodReportAppliedForTesting: ((Tool, LocalReportPeriod, LocalPeriodReportState) -> Void)?
+    /// Tests only: runs after a period read, before its result is handed over.
+    var beforePeriodFinishForTesting: (() async -> Void)?
+    /// Tests only: runs after a period read's window was checked again, just before the
+    /// hand-over decides on the reading as it is then.
+    var beforePeriodPublishForTesting: (() async -> Void)?
+    /// Tests only: runs after today's read, before its result is handed over.
+    var beforeDailyFinishForTesting: (() async -> Void)?
+    /// The time local reads are taken and handed over at; a test moves it across a reset or a
+    /// midnight. A read keeps its own observation time (`DailyLocalReport.readAt`); the view is
+    /// rendered at the moment of the hand-over.
+    var clock: () -> Date = Date.init
     /// Tests only: runs in a table rebuild after the tables are built and before they are
     /// handed over; and when a rebuild has ended.
     var beforeShadowAdoptForTesting: (() async -> Void)?
@@ -297,6 +449,100 @@ final class PollCoordinator {
     /// The launch restore, outside `start()`. Tests only.
     func restoreForTesting() async { await restorePersistedSnapshots() }
 
+    /// One Codex cycle as the loop runs it, with no wait after: the gate's samples, the poll,
+    /// then the history step inside the sleeper slot (so a Re-check cuts it short). Returns when
+    /// the next poll would be due, from a fixed `interval` after the poll; `nil` when the poll
+    /// failed. `busy` stands for the loop's busy rule. Tests only.
+    func codexCycleForTesting(interval: TimeInterval = 120, busy: Bool = false) async -> Date? {
+        let sampledAt = Date()
+        let heldBefore = backoff[.codex]!.isHeld(now: sampledAt)
+        let refusedBefore = backoff[.codex]!.isElevated(now: sampledAt)
+        guard case .success = await pollOnce(tool: .codex, adapter: codex) else { return nil }
+        _ = backoff[.codex]!.succeeded(jitter: 0, now: Date())
+        return await codexHistorySlotForTesting(interval: interval, busy: busy,
+                                                heldBefore: heldBefore,
+                                                refusedBefore: refusedBefore)
+    }
+
+    /// The history step and the wait after it, for the reading already published, with no poll
+    /// before it: a history commit that lands while the reading on screen stays. Tests only.
+    func codexHistoryStepForTesting(interval: TimeInterval = 120) async -> Date? {
+        let now = Date()
+        return await codexHistorySlotForTesting(
+            interval: interval, busy: false, heldBefore: backoff[.codex]!.isHeld(now: now),
+            refusedBefore: backoff[.codex]!.isElevated(now: now))
+    }
+
+    private func codexHistorySlotForTesting(interval: TimeInterval, busy: Bool,
+                                            heldBefore: Bool, refusedBefore: Bool) async -> Date? {
+        let completedAt = Date()
+        guard let snapshot = lastSnapshot[.codex], let account = snapshot.accountKey else {
+            return completedAt.addingTimeInterval(interval)
+        }
+        let gate = CodexHistoryGate(identified: !account.isUnidentified, bound: false,
+                                    pollSucceeded: true, holdPending: heldBefore,
+                                    refusedRecently: refusedBefore, busy: busy,
+                                    hasStore: store != nil)
+        // The loop's own sleeper, which settles the next poll's time and then returns at once.
+        var settled: Date?
+        let previousHook = sleeperDeadlineForTesting
+        sleeperDeadlineForTesting = { settled = $0; previousHook?($0) }
+        skipSleepAfterHistoryForTesting = true
+        defer {
+            sleeperDeadlineForTesting = previousHook
+            skipSleepAfterHistoryForTesting = false
+        }
+        await sleepRespectingHold(tool: .codex, adapter: codex, total: interval,
+                                  from: completedAt) { [weak self] due, publish in
+            await self?.runHistoryStep(gate: gate, account: account, snapshot: snapshot,
+                                       due: due, publish: publish) ?? nil
+        }
+        return settled
+    }
+    /// Runs inside the history step just before the refusal marker is read. Tests only.
+    var beforeHistoryRefusalCheckForTesting: (@MainActor () async -> Void)?
+    /// Replace the waits after successful polls in the real loop, in order; the last repeats.
+    /// Tests only.
+    var successIntervalsForTesting: [TimeInterval] = []
+    /// Runs the real loop for Codex alone, without the rest of `start()`. Tests only.
+    func startCodexLoopForTesting() -> Task<Void, Never> {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runLoop(tool: .codex, adapter: self.codex)
+        }
+        tasks.append(task)
+        return task
+    }
+    /// Runs the real loop for Claude alone, beside a Codex loop started on its own. Tests only.
+    func startClaudeLoopForTesting() -> Task<Void, Never> {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runLoop(tool: .claude, adapter: self.claude)
+        }
+        tasks.append(task)
+        return task
+    }
+    /// What wake, alignment and the tripwire do to the wait: cancel the sleeper alone. Tests only.
+    func cancelSleeperForTesting(tool: Tool) { sleepers[tool]?.cancel() }
+    /// The published reading's poll time and number. Tests only.
+    func publishedPolledAtForTesting(tool: Tool) -> Date? { published[tool]?.polledAt }
+    func publishedSerialForTesting(tool: Tool) -> Int? { published[tool]?.serial }
+    /// The deadline the inter-poll sleeper settled on after the history step: when the next
+    /// ordinary poll starts. Tests only.
+    var sleeperDeadlineForTesting: ((Date) -> Void)?
+    /// Ends the sleeper right after its deadline is settled, so a test records the next poll's
+    /// time without waiting for it. Tests only.
+    var skipSleepAfterHistoryForTesting = false
+    /// History steps started and not yet finished, their bookkeeping included. Tests only.
+    private(set) var historyStepsRunningForTesting = 0
+    /// Runs inside the history step just before the attempt is reserved. Tests only.
+    var beforeHistoryReserveForTesting: (@MainActor () async -> Void)?
+
+    /// Whether a history ticket's write could still land. Tests only.
+    var historyTicketHeldForTesting: Bool { historyRevocation != nil }
+    /// Tests only: what the midnight timer does when it fires, without waiting for midnight.
+    func midnightForTesting() { midnightFired() }
+
     /// One local-delta evaluation, as the watcher would deliver it. Tests only.
     func handleLocalDeltaForTesting(_ signal: LocalDeltaSignal) async {
         await handleLocalDelta(signal)
@@ -306,6 +552,33 @@ final class PollCoordinator {
     func lastTwoPollDeltaForTesting(tool: Tool) async -> Double? {
         await forecast.utilDeltaLast2Polls(for: tool)
     }
+
+    /// One poll of `tool` that is refused with a 429, followed by the loop's own step for it.
+    /// Tests only. Returns the wait, or nil when the poll did not end that way.
+    func pollThenRateLimitStepForTesting(tool: Tool) async -> TimeInterval? {
+        guard case .rateLimited(let retryAfter, let details) = await pollOnce(
+            tool: tool, adapter: tool == .claude ? claude : codex) else { return nil }
+        return await rateLimitedStep(tool: tool, retryAfter: retryAfter, details: details,
+                                     now: Date())
+    }
+
+    /// One poll; when it ends as an expired credential, records it as the loop does. Tests only.
+    func pollThenCredentialExpiredStepForTesting(tool: Tool) async -> Bool {
+        guard case .credentialExpired(let details) = await pollOnce(
+            tool: tool, adapter: tool == .claude ? claude : codex) else { return false }
+        await writeCredentialExpiredHealthEvent(tool: tool, details: details)
+        return true
+    }
+
+    /// Puts a long sleep in the tool's sleeper slot, and says whether a trigger has cut it short.
+    /// Tests only.
+    func armSleeperForTesting(tool: Tool) {
+        sleepers[tool] = Task { try? await Task.sleep(nanoseconds: 3_600_000_000_000) }
+    }
+    func isSleeperCutForTesting(tool: Tool) -> Bool { sleepers[tool]?.isCancelled ?? false }
+
+    /// The notification engine, for its test hooks. Tests only.
+    var notificationEngineForTesting: NotificationEngine { notificationEngine }
 
     /// Seconds left of the tool's polling hold. Tests only.
     func holdRemainingForTesting(tool: Tool) -> TimeInterval {
@@ -359,7 +632,7 @@ final class PollCoordinator {
         // poll clock (R33-5) and never races the restore render.
         // STEP_177: both tools start `loading` so the section never reads "no local activity"
         // before the first read; the midnight timer is armed once per launch and re-arms itself.
-        for tool in Tool.allCases { viewModel.applyDailyReport(tool: tool, .loading) }
+        for tool in Tool.allCases { viewModel.applyDailyReport(tool: tool, .loading, now: clock()) }
         armMidnightRefresh()
         let restore = Task { await self.restorePersistedSnapshots() }
         tasks.append(restore)
@@ -376,18 +649,21 @@ final class PollCoordinator {
     /// When the tool last showed local work. The attribution carries it when there are stored
     /// token rows to attribute; a session that has only written lines so far has none, and its
     /// write is taken from the engine directly so the machine is not read as idle.
+    /// While the tool's owner pass runs for its first account the answer is not known: nil.
     private func localActivityAt(_ tool: Tool, _ local: LocalAttribution?) async -> Date? {
+        guard !localReadPartial(tool) else { return nil }
         if let at = local?.lastActivityAt { return at }
         return await attribution?.lastLocalSignalAt(for: tool)
     }
 
-    /// Whether the tool's readings name the account they belong to (decision record 0006).
-    nonisolated static func namesAccounts(_ tool: Tool) -> Bool { tool == .codex }
-
     private func restorePersistedSnapshots() async {
+        // The hidden setting, before anything restored is drawn.
+        viewModel.setProductsEnabled(await Self.readProductsSetting(store), now: clock())
         guard let store else { return }
-        if ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey)) ?? nil) != nil {
-            await noteSessionOwnersAssigned()
+        for tool in [Tool.claude, .codex]
+        where ((try? await store.readSetting(key: SQLiteStore.sessionOwnerPassKey(tool: tool)))
+               ?? nil) != nil {
+            await noteSessionOwnersAssigned(tool: tool)
         }
         for tool in [Tool.claude, .codex] {
             // The account the tool was last on. Everything restored below is that account's own.
@@ -408,14 +684,15 @@ final class PollCoordinator {
                 // the tool: the new generation drops one still in flight, and one already shown
                 // is taken away, so the launch read below is the first that counts.
                 activation[tool, default: 0] += 1
-                viewModel.applyDailyReport(tool: tool, .loading)
+                if tool == .codex { historyRevocation?.revoke() }
+                viewModel.applyDailyReport(tool: tool, .loading, now: clock())
             }
-            // A tool that names its account, before any account was proven: the stored readings
+            // Before any account was proven (both tools name their account): the stored readings
             // have no owner, so none of them is restored as live state. No forecast seed, no
             // restored card, no notification from them. The first proven reading starts clean.
             // The cooldown below is the endpoint's, not an account's, and is kept; History
             // still shows the rows.
-            let unproven = Self.namesAccounts(tool) && account == nil
+            let unproven = account == nil
             let seedNow = Date()
             if !unproven, let samples = try? await store.readForecastSeedSamples(
                 tool: tool, since: seedNow.addingTimeInterval(-ForecastEngine.seedLookback),
@@ -440,7 +717,12 @@ final class PollCoordinator {
                     cooldownPersisted.insert(tool)   // stale row — cleared on the next success
                 }
             }
-            if unproven { continue }
+            if unproven {
+                // The poll clock is the endpoint's, not an account's: the first poll still
+                // waits for the previous process's last poll, whoever's reading that was.
+                restoredPollClock[tool] = (try? await store.readLatestPollTime(tool: tool)) ?? nil
+                continue
+            }
             guard let (snapshot, polledAt) = try? await store.readLatestPollSnapshot(
                 tool: tool, account: account)
             else { continue }
@@ -468,16 +750,21 @@ final class PollCoordinator {
                 tool: tool, snapshot: snapshot, health: .unknown,
                 forecast: restoredForecast,
                 trigger: .restore, now: now,
-                lastLocalActivityAt: local?.lastActivityAt)
+                lastLocalActivityAt: localReadPartial(tool) ? nil : local?.lastActivityAt)
             let evaluation = await stateEngine.evaluate(inputs)
             await logForecast(tool: tool, snapshot: snapshot, forecast: restoredForecast,
                               evaluation: evaluation, now: now)
+            let reading = newReading(tool, snapshot: snapshot, polledAt: polledAt, restored: true)
+            let readingSpans = await resolveSpans(for: reading)
             guard !viewModel.hasSucceeded(tool) else { continue }
             // The restore render *is* the stale render — register it so JSONL-delta re-renders
             // route through the stale path instead of stripping the "as of" marker (STEP_32).
             staleShown[tool] = evaluation.state
+            publish(tool, reading)
+            // Drawn at the clock of this hand-over, not the evaluation's.
             viewModel.applyCached(tool: tool, state: evaluation.state, snapshot: snapshot,
-                                  asOf: polledAt, localAttribution: local, now: now)
+                                  asOf: polledAt, localAttribution: local, now: clock(),
+                                  readingSpans: readingSpans)
             // A switch whose silent baseline was never recorded (the process ended in between):
             // the stored reading is the arrival reading, so the baseline is taken from it now.
             // A later reading is then compared with what the arrival showed.
@@ -489,7 +776,7 @@ final class PollCoordinator {
                 isLowAllowanceShape: arrival.isLowAllowanceShape,
                 blockEpisode: evaluation.blockEpisode,
                 longLimit: arrival.longLimit(now: now),
-                weekly: arrival.weeklyForNotifications(now: now), now: now))
+                weekly: arrival.weeklyAssessment(now: now), now: now))
             await notificationEngine.evaluateCycle(change: evaluation.change, signal: nil,
                                                    now: now)
             // A restorable snapshot is a detected tool — the gate need not wait out the
@@ -515,6 +802,7 @@ final class PollCoordinator {
     }
 
     func stop() {
+        historyRevocation?.revoke()
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
         midnightRefresh?.cancel()
@@ -550,10 +838,8 @@ final class PollCoordinator {
         // that had just 429'd. Costs the user nothing: the restored snapshot (correctly
         // classified, R33-1) is already rendering. Runs through the sleeper slot so a manual
         // re-check or wake-refresh can cut it short exactly like an inter-poll sleep.
-        let age = restoredAt[tool].map { Date().timeIntervalSince($0) }
-        // A restored advertised cooldown (STEP_168) extends the R33-5 delay to its deadline.
-        let delay = max(PollBackoffPolicy.firstPollDelay(age: age, base: PollBackoffPolicy.defaultBase),
-                        backoff[tool]!.holdRemaining(now: Date()))
+        let age = (restoredAt[tool] ?? restoredPollClock[tool]).map { Date().timeIntervalSince($0) }
+        let delay = firstPollDelay(tool: tool, age: age)
         if delay > 0 {
             Logger.info("First poll delayed to respect persisted poll clock",
                         component: .pollEngine,
@@ -563,13 +849,22 @@ final class PollCoordinator {
             await sleepRespectingHold(tool: tool, adapter: adapter, total: delay)
         }
         while !Task.isCancelled {
+            await waitOutHistoryWait(tool: tool, adapter: adapter)
+            guard !Task.isCancelled else { return }
             // Captured before the poll: the §9.2 cold-gap anchor for the null-window expedite is
             // the previous *successful* poll (matching STEP_42's `lastFetchAt` semantics — a
             // stretch of failures widens the gap, and the recovery poll counts as cold), and
             // `pollOnce` is about to overwrite it. `restoredAt` covers a launch whose first poll
             // has not landed yet; nil means no success has ever been observed.
             let coldGapAnchor = lastSuccessAt[tool] ?? restoredAt[tool]
+            // The history gate's samples, taken before the poll: a success clears a hold, and a
+            // poll made through a hold (a Re-check) gets no history.
+            let sampledAt = Date()
+            let heldBefore = backoff[tool]!.isHeld(now: sampledAt)
+            let refusedBefore = backoff[tool]!.isElevated(now: sampledAt)
+            let activationBefore = activation[tool]
             let outcome = await pollOnce(tool: tool, adapter: adapter)
+            recheckBypass.remove(tool)
             let pollCompletedAt = Date()
             lastPollAt[tool] = pollCompletedAt
             // `pollOnce` has already classified an undetected tool (`applyUndetected`), so
@@ -587,8 +882,10 @@ final class PollCoordinator {
             startRetentionIfNeeded()
 
             let interval: TimeInterval
+            var history: HistoryStep?
             switch outcome {
             case .success:
+                successfulPolls[tool, default: 0] += 1
                 let step = backoff[tool]!.succeeded(jitter: .random(in: -5...5),
                                                     now: pollCompletedAt)
                 if step.recovered {
@@ -619,6 +916,7 @@ final class PollCoordinator {
                                            "delay": "\(Int(oneShot))s"])
                     oneShots.append(oneShot)
                 }
+                let boundaryReplacedWait = !oneShots.isEmpty
                 // Null-after-hiatus expedite (§9.2, STEP_45): a 5-hour window that comes back
                 // empty on the first poll after a long gap is usually the provider not having
                 // re-materialized it yet — worth one quick look, not a faster cadence. Claude
@@ -640,26 +938,23 @@ final class PollCoordinator {
                     oneShots.append(expedite)
                 }
                 interval = oneShots.min() ?? step.delay
-            case .rateLimited(let retryAfter, let details):
-                let step = backoff[tool]!.rateLimited(retryAfter: retryAfter,
-                                                      now: pollCompletedAt)
-                await writePollHealthEvent(tool: tool, retryAfter: retryAfter, step: step,
-                                           details: details)
-                Logger.warning("Poll rate-limited", component: .pollEngine,
-                               metadata: ["tool": tool.rawValue,
-                                          "retry_after": "\(retryAfter)s",
-                                          "wait": "\(Int(step.waitSeconds))s",
-                                          "consecutive": "\(step.consecutiveCount)",
-                                          "base": "\(step.baseIntervalAtTime)s"])
-                // A countdown is a deadline the next process must honour too (STEP_168 / REV-88).
-                // A zero `Retry-After` sets no hold and writes nothing.
-                if let holdUntil = backoff[tool]!.holdUntil {
-                    cooldownPersisted.insert(tool)
-                    try? await store?.writeSetting(
-                        key: Self.cooldownKey(tool),
-                        value: String(Int(holdUntil.timeIntervalSince1970)))
+                if tool == .codex, let snapshot = lastSnapshot[tool],
+                   let account = snapshot.accountKey {
+                    let gate = CodexHistoryGate(
+                        identified: !account.isUnidentified, bound: false, pollSucceeded: true,
+                        holdPending: heldBefore, refusedRecently: refusedBefore,
+                        busy: successfulPolls[tool] == 1 || activation[tool] != activationBefore
+                            || boundaryReplacedWait,
+                        hasStore: store != nil)
+                    history = { [weak self] due, publish in
+                        await self?.runHistoryStep(gate: gate, account: account,
+                                                   snapshot: snapshot, due: due,
+                                                   publish: publish) ?? nil
+                    }
                 }
-                interval = step.waitSeconds
+            case .rateLimited(let retryAfter, let details):
+                interval = await rateLimitedStep(tool: tool, retryAfter: retryAfter,
+                                                 details: details, now: pollCompletedAt)
             case .credentialExpired(let details):
                 // Credential-shaped (§9.1/§9.2 rule 6 — REV-41, STEP_48): never touch the 429
                 // ladder — an expired token is token-scoped, not the endpoint's response to our
@@ -678,8 +973,93 @@ final class PollCoordinator {
                 interval = intervalAfterFailure(tool: tool, networkShaped: networkShaped,
                                                 now: pollCompletedAt)
             }
-            await sleepRespectingHold(tool: tool, adapter: adapter, total: interval)
+            var wait = interval
+            if case .success = outcome, let testing = successIntervalsForTesting.first {
+                wait = testing
+                if successIntervalsForTesting.count > 1 { successIntervalsForTesting.removeFirst() }
+            }
+            await sleepRespectingHold(tool: tool, adapter: adapter, total: wait,
+                                      from: pollCompletedAt, before: history)
         }
+    }
+
+    /// The ordinary Codex poll's guard, at its own start, whichever path woke the loop: while a
+    /// hold is pending (an accepted history 429 with a wait sets one, synchronously), while the
+    /// zero-`Retry-After` wait of a history 429 runs, and while a history outcome is being
+    /// written (that write refuses to commit after the poll's time, so this ends soon), the
+    /// poll waits. A Re-check still goes through a hold, as before; wake, alignment and the
+    /// tripwire already respect it.
+    private func waitOutHistoryWait(tool: Tool, adapter: any AccountAdapter) async {
+        guard tool == .codex else { return }
+        while !Task.isCancelled {
+            if recheckBypass.remove(tool) != nil {
+                historyPollNotBefore = nil
+                return
+            }
+            // A write that can still land holds the poll; one past its deadline or revoked will
+            // be refused by the database, so it holds nothing (an accepted 429 already set its
+            // wait above).
+            if let pending = historyAcceptance, Date() <= pending.deadline,
+               !pending.revocation.isRevoked {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                continue
+            }
+            let now = Date()
+            var until: Date?
+            if backoff[tool]!.isHeld(now: now) { until = backoff[tool]!.holdUntil }
+            if let notBefore = historyPollNotBefore, notBefore > now {
+                until = max(until ?? notBefore, notBefore)
+            }
+            guard let until, until > now else {
+                historyPollNotBefore = nil
+                return
+            }
+            Logger.debug("Ordinary poll waits for a history refusal's wait",
+                         component: .pollEngine,
+                         metadata: ["remaining": "\(Int(until.timeIntervalSince(now)))s"])
+            await sleepRespectingHold(tool: tool, adapter: adapter,
+                                      total: until.timeIntervalSince(now))
+        }
+    }
+
+    /// The first poll's wait: the previous process's poll clock, extended by a restored
+    /// advertised cooldown (STEP_168) to its deadline.
+    private func firstPollDelay(tool: Tool, age: TimeInterval?) -> TimeInterval {
+        max(PollBackoffPolicy.firstPollDelay(age: age, base: PollBackoffPolicy.defaultBase),
+            backoff[tool]!.holdRemaining(now: Date()))
+    }
+
+    /// The first poll's wait after the launch restore. Tests only.
+    func firstPollDelayForTesting(tool: Tool) -> TimeInterval {
+        firstPollDelay(tool: tool, age: (restoredAt[tool] ?? restoredPollClock[tool])
+            .map { Date().timeIntervalSince($0) })
+    }
+
+    /// The loop's step after a 429, from the usage endpoint or from the Claude profile: the
+    /// hold, its health row, and the persisted deadline. Returns the wait.
+    private func rateLimitedStep(tool: Tool, retryAfter: Int, details: RateLimit429Details?,
+                                 now: Date) async -> TimeInterval {
+        // A profile 429 holds for exactly the wait it stated; burst damping is the usage
+        // endpoint's.
+        let step = backoff[tool]!.rateLimited(retryAfter: retryAfter, now: now,
+                                              burstDamping: details?.endpoint != .claudeProfile)
+        await writePollHealthEvent(tool: tool, retryAfter: retryAfter, step: step,
+                                   details: details)
+        Logger.warning("Poll rate-limited", component: .pollEngine,
+                       metadata: ["tool": tool.rawValue,
+                                  "retry_after": "\(retryAfter)s",
+                                  "wait": "\(Int(step.waitSeconds))s",
+                                  "consecutive": "\(step.consecutiveCount)",
+                                  "base": "\(step.baseIntervalAtTime)s"])
+        // A countdown is a deadline the next process must honour too (STEP_168 / REV-88).
+        // A zero `Retry-After` sets no hold and writes nothing.
+        if let holdUntil = backoff[tool]!.holdUntil {
+            cooldownPersisted.insert(tool)
+            try? await store?.writeSetting(
+                key: Self.cooldownKey(tool),
+                value: String(Int(holdUntil.timeIntervalSince1970)))
+        }
+        return step.waitSeconds
     }
 
     /// The loop's step after a failed poll: how long to wait before the next one.
@@ -708,10 +1088,24 @@ final class PollCoordinator {
     /// through the remaining slices; a wake landing during the adapter call must still win. The
     /// deadline is wall-clock, so a system sleep ends the wait at the deadline rather than
     /// sleeping the leftover — the same thing `wakeRefresh` already forces.
+    ///
+    /// `before` (Codex's weekly history step) runs first, inside the same cancellable slot, under
+    /// the fixed deadline taken from the poll's completion. The deadline ends the step even while
+    /// it waits on the store: the step is cancelled (its ticket revoked, so late work changes
+    /// nothing) and the wait goes on to the next poll. A step that finishes in time with its own
+    /// deadline (an accepted history 429's wait) replaces the fixed one. The step is handed its
+    /// own way to pass that deadline to this sleeper early; no other sleeper can take it away.
     private func sleepRespectingHold(tool: Tool, adapter: any AccountAdapter,
-                                     total: TimeInterval) async {
+                                     total: TimeInterval, from anchor: Date? = nil,
+                                     before: HistoryStep? = nil) async {
         let sleeper = Task { [weak self] in
-            let deadline = Date().addingTimeInterval(max(1, total))
+            var deadline = (anchor ?? Date()).addingTimeInterval(max(1, total))
+            if let before, !Task.isCancelled,
+               let replaced = await Self.runBounded(before, until: deadline) {
+                deadline = replaced
+            }
+            self?.sleeperDeadlineForTesting?(deadline)
+            if self?.skipSleepAfterHistoryForTesting == true { return }
             while !Task.isCancelled {
                 let remaining = deadline.timeIntervalSinceNow
                 guard remaining > 0 else { return }
@@ -733,8 +1127,311 @@ final class PollCoordinator {
             }
         }
         sleepers[tool] = sleeper
-        await sleeper.value
+        // Stopping the loop reaches the slot, and the history request inside it.
+        await withTaskCancellationHandler {
+            await sleeper.value
+        } onCancel: {
+            sleeper.cancel()
+        }
         sleepers[tool] = nil
+    }
+
+    /// Runs `step` in its own task and waits for it, for the deadline or for the caller's
+    /// cancellation, whichever comes first. Returns the step's own deadline only when it finished
+    /// first; otherwise the step is cancelled and left to wind down on its own, so a store wait
+    /// inside it never holds the next poll.
+    ///
+    /// The step is handed a way to give its own deadline early (an accepted history 429's wait,
+    /// before its bookkeeping is written): the wait then takes it at once, and the step finishes
+    /// on its own.
+    private static func runBounded(_ step: @escaping HistoryStep,
+                                   until deadline: Date) async -> Date? {
+        let gate = FirstResult()
+        let publish: @Sendable (Date) -> Void = { gate.resume(.some($0)) }
+        let work = Task { @MainActor in await step(deadline, publish) }
+        let timer = Task {
+            let wait = max(0, deadline.timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            gate.resume(nil)
+        }
+        defer { timer.cancel() }
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Date??, Never>) in
+                gate.install(continuation)
+                Task { gate.resume(.some(await work.value)) }
+            }
+        } onCancel: {
+            work.cancel()
+            gate.resume(nil)
+        }
+        guard let finished = result else {
+            work.cancel()
+            return nil
+        }
+        return finished
+    }
+
+    /// The first of several racers to answer; later answers are dropped. An answer that comes
+    /// before the continuation is installed is kept and delivered on install.
+    private final class FirstResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Date??, Never>?
+        private var pending: Date???
+        private var done = false
+
+        func install(_ continuation: CheckedContinuation<Date??, Never>) {
+            let ready = lock.withLock { () -> Date??? in
+                if let pending { done = true; return pending }
+                self.continuation = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+
+        func resume(_ value: Date??) {
+            let waiting = lock.withLock { () -> CheckedContinuation<Date??, Never>? in
+                guard !done else { return nil }
+                guard let continuation else {
+                    if pending == nil { pending = .some(value) }
+                    return nil
+                }
+                done = true
+                self.continuation = nil
+                return continuation
+            }
+            waiting?.resume(returning: value)
+        }
+    }
+
+    /// One history step after a successful Codex poll (docs/spec/usage-breakdown.md, "When it is
+    /// asked"). Order: the gate, the refusal marker, what is missing, the attempt reserved in the
+    /// store (no ticket sends nothing), a cancellation check, the request under one deadline
+    /// (the earlier of `due` and `historyDeadline`), the delivery checks, then the accepting
+    /// write. Returns a later deadline for the next poll after an accepted 429, else nil.
+    /// `publish` hands an accepted 429's wait to the sleeper that runs this step, at once.
+    private func runHistoryStep(gate sampled: CodexHistoryGate, account: AccountKey,
+                                snapshot: QuotaSnapshot, due: Date,
+                                publish: @escaping @Sendable (Date) -> Void) async -> Date? {
+        historyStepsRunningForTesting += 1
+        defer { historyStepsRunningForTesting -= 1 }
+        guard let codexHistory, let store else { return nil }
+        var gate = sampled
+        let proof = gate.identified ? await codexHistory.historyBindingProof(for: account) : nil
+        gate.bound = proof != nil
+        if let proof {
+            await liftHistoryRefusalIfSignInChanged(account: account,
+                                                    provenChanges: proof.signInChanges)
+        }
+        guard gate.open, let proof else {
+            Logger.debug("Codex history not asked", component: .pollEngine,
+                         metadata: ["reason": gate.closedReason ?? "—"])
+            return nil
+        }
+        guard await historyMissing(account: account, snapshot: snapshot, store: store) else {
+            return nil
+        }
+        // The plain-file rule again, right before the attempt is spent: a link installed since
+        // the reading was proven gets no reservation and no request.
+        guard !Task.isCancelled, await codexHistory.historySignInIsPlain() else {
+            Logger.debug("Codex history not asked", component: .pollEngine,
+                         metadata: ["reason": "sign_in_not_plain"])
+            return nil
+        }
+        await beforeHistoryReserveForTesting?()
+        // And once more inside the reservation transaction, before the attempt is written: a
+        // link installed while the reservation waited for the writer spends nothing.
+        let stillPlain = await codexHistory.historySignInCheck()
+        guard !Task.isCancelled,
+              let ticket = await store.beginHistoryAttempt(account: account, now: clock(),
+                                                           signInStillPlain: stillPlain)
+        else { return nil }
+        historyRevocation = ticket.revocation
+        defer { if historyRevocation === ticket.revocation { historyRevocation = nil } }
+        // Cancelling the slot, from any trigger, revokes the ticket, so a reply already delivered
+        // and waiting for the store changes nothing.
+        return await withTaskCancellationHandler {
+            await requestHistory(ticket: ticket, proof: proof, account: account,
+                                 due: due, reader: codexHistory, store: store, publish: publish)
+        } onCancel: {
+            ticket.revocation.revoke()
+        }
+    }
+
+    /// The request and its accepting write, for a reserved `ticket`.
+    private func requestHistory(ticket: SQLiteStore.CodexHistoryTicket, proof: CodexHistoryProof,
+                                account: AccountKey, due: Date,
+                                reader codexHistory: any CodexHistoryReading,
+                                store: SQLiteStore,
+                                publish: @escaping @Sendable (Date) -> Void) async -> Date? {
+        let serial = proof.serial
+        let startedUnder = activation[.codex]
+        let remaining = min(due.timeIntervalSinceNow, historyDeadline)
+        guard !Task.isCancelled, !ticket.revocation.isRevoked, remaining > 0 else { return nil }
+
+        historyInFlight.insert(.codex)
+        let fetch = await Self.fetchHistory(codexHistory, serial: serial, within: remaining)
+        historyInFlight.remove(.codex)
+        // The store's record takes the coordinator's clock; the poll schedule runs on the wall
+        // clock, so a 429's wait starts at the reply's real arrival.
+        let answeredAt = clock()
+        let arrivedAt = Date()
+        let delivered = !Task.isCancelled && !ticket.revocation.isRevoked
+            && activation[.codex] == startedUnder && liveAccount[.codex] == account
+        let stillBound = delivered
+            ? await codexHistory.historyBindingSerial(for: account) == serial : false
+        guard delivered, stillBound, !Task.isCancelled else {
+            Logger.info("Codex history reply discarded", component: .pollEngine,
+                        metadata: ["category": fetch.outcome.logCategory])
+            onHistoryOutcomeForTesting?(fetch.outcome, false)
+            return nil
+        }
+        if case .discarded = fetch.outcome {
+            onHistoryOutcomeForTesting?(fetch.outcome, false)
+            return nil
+        }
+
+        historyChanging.insert(.codex)
+        historyAcceptance = (due, ticket.revocation)
+        await beforeHistoryAcceptForTesting?()
+        // An advertised hold is saved by the accepting write itself, so it outlives a quit
+        // before the bookkeeping: the same deadline the policy sets below, on a copy, rounded up
+        // to the whole second, so a relaunch never ends the hold before this process would.
+        var holdSetting: (key: String, value: String)?
+        if case .rateLimited(let seconds?) = fetch.outcome, seconds > 0 {
+            var trial = backoff[.codex]!
+            _ = trial.rateLimited(retryAfter: seconds, now: arrivedAt)
+            holdSetting = trial.holdUntil.map {
+                (Self.cooldownKey(.codex), String(Int($0.timeIntervalSince1970.rounded(.up))))
+            }
+        }
+        // The poll's time travels into the transaction, which refuses to commit after it.
+        let acceptance = try? await store.acceptHistory(
+            ticket: ticket, outcome: fetch.outcome, readAt: answeredAt, deadline: due,
+            rateLimitedSetting: holdSetting, stillValid: fetch.stillValid)
+        if acceptance?.evidenceChanged == true { historyNumber[.codex, default: 0] += 1 }
+        historyChanging.remove(.codex)
+        if historyAcceptance?.revocation === ticket.revocation { historyAcceptance = nil }
+        let accepted = acceptance?.accepted == true
+        onHistoryOutcomeForTesting?(fetch.outcome, accepted)
+        Logger.info("Codex history outcome", component: .pollEngine,
+                    metadata: ["category": fetch.outcome.logCategory,
+                               "accepted": "\(accepted)",
+                               "saved": "\(acceptance?.saved ?? 0)",
+                               "skipped": "\(acceptance?.skipped ?? 0)"])
+        guard accepted else { return nil }
+        switch fetch.outcome {
+        case .refused:
+            historyRefusalBaseline[account] = proof.signInChanges
+            return nil
+        case .rateLimited(let retryAfter):
+            return await historyRateLimited(retryAfter: retryAfter, at: arrivedAt,
+                                            publish: publish)
+        default:
+            return nil
+        }
+    }
+
+    /// The request, raced against its deadline; the loser is cancelled. A deadline reached is
+    /// a timeout, and keeps everything saved.
+    private static func fetchHistory(_ reader: any CodexHistoryReading, serial: Int,
+                                     within seconds: TimeInterval) async -> CodexHistoryFetch {
+        await withTaskGroup(of: CodexHistoryFetch?.self) { group in
+            group.addTask { await reader.fetchWeeklyHistory(serial: serial) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? CodexHistoryFetch(outcome: .failed(category: "timeout"),
+                                              stillValid: { true })
+        }
+    }
+
+    /// Whether the account's saved weeks leave something to ask for, from one store read of the
+    /// reading's weekly evidence and the same choice of `Last week` the screen makes
+    /// (`LocalReportPeriod.codexLastWeek`, `CodexWeekMatch.need`). A failed read, an ambiguous
+    /// lookup or choice, a reading with no weekly window, a complete `Last week` and one that
+    /// aged out ask for nothing; each logs its own reason. The reading is the one the screen
+    /// resolves: a window whose reset has passed (beyond the jitter tolerance) is dropped, so an
+    /// expired week asks for nothing and leaves the day's attempt unspent.
+    private func historyMissing(account: AccountKey, snapshot rawSnapshot: QuotaSnapshot,
+                                store: SQLiteStore) async -> Bool {
+        func notAsked(_ reason: String) -> Bool {
+            Logger.debug("Codex history not asked", component: .pollEngine,
+                         metadata: ["reason": reason])
+            return false
+        }
+        let now = clock()
+        let snapshot = rawSnapshot.degradingExpiredWindows(now: now)
+        let polledAt = published[.codex]?.polledAt
+        guard snapshot.weeklyWindow != nil else { return notAsked("no_weekly_window") }
+        guard let evidence = try? await store.weeklyProductEvidence(
+            tool: .codex, account: account, reading: snapshot, restored: false,
+            polledAt: polledAt) else { return notAsked("evidence_unread") }
+        guard evidence.current != .ambiguous else { return notAsked("ambiguous") }
+        guard case .chosen(let choice)? = LocalReportPeriod.codexLastWeek(
+                  snapshot: snapshot, polledAt: polledAt, evidence: evidence, now: now),
+              case .read(let reports, let records) = evidence.codexReports
+        else { return notAsked("evidence_unread") }
+        let need = CodexWeekMatch.need(choice: choice, reports: reports, records: records,
+                                       now: now)
+        if let reason = need.logReason { return notAsked(reason) }
+        return true
+    }
+
+    /// Lifts the account's refusal marker once the adapter has seen the sign-in file change in
+    /// this process since the refusal; the caller has just proven the account. A refusal kept
+    /// from before this launch counts from the launch (the adapter's count starts at zero and its
+    /// first read is not a change), so a change made while Kvotar was closed never lifts it, and
+    /// one Kvotar saw while running does.
+    ///
+    /// `provenChanges` is the change count captured with the reading that proved the account
+    /// (`CodexHistoryProof`), never the adapter's count now: a step that waits on the store while
+    /// another sign-in is proven must not lift this account's marker on that sign-in's change.
+    private func liftHistoryRefusalIfSignInChanged(account: AccountKey,
+                                                   provenChanges: Int) async {
+        guard let store else { return }
+        await beforeHistoryRefusalCheckForTesting?()
+        guard let state = try? await store.codexHistoryState(account: account), state.refused
+        else { return }
+        let baseline = historyRefusalBaseline[account] ?? 0
+        guard provenChanges > baseline else { return }
+        if (try? await store.clearHistoryRefusal(account: account)) != nil {
+            historyRefusalBaseline[account] = nil
+            Logger.info("Codex history refusal lifted after a sign-in change",
+                        component: .pollEngine)
+        }
+    }
+
+    /// An accepted history 429. With a wait in `Retry-After`: the shared policy's own hold from
+    /// the refusal's time (its deadline already saved by the accepting write) and its health
+    /// row. Zero or absent: 120 s plus
+    /// the jitter, with the refused-recently floor and no stored hold. Returns the next poll's
+    /// earliest time.
+    private func historyRateLimited(retryAfter: Int?, at refusedAt: Date,
+                                    publish: @Sendable (Date) -> Void) async -> Date {
+        let details = RateLimit429Details(statusCode: 429, headers: [:], body: nil,
+                                          category: (retryAfter ?? 0) > 0 ? "rate_pressure"
+                                              : (retryAfter == nil ? "unknown" : "transient"),
+                                          endpoint: .whamPlanLimitHistory)
+        if let seconds = retryAfter, seconds > 0 {
+            // The hold is set here, synchronously, before any bookkeeping is awaited: the
+            // ordinary poll's own guard (`waitOutHistoryWait`) reads it.
+            let step = backoff[.codex]!.rateLimited(retryAfter: seconds, now: refusedAt)
+            if backoff[.codex]!.holdUntil != nil { cooldownPersisted.insert(.codex) }
+            publish(refusedAt.addingTimeInterval(step.waitSeconds))
+            await writePollHealthEvent(tool: .codex, retryAfter: seconds, step: step,
+                                       details: details)
+            return refusedAt.addingTimeInterval(step.waitSeconds)
+        }
+        let step = backoff[.codex]!.rateLimited(retryAfter: 0, now: refusedAt)
+        let notBefore = refusedAt.addingTimeInterval(120 + max(0, min(5, historyJitter())))
+        // Published before any bookkeeping is awaited, so the next ordinary poll sees it.
+        historyPollNotBefore = notBefore
+        publish(notBefore)
+        await writePollHealthEvent(tool: .codex, retryAfter: 0, step: step, details: details)
+        return notBefore
     }
 
     /// The STEP_168 hold gate for an *automatic* trigger: while a server-advertised cooldown is
@@ -766,7 +1463,7 @@ final class PollCoordinator {
         for tool in [Tool.claude, .codex] {
             if heldByCooldown(tool: tool, trigger: "wake", now: now) { continue }
             let floor = pollFloor(tool: tool, now: now)
-            if let last = lastPollAt[tool], now.timeIntervalSince(last) < floor {
+            if let last = lastPollTime(tool), now.timeIntervalSince(last) < floor {
                 continue
             }
             sleepers[tool]?.cancel()   // ends the sleep early → loop iterates → immediate pollOnce
@@ -806,7 +1503,23 @@ final class PollCoordinator {
     /// "no local activity observed today"). Runs at `.utility` off the poll loop; the calendar is
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
-        guard let attribution else { return }
+        noteReadRequest(tool, reason: reason)
+        // The Usage breakdown period on screen, when it is not today, is read at the same
+        // moments as today's report.
+        if let shown = viewModel.shownPeriod(tool), shown != .today {
+            refreshPeriodReport(tool, shown, reason: reason)
+        }
+        guard let attribution else {
+            // No reader (the store could not be opened): today's figures are unavailable, never
+            // a loading line that no read will ever end.
+            viewModel.applyDailyReport(tool: tool, .unavailable(retained: nil, failedAt: clock()),
+                                       now: clock())
+            return
+        }
+        guard !holdsLocalRead(tool) else {
+            viewModel.applyDailyReport(tool: tool, .loading, now: clock())
+            return
+        }
         // Mid-switch the generation is already the incoming account's while the attribution
         // engine may still read the outgoing one's sessions: the read waits for the publish.
         if publishing.contains(tool) {
@@ -819,9 +1532,15 @@ final class PollCoordinator {
         }
         dailyRefreshInFlight.insert(tool)
         let startedUnder = activation[tool]
+        let epoch = localReadEpoch[tool, default: 0]
+        let clock = self.clock
         Task(priority: .utility) { [weak self] in
-            let now = Date()
+            let now = clock()
             let calendar = Calendar.current
+            // What was asked for, named before the read so a failure can be matched against it.
+            let requested = await attribution.periodIdentity(
+                for: tool, period: .today,
+                start: LocalDayPolicy.population(now: now, calendar: calendar).start)
             let result: Result<DailyLocalReport, Error>
             do {
                 result = .success(try await attribution.dailyReport(for: tool, now: now,
@@ -829,27 +1548,50 @@ final class PollCoordinator {
             } catch {
                 result = .failure(error)
             }
+            await self?.beforeDailyFinishForTesting?()
             await MainActor.run { self?.finishDailyRefresh(tool: tool, reason: reason,
                                                             result: result, now: now,
-                                                            startedUnder: startedUnder) }
+                                                            startedUnder: startedUnder,
+                                                            epoch: epoch,
+                                                            requested: requested) }
         }
     }
 
+    /// `requested` is the identity the read asked for: a failure keeps the earlier report only
+    /// when it is that same report (the same account, session filter and local day), so a
+    /// failed first read after midnight never shows yesterday's projects or value.
     func finishDailyRefresh(tool: Tool, reason: String,
                                     result: Result<DailyLocalReport, Error>, now: Date,
-                                    startedUnder: Int?) {
-        // A report read while another account was live is dropped and read again.
-        guard activation[tool] == startedUnder else {
+                                    startedUnder: Int?, epoch: Int? = nil,
+                                    requested: LocalReportIdentity? = nil) {
+        // A report read while another account was live, or across the start or end of the
+        // tool's owner pass, is dropped and read again.
+        guard activation[tool] == startedUnder,
+              epoch.map({ $0 == localReadEpoch[tool, default: 0] }) ?? true else {
             dailyRefreshInFlight.remove(tool)
             dailyRefreshPending.remove(tool)
             refreshDailyReport(tool, reason: "account")
             return
         }
+        // A read of a day that has ended meanwhile (started before midnight, finished after) is
+        // neither shown nor allowed to keep yesterday's report: today is read again.
+        let handedOverAt = clock()
+        if let requested,
+           requested.start != LocalDayPolicy.population(now: handedOverAt,
+                                                       calendar: .current).start {
+            dailyRefreshInFlight.remove(tool)
+            dailyRefreshPending.remove(tool)
+            refreshDailyReport(tool, reason: "day")
+            return
+        }
         switch result {
+        case .success where holdsLocalRead(tool):
+            // Read before the pass began: partial for this account. The pass's end reads again.
+            viewModel.applyDailyReport(tool: tool, .loading, now: handedOverAt)
         case .success(let report):
-            viewModel.applyDailyReport(tool: tool, .available(report), now: now)
+            viewModel.applyDailyReport(tool: tool, .available(report), now: handedOverAt)
             onDailyReportAppliedForTesting?(tool, .available(report))
-            let selection = report.selection()
+            let selection = report.periodSelection()
             Logger.info("Daily local report", component: .attributionEngine,
                         metadata: ["tool": tool.rawValue, "reason": reason,
                                    "tokens": "\(report.totalTokens)",
@@ -859,9 +1601,12 @@ final class PollCoordinator {
                                    "more": "\(selection.moreCount)",
                                    "value": String(format: "%.2f", report.value)])
         case .failure(let error):
-            let retained = viewModel.dailyReport(for: tool)?.report
+            let retained = requested.flatMap {
+                LocalReportRetention.retained(viewModel.dailyReport(for: tool)?.report, for: $0)
+            }
             viewModel.applyDailyReport(tool: tool,
-                                       .unavailable(retained: retained, failedAt: now), now: now)
+                                       .unavailable(retained: retained, failedAt: now),
+                                       now: handedOverAt)
             onDailyReportAppliedForTesting?(tool, .unavailable(retained: retained, failedAt: now))
             Logger.warning("Daily local report read failed", component: .attributionEngine,
                            metadata: ["tool": tool.rawValue, "reason": reason,
@@ -871,6 +1616,380 @@ final class PollCoordinator {
         dailyRefreshInFlight.remove(tool)
         if dailyRefreshPending.remove(tool) != nil {
             refreshDailyReport(tool, reason: "coalesced")
+        }
+    }
+
+    // MARK: - Usage breakdown period reports (docs/spec/usage-breakdown.md, "By project")
+
+    /// A new reading of `tool`, numbered: a poll's (`restored: false`) or the launch restore's,
+    /// whose weekly lookup follows the latest poll's link rather than its steadied reset.
+    private func newReading(_ tool: Tool, snapshot: QuotaSnapshot, polledAt: Date?,
+                            restored: Bool, historyBound: Bool = false) -> PublishedReading {
+        readingSerial[tool, default: 0] += 1
+        return PublishedReading(serial: readingSerial[tool, default: 0], snapshot: snapshot,
+                                polledAt: polledAt, restored: restored,
+                                historyBound: historyBound,
+                                historyNumber: historyNumber[tool, default: 0])
+    }
+
+    /// The spans `reading` resolves its periods to, with that reading's own snapshot, poll time
+    /// and restore status, and the store as it is now.
+    /// The products of its two weeks are resolved from the same store read as their spans, and
+    /// stay with the reading: they are the evidence of that reading.
+    private func resolveSpans(for reading: PublishedReading) async -> ReadingSpans {
+        let now = clock()
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: reading.snapshot, polledAt: reading.polledAt, restored: reading.restored,
+            store: store, now: now, calendar: .current, codexBound: reading.historyBound)
+        return ReadingSpans(reading: reading.serial, spans: resolved.spans,
+                            validUntil: reading.snapshot.windowsValidUntil(after: now),
+                            products: resolved.products)
+    }
+
+    /// The spans of `reading` resolved again **without** reading any split row: a poll that has
+    /// written but not yet published can never put its split under this reading. A lookup that
+    /// failed or found an ambiguous reset wins over anything held: the week shows projects only,
+    /// with no split and no no-split line (`ProductSplit.overridesHeld`). Otherwise a week keeps
+    /// the products `held` gave it only while their evidence still fits (the same account, the
+    /// same window, recorded or assumed alike); a week whose products need no row takes the new
+    /// result; any other week has none until it is resolved again (`retryProductsIfNeeded`).
+    ///
+    /// Codex's `Last week` is one unit, its span and its products (Decided 32): while the
+    /// reading still has its weekly window, the refresh keeps the pair the reading holds when
+    /// it is delivered (`keepingCodexLastWeek`), since it reads no saved week.
+    private func refreshSpansOnly(for reading: PublishedReading,
+                                  held: [LocalReportPeriod: ProductResult]) async -> ReadingSpans {
+        let now = clock()
+        let resolved = await LocalReportPeriod.resolveReading(
+            snapshot: reading.snapshot, polledAt: reading.polledAt, restored: reading.restored,
+            store: store, now: now, calendar: .current, includeRows: false,
+            codexBound: reading.historyBound)
+        var products: [LocalReportPeriod: ProductResult] = [:]
+        for period in ProductSplit.weeks {
+            if let fresh = resolved.products[period], fresh.split.overridesHeld {
+                products[period] = fresh
+            } else if let old = held[period], old.evidence == resolved.evidence[period] {
+                products[period] = old
+            } else if let fresh = resolved.products[period] {
+                products[period] = fresh
+            }
+        }
+        return ReadingSpans(reading: reading.serial, spans: resolved.spans,
+                            validUntil: reading.snapshot.windowsValidUntil(after: now),
+                            products: products)
+    }
+
+    /// `refreshed`, a windows-only refresh of Codex's reading on screen, with `Last week` as
+    /// that reading holds it now, span and products as one unit (Decided 32), while the
+    /// reading still has its weekly window (the refresh's `Last week` is not unknown bounds).
+    /// Taken when the refresh is delivered, so a product retry that repaired the pair meanwhile
+    /// is kept. With no pair held, a failed lookup with no products, which the next read
+    /// request retries. Once the weekly window has expired the refresh's own result stands.
+    private func keepingCodexLastWeek(_ refreshed: ReadingSpans) -> ReadingSpans {
+        guard let fresh = refreshed.spans[.lastWeek], fresh != .unknownBounds else {
+            return refreshed
+        }
+        let held = viewModel.readingSpans(for: .codex)
+        let holds = held?.reading == refreshed.reading
+        var spans = refreshed.spans
+        var products = refreshed.products
+        spans[.lastWeek] = (holds ? held?.spans[.lastWeek] : nil) ?? .lookupFailed
+        products[.lastWeek] = holds ? held?.products[.lastWeek] : nil
+        return ReadingSpans(reading: refreshed.reading, spans: spans,
+                            validUntil: refreshed.validUntil, products: products)
+    }
+
+    /// Resolves again the weeks of the reading on screen whose products could not be resolved
+    /// (a failed read) or stopped fitting at a refresh, once per read request and never on its
+    /// own. Deferred while a newer poll of the tool has begun its write and has neither
+    /// published nor finished (that poll brings its own products); handed over only when the
+    /// reading and the account are unchanged and no poll of the tool has written since the
+    /// retry began. Every other reason causes no read.
+    ///
+    /// A history outcome being written, or one written since the reading was published, also
+    /// stops a retry: the reading keeps what it showed until the next reading publishes.
+    func retryProductsIfNeeded(_ tool: Tool) {
+        guard let reading = published[tool],
+              let held = viewModel.readingSpans(for: tool), held.reading == reading.serial,
+              !productRetryInFlight.contains(tool), !historyInFlight.contains(tool),
+              !historyChanging.contains(tool),
+              historyNumber[tool, default: 0] == reading.historyNumber else { return }
+        let weeks = ProductSplit.weeks.filter { ProductSplit.needsRetry(held.products[$0]) }
+        guard !weeks.isEmpty, !pollWriteOpen.contains(tool) else { return }
+        productRetryInFlight.insert(tool)
+        let startedUnder = activation[tool]
+        let writesBefore = pollWrites[tool, default: 0]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.beforeProductRetryReadForTesting?(tool)
+            let now = self.clock()
+            let resolved = await LocalReportPeriod.resolveReading(
+                snapshot: reading.snapshot, polledAt: reading.polledAt,
+                restored: reading.restored, store: self.store, now: now, calendar: .current,
+                codexBound: reading.historyBound)
+            await self.beforeProductRetryDeliveryForTesting?(tool)
+            self.productRetryInFlight.remove(tool)
+            self.productRetriesForTesting += 1
+            guard self.activation[tool] == startedUnder,
+                  self.published[tool]?.serial == reading.serial,
+                  !self.historyChanging.contains(tool),
+                  self.historyNumber[tool, default: 0] == reading.historyNumber,
+                  self.pollWrites[tool, default: 0] == writesBefore else { return }
+            var products: [LocalReportPeriod: ProductResult] = [:]
+            for week in weeks { products[week] = resolved.products[week] }
+            // Codex's `Last week` is handed over with its span, as one unit (Decided 32).
+            var spans: [LocalReportPeriod: LocalPeriodSpan] = [:]
+            if tool == .codex, weeks.contains(.lastWeek),
+               let span = resolved.spans[.lastWeek] {
+                spans[.lastWeek] = span
+            }
+            self.viewModel.applyProducts(tool: tool, reading: reading.serial, products,
+                                         spans: spans, now: self.clock())
+            guard let span = spans[.lastWeek], self.viewModel.shownPeriod(tool) == .lastWeek,
+                  span != .lookupFailed else { return }
+            if let shown = self.viewModel.periodReport(for: tool, period: .lastWeek),
+               shown.span.sameWindow(as: span, period: .lastWeek) { return }
+            self.refreshPeriodReport(tool, .lastWeek, reason: "spans")
+        }
+    }
+
+    /// The read requests that read the hidden setting: a poll of either tool, the popover
+    /// opening, a period pick that requests a report (not `Today`), a wake, a calendar change, and the two scheduled reads of a new day (the
+    /// midnight timer, and a read that crossed midnight and starts again). Launch reads it on
+    /// its own, before any restore draws. Each name is the `reason` its caller sends.
+    static let settingReadReasons: Set<String> = ["poll", "open", "period", "wake", "calendar",
+                                                  "midnight", "day"]
+    /// The external read requests that retry products the reading on screen could not resolve:
+    /// the popover opening, a pick, a wake and a calendar change. A poll brings products of its
+    /// own, and the app's own triggers (a session file changing, a coalesced read) are not
+    /// requests, so a failed read is never retried on its own.
+    static let productRetryReasons: Set<String> = ["open", "period", "wake", "calendar"]
+
+    /// One read request of `tool`, for `reason`: the setting is read and products retried as
+    /// the two lists above say.
+    private func noteReadRequest(_ tool: Tool, reason: String) {
+        if Self.settingReadReasons.contains(reason) { refreshProductsSetting() }
+        if Self.productRetryReasons.contains(reason) { retryProductsIfNeeded(tool) }
+    }
+
+    /// Reads the hidden `usage_breakdown_products_enabled` setting and hands it to the view
+    /// model: at launch, after every poll of either tool and at every read request, the popover
+    /// opening included, so a change is picked up with no relaunch. A read that fails (or no
+    /// store) hides products until the next successful read.
+    func refreshProductsSetting() {
+        productsSettingRead += 1
+        let serial = productsSettingRead
+        let store = self.store
+        Task { @MainActor [weak self] in
+            let enabled = await Self.readProductsSetting(store)
+            guard let self, serial == self.productsSettingRead else { return }
+            self.viewModel.setProductsEnabled(enabled, now: self.clock())
+        }
+    }
+
+    private static func readProductsSetting(_ store: SQLiteStore?) async -> Bool {
+        guard let store else { return false }
+        do {
+            return UsageBreakdownSettings.isEnabled(
+                try await store.readSetting(key: UsageBreakdownSettings.productsEnabledKey))
+        } catch {
+            Logger.warning("Usage breakdown setting read failed", component: .pollEngine,
+                           metadata: ["error": "\(error)"])
+            return false
+        }
+    }
+
+    /// Hands `reading` over as the one on screen. Called in the same main-actor step as the view
+    /// model's `apply` / `applyCached` that draws it.
+    private func publish(_ tool: Tool, _ reading: PublishedReading) {
+        published[tool] = reading
+        endPollWrite(tool)
+    }
+
+    /// A poll of `tool` begins its write. Ended by its publish, or when the poll finishes.
+    private func beginPollWrite(_ tool: Tool) {
+        pollWrites[tool, default: 0] += 1
+        pollWriteOpen.insert(tool)
+    }
+
+    /// The poll that began a write published or finished.
+    private func endPollWrite(_ tool: Tool) {
+        pollWriteOpen.remove(tool)
+    }
+
+    /// Whether a redraw that captured `reading` (nil: none was on screen) may still draw
+    /// `snapshot`: the reading on screen is still that one, and the snapshot is its own. A redraw
+    /// of an older reading, or of a snapshot a poll in progress assigned, is dropped; the reading
+    /// that replaced it drew itself.
+    private func redrawStillBound(_ tool: Tool, captured reading: PublishedReading?,
+                                  snapshot: QuotaSnapshot) -> Bool {
+        guard published[tool]?.serial == reading?.serial else { return false }
+        return reading.map { $0.snapshot == snapshot } ?? true
+    }
+
+    /// Resolves the spans of the reading on screen again, for that same reading (`reading` is
+    /// its number): its spans expired (a window passed its reset), or a read request found them
+    /// unknown or the selected period's lookup failed. The resolution reads the published
+    /// reading's own inputs, and is handed over only while that reading is still on screen. The
+    /// period on screen is read again only when no report is held for the window its span now
+    /// names, and never while its lookup still fails: the next read request retries it.
+    func refreshReadingSpans(_ tool: Tool, reading serial: Int?) {
+        guard let reading = published[tool], reading.serial == serial,
+              !spansRefreshInFlight.contains(tool) else { return }
+        spansRefreshInFlight.insert(tool)
+        let startedUnder = activation[tool]
+        let held = viewModel.readingSpans(for: tool)
+        let heldProducts = held?.reading == reading.serial ? held?.products ?? [:] : [:]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var spans = await self.refreshSpansOnly(for: reading, held: heldProducts)
+            self.spansRefreshInFlight.remove(tool)
+            self.spansResolvedForTesting?(tool)
+            guard self.activation[tool] == startedUnder,
+                  self.published[tool]?.serial == reading.serial else { return }
+            if tool == .codex { spans = self.keepingCodexLastWeek(spans) }
+            self.viewModel.applyReadingSpans(tool: tool, spans, now: self.clock())
+            guard let shown = self.viewModel.shownPeriod(tool), shown != .today,
+                  let after = spans.spans[shown], after != .lookupFailed else { return }
+            // A report held for this very window stays; otherwise the period is read for it.
+            if let held = self.viewModel.periodReport(for: tool, period: shown),
+               held.span.sameWindow(as: after, period: shown) { return }
+            self.refreshPeriodReport(tool, shown, reason: "spans")
+        }
+    }
+
+    /// One coalesced read of `period`'s local report for `tool`, any period but `Today`, whose
+    /// own read stays `refreshDailyReport`. It reads the span the reading on screen resolved the
+    /// period to (`AppViewModel.currentSpan`); while that is unknown, the spans are resolved
+    /// first and the read follows them. A period with no span is handed over as such, and nothing
+    /// is queried. Same guards as today's read: the account generation, the owner pass, one read
+    /// at a time per tool and period (a request during a read runs once that read is done).
+    func refreshPeriodReport(_ tool: Tool, _ period: LocalReportPeriod, reason: String) {
+        // A pick is a read request of its own; every other caller came through
+        // `refreshDailyReport`, which noted its request already.
+        if reason == "period" { noteReadRequest(tool, reason: reason) }
+        guard period != .today else { return }
+        let slot = PeriodSlot(tool: tool, period: period)
+        guard !holdsLocalRead(tool) else {
+            // The owner pass is running: anything held is partial for this account.
+            let span = viewModel.currentSpan(tool: tool, period: period, now: clock())
+            viewModel.applyPeriodReport(tool: tool, period: period,
+                                        PeriodReportEntry(state: .read(.loading),
+                                                          span: span ?? .unknownBounds),
+                                        now: clock())
+            return
+        }
+        // Mid-switch: the read after the publish (today's, which brings this one) decides.
+        if publishing.contains(tool) { return }
+        if periodRefreshInFlight.contains(slot) {
+            periodRefreshPending.insert(slot)
+            return
+        }
+        let now = clock()
+        guard let span = viewModel.currentSpan(tool: tool, period: period, now: now),
+              span != .lookupFailed else {
+            // A read request is the retry of unknown or failed spans.
+            refreshReadingSpans(tool, reading: published[tool]?.serial)
+            return
+        }
+        guard let attribution else {
+            // No reader (the store could not be opened): a period with a span has unavailable
+            // figures, handed over with that span so the title keeps its dates; one with no span
+            // says why, as after a read.
+            let state: LocalPeriodReportState = span.interval == nil
+                ? .noSpan(span) : .read(.unavailable(retained: nil, failedAt: now))
+            viewModel.applyPeriodReport(tool: tool, period: period,
+                                        PeriodReportEntry(state: state, span: span), now: now)
+            onPeriodReportAppliedForTesting?(tool, period, state)
+            return
+        }
+        periodRefreshInFlight.insert(slot)
+        let startedUnder = activation[tool]
+        let epoch = localReadEpoch[tool, default: 0]
+        Task(priority: .utility) { [weak self] in
+            var read = span
+            var requested: LocalReportIdentity?
+            var result: Result<DailyLocalReport, Error>?
+            if let interval = period.readInterval(span, now: now) {
+                read = .interval(interval)
+                requested = await attribution.periodIdentity(for: tool, period: period,
+                                                             start: interval.start)
+                do {
+                    result = .success(try await attribution.periodReport(
+                        for: tool, period: period, interval: interval, now: now))
+                } catch {
+                    result = .failure(error)
+                }
+            }
+            await self?.beforePeriodFinishForTesting?()
+            await self?.beforePeriodPublishForTesting?()
+            await MainActor.run { [read, requested, result] in
+                self?.finishPeriodRefresh(tool: tool, period: period, reason: reason, span: read,
+                                          requested: requested, result: result, now: now,
+                                          startedUnder: startedUnder, epoch: epoch)
+            }
+        }
+    }
+
+    /// Hands a finished read over, only when the span it was read for names the same window as
+    /// the span the reading on screen resolves to at this moment (`LocalPeriodSpan.sameWindow`):
+    /// one read for another reading's span is dropped and the period is read again; while the
+    /// reading's spans are unknown, they are resolved first.
+    func finishPeriodRefresh(tool: Tool, period: LocalReportPeriod, reason: String,
+                             span: LocalPeriodSpan,
+                             requested: LocalReportIdentity?,
+                             result: Result<DailyLocalReport, Error>?, now: Date,
+                             startedUnder: Int?, epoch: Int? = nil) {
+        let slot = PeriodSlot(tool: tool, period: period)
+        periodRefreshInFlight.remove(slot)
+        guard activation[tool] == startedUnder,
+              epoch.map({ $0 == localReadEpoch[tool, default: 0] }) ?? true else {
+            periodRefreshPending.remove(slot)
+            refreshPeriodReport(tool, period, reason: "account")
+            return
+        }
+        let handedOverAt = clock()
+        guard let current = viewModel.currentSpan(tool: tool, period: period, now: handedOverAt)
+        else {
+            periodRefreshPending.remove(slot)
+            refreshReadingSpans(tool, reading: published[tool]?.serial)
+            return
+        }
+        guard current.sameWindow(as: span, period: period) else {
+            periodRefreshPending.remove(slot)
+            refreshPeriodReport(tool, period, reason: "window")
+            return
+        }
+        let state: LocalPeriodReportState
+        var entrySpan = span
+        switch (result, requested) {
+        case (.success(let report)?, _):
+            // Read before the pass began: partial for this account.
+            state = holdsLocalRead(tool) ? .read(.loading) : .read(.available(report))
+        case (.failure(let error)?, let requested?):
+            // An earlier report is kept only for the population it was read for: its own span
+            // must name this window (for a finished week, the same end too), and it keeps that
+            // span, so old totals are never dated by a new one.
+            let held = viewModel.periodReport(for: tool, period: period)
+            let sameSpan = held.map { $0.span.sameWindow(as: span, period: period) } ?? false
+            let retained = sameSpan
+                ? LocalReportRetention.retained(held?.state.report, for: requested) : nil
+            if retained != nil, let held { entrySpan = held.span }
+            state = .read(.unavailable(retained: retained, failedAt: now))
+            Logger.warning("Period local report read failed", component: .attributionEngine,
+                           metadata: ["tool": tool.rawValue, "period": "\(period)",
+                                      "reason": reason,
+                                      "retained": retained == nil ? "none" : "kept",
+                                      "error": "\(error)"])
+        default:
+            state = .noSpan(span)
+        }
+        viewModel.applyPeriodReport(tool: tool, period: period,
+                                    PeriodReportEntry(state: state, span: entrySpan),
+                                    now: handedOverAt)
+        onPeriodReportAppliedForTesting?(tool, period, state)
+        if periodRefreshPending.remove(slot) != nil {
+            refreshPeriodReport(tool, period, reason: "coalesced")
         }
     }
 
@@ -886,11 +2005,14 @@ final class PollCoordinator {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                self?.refreshDailyReports(reason: "midnight")
+                self?.midnightFired()
                 self?.armMidnightRefresh()
             }
         }
     }
+
+    /// The midnight timer's read of both tools.
+    private func midnightFired() { refreshDailyReports(reason: "midnight") }
 
     /// The §9.2 floor for an *automatic* expedite: the plain 45s minimum, raised to the ladder
     /// delay while the transient 429 ladder is elevated. Shared by `wakeRefresh` and the STEP_77
@@ -914,7 +2036,25 @@ final class PollCoordinator {
     /// The History window's payload (STEP_109), through the attribution engine so it prices with
     /// the same table the popover does. `nil` when there is no store — the window then says so.
     func historyReport() async -> HistoryReport? {
-        await loadUnderOneAccount { [attribution] in await attribution?.historyReport() }
+        // A tool whose owner pass runs for its first account would show a partial local side:
+        // the load waits for the pass, under the window's own loading state. A pass that starts
+        // or ends while the report is read makes it read again; a cancelled wait reads nothing.
+        while !Task.isCancelled {
+            while Tool.allCases.contains(where: holdsLocalRead) {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if Task.isCancelled { return nil }
+            }
+            let epochs = localReadEpoch
+            let report = await loadUnderOneAccount { [attribution] in
+                await attribution?.historyReport()
+            }
+            await afterHistoryReadForTesting?()
+            if Task.isCancelled { return nil }
+            if localReadEpoch == epochs, !Tool.allCases.contains(where: holdsLocalRead) {
+                return report
+            }
+        }
+        return nil
     }
 
     /// How often a load is repeated when an account changed under it.
@@ -940,10 +2080,13 @@ final class PollCoordinator {
     /// arrived — `.firstProof` for the first account ever proven for the tool, `.switched` for a
     /// change from another account. Throws when the store refused the write; then nothing here
     /// has changed and the previous account is still live in memory and on disk.
-    private func activateAccount(tool: Tool, incoming: AccountKey,
-                                 snapshot: QuotaSnapshot) async throws -> SQLiteStore.PollWrite.Change {
+    /// `writtenAt` is the poll time the reading was written with: the published reading carries
+    /// the same instant, so its products are judged by the time the writer judged them by.
+    private func activateAccount(tool: Tool, incoming: AccountKey, snapshot: QuotaSnapshot)
+        async throws -> (change: SQLiteStore.PollWrite.Change, writtenAt: Date) {
         let previous = liveAccount[tool]
         let now = Date()
+        let writtenAt = clock()
         // Resolve: the incoming account's own last reading and recent samples. A new account has
         // neither. Nothing is changed yet.
         let ownLast = (try? await store?.readLatestPollSnapshot(tool: tool, account: incoming)) ?? nil
@@ -957,8 +2100,9 @@ final class PollCoordinator {
             do {
                 // No liveness stamp on this reading, on purpose: the only local activity held
                 // in memory at this moment is the previous account's.
+                beginPollWrite(tool)
                 let written = try await store.writePoll(snapshot: snapshot,
-                                                        lastLocalActivityAt: nil, now: now)
+                                                        lastLocalActivityAt: nil, now: writtenAt)
                 // The store's own pointer decides whether this was a switch: it wrote the event.
                 if written.change != .none { change = written.change }
             } catch {
@@ -980,6 +2124,7 @@ final class PollCoordinator {
         liveAccount[tool] = incoming
         liveIsFirstAccount[tool] = lookup
         activation[tool, default: 0] += 1
+        if tool == .codex { historyRevocation?.revoke() }
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
         publishing.insert(tool)
@@ -990,6 +2135,7 @@ final class PollCoordinator {
             }
         }
         lastSnapshot[tool] = nil
+        published[tool] = nil
         // The first comparison is against this account's own last reading, or nothing.
         restoredSnapshot[tool] = ownLast?.0
         lastSuccessAt[tool] = nil
@@ -1021,7 +2167,7 @@ final class PollCoordinator {
         Logger.info("Account activated", component: .pollEngine,
                     metadata: ["tool": tool.rawValue, "change": "\(change)",
                                "returning": ownLast == nil ? "no" : "yes"])
-        return change
+        return (change, writtenAt)
     }
 
     /// The incoming account's own stored display state: its last look and its warning episodes.
@@ -1038,6 +2184,7 @@ final class PollCoordinator {
                 viewModel.seedReminderEpisode(tool: tool, limit: limit, storedValue: raw)
             }
         }
+        viewModel.reminderEpisodesSeeded(tool: tool)
     }
 
     // Serialize the whole poll transaction with reconnection, not only credential resolution:
@@ -1058,12 +2205,29 @@ final class PollCoordinator {
         await enterClaudeOperation()
         defer { leaveClaudeOperation() }
         await claude.connectClaudeApp()
+        // A profile 429 met during Connect: its deadline is held and stored now, the way a poll's
+        // is, so a relaunch before the next poll keeps it.
+        if let until = await claude.connectWaitUntil {
+            backoff[.claude]!.seedHold(until: until, now: Date())
+            cooldownPersisted.insert(.claude)
+            try? await store?.writeSetting(key: Self.cooldownKey(.claude),
+                                           value: String(Int(until.timeIntervalSince1970)))
+        }
         let current = await claude.claudeAppConnection
         viewModel.applyClaudeAppConnection(current)
         if current?.state == .connected {
+            // Work that began on the previous source's account is dropped before the first
+            // reset suspends: a local evaluation resuming in between must not redraw or notify
+            // that account. No local evaluation starts until the resets are done.
+            activation[.claude, default: 0] += 1
+            publishing.insert(.claude)
+            defer { publishing.remove(.claude) }
+            // A notice already chosen for the previous account is not shown either.
+            await notificationEngine.invalidateDelivery(tool: .claude)
             await forecast.reset(tool: .claude)
             await stateEngine.resetAccount(tool: .claude)
             lastSnapshot[.claude] = nil
+            published[.claude] = nil
             restoredSnapshot[.claude] = nil
             lastSuccessAt[.claude] = nil
             staleShown[.claude] = nil
@@ -1073,6 +2237,8 @@ final class PollCoordinator {
     }
 
     func recheck(tool: Tool) {
+        if tool == .codex { historyRevocation?.revoke() }
+        if sleepers[tool] != nil { recheckBypass.insert(tool) }
         sleepers[tool]?.cancel()
         Logger.info("Manual re-check", component: .pollEngine, metadata: ["tool": tool.rawValue])
     }
@@ -1082,6 +2248,8 @@ final class PollCoordinator {
         if tool == .claude { await enterClaudeOperation() }
         defer { if tool == .claude { leaveClaudeOperation() } }
         let outcome = await pollOnceInner(tool: tool, adapter: adapter)
+        // A poll that wrote and did not publish (it failed after its write) has finished.
+        endPollWrite(tool)
         if tool == .claude { viewModel.applyClaudeAppConnection(await adapter.claudeAppConnection) }
         // STEP_177: today's local report is refreshed on every poll cycle **regardless of
         // outcome** — the section must never depend on the account endpoint answering.
@@ -1096,9 +2264,13 @@ final class PollCoordinator {
             // A reading for an account other than the live one: activate that account before
             // anything else touches the reading. `arrival` then says how it got here.
             var arrival: SQLiteStore.PollWrite.Change?
+            // The poll time this reading was written with, when an arrival wrote it.
+            var arrivalWrittenAt: Date?
             if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
-                arrival = try await activateAccount(tool: tool, incoming: incoming,
-                                                    snapshot: snapshot)
+                let activated = try await activateAccount(tool: tool, incoming: incoming,
+                                                          snapshot: snapshot)
+                arrival = activated.change
+                arrivalWrittenAt = activated.writtenAt
             } else if let account = snapshot.accountKey, liveIsFirstAccount[tool] == nil {
                 await lookUpFirstAccountAgain(tool: tool, account: account)
             }
@@ -1115,7 +2287,8 @@ final class PollCoordinator {
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.
             // 0 (confirmed idle) when there is no attribution engine, which is the safe default.
-            let localTokens = await attribution?.localTokensLast2Min(for: tool)
+            let localTokens = localReadPartial(tool)
+                ? nil : await attribution?.localTokensLast2Min(for: tool)
             // Current-window attribution, aligned to the real quota window (§3.3:
             // `primaryResetsAt −` the *reported* window width, REV-60; AttributionEngine falls
             // back per §3.3 when nil).
@@ -1127,7 +2300,7 @@ final class PollCoordinator {
             // newer activity exists (any would have created an active window), so the open-ended
             // `since:` is uncontaminated. `offMachine.record` below deliberately keeps the original
             // (nil) `windowStart` — its null-window path already returns the last window's share.
-            let now = Date()
+            let now = clock()
             // Rank 6's input (STEP_189): the rise between the last two polls, valid only while
             // they are close together and recent. Computed here rather than beside `shortDelta`
             // above because its recency half is measured against this evaluation's own clock.
@@ -1160,7 +2333,10 @@ final class PollCoordinator {
             // `activeSurfaces(now:)` — buckets with a token event inside the 8-minute idle gap —
             // not `surfaces`, which is the whole window's split (A28: a surface used once on
             // Monday held the Codex tab amber all week).
-            let work = SurfaceWorkSplit(local?.surfaceShares ?? [])
+            // While the tool's owner pass runs the local read is partial: none of it feeds the
+            // state, the forecast row or a notice (`holdsLocalRead`).
+            let localInputs = localReadPartial(tool) ? nil : local
+            let work = SurfaceWorkSplit(localInputs?.surfaceShares ?? [])
             let activeSurfaces = work.activeSurfaces(now: now)
             let inputs = StateInputs(tool: tool, snapshot: snapshot, health: health,
                                      forecast: forecastResult, trigger: .poll, now: now,
@@ -1168,8 +2344,9 @@ final class PollCoordinator {
                                      utilDeltaLast2Polls: twoPollDelta,
                                      localTokensLast2Min: localTokens,
                                      activeSurfaceBucketCount: activeSurfaces.count,
-                                     subagentCount: local?.subagentCount ?? 0,
+                                     subagentCount: localInputs?.subagentCount ?? 0,
                                      lastLocalActivityAt: localActivityAt)
+            onStateInputsForTesting?(inputs)
             let evaluation = await stateEngine.evaluate(inputs)
             let state = evaluation.state
             // `now:` threaded so the `quota_series` row's `polled_at` and the recompute's clock
@@ -1183,6 +2360,7 @@ final class PollCoordinator {
             // On an arrival the reading is already written, in the same transaction as the
             // account pointer.
             if let store, arrival == nil {
+                beginPollWrite(tool)
                 try? await store.writePoll(snapshot: snapshot,
                                            lastLocalActivityAt: localActivityAt, now: now)
             }
@@ -1249,13 +2427,15 @@ final class PollCoordinator {
             lastSnapshot[tool] = snapshot
             lastSuccessAt[tool] = now
             staleShown[tool] = nil
+            await afterPollCachedForTesting?(tool)
             // Cumulative window attribution for the Burn-rate split bar / Off-machine row
             // (REV-53 — STEP_76): retrospective whole-window recompute. The estimator re-walks
             // this window's `quota_series` (this poll's row included — `writePoll` ran above)
             // against landed `local_usage_events`; a settled zero-token interval is exact
             // off-machine, everything else Local. No liveness proxy — idleness is judged in
             // hindsight behind the in-flight guard, so a long turn's late JSONL self-corrects.
-            let windowAttribution = await offMachine.record(
+            // Not while the local read is partial: missing local tokens would read as Elsewhere.
+            let windowAttribution = localReadPartial(tool) ? nil : await offMachine.record(
                 tool: tool, resetsAt: snapshot.primaryResetsAt,
                 windowSeconds: snapshot.primaryWindowLength,
                 currentUsedPct: snapshot.primaryUsedPct, now: now)
@@ -1270,11 +2450,20 @@ final class PollCoordinator {
             var monthlyAttributionResult: MonthlyAttribution?
             var monthlyRatePerHour: Double?
             if isMonthlyLayout, let limit = snapshot.monthlyLimit {
+                let epoch = localReadEpoch[tool, default: 0]
                 let localValueLast8Min = await attribution?.localValuePerMin(
                     for: tool, from: now.addingTimeInterval(-LocalAttribution.idleGap), until: now)
+                // A rise in the meter over an interval a running owner pass spans, or whose burn
+                // read was awaited across the pass's start or end, has no whole local burn to be
+                // classified by: it stays unattributed.
+                if holdsLocalRead(tool) || localReadEpoch[tool, default: 0] != epoch {
+                    monthlyPassSpanned.insert(tool)
+                }
+                let spanned = monthlyPassSpanned.contains(tool)
+                if spanned, !holdsLocalRead(tool) { monthlyPassSpanned.remove(tool) }
                 monthlyAttributionResult = await monthlyAttribution.record(
                     tool: tool, cycleReset: limit.resetsAt, usedAmount: limit.usedAmount,
-                    localValueLast8Min: localValueLast8Min, now: now)
+                    localValueLast8Min: localValueLast8Min, attributes: !spanned, now: now)
                 let samples = ((try? await store?.readMonthlyUsedSamples(
                     tool: tool, since: now.addingTimeInterval(-3_900),
                     owner: .some(snapshot.accountKey))) ?? nil) ?? []
@@ -1294,13 +2483,28 @@ final class PollCoordinator {
                 }
             }
             gracePolicy.succeeded(tool: tool)
+            // The reading's own period spans, resolved after this poll's write attempt and handed
+            // over with it. Its poll time is the one the write used (an arrival wrote it earlier,
+            // with its own), so the display judges its split by the instant the writer did.
+            // Codex: whether the adapter proved this reading for the history request.
+            var historyBound = false
+            if tool == .codex, let codexHistory, let account = snapshot.accountKey,
+               !account.isUnidentified {
+                historyBound = await codexHistory.historyBindingSerial(for: account) != nil
+            }
+            let reading = newReading(tool, snapshot: snapshot, polledAt: arrivalWrittenAt ?? now,
+                                     restored: false, historyBound: historyBound)
+            let readingSpans = await resolveSpans(for: reading)
+            publish(tool, reading)
             viewModel.apply(tool: tool, snapshot: snapshot, forecast: forecastResult,
-                            state: state, localAttribution: local, offMachine: windowAttribution,
+                            state: state, localAttribution: localInputs,
+                            offMachine: windowAttribution,
                             fastBurnDelta: fastBurnDelta,
                             moneyGlyph: evaluation.moneyGlyph,
                             lastActiveWindow: lastActiveWindow,
                             monthlyAttribution: monthlyAttributionResult,
-                            monthlyRatePerHour: monthlyRatePerHour, localDay: localDay)
+                            monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                            now: clock(), readingSpans: readingSpans)
 
             // One notification cycle: the Path 1 transition (if any) and the Path 2 poll signal —
             // off-machine idle inputs, Multi-surface bucket count, active model/project/surfaces
@@ -1323,13 +2527,13 @@ final class PollCoordinator {
                 longLimit: snapshot.degradingExpiredWindows(now: now).longLimit(now: now),
                 // The weekly the ladder reads (STEP_232) — the secondary, or a seven-day primary.
                 weekly: snapshot.degradingExpiredWindows(now: now)
-                    .weeklyForNotifications(now: now),
+                    .weeklyAssessment(now: now),
                 utilDeltaShortWindow: shortDelta, fastBurnDelta: fastBurnDelta,
                 utilDeltaLast2Polls: twoPollDelta,
                 localTokensLast2Min: localTokens,
                 lastLocalActivityAt: localActivityAt,
                 activeSurfaceBucketCount: activeSurfaces.count,
-                model: local?.model, project: local?.project,
+                model: localInputs?.model, project: localInputs?.project,
                 surfaces: activeSurfaces.map(\.label), now: now)
             if arrival == .switched {
                 // The first poll after a switch sends nothing; what it shows becomes the
@@ -1356,7 +2560,7 @@ final class PollCoordinator {
             // below keeps (or re-renders) the stale card, correctly classified.
             if !viewModel.hasSucceeded(tool), gracePolicy.rateLimited(tool: tool, now: Date()),
                restoredSnapshot[tool] == nil {
-                viewModel.applyUnavailable(tool: tool)
+                viewModel.applyUnavailable(tool: tool, now: clock())
                 Logger.info("First-launch grace expired — showing fallback",
                             component: .pollEngine, metadata: ["tool": tool.rawValue])
             }
@@ -1371,7 +2575,7 @@ final class PollCoordinator {
             // staleness path so the freeze reason (`.credentialExpired`) reaches the display, then
             // return the credential-shaped outcome so `runLoop` leaves the ladder untouched.
             if !viewModel.hasSucceeded(tool), restoredSnapshot[tool] == nil {
-                viewModel.applyUnavailable(tool: tool)
+                viewModel.applyUnavailable(tool: tool, now: clock())
             }
             await evaluateStaleness(tool: tool, adapter: adapter)
             return .credentialExpired(details: details)
@@ -1385,11 +2589,11 @@ final class PollCoordinator {
             if !viewModel.hasSucceeded(tool) {
                 let hasLocalActivity = await attribution?.lastActivityAt(for: tool) != nil
                 switch DetectionStatus.classify(error: error, hasLocalActivity: hasLocalActivity) {
-                case .firstRun: viewModel.applyUndetected(tool: tool)
+                case .firstRun: viewModel.applyUndetected(tool: tool, now: clock())
                 case .idle:
                     // R33-4 (same rule as grace expiry): a pre-success failure must not wipe a
                     // restorable render — the restored card, incl. a still-true block, stands.
-                    if restoredSnapshot[tool] == nil { viewModel.applyUnavailable(tool: tool) }
+                    if restoredSnapshot[tool] == nil { viewModel.applyUnavailable(tool: tool, now: clock()) }
                 }
             }
             Logger.warning("Poll failed", component: .pollEngine,
@@ -1412,6 +2616,8 @@ final class PollCoordinator {
     /// post-recovery burn. The loop keeps retrying on its normal cadence.
     private func evaluateStaleness(tool: Tool, adapter: any AccountAdapter) async {
         let cached = lastSnapshot[tool] ?? restoredSnapshot[tool]
+        // The reading this redraw is for: it is drawn only while that reading is on screen.
+        let captured = published[tool]
         let forecastResult: Forecast
         if let cached {
             forecastResult = await forecast.forecast(for: cached,
@@ -1420,7 +2626,7 @@ final class PollCoordinator {
             forecastResult = Forecast(tool: tool, tier: .unknown, runwayMinutes: nil,
                                       burnRatePerMin: nil, isEstimate: false, pollCount: 0)
         }
-        let now = Date()
+        let now = clock()
         let health = await adapter.health
         let inputs = StateInputs(tool: tool, snapshot: cached, health: health,
                                  forecast: forecastResult, trigger: .pollFailure, now: now)
@@ -1437,16 +2643,21 @@ final class PollCoordinator {
         let pastTTL = StateEngine.isStale(lastPollAt: lastSuccessAt[tool], now: now)
         let wantsStaleRender = state == .idleFallback || (state.isHardBlock && pastTTL)
         if wantsStaleRender, let cached, let asOf = lastSuccessAt[tool] ?? restoredAt[tool],
-           staleShown[tool] != state {
+           staleShown[tool] != state,
+           redrawStillBound(tool, captured: captured, snapshot: cached) {
             if staleShown[tool] == nil { await forecast.reset(tool: tool) }
             staleShown[tool] = state
             // REV-44: reset-anchored window for the §2.5a/§2.5b local card (matches the live path).
             let windowStart = cached.primaryWindowStart
             let local = await attribution?.attribution(for: tool, windowStart: windowStart)
+            await beforeCachedRedrawForTesting?(tool)
+            // Another reading reached the screen meanwhile: it drew itself.
+            guard redrawStillBound(tool, captured: captured, snapshot: cached) else { return }
             // Freeze reason (REV-37 — STEP_41): a `.rateLimited` health forks the null verdict to
             // "Reconnecting…" (throttled, not idle). Reuses the `health` already fetched above.
+            // Drawn at the clock of this hand-over: `now` stays the evaluation's.
             viewModel.applyCached(tool: tool, state: state, snapshot: cached, asOf: asOf,
-                                  localAttribution: local, freezeReason: health, now: now)
+                                  localAttribution: local, freezeReason: health, now: clock())
             Logger.info("Cached state stale — keeping last-known display",
                         component: .pollEngine,
                         metadata: ["tool": tool.rawValue,
@@ -1475,9 +2686,11 @@ final class PollCoordinator {
     private func startJSONLBackfill() {
         guard store != nil else { return }
         tasks.append(Task(priority: .utility) { [weak self] in
-            // Past Codex sessions get their account first: it reads one line per file, needs no
-            // live account and no poll, and the local totals of an account depend on it.
-            await self?.runCodexSessionOwnerPass()
+            // Past sessions get their account first: it needs no live account and no poll, and
+            // the local totals of an account depend on it. Codex reads one line per file; Claude
+            // searches each file for its owner lines.
+            await self?.runSessionOwnerPass(tool: .codex)
+            await self?.runSessionOwnerPass(tool: .claude)
             await self?.runBackfill(tool: .claude)
             await self?.refreshDailyReport(.claude, reason: "backfill")
             await self?.runBackfill(tool: .codex)
@@ -1725,54 +2938,86 @@ final class PollCoordinator {
             key: key, value: String(Int(sweepStart.timeIntervalSince1970)))
     }
 
-    /// The one-time pass that gives past Codex sessions their account (decision record 0006).
+    /// The one-time pass that gives a tool's past sessions their account (decision record 0006),
+    /// one per tool, each behind its own setting (`SQLiteStore.sessionOwnerPassKey(tool:)`).
     /// Sessions stored before the account was recorded have none, and a session whose events are
     /// all stored never passes through the token write again (its duplicates are skipped before
-    /// the session row is touched), so the owner comes from this pass over every session file's
-    /// first line instead. It ignores the backfill watermark, touches no token count, and sets an
-    /// owner only where none is stored, so an interrupted pass simply runs again at the next
-    /// launch. The completion setting is written only when every file was read or is gone from
-    /// both roots, every root was listed and every owner stored; a file with no tag, or one gone
-    /// from disk, leaves its session unassigned. When it finishes,
-    /// the popover's local section and an open History window load again.
-    func runCodexSessionOwnerPass() async {
+    /// the session row is touched), so the owner comes from this pass over every session file
+    /// instead: a Codex file's first line, a Claude file's owner lines wherever they are. It
+    /// ignores the backfill watermark, touches no token count, and sets an owner only where none
+    /// is stored, so an interrupted pass simply runs again at the next launch. The completion
+    /// setting is written only when every file was read or is gone, every root was listed and
+    /// every owner stored; a file with no owner, or one gone from disk, leaves its sessions
+    /// unassigned. When it finishes, the popover's local section and an open History window load
+    /// again.
+    func runSessionOwnerPass(tool: Tool) async {
         guard let store else { return }
-        let key = SQLiteStore.sessionOwnerPassKey
+        let key = SQLiteStore.sessionOwnerPassKey(tool: tool)
         guard ((try? await store.readSetting(key: key)) ?? nil) == nil else {
-            await noteSessionOwnersAssigned()
+            await noteSessionOwnersAssigned(tool: tool)
             return
         }
         let passStart = Date()
+        ownerPassRunning.insert(tool)
+        localReadEpoch[tool, default: 0] += 1
+        if holdsLocalRead(tool) {
+            monthlyPassSpanned.insert(tool)
+            // What is on screen was read with the narrower rule: the loading state replaces it
+            // now, not at the next read.
+            viewModel.applyDailyReport(tool: tool, .loading, now: clock())
+            onOwnerPassHoldStarted?()
+        }
+        await whileOwnerPassRunsForTesting?(tool)
         let assigned = OSAllocatedUnfairLock(initialState: 0)
-        let summary = await codexLocal.sessionOwners { owners in
-            guard let updated = try? await store.setSessionOwners(tool: .codex, owners: owners)
+        let write: @Sendable ([String: AccountKey]) async -> Bool = { owners in
+            guard let updated = try? await store.setSessionOwners(tool: tool, owners: owners)
             else { return false }
             assigned.withLock { $0 += updated }
             return true
         }
-        Logger.info("Session owner pass finished", component: .codexLocalAdapter,
+        let summary: SessionOwnerSummary
+        let component: LogComponent
+        switch tool {
+        case .claude:
+            summary = await claudeLocal.sessionOwners(write: write)
+            component = .claudeLocalAdapter
+        case .codex:
+            summary = await codexLocal.sessionOwners(write: write)
+            component = .codexLocalAdapter
+        }
+        Logger.info("Session owner pass finished", component: component,
                     metadata: ["files": "\(summary.filesScanned)",
                                "unreadable": "\(summary.filesUnreadable)",
-                               "no_first_line": "\(summary.filesWithoutFirstLine)",
+                               "empty": "\(summary.filesEmpty)",
                                "gone": "\(summary.filesGone)",
                                "listing_failed": summary.listingFailed ? "true" : "false",
+                               "stopped": summary.stopped ? "true" : "false",
                                "tagged": "\(summary.filesTagged)",
                                "sessions_assigned": "\(assigned.withLock { $0 })",
                                "complete": summary.complete ? "true" : "false",
                                "duration_s": "\(Int(Date().timeIntervalSince(passStart)))"])
-        guard summary.complete else { return }
         // Recorded first, so the reloads below read the sessions with no owner under the first
-        // account. A completion that could not be written leaves them out until it is.
-        if (try? await store.writeSetting(
+        // account. A completion that could not be written leaves them out until it is. The hold
+        // lasts until every reader has learned it.
+        if summary.complete, (try? await store.writeSetting(
             key: key, value: String(Int(passStart.timeIntervalSince1970)))) != nil {
-            await noteSessionOwnersAssigned()
+            await noteSessionOwnersAssigned(tool: tool)
         }
-        refreshDailyReport(.codex, reason: "session-owners")
+        ownerPassRunning.remove(tool)
+        localReadEpoch[tool, default: 0] += 1
+        guard summary.complete else {
+            // Ended incomplete: the section shows what the existing rule gives, and a History
+            // load that waited reads now.
+            refreshDailyReport(tool, reason: "session-owners")
+            onSessionOwnersAssigned?()
+            return
+        }
+        refreshDailyReport(tool, reason: "session-owners")
         // The popover's local figures (the 7- and 30-day values among them) were computed
         // before these sessions had owners: computed again now from the reading on screen,
         // not at the next poll, which may be far off while polling is on hold.
-        if lastSnapshot[.codex] ?? restoredSnapshot[.codex] != nil {
-            await reevaluateFromCache(tool: .codex, startedUnder: activation[.codex])
+        if lastSnapshot[tool] ?? restoredSnapshot[tool] != nil {
+            await reevaluateFromCache(tool: tool, startedUnder: activation[tool])
         }
         onSessionOwnersAssigned?()
     }
@@ -1789,11 +3034,12 @@ final class PollCoordinator {
         await attribution?.setLiveAccount(tool: tool, account: account, firstAccount: first)
     }
 
-    /// The one-time pass is recorded as complete: every reader that holds the rule learns it.
-    private func noteSessionOwnersAssigned() async {
-        sessionOwnersAssigned = true
-        await attribution?.setSessionOwnersAssigned()
-        await offMachine.setSessionOwnersAssigned()
+    /// The tool's one-time pass is recorded as complete: every reader that holds the rule
+    /// learns it.
+    private func noteSessionOwnersAssigned(tool: Tool) async {
+        sessionOwnersAssigned.insert(tool)
+        await attribution?.setSessionOwnersAssigned(tool: tool)
+        await offMachine.setSessionOwnersAssigned(tool: tool)
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {
@@ -1819,7 +3065,7 @@ final class PollCoordinator {
         // spent, so the policy re-arms on the next flush once the hold has passed.
         if heldByCooldown(tool: tool, trigger: "alignment", now: now) { return }
         guard alignment[tool]!.fire(now: now,
-                                    lastPollAt: lastPollAt[tool] ?? restoredAt[tool],
+                                    lastPollAt: lastPollTime(tool),
                                     floor: pollFloor(tool: tool, now: now)) else { return }
         Logger.info("Turn-boundary alignment poll", component: .pollEngine,
                     metadata: ["tool": tool.rawValue,
@@ -1844,8 +3090,7 @@ final class PollCoordinator {
         // shows tripwire polls fired into a one-hour countdown and refused every time.
         if heldByCooldown(tool: tool, trigger: "tripwire", now: Date()) {
             // The delta is still recorded below; only the poll is withheld.
-        } else if tripwire[tool]!.deltaArrived(now: Date(),
-                                               lastPollAt: lastPollAt[tool] ?? restoredAt[tool]) {
+        } else if tripwire[tool]!.deltaArrived(now: Date(), lastPollAt: lastPollTime(tool)) {
             Logger.info("JSONL tripwire — immediate poll", component: .pollEngine,
                         metadata: ["tool": tool.rawValue])
             sleepers[tool]?.cancel()
@@ -1875,6 +3120,8 @@ final class PollCoordinator {
         // Before any live success the launch-restored snapshot backs delta evaluations (R33-4) —
         // without it a JSONL delta would classify from a nil snapshot and wipe a restored block.
         let cached = lastSnapshot[tool] ?? restoredSnapshot[tool]
+        // The reading this redraw is for: it is drawn only while that reading is on screen.
+        let captured = published[tool]
         // One table set and one instant for the forecast and its shadow row — see `pollOnceInner`.
         let blendTables = shadowTables[tool] ?? .empty
         let forecastAt = Date()
@@ -1888,7 +3135,8 @@ final class PollCoordinator {
         }
         let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
         let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
-        let localTokens = await attribution?.localTokensLast2Min(for: tool)
+        let localTokens = localReadPartial(tool)
+            ? nil : await attribution?.localTokensLast2Min(for: tool)
         let windowStart = cached?.primaryWindowStart
         let now = Date()
         // Rank 6's input (STEP_189) — see `pollOnceInner`: bounded on this evaluation's clock, so
@@ -1922,7 +3170,10 @@ final class PollCoordinator {
         // surfaces and held §13 rule 8 on. Split once, here, and hand the engines the same
         // definition `DisplayFormatter` names from — the recency-filtered `activeSurfaces(now:)`
         // since STEP_192, as in `pollOnceInner`.
-        let activeSurfaces = SurfaceWorkSplit(local?.surfaceShares ?? []).activeSurfaces(now: now)
+        // While the tool's owner pass runs the local read is partial (`holdsLocalRead`).
+        let localInputs = localReadPartial(tool) ? nil : local
+        let activeSurfaces = SurfaceWorkSplit(localInputs?.surfaceShares ?? [])
+            .activeSurfaces(now: now)
         let adapter = tool == .claude ? claude : codex
         let health = await adapter.health
         let inputs = StateInputs(tool: tool, snapshot: cached, health: health,
@@ -1931,7 +3182,7 @@ final class PollCoordinator {
                                  utilDeltaLast2Polls: twoPollDelta,
                                  localTokensLast2Min: localTokens,
                                  activeSurfaceBucketCount: activeSurfaces.count,
-                                 subagentCount: local?.subagentCount ?? 0,
+                                 subagentCount: localInputs?.subagentCount ?? 0,
                                  lastLocalActivityAt: await localActivityAt(tool, local))
         guard activation[tool] == startedUnder else { return nil }
         let evaluation = await stateEngine.evaluate(inputs)
@@ -1961,16 +3212,23 @@ final class PollCoordinator {
         // A tool already showing the stale (past-TTL) render stays on the stale path so the
         // delta refreshes the local rows without stripping the "as of" marker (STEP_32).
         if let cached {
+            await beforeCachedRedrawForTesting?(tool)
+            // Another reading reached the screen meanwhile (or a poll in progress assigned the
+            // snapshot): that reading drew itself, and this one is not put back over it.
+            guard activation[tool] == startedUnder,
+                  redrawStillBound(tool, captured: captured, snapshot: cached) else { return state }
             if staleShown[tool] != nil, let asOf = lastSuccessAt[tool] ?? restoredAt[tool] {
                 staleShown[tool] = state
+                // Drawn at the clock of this hand-over: `now` stays the evaluation's.
                 viewModel.applyCached(tool: tool, state: state, snapshot: cached, asOf: asOf,
-                                      localAttribution: local, freezeReason: health, now: now)
+                                      localAttribution: local, freezeReason: health, now: clock())
             } else {
                 // A JSONL delta between polls carries no fresh account utilization, so no new
                 // usage may be invented — but the recompute may legitimately *improve*: the
                 // landed turn's tokens or elapsed guard time can settle a pending interval
                 // (REV-53 — STEP_76). `current(for:)` re-walks the window read-only.
-                let windowAttribution = await offMachine.current(for: tool)
+                let windowAttribution = localReadPartial(tool)
+                    ? nil : await offMachine.current(for: tool)
                 // Same discipline for the monthly split: `current(for:)` is the non-advancing
                 // read (STEP_65), so the cumulative rows keep rendering between polls without a
                 // meter delta being attributed to an interval nothing measured.
@@ -1986,17 +3244,21 @@ final class PollCoordinator {
                         owner: .some(cached.accountKey))) ?? nil) ?? []
                     monthlyRate = MonthlySpendRate.compute(samples: samples)
                 }
-                // The reads above suspended: the account may have changed under them.
+                // The reads above suspended: the account, or the reading on screen, may have
+                // changed under them.
                 guard activation[tool] == startedUnder else { return nil }
+                guard redrawStillBound(tool, captured: captured, snapshot: cached) else {
+                    return state
+                }
                 viewModel.apply(tool: tool, snapshot: cached, forecast: forecastResult,
-                                state: state, localAttribution: local,
+                                state: state, localAttribution: localInputs,
                                 offMachine: windowAttribution,
                                 fastBurnDelta: fastBurnDelta,
                                 moneyGlyph: evaluation.moneyGlyph,
                                 lastActiveWindow: lastActiveWindow,
                                 monthlyAttribution: monthlySplit,
                                 monthlyRatePerHour: monthlyRate,
-                                localDay: localDay, recordsPoll: false)
+                                localDay: localDay, now: clock(), recordsPoll: false)
             }
             onCachedRedrawForTesting?(tool, local)
         }
@@ -2040,9 +3302,9 @@ final class PollCoordinator {
         }
         // The live account's own sessions only (decision record 0006): another account's work
         // must not choose which day this account's section shows.
-        let owner = AccountKey.localOwner(tool: tool, live: liveAccount[tool],
+        let owner = AccountKey.localOwner(live: liveAccount[tool],
                                           firstAccount: liveIsFirstAccount[tool] ?? false,
-                                          ownersAssigned: sessionOwnersAssigned)
+                                          ownersAssigned: sessionOwnersAssigned.contains(tool))
         let todaySessions = ((try? await store?.sessionCount(tool: tool, since: midnight,
                                                              owner: owner)) ?? nil) ?? 0
         if todaySessions > 0 { return (.today, midnight) }
@@ -2153,12 +3415,16 @@ final class PollCoordinator {
         refreshShadowTables(tool, anchor: anchor, reason: built ? "window_close" : "launch")
     }
 
-    /// The limit events that belong to the live account. With no identified account live, all of
+    /// The limit events that belong to the live account: those whose own session names it as
+    /// its owner, for either tool. A session with no owner gives none under any identified
+    /// account, the first included: its limit cannot be told to be this account's. With no
+    /// identified account live (none proven yet, or the "account not identified" mode) all of
     /// them, as before accounts were tracked.
     static func limitEvents(_ observations: [Quota429Observation],
                             live: AccountKey?) -> [Quota429Observation] {
-        guard let live, !live.isUnidentified else { return observations }
-        return observations.filter { $0.accountKey == live }
+        guard let owner = AccountKey.localOwner(live: live, firstAccount: false,
+                                                ownersAssigned: false) else { return observations }
+        return observations.filter { $0.accountKey == owner.account }
     }
 
     /// §9.4 — joins JSONL quota-429 observations with poll-side context (utilization%,
@@ -2174,15 +3440,32 @@ final class PollCoordinator {
                          component: .pollEngine, metadata: ["tool": tool.rawValue])
             return
         }
+        // The reading, the live account and the writes are one account's: work that an account
+        // change overtakes is dropped, never joined to the next account's reading.
+        let startedUnder = activation[tool]
+        let live = liveAccount[tool]
         // The store applies the §9.4 plausibility floor (STEP_80) and reports what it accepted, so
         // this line counts writes rather than observations — a sub-floor observation used to log
         // "recorded" for a row that was never written.
         // A session's limit event says something about the account that session ran under. For
         // an identified live account only its own sessions' events are kept: one from another
         // account's session, or from a file with no tag, would be joined to the wrong reading.
-        let observations = Self.limitEvents(signal.quota429Observations, live: liveAccount[tool])
+        // Each by the account the store keeps for its session, which wins over the one its file
+        // names: the stored owner is never replaced.
+        let sessions = Set(signal.quota429Observations.compactMap(\.sessionId))
+        // A lookup that failed leaves out every event of a known session this round.
+        let stored = try? await store.storedSessionOwners(tool: tool, sessionIds: sessions)
+        let resolved = signal.quota429Observations.compactMap { observation -> Quota429Observation? in
+            guard let session = observation.sessionId else { return observation }
+            guard let stored else { return nil }
+            return stored[session].map(observation.owned(by:)) ?? observation
+        }
+        await afterQuota429LookupForTesting?()
+        guard activation[tool] == startedUnder else { return }
+        let observations = Self.limitEvents(resolved, live: live)
         var recorded = 0
         for observation in observations {
+            guard activation[tool] == startedUnder else { break }
             let written = (try? await store.writeQuotaLimitEvent(
                 tool: tool, timestamp: observation.observedAt, utilizationPct: util,
                 windowType: .fiveHour, sourceFile: observation.sourceFile,
@@ -2196,7 +3479,8 @@ final class PollCoordinator {
                                "util": "\(Int(util))%"])
     }
 
-    /// §9.5 — endpoint per tool: a Claude 429 comes from the OAuth usage endpoint; a *surfaced*
+    /// §9.5 — endpoint per tool, unless the 429 names its own (the Claude profile, read to prove
+    /// a new token's owner): a Claude 429 comes from the OAuth usage endpoint; a *surfaced*
     /// Codex 429 means the wham leg 429'd (an RPC 429 falls through to wham inside
     /// `CodexAccountAdapter` and only counts when wham also 429s — §9.3 Codex rule). An RPC 429
     /// rescued by a wham success is a successful poll and is not persisted; `"rpc"` stays
@@ -2205,7 +3489,8 @@ final class PollCoordinator {
                                       step: PollBackoffPolicy.RateLimitStep,
                                       details: RateLimit429Details?) async {
         guard let store else { return }
-        let endpoint: PollHealthEndpoint = tool == .claude ? .oauthUsage : .whamUsage
+        let endpoint: PollHealthEndpoint = details?.endpoint
+            ?? (tool == .claude ? .oauthUsage : .whamUsage)
         // Copy the last-good account context onto the row now (§9.5 — R31-4): `poll_snapshots`
         // retains only 2h, so it cannot be joined at read time. Before the first success of this
         // process the launch-restored snapshot stands in (R33-3) — the columns came back null on
@@ -2226,14 +3511,15 @@ final class PollCoordinator {
     /// STEP_48). Records the *current, unchanged* ladder state (this class never advances it) and
     /// the last-good account context, copied at write time (§9.5 — poll_snapshots retains 2h).
     /// `retry_after_seconds` is written NULL by the store; a reclassified 429's countdown is
-    /// preserved inside `details.headers`. Claude-only — the endpoint is always the OAuth usage
-    /// leg (Codex has a different auth posture and is out of scope, §8.0.1).
+    /// preserved inside `details.headers`. Claude-only (Codex has a different auth posture and is
+    /// out of scope, §8.0.1). The endpoint is the OAuth usage leg unless the details name another:
+    /// a profile 429 reclassified as expiry is the profile's.
     private func writeCredentialExpiredHealthEvent(tool: Tool,
                                                    details: RateLimit429Details?) async {
         guard let store else { return }
         let last = lastSnapshot[tool] ?? restoredSnapshot[tool]
         try? await store.writeCredentialExpiredEvent(
-            tool: tool, endpoint: .oauthUsage,
+            tool: tool, endpoint: details?.endpoint ?? .oauthUsage,
             consecutiveCount: backoff[tool]!.consecutive429s,
             baseIntervalAtTime: Int(backoff[tool]!.steadyDelay(now: Date())),
             details: details,

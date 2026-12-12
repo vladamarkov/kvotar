@@ -92,11 +92,81 @@ final class LongLimitAssessmentTests: XCTestCase {
         XCTAssertEqual(tier(used: 60, elapsedFraction: 0.0199), .onPace)
     }
 
-    /// The red line is a **position** test — it fires however early in the week it happens.
-    func testNearlySpentIgnoresThePace() {
-        XCTAssertEqual(tier(used: 90, elapsedFraction: 0.95), .nearlySpent,
+    /// The monthly's red line is a **position** test — it fires however late or early in the
+    /// month it happens.
+    func testMonthlyNearlySpentIgnoresThePace() {
+        let s = bothLimits(weeklyUsed: 10, weeklyResetDays: 4,
+                           monthlyUsed: 90, monthlyResetDays: 1)
+        XCTAssertEqual(s.longLimit(.monthly, now: now)?.tier, .nearlySpent,
                        "well under the calendar, and still nearly spent")
-        XCTAssertEqual(tier(used: 89.9, elapsedFraction: 0.95), .onPace)
+        let under = bothLimits(weeklyUsed: 10, weeklyResetDays: 4,
+                               monthlyUsed: 89.9, monthlyResetDays: 1)
+        XCTAssertEqual(under.longLimit(.monthly, now: now)?.tier, .onPace)
+    }
+
+    // MARK: The weekly's red line reads the pace (owner ruling 2026-12-08)
+
+    /// The four backlog readings, on a seven-day week: 30 % left with four or two days to go,
+    /// and 9 % left with four days or three hours to go.
+    func testTheFourReadingsOfTheRuling() {
+        XCTAssertEqual(tier(used: 70, elapsedFraction: 3.0 / 7), .aheadOfPace, "30 % left, 4 d")
+        XCTAssertEqual(tier(used: 70, elapsedFraction: 5.0 / 7), .onPace, "30 % left, 2 d")
+        XCTAssertEqual(tier(used: 91, elapsedFraction: 3.0 / 7), .nearlySpent, "9 % left, 4 d")
+        XCTAssertEqual(tier(used: 91, elapsedFraction: 1 - 3.0 / 168), .onPace, "9 % left, 3 h")
+    }
+
+    /// Projection past 100 % is exclusive: exactly on pace is calm, at the line and either side.
+    func testTheWeeklyRedLineNeedsAPacePastOneHundred() {
+        func weekly(_ used: Double, _ elapsed: Double) -> LongLimitAssessment.Tier {
+            QuotaSnapshot.longLimitTier(usedPct: used, elapsedPct: elapsed, spentByFlag: false,
+                                        paceGatedNearlySpent: true)
+        }
+        XCTAssertEqual(weekly(91, 91), .onPace, "exactly on pace — lands on the allowance")
+        XCTAssertEqual(weekly(91, 90.9), .nearlySpent, "just past the pace")
+        XCTAssertEqual(weekly(90, 89.99), .nearlySpent, "at the position line, past the pace")
+        XCTAssertEqual(weekly(89.99, 10), .aheadOfPace, "under the position line it is amber")
+        // 110 % projection at the red line is red: the amber line does not cap the red one.
+        XCTAssertEqual(weekly(99, 90), .nearlySpent)
+        XCTAssertEqual(weekly(95, 96), .onPace, "behind the pace, with 5 % left: calm")
+    }
+
+    /// The grace protects amber from a window's opening; it never suppresses red. A weekly at
+    /// 90 % in its first hour is the genuine late case.
+    func testTheGraceDoesNotGateTheWeeklyRedLine() {
+        XCTAssertEqual(tier(used: 92, elapsedFraction: 0.005), .nearlySpent)
+        XCTAssertEqual(tier(used: 92, elapsedFraction: 0.02), .nearlySpent)
+    }
+
+    /// A reset further away than the window is wide is no early week: it has no positive elapsed
+    /// time and so no pace to test. The position stands, as it did before the ruling.
+    func testAnInvalidOrFutureStartKeepsThePositionLine() {
+        XCTAssertEqual(QuotaSnapshot.longLimitTier(usedPct: 95, elapsedPct: -40, spentByFlag: false,
+                                                   paceGatedNearlySpent: true), .nearlySpent)
+        XCTAssertEqual(QuotaSnapshot.longLimitTier(usedPct: 95, elapsedPct: 0, spentByFlag: false,
+                                                   paceGatedNearlySpent: true), .nearlySpent)
+        // And amber is still held back by the grace there.
+        XCTAssertEqual(QuotaSnapshot.longLimitTier(usedPct: 60, elapsedPct: -40, spentByFlag: false,
+                                                   paceGatedNearlySpent: true), .onPace)
+    }
+
+    /// Spent stays a position test on the weekly, at any pace.
+    func testASpentWeeklyIsSpentAtAnyPace() {
+        XCTAssertEqual(tier(used: 100, elapsedFraction: 0.999), .spent)
+    }
+
+    /// Codex's secondary weekly reads the same rule, on its reported width.
+    func testCodexSecondaryWeeklyIsPaceGatedOnItsReportedWidth() {
+        func codex(used: Double, hoursLeft: Double) -> LongLimitAssessment.Tier? {
+            QuotaSnapshot(tool: .codex, primaryUsedPct: 20,
+                          primaryResetsAt: now.addingTimeInterval(3600),
+                          primaryWindowSeconds: 18_000,
+                          secondaryUsedPct: used,
+                          secondaryResetsAt: now.addingTimeInterval(hoursLeft * 3600),
+                          secondaryWindowSeconds: Int(week),
+                          rateLimitReached: false).longLimit(.secondary, now: now)?.tier
+        }
+        XCTAssertEqual(codex(used: 91, hoursLeft: 96), .nearlySpent)
+        XCTAssertEqual(codex(used: 91, hoursLeft: 3), .onPace)
     }
 
     func testSpentAtTheCeiling() {

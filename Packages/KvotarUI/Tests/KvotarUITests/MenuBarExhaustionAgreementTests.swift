@@ -77,7 +77,10 @@ final class MenuBarExhaustionAgreementTests: XCTestCase {
         let header = DisplayFormatter.header(tool: .claude, state: .limitAheadOfPace, snapshot: s,
                                              forecast: forecast(.claude, runway: 11), now: now)
         XCTAssertEqual(header.heroText, "100%")
-        XCTAssertEqual(header.longLimitStrip?.limitID, .secondaryWindow)
+        // The weekly speaks as a coloured `OTHER LIMITS` row under a five-hour hero, never as a
+        // strip (owner ruling 2026-12-08).
+        XCTAssertNil(header.longLimitStrip)
+        XCTAssertEqual(header.selection.others.first { $0.id == .secondaryWindow }?.cue, .red)
         XCTAssertNil(DisplayFormatter.exhaustionRunwayMinutes(state: .limitAheadOfPace, snapshot: s,
                                                               forecast: forecast(.claude, runway: 11),
                                                               now: now))

@@ -160,8 +160,9 @@ still reports it readable, without `schema_migration`.
 Prints one line per tool from the newest saved poll of the account the tool is on now
 (`SQLiteStore.readLiveAccountsLatestPollSnapshot`, [decision 0006](../decisions/0006-accounts.md)):
 never another account's last reading. The live account and its reading come from one database
-read, so a first proof that lands meanwhile cannot pair an unowned row with the new account. A tool that names no account (Claude), or has none proven yet, reads its
-rows that name none; a database from before accounts were tracked reads as before.
+read, so a first proof that lands meanwhile cannot pair an unowned row with the new account. The
+same for both tools. A tool with no account proven yet reads its rows that name none; a database
+from before accounts were tracked reads as before.
 (`Status.swift`, `StatusReader.swift`, `CLIFormat.swift`; tests
 `StatusReaderAccountTests.testStatusReadsTheLiveAccountsReading`,
 `testStatusBeforeAnyAccountIsProvenReadsTheUnownedReading`, `testStatusOnADatabaseFromBeforeAccounts`,
@@ -316,4 +317,4 @@ Tests in `Packages/KvotarCLI/Tests/KvotarCLITests/`: `StatusRenderTests` (percen
 used in JSON), `CLIFormatTests` (not-started, absent and reset-less limits),
 `CredentialTreesUntouchedTests`, and for the diagnostics commands `CaptureCommandTests`,
 `ImportCommandTests`, `BundleReaderTests`, `AnalysisStoreTests`, `StarterQueriesAccountTests`,
-`LogLineTests`; `StatusReaderAccountTests` (the live account's reading).
+`LogLineTests`; `StatusReaderAccountTests` (the live account's reading, for either tool).

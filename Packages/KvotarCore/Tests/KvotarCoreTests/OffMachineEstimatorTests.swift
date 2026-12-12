@@ -85,41 +85,43 @@ final class OffMachineEstimatorTests: XCTestCase {
 
     // MARK: Local work belongs to an account (decision record 0006)
 
-    /// A Codex window of account A. A session of account B on this Mac spends B, not A, so B's
-    /// tokens are not A's local work: the rise settles elsewhere. A's own session, the same
-    /// moment, makes it local.
+    /// A window of account A, for each tool. A session of account B on this Mac spends B, not
+    /// A, so B's tokens are not A's local work: the rise settles elsewhere. A's own session, the
+    /// same moment, makes it local.
     func testElsewhereEstimateIgnoresOtherAccountsLocalWork() async throws {
-        let accountA = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
-                                             workspaceId: "workspace-synthetic-a")
-        let accountB = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
-                                             workspaceId: "workspace-synthetic-b")
-        for (pct, at) in [(0.0, base), (6.0, base.addingTimeInterval(240))] {
-            try await store.writePoll(snapshot: QuotaSnapshot(
-                tool: .codex, primaryUsedPct: pct, primaryResetsAt: resetsAt,
-                secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: nil,
-                accountKey: accountA), now: at)
-        }
-        func codexToken(_ account: AccountKey, at: Date) async throws {
-            var event = TokenEvent(
-                tool: .codex, sessionId: "s-\(UUID().uuidString)", surfaceBucket: "CLI",
-                inputTokens: 10, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0,
-                recordedAt: at, dedupKey: UUID().uuidString)
-            event.accountKey = account
-            try await store.writeTokenEvents([event])
-        }
-        try await codexToken(accountB, at: base.addingTimeInterval(120))
-        let e = OffMachineEstimator(store: store)
-        await e.reset(tool: .codex, account: accountA, firstAccount: false)
-        var r = await e.current(for: .codex, now: base.addingTimeInterval(900))
-        XCTAssertEqual(r?.offMachinePct ?? -1, 6, accuracy: 1e-9,
-                       "another account's session is not this account's local work")
-        XCTAssertEqual(r?.localPct ?? -1, 0, accuracy: 1e-9)
+        for tool in Tool.allCases {
+            let accountA = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                 workspaceId: "workspace-synthetic-a")
+            let accountB = AccountKey.identified(tool: tool, userId: "user-synthetic-0001",
+                                                 workspaceId: "workspace-synthetic-b")
+            for (pct, at) in [(0.0, base), (6.0, base.addingTimeInterval(240))] {
+                try await store.writePoll(snapshot: QuotaSnapshot(
+                    tool: tool, primaryUsedPct: pct, primaryResetsAt: resetsAt,
+                    secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: nil,
+                    accountKey: accountA), now: at)
+            }
+            func token(_ account: AccountKey, at: Date) async throws {
+                var event = TokenEvent(
+                    tool: tool, sessionId: "s-\(UUID().uuidString)", surfaceBucket: "CLI",
+                    inputTokens: 10, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0,
+                    recordedAt: at, dedupKey: UUID().uuidString)
+                event.accountKey = account
+                try await store.writeTokenEvents([event])
+            }
+            try await token(accountB, at: base.addingTimeInterval(120))
+            let e = OffMachineEstimator(store: store)
+            await e.reset(tool: tool, account: accountA, firstAccount: false)
+            var r = await e.current(for: tool, now: base.addingTimeInterval(900))
+            XCTAssertEqual(r?.offMachinePct ?? -1, 6, accuracy: 1e-9,
+                           "another account's session is not this account's local work")
+            XCTAssertEqual(r?.localPct ?? -1, 0, accuracy: 1e-9)
 
-        try await codexToken(accountA, at: base.addingTimeInterval(130))
-        await e.reset(tool: .codex, account: accountA, firstAccount: false)
-        r = await e.current(for: .codex, now: base.addingTimeInterval(900))
-        XCTAssertEqual(r?.localPct ?? -1, 6, accuracy: 1e-9)
-        XCTAssertEqual(r?.offMachinePct ?? -1, 0, accuracy: 1e-9)
+            try await token(accountA, at: base.addingTimeInterval(130))
+            await e.reset(tool: tool, account: accountA, firstAccount: false)
+            r = await e.current(for: tool, now: base.addingTimeInterval(900))
+            XCTAssertEqual(r?.localPct ?? -1, 6, accuracy: 1e-9)
+            XCTAssertEqual(r?.offMachinePct ?? -1, 0, accuracy: 1e-9)
+        }
     }
 
     // MARK: A computation overtaken by a switch (decision record 0006)

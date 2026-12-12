@@ -9,8 +9,9 @@ import GRDB
 extension SQLiteStore {
 
     /// One `(project, per-event model)` cell of the day. `totals.model` carries the model
-    /// (`COALESCE(event, session)` — per-event first, STEP_93); `project` is the stored working
-    /// directory, ungrouped — the reader applies `ProjectGrouping`.
+    /// (`COALESCE(event, session)` — per-event first, STEP_93); `project` is the effective project
+    /// (`effectiveProject`: a worktree session's stored repository, else the stored working
+    /// directory), ungrouped — the reader applies `ProjectGrouping`.
     public struct DailyProjectModelRow: Sendable, Equatable {
         public let project: String?
         public let totals: ModelTokenTotals
@@ -72,6 +73,12 @@ extension SQLiteStore {
     /// Throws on a read failure — the caller owns the failed-versus-empty distinction, and an
     /// empty result here is a genuine "nothing observed".
     ///
+    /// The folder a session's usage is reported under: the repository of a worktree session
+    /// when one was stored, else the raw folder ([local usage](docs/spec/local-usage.md#worktrees)).
+    /// Every usage report (Today, the other periods, History) groups by this one expression;
+    /// notification banners and the permanent receipts read the raw `project`.
+    static let effectiveProject = "COALESCE(local_sessions.project_root, local_sessions.project)"
+
     /// `owner` given: only the sessions it names (`LocalOwner`), in all three aggregates.
     public func dailyLocalRead(tool: Tool, since: Date, until: Date,
                                owner: LocalOwner? = nil) throws -> DailyLocalRead {
@@ -83,7 +90,7 @@ extension SQLiteStore {
         return try withPool { pool in
             try pool.read { db in
                 let rows = try Row.fetchAll(db, sql: """
-                    SELECT local_sessions.project AS project,
+                    SELECT \(Self.effectiveProject) AS project,
                            COALESCE(local_usage_events.model, local_sessions.model) AS model,
                            MAX(local_usage_events.recorded_at) AS latest,
                            SUM(local_usage_events.input_tokens) AS input_tokens,
@@ -98,7 +105,7 @@ extension SQLiteStore {
                        AND local_usage_events.tool = local_sessions.tool
                     WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
                       AND local_usage_events.recorded_at < ? \(filter.sessions())
-                    GROUP BY local_sessions.project,
+                    GROUP BY \(Self.effectiveProject),
                              COALESCE(local_usage_events.model, local_sessions.model)
                     """, arguments: arguments)
                 .map { row in

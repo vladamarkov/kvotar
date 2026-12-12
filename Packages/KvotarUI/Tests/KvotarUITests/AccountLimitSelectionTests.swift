@@ -132,18 +132,17 @@ final class AccountLimitSelectionTests: XCTestCase {
 
     // MARK: Promotion
 
-    /// **The promotion is retired** (REV-96 §2.4 — STEP_194): the five-hour keeps the hero while
-    /// every limit is below 100 %, whatever tier a long limit is in. The weekly still carries its
-    /// own critical status as a row, and the header strip is what speaks for it.
-    func testANearlySpentWeeklyDoesNotTakeTheHero() {
+    /// **A red weekly that holds the bar leads the popover** (owner ruling 2026-12-08). The
+    /// weekly is the hero, and the five-hour is a row underneath with its own figure; nothing
+    /// else is promoted by this — the reason names the bar's warning that put it there.
+    func testANearlySpentWeeklyLeadsThePopover() {
         let sel = select(snapshot(used: 0, weekly: 91), state: .limitNearlySpent)
-        XCTAssertEqual(sel.hero?.id, .primaryWindow)
-        XCTAssertEqual(sel.heroReason, .primaryDefault)
-        XCTAssertEqual(ids(sel), [.secondaryWindow])
-        XCTAssertEqual(sel.others.first?.status, .critical)
-        XCTAssertEqual(sel.others.first?.statusReason, .state(.limitNearlySpent))
-        XCTAssertTrue(sel.forecastApplies, "the primary hero keeps its own runway")
-        XCTAssertEqual(DisplayFormatter.limitCaption(sel.hero), "5-hour quota left")
+        XCTAssertEqual(sel.hero?.id, .secondaryWindow)
+        XCTAssertEqual(sel.heroReason, .weeklyLead(.nearlySpent))
+        XCTAssertEqual(ids(sel), [.primaryWindow])
+        XCTAssertEqual(sel.hero?.status, .critical)
+        XCTAssertFalse(sel.forecastApplies, "a weekly hero inherits no five-hour runway")
+        XCTAssertEqual(DisplayFormatter.limitCaption(sel.hero), "Weekly quota left")
     }
 
     /// **The limit that stops you takes the hero.** A spent weekly beside a five-hour window with

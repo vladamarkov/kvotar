@@ -13,9 +13,11 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
 
     private let entry = LongLimitFixture.now
 
-    /// A view model with Claude in the rank-10 (amber) fixture and Codex calm, on a frozen clock.
-    /// Amber, because since REV-100 §2.1 (STEP_210) it is the tier that cycles: red holds.
-    private func model(_ fixture: LongLimitFixture = .claudeAheadOfPace,
+    /// A view model with Claude in the rank-10 (amber) **monthly** fixture and Codex calm, on a
+    /// frozen clock. Amber, because since REV-100 §2.1 (STEP_210) it is the tier that cycles: red
+    /// holds. Monthly, because since the owner ruling of 2026-12-08 the secondary weekly holds a
+    /// steady slot instead and the monthly is the one limit left that reminds.
+    private func model(_ fixture: LongLimitFixture = .claudeMonthlyAheadOfPace,
                        withCodex: Bool = true) -> AppViewModel {
         let vm = AppViewModel()
         vm.clock = { [entry] in entry }
@@ -49,7 +51,7 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
     /// that crossed it, not a minute later.
     func testEntryRemindsImmediately() {
         let vm = model()
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%")
     }
 
     /// The five instants of §3.8, driven through the view model rather than through the pure
@@ -59,11 +61,11 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
     func testTheFirstCycleOnTheRealRender() {
         let vm = model()
         let expected: [(TimeInterval, String)] = [
-            (0,    "CL ⚠wk 30%"),
-            (6.9,  "CL ⚠wk 30%"),
-            (7,    "CL 71% ↻3h46m"),
-            (59.9, "CL 71% ↻3h46m"),
-            (60,   "CL ⚠wk 30%"),
+            (0,    "CL ⚠mo 37%"),
+            (6.9,  "CL ⚠mo 37%"),
+            (7,    "CL 84% ↻2h44m"),
+            (59.9, "CL 84% ↻2h44m"),
+            (60,   "CL ⚠mo 37%"),
         ]
         for (offset, text) in expected {
             vm.advanceReminderPhase(now: entry.addingTimeInterval(offset))
@@ -75,18 +77,18 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
     /// the second, then hourly (REV-100 §2.2's three phases). Red has no column here any more —
     /// it holds.
     func testAmberDecaysOnTheRealRender() {
-        let vm = model(.claudeAheadOfPace)
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "entry still reminds at once")
+        let vm = model(.claudeMonthlyAheadOfPace)
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "entry still reminds at once")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(60))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "a minute later")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "a minute later")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(3_660))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "not every minute in the second hour")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "not every minute in the second hour")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(4_200))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "every ten")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "every ten")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(7_800))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "and after the second hour, hourly")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "and after the second hour, hourly")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(10_800))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%")
     }
 
     /// **A red monthly beside an amber weekly holds on the live render** (REV-100 §2.1 —
@@ -137,7 +139,7 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         let vm = model()
         var now = entry
         vm.clock = { now }
-        let calm = LongLimitFixture.claudeAheadOfPace   // still reminds…
+        let calm = LongLimitFixture.claudeMonthlyAheadOfPace   // still reminds…
         XCTAssertFalse(calm.menuBar.reminders.isEmpty)
 
         now = entry.addingTimeInterval(120)
@@ -163,12 +165,12 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         XCTAssertEqual(claudeLine(vm), "CL 62% ↻3h46m")
 
         now = entry.addingTimeInterval(37)          // would be steady on the old anchor
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: LongLimitFixture.now)
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "re-entry reminds at once")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "re-entry reminds at once")
         vm.advanceReminderPhase(now: now.addingTimeInterval(7))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "…and the new cycle runs from there")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "…and the new cycle runs from there")
     }
 
     // MARK: Acknowledgement (REV-100 §2.2 — STEP_211)
@@ -205,11 +207,11 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         vm.onPersistReminderEpisode = { _, _, _ in writes += 1 }
         vm.acknowledgeReminders(now: entry.addingTimeInterval(3))
         vm.advanceReminderPhase(now: entry.addingTimeInterval(6.9))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "not cut")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "not cut")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(7))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(60))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "and nothing after it")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "and nothing after it")
         vm.acknowledgeReminders(now: entry.addingTimeInterval(90))
         XCTAssertEqual(writes, 1)
     }
@@ -217,21 +219,21 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
     /// **A relaunch after a look is silent.** The seeded row carries the acknowledgement, so the
     /// confirming poll earns no resume reminder and the grid stays quiet.
     func testAnAcknowledgedSeedStaysSilentOnRelaunch() {
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         let vm = AppViewModel()
         var now = entry.addingTimeInterval(8_000)
         vm.clock = { now }
         let stored = ReminderEpisode(
-            tool: .claude, limit: .secondary, tier: .aheadOfPace,
-            enteredAt: entry, tierAt: entry, resetsAt: f.snapshot.secondaryResetsAt!,
+            tool: .claude, limit: .monthly, tier: .aheadOfPace,
+            enteredAt: entry, tierAt: entry, resetsAt: f.snapshot.monthlyLimit!.resetsAt,
             acknowledgedAt: entry.addingTimeInterval(90)).storedValue
-        vm.seedReminderEpisode(tool: .claude, limit: .secondary, storedValue: stored)
+        vm.seedReminderEpisode(tool: .claude, limit: .monthly, storedValue: stored)
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: LongLimitFixture.now)
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "no resume reminder")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "no resume reminder")
         now = entry.addingTimeInterval(10_800)
         vm.advanceReminderPhase(now: now)
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "no hourly one either")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "no hourly one either")
     }
 
     /// **Recovery then re-entry is a new, unacknowledged episode** with the full loud first hour —
@@ -248,13 +250,13 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         vm.apply(tool: .claude, snapshot: healthyClaude(at: now), forecast: healthyClaudeForecast,
                  state: .healthy, now: now)
         now = entry.addingTimeInterval(180)
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: LongLimitFixture.now)
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "re-entry reminds at once")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "re-entry reminds at once")
         XCTAssertEqual(written.last??.hasSuffix("|"), true, "and is stored unacknowledged")
         vm.advanceReminderPhase(now: now.addingTimeInterval(60))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "every minute again")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "every minute again")
     }
 
     /// **A clock that stops on its own restarts for the next episode.** Before STEP_211 the loop
@@ -274,7 +276,7 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         vm.clock = { later }
         vm.apply(tool: .claude, snapshot: healthyClaude(at: later), forecast: healthyClaudeForecast,
                  state: .healthy, now: later)
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: LongLimitFixture.now)
         XCTAssertTrue(vm.isReminderClockRunning, "the new episode has a clock")
@@ -292,10 +294,10 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         var now = entry
         vm.clock = { now }
         now = entry.addingTimeInterval(20)
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: LongLimitFixture.now)
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "still in the steady phase of the first cycle")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "still in the steady phase of the first cycle")
     }
 
     // MARK: The episode's four events (REV-98 §2.3 — STEP_202)
@@ -308,29 +310,33 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         let vm = model()
         var now = entry
         vm.clock = { now }
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
 
         now = entry.addingTimeInterval(400)
         vm.applyCached(tool: .claude, state: f.state, snapshot: f.snapshot,
                        asOf: entry.addingTimeInterval(-40 * 60), now: now)
-        XCTAssertEqual(claudeLine(vm), "CL 71%", "stale: the cycle stops and the reading ages")
+        XCTAssertEqual(claudeLine(vm), "CL 84%", "stale: the cycle stops and the reading ages")
 
         // Back on a live poll 700 s after entry — mid-steady on the original clock, so the bar is
         // quiet. A restarted episode would have reminded here.
         now = entry.addingTimeInterval(700)
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: entry)
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "no replay and no catch-up")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "no replay and no catch-up")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(1_200))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "the original grid, unmoved")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "the original grid, unmoved")
     }
 
-    /// **Recovery is the tier clearing, not the percentage falling.** The weekly reads 52 % in
-    /// both frames; the warning ends because the week caught up with it. The episode ends with
+    /// **Recovery is the tier clearing, not the percentage falling.** The monthly reads 63 % in
+    /// both frames; the warning ends because the month caught up with it. The episode ends with
     /// it — and its stored row is cleared, so a later re-entry is a new episode.
     func testRecoveryAtUnchangedUtilizationEndsTheEpisode() {
-        let warning = LongLimitFixture.claudeProjection115Amber
-        let recovered = LongLimitFixture.claudeRecoveryOnPace
+        let warning = LongLimitFixture.claudeMonthlyAheadOfPace
+        let recovered = LongLimitFixture(
+            name: "monthly-recovered", tool: .claude, state: .healthy,
+            snapshot: LongLimitFixture.monthlySnapshot(usedAmount: 3_150, monthElapsed: 0.75),
+            forecast: calmClaudeForecast, expectedTier: .onPace)
+        XCTAssertEqual(recovered.snapshot.longLimit(.monthly, now: entry)?.tier, .onPace)
         let vm = AppViewModel()
         var now = entry
         vm.clock = { now }
@@ -340,12 +346,12 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         }
         vm.apply(tool: .claude, snapshot: warning.snapshot, forecast: warning.forecast!,
                  state: warning.state, now: LongLimitFixture.now)
-        XCTAssertTrue(claudeLine(vm)?.contains("⚠wk") == true, claudeLine(vm) ?? "-")
+        XCTAssertTrue(claudeLine(vm)?.contains("⚠mo") == true, claudeLine(vm) ?? "-")
 
         now = entry.addingTimeInterval(1_800)
         vm.apply(tool: .claude, snapshot: recovered.snapshot, forecast: recovered.forecast!,
                  state: recovered.state, now: LongLimitFixture.now)
-        XCTAssertEqual(cleared, [.secondary])
+        XCTAssertEqual(cleared, [.monthly])
         for offset in [0.0, 5, 600, 3_600] {
             vm.advanceReminderPhase(now: now.addingTimeInterval(offset))
             XCTAssertFalse(claudeLine(vm)?.contains("⚠") == true, "at +\(offset)s after recovery")
@@ -356,29 +362,29 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
     /// minutes old: it reminds the moment a live reading confirms the tier, and then waits for its
     /// own hourly grid instead of replaying either louder hour.
     func testARelaunchRemindsOnceAndThenTakesTheDecayedCadence() {
-        let f = LongLimitFixture.claudeAheadOfPace
+        let f = LongLimitFixture.claudeMonthlyAheadOfPace
         let vm = AppViewModel()
         var now = entry.addingTimeInterval(8_000)
         vm.clock = { now }
         let stored = ReminderEpisode(
-            tool: .claude, limit: .secondary, tier: .aheadOfPace,
+            tool: .claude, limit: .monthly, tier: .aheadOfPace,
             enteredAt: entry, tierAt: entry,
-            resetsAt: f.snapshot.secondaryResetsAt!).storedValue
+            resetsAt: f.snapshot.monthlyLimit!.resetsAt).storedValue
 
         // Launch order is not guaranteed: the settings read can land before the first poll.
-        vm.seedReminderEpisode(tool: .claude, limit: .secondary, storedValue: stored)
+        vm.seedReminderEpisode(tool: .claude, limit: .monthly, storedValue: stored)
         vm.apply(tool: .claude, snapshot: f.snapshot, forecast: f.forecast!, state: f.state,
                  now: LongLimitFixture.now)
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "one reminder on the confirming poll")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "one reminder on the confirming poll")
 
         vm.advanceReminderPhase(now: now.addingTimeInterval(7))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(8_060))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "not the first-hour burst")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "not the first-hour burst")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(8_400))
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "nor the second hour's ten minutes")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "nor the second hour's ten minutes")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(10_800))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "the grid at the episode's true age")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "the grid at the episode's true age")
     }
 
     /// A stored row whose limit has recovered while the app was closed is dropped rather than
@@ -409,33 +415,33 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         vm.onPersistReminderEpisode = { _, _, value in if value == nil { cleared = true } }
         vm.seedReminderEpisode(tool: .claude, limit: .secondary, storedValue: "nonsense")
         XCTAssertTrue(cleared)
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "the live episode is untouched")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "the live episode is untouched")
     }
 
-    /// **Escalation moves the tier clock without restarting the episode.** The same weekly —
+    /// **Escalation moves the tier clock without restarting the episode.** The same monthly —
     /// one instance, one reset — goes amber → red half an hour in: `enteredAt` is kept, `tierAt`
     /// moves, and red **holds** the bar from that poll on, with no reminder to schedule
     /// (REV-100 §2.1 — STEP_210).
     ///
-    /// The two readings must be the *same* week, which is why they are built here rather than
-    /// taken from two fixtures: `claude-limit-ahead-of-pace` and `claude-limit-nearly-spent` sit
-    /// at different points of different weeks, so switching between them is a new episode and
-    /// would have made this pass for the wrong reason.
+    /// The two readings must be the *same* month, which is why they are built here rather than
+    /// taken from two fixtures: the amber and red monthly fixtures sit at different points of
+    /// different months, so switching between them is a new episode and would have made this
+    /// pass for the wrong reason.
     func testEscalationKeepsTheEpisodeAndRedHoldsTheBar() {
         let vm = AppViewModel()
         var now = entry
         vm.clock = { now }
         var written: [String] = []
         vm.onPersistReminderEpisode = { _, _, value in written.append(value ?? "cleared") }
-        vm.apply(tool: .claude, snapshot: weekly(used: 70), forecast: calmClaudeForecast,
+        vm.apply(tool: .claude, snapshot: monthly(used: 63), forecast: calmClaudeForecast,
                  state: .limitAheadOfPace, now: entry)
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%")
 
         now = entry.addingTimeInterval(1_800)
-        vm.apply(tool: .claude, snapshot: weekly(used: 91), forecast: calmClaudeForecast,
+        vm.apply(tool: .claude, snapshot: monthly(used: 92), forecast: calmClaudeForecast,
                  state: .limitNearlySpent, now: entry)
         let held = claudeLine(vm)
-        XCTAssertTrue(held?.hasPrefix("CL ⚠wk 9% ↻") == true, "red holds at once: \(held ?? "-")")
+        XCTAssertTrue(held?.hasPrefix("CL ⚠mo 8% ↻") == true, "red holds at once: \(held ?? "-")")
         for offset in [5.0, 300, 600, 3_600] {
             vm.advanceReminderPhase(now: now.addingTimeInterval(offset))
             XCTAssertEqual(claudeLine(vm), held, "held at +\(offset)s")
@@ -459,29 +465,24 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         vm.clock = { now }
         var written: [String] = []
         vm.onPersistReminderEpisode = { _, _, value in written.append(value ?? "cleared") }
-        vm.apply(tool: .claude, snapshot: weekly(used: 91), forecast: calmClaudeForecast,
+        vm.apply(tool: .claude, snapshot: monthly(used: 92), forecast: calmClaudeForecast,
                  state: .limitNearlySpent, now: entry)
 
         now = entry.addingTimeInterval(4_000)   // past the decay boundary
-        vm.apply(tool: .claude, snapshot: weekly(used: 70), forecast: calmClaudeForecast,
+        vm.apply(tool: .claude, snapshot: monthly(used: 63), forecast: calmClaudeForecast,
                  state: .limitAheadOfPace, now: entry)
-        XCTAssertEqual(claudeLine(vm), "CL 71% ↻3h46m", "no fresh burst on the way down")
+        XCTAssertEqual(claudeLine(vm), "CL 84% ↻2h44m", "no fresh burst on the way down")
         let first = written[0].split(separator: "|")
         let second = written[1].split(separator: "|")
         XCTAssertEqual(first[1], second[1], "tierAt is kept")
         vm.advanceReminderPhase(now: entry.addingTimeInterval(4_200))
-        XCTAssertEqual(claudeLine(vm), "CL ⚠wk 30%", "amber's second-hour grid, on the old clock")
+        XCTAssertEqual(claudeLine(vm), "CL ⚠mo 37%", "amber's second-hour grid, on the old clock")
     }
 
-    /// One Claude weekly instance — same reset, same week position — so a change in the used
-    /// percentage is a tier move inside one episode rather than a new one.
-    private func weekly(used: Double) -> QuotaSnapshot {
-        QuotaSnapshot(tool: .claude, primaryUsedPct: 29,
-                      primaryResetsAt: entry.addingTimeInterval(226 * 60),
-                      primaryWindowSeconds: 18_000, secondaryUsedPct: used,
-                      secondaryResetsAt: entry.addingTimeInterval(4.2 * 86_400),
-                      rateLimitReached: false, extraUsage: .disabled,
-                      source: .oauth, email: "owner@example.com", planType: "max")
+    /// One Claude monthly instance — same reset, same month position — so a change in the used
+    /// amount is a tier move inside one episode rather than a new one.
+    private func monthly(used: Double) -> QuotaSnapshot {
+        LongLimitFixture.monthlySnapshot(usedAmount: used * 50, monthElapsed: 0.4)
     }
 
     private var calmClaudeForecast: Forecast {
@@ -510,9 +511,9 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
             switch mode {
             case .bothStacked:
                 XCTAssertEqual(vm.menuBarRender.lines.map(\.text),
-                               ["CL ⚠wk 30%", "CX 58% ↻2h04m"])
+                               ["CL ⚠mo 37%", "CX 58% ↻2h04m"])
             case .claudeOnly:
-                XCTAssertEqual(vm.menuBarRender.lines.map(\.text), ["CL ⚠wk 30%"])
+                XCTAssertEqual(vm.menuBarRender.lines.map(\.text), ["CL ⚠mo 37%"])
             case .codexOnly:
                 XCTAssertEqual(vm.menuBarRender.lines.map(\.text), ["CX 58% ↻2h04m"])
             }
@@ -565,12 +566,21 @@ final class AppViewModelReminderScheduleTests: XCTestCase {
         XCTAssertNotNil(LongLimitFixture.named("claude-five-hour-outranks-the-weekly"))
         XCTAssertNil(LongLimitFixture.named("claude-limit-nearly-spend"))
         XCTAssertNil(LongLimitFixture.named(""))
+        // A pair forces both rows; a single frame one; an unknown name nothing.
+        for pair in LongLimitFixture.pairs {
+            let forced = LongLimitFixture.forced(pair.name)
+            XCTAssertEqual(forced[.claude]?.name, pair.claude.name, pair.name)
+            XCTAssertEqual(forced[.codex]?.name, pair.codex.name, pair.name)
+        }
+        XCTAssertEqual(LongLimitFixture.forced("codex-limit-ahead-of-pace").keys.sorted {
+            $0.rawValue < $1.rawValue }, [.codex])
+        XCTAssertTrue(LongLimitFixture.forced("pair-nonsense").isEmpty)
     }
 
     /// Nothing is forced unless the environment says so, which is what keeps the override out of
     /// every ordinary run — including this test suite.
     func testNoFixtureIsForcedByDefault() {
-        XCTAssertNil(AppViewModel.menuBarFixture)
+        XCTAssertTrue(AppViewModel.menuBarFixtures.isEmpty)
     }
 
     // MARK: Helpers

@@ -54,11 +54,13 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
   test, the row colour thresholds — keeps the raw utilization.
 - **The word sits beside the number, not inside it.** The hero's caption says what the number is
   (`5-hour quota left`, `Weekly quota left`, `Monthly spend limit left`), and the number itself is
-  bare, equal to the menu bar digit for digit, except while the bar shows the red long-limit shape
-  (`⚠wk 9%`) or a reminder: those name the long limit while the hero stays on the primary. In a
-  long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). A per-model warning reads `⚠ <model> · 42% left`.
-  `OTHER LIMITS` rows show a bare percent under the limit's name (`Weekly` · `70% · on pace`);
-  nothing on those rows says "left" (see Known gaps).
+  bare. While the bar names the weekly (`⚠wk 9%`, `CL 71% wk30%`) the weekly leads the popover,
+  so the hero is the bar's named figure; a monthly reminder names the monthly while the hero stays
+  on the primary. In a
+  long-limit block both name the blocking limit ([menu bar](menu-bar.md#the-held-shapes)). Since
+  item 14 every other limit is a row in the overview whose label names its window and whose value
+  says `left` (`Weekly quota` · `70% left · on pace`, `Fable weekly quota` · `15% left`); a model's
+  warning is that row, tinted, not a separate headline.
   (`Packages/KvotarUI/Sources/KvotarUI/Model/DisplayFormatter+LimitSelection.swift`:
   `limitCaption`, `otherLimitRow`, the model-warning headline)
 - **Bars drain.** The hero bar's fill is what is left, so the number and the bar say one thing. At
@@ -80,12 +82,14 @@ one hover away. (D-97)
 | Menu bar string | Left, bare number | `CL 42% ↻1h52m`, `CL ⚠wk 9%` | `DisplayFormatter.toolMenuBar` |
 | Popover hero and bar | Left; bar drains | `42%` | `DisplayFormatter.header` |
 | Popover hero caption | Says `left` | `5-hour quota left` | `limitCaption` |
-| `OTHER LIMITS` rows | Left, bare number, optional tier word | `70% · on pace` | `otherLimitRow` |
-| Per-model warning | Left | `⚠ <model> · 42% left` | `DisplayFormatter+LimitSelection.swift` |
+| Overview limit rows (item 14) | Says `left`, optional tier word; label names the window | `Weekly quota` · `70% left · on pace` | `otherLimitRow` |
+| Per-model warning | The model's own row, tinted, says `left` | `Fable weekly quota` · `15% left` · `Running low · only this model` | `otherLimitRow` (`DisplayFormatter+LimitSelection.swift`) |
 | Popover hints and long-limit strips that state a level | Left | `13% left · resets at 4:10 pm.` | `DisplayFormatter.recommendation`, `DisplayFormatter+LimitSelection.swift` |
 | Pace statements (verdict, anatomy) | Used against time gone | `Above pace — 87% used`, `87% used at 64% of the window` | `headerVerdict`; `DisplayFormatter+Anatomy.swift` |
 | Anatomy threshold rows | Used against a used-based line | `Weekly used 91%` | `DisplayFormatter+Anatomy.swift` |
 | Hover-card bridge line | Left, then used (uncapped) | *`0% left · 106% used`* | `ExplanationRegistry.bridgeLine` |
+| Usage breakdown product total | Used; the string says so | `46% used` · `of the weekly limit`; `46% used · split as of Tue 10 Nov, 2:03 am`; Codex `22% used` · `week ending 11 Nov` | `DisplayFormatter.productView` |
+| Usage breakdown product rows | Used, under the heading `Weekly limit used`; a share of consumption, not a gauge, so no bridge line on their cards | `Claude Code 31%` | `DisplayFormatter.productRow` |
 | Monthly money or credits amount | Spend, as an amount of a limit | `$69.16 of $120.00` | `DisplayFormatter.usedOfLimitText` (verdict detail), `otherLimitRow` (row detail) |
 | Notifications | Left | `13% left · runs out in ~11 min at this pace.` | `App/UserNotificationPresenter.swift`: `coreBody`, `nearlySpentBody`, `aheadOfPaceBody` |
 | Weekly ahead-of-pace notification average | Used per day, named | `this week has averaged 15% a day` | `aheadOfPaceBody` |
@@ -106,7 +110,7 @@ unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExpe
 Tests: `ExplanationRegistryTests.testBridgeLineReadsLeftThenUsed`,
 `UserNotificationPresenterTests.testNoBodyContainsPercentUsed` and the `…SaysLeft` /
 `…SaysZeroLeft` tests, `StatusRenderTests.testHumanColumnPrintsRemaining`,
-`DisplayFormatterOtherLimitsTests.testNearlySpentWeeklyKeepsTheFiveHourHeroAndTakesAStrip` (caption,
+`DisplayFormatterOtherLimitsTests.testNearlySpentWeeklyLeadsThePopoverAndKeepsTheFiveHourAsARow` (caption,
 bare row value).
 
 ## Rounding and number forms
@@ -115,15 +119,18 @@ bare row value).
 |---|---|---|---|
 | Any displayed percent | `42%` | Nearest whole number; `.5` rounds away from zero | `Fmt.percentNumber`, `Fmt.percent` |
 | Percent left | `0%` at or past 100 % used; `<1%` while a fraction below 1 remains (Decided 3; today rounding gives `0%` above 99.5 % used) | Never negative | `Fmt.remaining` |
-| An estimated share | `≈12% (est.)`; `<1% (est.)` when it rounds to zero | The `Not seen locally` header fact | `DisplayFormatter+LimitSelection.swift` |
+| An estimated share | `≈12% of limit (est.)`; `<1% of limit (est.)` when it rounds to zero; `—` when unknown or stale | The usage breakdown's `Elsewhere` row on `5-hour` or `This week` | `DisplayFormatter.elsewhereRow` |
+| An estimated monthly amount | `≈$12.40 (est.)`, `≈120 credits (est.)`; `<$0.01 (est.)`, `<1 credit (est.)` when it rounds to zero | The `Elsewhere` row on `This month` | `DisplayFormatter.elsewhereRow` |
 | Money the provider reports | `$69.16`, `€69.16`, `69.16 CHF` | Provider currency, never converted; symbol only for USD, EUR, GBP, JPY | `Fmt.money` |
 | Estimated token value | `$12.00` | Always USD (Kvotar's own estimate from a USD price list) | `Fmt.dollarValue` |
 | Credits | `1,250` | Whole credits, grouped | `Fmt.credits` |
 | Token counts | `900k`, `1.2M`, `2.50B` | Compact | `Fmt.tokens` |
+| A product row of the usage breakdown | `31%`; `0%`; `<1%`; `— not reported`; `—` | The provider's figure as a whole percent, however large; `<1%` when it rounds to zero and it or the row's usage share is above zero, `0%` for any other zero; `— not reported` when the provider sent no figure; `—` for a figure that is not finite or is negative. Rows are rounded on their own and may not add up to the provider's total, which is kept | `DisplayFormatter.productRow`, `wholeNumber` (cannot trap) |
+| The product total and its card's dates | `46% used`; `Tue 10 Nov, 2:03 am`; "2 minutes ago" spelled out on the live card; Codex `week ending 11 Nov`, `with data up to 12 Nov` | The provider's own weekly percent and its own `as_of`; times in the popover's one clock style, `Fmt.clock`, like the header (usage breakdown, Decided 30); they move to the Mac's setting with the rest under Decided 1. Codex's are OpenAI's basis points over 100 and its own dates, date only (`d MMM`) | `DisplayFormatter.productView`, `Fmt.dayAndClock`, `Fmt.spelledAge`, `Fmt.dayMonth` |
 
 **One rounding for one figure.** A row and the card that explains it, and a notification and the
 popover, must print the same figure the same way, so they all call `Fmt.percent` /
-`Fmt.percentNumber`. Notifications break this today (see Known gaps).
+`Fmt.percentNumber`. A notification's `% left` calls `Fmt.percentLeft`, as the popover does.
 
 Digits are tabular (monospaced) wherever numbers sit in rows or the menu bar, so the width does not
 jump as values change.
@@ -147,16 +154,21 @@ machine: which state applies is decided in [state](state.md).
 - **A stale status dot greys out, except a block.** On a stale reading (see
   [quota readings](quota-readings.md)) the menu-bar dot and the tab dot are grey, because a colour
   would claim a current status. A [hard block](state.md) keeps its red while stale: quota cannot
-  un-spend itself. One exception today: a long-limit block whose five-hour window has ended draws grey
-  `—— est` in the menu bar (a [menu bar](menu-bar.md#known-gaps) Known gap). (`DisplayFormatter.staleMenuBar`; the limit status is withheld as `unknown`,
+  un-spend itself. A weekly block keeps `⚠wk 0%` in red also after its five-hour window has
+  ended ([menu bar](menu-bar.md#stale-and-restored-readings)). (`DisplayFormatter.staleMenuBar`; the limit status is withheld as `unknown`,
   `AccountLimitSelectionTests.testStaleWithholdsStatusExceptTheKnownBlock`)
-- **Row value colours do not grey while stale.** A row's colour comes from its last used percent,
-  so a stale row at 90 % used stays red (see Known gaps).
+- **Row value colours do not grey while stale,** except the weekly's: a stale weekly row is grey
+  with its reading's time (`9% · at 9:15 pm`), and a stale hero is grey under `Last known …`
+  (maintainer ruling 2026-12-08; [account summary](account-summary.md)). Other rows keep their
+  colour from the last used percent (see Known gaps).
+- **Red text** belongs to the weekly's held menu-bar shapes alone (`⚠wk 9%`, `⚠wk 0%`); a runway
+  slot's text takes its dot's colour ([menu bar](menu-bar.md#the-time-slot)).
 - **Row dot thresholds** read utilization, not what is left: green below 60 % used, amber from 60 %
   to 85 % inclusive, red **above** 85 % (`Fmt.thresholdDot`). This one boundary paints every primary,
   weekly and per-model row dot and the low-allowance repaint. A weekly or monthly row takes its
   long-limit tier ([state](state.md)) instead when one is assessed and the reading is fresh
-  (`tieredCue`). Test: `DisplayFormatterTests.testQuotaThresholdDots` (85 amber, 86 red).
+  (`tieredCue`); the five-hour row is raised to amber at least while its burn runs it out before
+  its reset (`fiveHourCue`). Test: `DisplayFormatterTests.testQuotaThresholdDots` (85 amber, 86 red).
 - **Two display-only repaints.** On the low-allowance shape the menu-bar dot and the tab dot are
   repainted from the used percent by the same thresholds (`lowAllowanceRepaintPct`,
   `lowAllowanceDot`). On a monthly layout with a null window, the dot follows the monthly forecast
@@ -215,8 +227,9 @@ display follows one grammar, driven by the time the source last answered:
   popover is not wiped. (`DisplayFormatter.asOfStamp`)
 - **A stale menu bar** keeps the last percent, greys the dot and drops the time slot, because a
   cached countdown would lie. A stale monthly reading keeps its `↻Nd` slot (a calendar date does
-  not age). A stale block keeps red, the percent and which limit blocked, except a long-limit block
-  whose five-hour window has ended, which draws grey `—— est` ([menu bar](menu-bar.md#known-gaps)).
+  not age). A stale block keeps red, the percent and which limit blocked; a weekly block keeps
+  `⚠wk 0%` also after its five-hour window has ended
+  ([menu bar](menu-bar.md#stale-and-restored-readings)).
   (`DisplayFormatter.staleMenuBar`)
 - **An ended window never shows a countdown.** A reading whose reset has passed is shown as a null
   window. Display and state engine share one rule for this, so they cannot disagree.
@@ -239,7 +252,9 @@ Tests: `AppViewModelTests.testFreshnessStampAgesAndTurnsAmber`,
 | Monthly reset instant | `Aug 1, 02:00` | 24-hour, because it is a month boundary, not an appointment | `Fmt.monthDayTime` |
 | Countdown | `1h52m` (menu bar), `1h 52m` (popover), `43m` | Below 48 hours | `Fmt.countdown` |
 | Long countdown | `30d` (compact), `30 days` (spelled out) | From 48 hours, whole days **rounded up** | `Fmt.daysUntil`, `Fmt.daysLong` |
-| Runway | `~1h38m`, `~3 days` | Same day band; the caller adds `~` exactly once | `Fmt.durationHM`, `Fmt.runwayLong` |
+| Estimated runway or stop, popover | `~1h38m`, `~13h`, `around Dec 12`, `about 3 days` | Under 6 h hours and minutes; 6 h to under 48 h whole hours; from 48 h the stop's date, or whole days for a span. Each phrase carries its one marker (`~`, `about`, `around`); the caller adds none | `Fmt.estimatedSpan`, `Fmt.approxSpan`, `Fmt.estimatedStop` |
+| Runway, notifications | `~11 min`, `3 days` | Whole minutes truncated below 48 h, days from 48 h; not the popover's grammar, so alert text does not move | `UserNotificationPresenter.runwayIn` |
+| Monthly day slot | `◔~5d`, `↻16d`, `40h` | Menu bar and the reset-counting monthly sentences; nearest day from 48 h, whole hours below | `Fmt.dayScale` |
 | Measured past span | `7m`, `3h 25m`, `7d` | Rounded, for how long a block lasted | `Fmt.span` |
 
 - **The unit follows the distance, not the tool.** Under 48 hours a countdown is hours and minutes;
@@ -295,10 +310,10 @@ so two surfaces showing one fact call one function.
 | `UserNotificationPresenter` | Notification titles and bodies | `App/UserNotificationPresenter.swift` |
 | `CLIFormat` | The CLI `status` line | `Packages/KvotarCLI/Sources/KvotarCLI/CLIFormat.swift` |
 
-`Fmt` is internal to `KvotarUI` except `percent`, `daysLong`, `monthDay` and `money`, which the
-notification presenter uses so an alert and the popover round and name a figure the same way. The
-CLI cannot depend on `KvotarUI`, so `CLIFormat` restates a small slice of the grammar; it drifts
-(see Known gaps).
+`Fmt` is internal to `KvotarUI` except `percent`, `percentLeft`, `daysLong`, `monthDay` and
+`money`, which the notification presenter uses so an alert and the popover round and name a figure
+the same way. The CLI cannot depend on `KvotarUI`, so `CLIFormat` restates a small slice of the
+grammar; it drifts (see Known gaps).
 
 **Cross-surface agreement.** When two surfaces must agree, they call one function rather than each
 deriving the answer: the menu-bar runway and the popover verdict read one exhaustion decision
@@ -327,9 +342,7 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 | Source tag names the transport | Codex's tag reads `Source: wham/usage` or `Source: app-server RPC` (`DisplayFormatter.sourceTag`) | Decided 2: `Source: Codex account`; keep the transport in the log |
 | `0% left` before the stop | Plain rounding prints `0%` above 99.5 % used while the limit is not reached | Decided 3: `<1%` until usage reaches 100 %, in `Fmt.remaining`, with tests |
 | Red row boundary: `>` or `≥` 85 | `Fmt.thresholdDot` turns red **above** 85 % used, matching the row-colour table in the record; the record for the low-allowance repaint says `≥ 85`. The one function paints every primary, weekly and per-model row dot and the low-allowance repaint | Keep `> 85` and correct the low-allowance wording. If `≥ 85` is wanted, change `thresholdDot` itself, never `lowAllowanceDot` alone, so the boundary stays single |
-| `OTHER LIMITS` rows never say "left" | The row reads `Weekly` · `70%`; the hero caption carries "left" but a row has no caption | Add `left` to the row value or the section label |
-| Stale rows keep their colour | `tieredCue` falls back to `thresholdDot` while stale, and the primary's cue is always `thresholdDot`, so a stale 90 %-used row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
-| Notification percent truncates | `coreBody` prints `100 − Int(utilization)`; the popover rounds `100 − utilization`. At 57.6 % used the alert says `43% left`, the menu bar `42%`. Visible only on fractional inputs (monthly meters, recomputed figures) | Use `Fmt.percentLeft` in `coreBody` |
+| Stale rows keep their colour | The weekly row greys while stale (2026-12-08); the five-hour and model rows still take their threshold dot, so a stale 90 %-used five-hour row stays red while the dot greys | Grey a row's colour while stale except under a hard block, or record why rows keep it |
 | Notification clock | `resetTime` uses the system short time style; `weekdayClock`, `Fmt.clock` and `CLIFormat.clock` use a 12-hour form | Decided 1: one formatter that follows the Mac's 12/24-hour setting on every human-facing surface; CLI JSON stays fixed |
 | Unknown reset in notifications | A missing reset prints `a few min` (`resetIn`) or `Resets at reset time.` (`resetTime`): an invented or empty claim | Drop the reset clause when the reset is unknown |
 | `tomorrow` on a non-adjacent day | `Fmt.clockDay` adds `tomorrow` to any future date that is not today and under 48 hours, so Monday 23:00 → Wednesday 22:00 reads `10:00 pm tomorrow` | Check for the next calendar day; otherwise use `monthDay` |

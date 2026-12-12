@@ -263,7 +263,12 @@ Never log: prompt/code content, raw response bodies, email in plaintext. See [do
 
 ### Claude (Baseline §7.2)
 
-Filter: `type == "assistant"`. Ignore all other event types.
+Filter: `type == "assistant"`. Ignore all other event types, except `session-owner`: that line
+carries the session's owner (`accountUuid`, `organizationUuid`, `sessionId`). Decode it on its own
+shape, turn the two ids into an `AccountKey` at once with
+`ClaudeAccountAdapter.accountKey(accountUuid:organizationUuid:)`, and pass on only the key, never
+the raw ids. A missing or odd owner line is "no owner", never an error; the first owner line of a
+session wins.
 
 Token paths — all under `message.usage`:
 - Input: `message.usage.input_tokens`
@@ -528,7 +533,7 @@ Use these terms everywhere — in code, comments, UI copy, and log messages:
 |---|---|---|
 | Claude menu-bar prefix | `CL` | `CC` |
 | Codex menu-bar prefix | `CX` | — |
-| External account burn not seen locally | `Not seen locally` in popover header (REV-92, refined REV-94 / D-116); `Elsewhere` remains on other surfaces (REV-81 / D-102) — `offMachine*` stays in identifiers | `Off-machine`, `Non-local`, `Multi-machine` |
+| External account burn not seen locally | `Elsewhere` everywhere, including the usage breakdown's `Elsewhere` row in the popover (the `Not seen locally` header fact is retired) — `offMachine*` stays in identifiers | `Off-machine`, `Non-local`, `Multi-machine` |
 | Primary short window | `5-hour` | `five hour`, `5h` |
 | Secondary long window | `Weekly` | `7-day`, `weekly` (lowercase in code constants is fine) |
 | The weekly + the monthly, together | `long limit` (`LongLimitAssessment`, `longLimit…`) | `secondary limit`, `big window` |

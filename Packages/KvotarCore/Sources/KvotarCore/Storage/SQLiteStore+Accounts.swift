@@ -41,8 +41,7 @@ extension SQLiteStore {
         public let adoptedHistoryBefore: Date?
     }
 
-    /// The tool's live account, as last committed. Nil before any account was proven (and always
-    /// for Claude, which names none yet).
+    /// The tool's live account, as last committed. Nil before any account was proven.
     ///
     /// Also nil on a database from before accounts were tracked, which the command-line tool can
     /// meet: it reads without migrating, and may run before the updated app's first launch.
@@ -70,9 +69,12 @@ extension SQLiteStore {
         }
     }
 
-    /// The `settings` key the one-time pass over past Codex session files writes when it is
-    /// complete. Before it, a session with no owner may still be another account's.
-    public static let sessionOwnerPassKey = "jsonl_account_tag_done_codex"
+    /// The `settings` key the tool's one-time pass over its past session files writes when it
+    /// is complete (`jsonl_account_tag_done_codex`, `jsonl_account_tag_done_claude`). Before it,
+    /// a session with no owner may still be another account's.
+    public static func sessionOwnerPassKey(tool: Tool) -> String {
+        "jsonl_account_tag_done_\(tool.rawValue)"
+    }
 
     /// The tool's first identified account: the `known_accounts` row of kind `identified` written
     /// first (the smallest rowid). Not by `first_seen_at`, a wall-clock time: a clock set back
@@ -200,8 +202,10 @@ extension SQLiteStore {
             let identifiedBefore = try Int.fetchOne(db, sql: """
                 SELECT COUNT(*) FROM known_accounts WHERE tool = ? AND kind = 'identified'
                 """, arguments: [tool]) ?? 0
-            if identifiedBefore == 0, try Self.hasRowsWithNoAccount(db, tool: tool) {
-                adoptedBefore = now
+            if identifiedBefore == 0 {
+                if try Self.hasRowsWithNoAccount(db, tool: tool) { adoptedBefore = now }
+                try Self.carryPlainNotificationState(db, snapshot: snapshot,
+                                                     to: accountKey, now: now)
             }
         }
 
@@ -262,6 +266,52 @@ extension SQLiteStore {
             ])
         return PollWrite(account: snapshot.accountKey,
                          previousAccount: AccountKey(rawValue: previous), change: .switched)
+    }
+
+    /// The update's one carry of notification state: what the plain per-tool keys say was
+    /// already sent (a block, a nearly-spent warning, a weekly step, a pre-reset notice) becomes
+    /// the first identified account's own, so it is not sent again after the update. Runs only
+    /// in the transaction that writes the tool's first identified account, so it happens once
+    /// and never for the unidentified account or a later one. A value the account already has
+    /// is kept, and the plain keys stay as they are.
+    private static func carryPlainNotificationState(_ db: Database, snapshot: QuotaSnapshot,
+                                                    to accountKey: String, now: Int) throws {
+        let tool = snapshot.tool
+        let account = AccountKey(rawValue: accountKey)
+        func insertOwn(_ key: String, _ value: String) throws {
+            let own = AccountKey.settingsKey(key, account: account)
+            try db.execute(sql: """
+                INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO NOTHING
+                """, arguments: [own, value, now])
+            guard db.changesCount > 0 else { return }
+            try db.execute(sql: """
+                INSERT INTO settings_changes (changed_at, key, old_value, new_value)
+                VALUES (?, ?, NULL, ?)
+                """, arguments: [now, own, value])
+        }
+        for key in NotificationEngine.accountSettingsKeys(for: tool) {
+            guard let value = try String.fetchOne(
+                db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key]) else {
+                continue
+            }
+            try insertOwn(key, value)
+        }
+        // A "resets soon" notice sent in this window before accounts were tracked is capped by a
+        // row that names no account, which the account's own cap does not count: the window is
+        // marked as past its pre-reset notice for the account instead.
+        guard let resetsAt = snapshot.primaryResetsAt else { return }
+        let mark = NotificationEngine.PreResetMark(resetsAt: resetsAt,
+                                                   windowSeconds: snapshot.primaryWindowSeconds)
+        let start = mark.resetsAt - mark.windowSeconds
+        let jitter = Int(QuotaSnapshot.resetJitterTolerance)
+        guard try Bool.fetchOne(db, sql: """
+            SELECT EXISTS(SELECT 1 FROM notification_events
+                          WHERE tool = ? AND event_type = ? AND account_key IS NULL
+                            AND window_start BETWEEN ? AND ?)
+            """, arguments: [tool.rawValue, NotificationEventType.windowResetPre.rawValue,
+                             start - jitter, start + jitter]) == true else { return }
+        try insertOwn(NotificationEngine.preResetSeenKey(tool), mark.stored)
     }
 
     /// Whether the tool has quota history that names no account: anything recorded before

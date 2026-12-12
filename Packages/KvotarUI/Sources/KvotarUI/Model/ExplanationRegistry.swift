@@ -20,12 +20,12 @@ public enum ExplanationElement: String, CaseIterable, Sendable, Hashable {
     /// E-05 — the burn card's primary line (`[pill] [%/min]`, or `[%/hr]` on a window a day or
     /// wider — REV-74/D-83). The monthly layout's spend rate is E-21.
     case burn
-    /// E-06 — the local-app rows under `LOCAL ACTIVITY · TODAY` (STEP_197). Was the burn card's
-    /// `Local source` row until D-67 deleted that card, leaving this element inert; the rows it
-    /// now explains answer the same question one day later rather than one minute ago.
+    /// E-06 — Codex's local-app rows in the Usage breakdown section's project view, on `5-hour`
+    /// and `Today` (STEP_197). Was the burn card's `Local source` row until D-67 deleted that
+    /// card, leaving this element inert.
     case localSource
-    /// E-07 — the burn card's `Elsewhere` row (the windowed share; the monthly row is E-19).
-    /// The identifier keeps the old word (REV-81 / D-102 moved copy only).
+    /// E-07 — the `Elsewhere` row of the project view when it carries the window estimate, with
+    /// its `—` form (the monthly amount is E-19). The identifier keeps the old word.
     case offMachine
     /// E-08 — verdict line 2. **No fixed card** (REV-75/D-90): the concept changes with the
     /// verdict family, so `card(.verdictDetail)` is nil and the per-family cards land in
@@ -53,8 +53,8 @@ public enum ExplanationElement: String, CaseIterable, Sendable, Hashable {
     case monthlyReset
     /// E-18 — the monthly attribution split's `This machine` row (REV-47/D-42).
     case thisMachine
-    /// E-19 — the monthly split's `Elsewhere` row on both tools (REV-81 / D-102 retired the
-    /// `Off-machine` wording that REV-48 §2.2 had already excepted on Codex).
+    /// E-19 — the `Elsewhere` row of the project view on `This month`, carrying the monthly
+    /// split's amount.
     case monthlyOffMachine
     /// E-20 — the monthly split's `Unattributed` row (the residual, hidden at zero).
     case unattributed
@@ -66,13 +66,33 @@ public enum ExplanationElement: String, CaseIterable, Sendable, Hashable {
     /// beside the Claude row stays inert — the two resets are one boundary in every capture, so
     /// that row is an exception, not a concept.
     case scopedLimit
-    /// E-23 — the `LOCAL ACTIVITY · TODAY` summary (STEP_178 — REV-92). What the day's
-    /// population is, what the collector can and cannot see, and that the project list is
-    /// grouped local activity rather than a list of open repositories.
+    /// E-23 — the project view's summary line, `On this Mac`. What the figures are and what the
+    /// session files cannot see; its live line dates the newest request in the period.
     case localActivity
     /// E-24 — the neutral clock beside a project name (STEP_178 — REV-92 §3): *latest observed
     /// usage*, never foreground editor focus and never a running process.
     case projectRecency
+    /// E-25 — the Usage breakdown section's title, the one explainable section title. **No
+    /// fixed cell**, like E-08: the whole card depends on the period (`·today`, `·fiveHour`,
+    /// `·thisMonth`), and the title is inert on every other period.
+    case breakdownTitle
+    /// E-26 — the project view's `PROJECTS · TOKENS` heading, and the `By project` button of the
+    /// view switch.
+    case byProject
+    /// E-27 — the product view's bar and total. **No fixed cell**, like E-25: the whole card is
+    /// the split's (`·live`, `·savedOpen`, `·savedClosed`, `·savedClosedNoMeter`, and Codex's
+    /// `·codexWeek`).
+    case productTotal
+    /// E-28 — a coding-agent product row (`Claude Code`; Codex CLI, desktop and exec). Whole
+    /// card `·agent`, filled with the row's name.
+    case productAgent
+    /// E-29 — a Claude product row reading `<1%` for a reported zero beside a usage share above
+    /// zero. Whole card `·lessThanOne`, with both figures.
+    case productLessThanOne
+    /// E-30 — a product row reading `— not reported`. Whole card `·notReported`.
+    case productNotReported
+    /// E-31 — the `By product` button of the view switch, on hover only, like E-26's button.
+    case byProduct
 
     /// The spec's row ID (`E-01` …), for tests and logs.
     public var specID: String {
@@ -102,7 +122,9 @@ public enum SourceFreeze: Sendable, Equatable {
 /// into `monthlyOnPace` / `monthlyRunsOut`. The formatter picks the variant at the branch that
 /// already knows which case it is, so nothing has to be mapped back out of a coarser family.
 public enum LiveVariant: String, CaseIterable, Sendable {
-    case live, notStarted, none                 // E-01, E-07
+    case live, notStarted                       // E-01, E-07, E-23
+    case unknown                                // E-07: the whole card of the `—` form
+    case today, fiveHour, thisMonth             // E-25: the whole title card per period
     case primaryTighter, weeklyTighter          // E-02
     /// The long-limit tiers (REV-96 §3.9 — STEP_194). E-02 on the weekly, E-15/E-16 on the
     /// monthly meter: one variant per tier that has something to say, so the card explains the
@@ -114,6 +136,14 @@ public enum LiveVariant: String, CaseIterable, Sendable {
     case resetsFirst, exhaustion, nothingBurning, measuring, weeklyElevated,
          overQuota, onCredits, monthlyOnPace, monthlyRunsOut     // E-08 (D-90)
     case on, off, orgManaged                    // E-12 (`orgManaged` — REV-102, STEP_220)
+    // E-27 (`live` above is the live split's card): the saved split's cards, the closed week's
+    // without its meter sentence when no last reading is known.
+    case savedOpen, savedClosed, savedClosedNoMeter
+    /// E-27 for a Codex finished week from OpenAI's weekly history.
+    case codexWeek
+    case agent                                  // E-28
+    case lessThanOne                            // E-29
+    case notReported                            // E-30
 }
 
 /// Why a live line was not shown. **Diagnostics only** — the view never reads it; it exists so
@@ -156,16 +186,21 @@ public enum ExplanationRegistry {
 
     // MARK: Concept cards (rules 1–3, 5, 7)
 
-    /// The Codex local-activity card's last sentence for an identified account: the figures are
-    /// that account's sessions, and for the first account also the sessions that name none
-    /// (decision record 0006), so the sentence names the grouping, not who started each session.
-    public static let accountGroupingSentence = "Activity is grouped by Codex account."
+    /// The local-activity card's last sentence for an identified account: the figures are that
+    /// account's sessions, and for the first account also the sessions that name none (decision
+    /// record 0006), so the sentence names the grouping, not who started each session.
+    public static func accountGroupingSentence(tool: Tool) -> String {
+        switch tool {
+        case .claude: return "Activity is grouped by Claude account."
+        case .codex: return "Activity is grouped by Codex account."
+        }
+    }
 
     /// The card for `element` on `tool`, or `nil` where the spec cell reads "—" (inert) and for
     /// E-08, which has no fixed cell (D-90). `grain` is the D-58 window-grain word (`5-hour` /
     /// `Weekly` / `Monthly`) that fills the Codex placeholders — the tab's primary row is
     /// width-named, so the three cells that name it are too. `groupedByAccount` adds one
-    /// sentence to the Codex local-activity card when its figures are one account's own
+    /// sentence to either tool's local-activity card when its figures are one account's own
     /// sessions (decision record 0006); every other card ignores it.
     public static func card(_ element: ExplanationElement, tool: Tool, grain: String? = nil,
                             groupedByAccount: Bool = false) -> String? {
@@ -176,7 +211,7 @@ public enum ExplanationRegistry {
             return filled(codexPrimaryWindowTemplate, grain: grain)
 
         case (.secondaryWindow, .claude):
-            return "**Weekly window.** A second, longer quota on top of the 5-hour one. You need room in both; the tighter one sets the verdict and the colour."
+            return "**Weekly window.** A second quota beside the 5-hour; both need room. Running ahead or nearly spent, it leads while the menu bar shows it; spent, it blocks."
         case (.secondaryWindow, .codex):
             return filled(codexSecondaryWindowTemplate, grain: grain)
 
@@ -192,16 +227,14 @@ public enum ExplanationRegistry {
             return "**Burn.** How fast you're using the quota, averaged over recent readings — per minute, or per hour on a long window. The account only reports whole percents, so when you're quiet it can't tell slow from stopped — it shows *Measuring…* until it can."
 
         case (.localSource, .claude):
-            return "**Local apps.** What on this Mac used the quota today. A *subagent* is a helper that Claude Code starts for part of a task; its tokens count inside Claude Code's own figure. They all share one quota."
+            return "**Local apps.** What on this Mac used the quota in this period. A *subagent* is a helper that Claude Code starts for part of a task; its tokens count inside Claude Code's own figure. They all share one quota."
         case (.localSource, .codex):
-            return "**Local apps.** Which Codex apps on this Mac used the quota today — the desktop app, the CLI, the editor extension. An app's figure includes helper threads it started. *Unknown app* is one this Mac hasn't seen before. ◷ marks the app seen most recently."
+            return "**Local apps.** Which Codex apps on this Mac used the quota in this period: the desktop app, the CLI, the editor extension. An app's figure includes its helper threads. *Unknown app* is one this Mac hasn't seen before. ◷ marks the most recent."
 
         case (.offMachine, .claude):
-            // Desktop leads (REV-81 §3.1): Claude Desktop chat on this Mac writes no JSONL, so it
-            // is both invisible to us and the commonest member of this bucket.
-            return "**Elsewhere.** Usage that nothing Kvotar can see on this Mac explains — Claude Desktop here, claude.ai, mobile, or Claude Code on another computer. Worked out from timing, not measured."
+            return "**Elsewhere.** The account meter rose when Kvotar saw no Claude Code activity on this Mac. It can miss usage elsewhere while you're coding here."
         case (.offMachine, .codex):
-            return "**Elsewhere.** Usage that didn't come from this Mac — the web app, your phone, another computer. It can't be seen directly, so it's worked out by subtraction."
+            return "**Elsewhere.** The account meter rose when Kvotar saw no Codex activity on this Mac. It can miss usage elsewhere while you're coding here."
 
         case (.verdictDetail, .claude), (.verdictDetail, .codex):
             // No fixed cell (D-90) — the card is one per verdict family and lands in STEP_130.
@@ -215,7 +248,7 @@ public enum ExplanationRegistry {
             return "**Est. token value.** What this work would have cost if you paid per token at the public API prices. Not a bill — it shows how much work you're getting for what you pay."
 
         case (.cacheHit, .claude), (.cacheHit, .codex):
-            return "**Cache hit.** How much of the model's input today was reused from a cache instead of read fresh. Cached input is much cheaper at API prices. High is normal in long sessions."
+            return "**Cache hit.** How much of the model's input in this period was reused from a cache instead of read fresh. Cached input is much cheaper at API prices. High is normal in long sessions."
 
         case (.usageCredits, .claude):
             return "**Usage credits.** Optional prepaid money that lets you keep working after you hit 100%, paying API prices until the reset."
@@ -251,9 +284,9 @@ public enum ExplanationRegistry {
             return "**This machine.** The part of this month's credits used while a Codex app was active on this Mac. The meter is exact; which bucket each step lands in is an estimate."
 
         case (.monthlyOffMachine, .claude):
-            return "**Elsewhere.** Usage that nothing Kvotar can see on this Mac explains — Claude Desktop here, claude.ai, mobile, or Claude Code on another computer. Worked out from timing, not measured."
+            return "**Elsewhere.** Money spent while Kvotar saw no Claude Code work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here."
         case (.monthlyOffMachine, .codex):
-            return "**Elsewhere.** Credits used while no Codex app on this Mac was active — another computer, or the cloud. Worked out from timing, not measured."
+            return "**Elsewhere.** Credits used while Kvotar saw no Codex work on this Mac in the last eight minutes. If Kvotar missed part of the cycle, that part is not counted here."
 
         case (.unattributed, .claude):
             return "**Unattributed.** Spend that was already on the meter before Kvotar was watching this month — after an install mid-month, or a long gap. It isn't guessed into either bucket."
@@ -271,13 +304,31 @@ public enum ExplanationRegistry {
             return "**Model limit.** A separate cap on this model alone, with its own windows. Use it all and that model stops until its reset. Everything else keeps running on the account's own limit."
 
         case (.localActivity, .claude):
-            return "**Today on this Mac.** Work Claude Code logged here since midnight, grouped by project. Anything else on your account — Claude Desktop, the web, another computer — isn't in it. These are grouped folders, not a list of open repositories."
+            let card = "**On this Mac.** Claude Code work on this Mac, read from its session files. Shows tokens and sessions, not percent of the limit. Other computers are not included."
+            return groupedByAccount ? card + " " + accountGroupingSentence(tool: tool) : card
         case (.localActivity, .codex):
-            let card = "**Today on this Mac.** Work the Codex apps logged here since midnight, grouped by project. Anything else on your account — the web app, your phone, another computer — isn't in it. These are grouped folders, not a list of open repositories."
-            return groupedByAccount ? card + " " + accountGroupingSentence : card
+            let card = "**On this Mac.** Codex work on this Mac, read from its session files. Shows tokens and threads, not percent of the limit. Other computers are not included."
+            return groupedByAccount ? card + " " + accountGroupingSentence(tool: tool) : card
 
         case (.projectRecency, .claude), (.projectRecency, .codex):
-            return "**Most recent.** This project has the newest logged activity today. It doesn't mean the window is open or anything is running now."
+            return "**Most recent.** This project has the newest logged activity in this period. It doesn't mean the project is open or anything is running now."
+
+        case (.breakdownTitle, _):
+            // No fixed cell: the whole card is the period's (`breakdownTitleCard`).
+            return nil
+
+        case (.byProject, .claude), (.byProject, .codex):
+            return "**By project.** Tokens recorded on this Mac in this period, by project folder. Says nothing about other computers or about percent of the limit."
+
+        case (.byProduct, .claude):
+            return "**By product.** Anthropic's split of the weekly limit: each row is a percent of the whole limit, across every computer and app signed in to this account."
+        case (.byProduct, .codex):
+            return "**By product.** OpenAI's report for a finished week: each row is a percent of that week's limit, across every computer signed in to this account."
+
+        case (.productTotal, _), (.productAgent, _), (.productLessThanOne, _),
+             (.productNotReported, _):
+            // No fixed cell: each is a whole card filled from the split (`productCard`).
+            return nil
         }
     }
 
@@ -291,13 +342,6 @@ public enum ExplanationRegistry {
         return "**Quota burn.** How fast the \(period.lowercased()) quota is being used, averaged over recent account readings. The rate is derived from changes in the account meter. The account reports whole percents, so very small changes are bounded rather than shown as zero."
     }
 
-    /// The approved denominator and limitation for the header's local-observation gap.
-    public static func notSeenLocallyFactCard(period: String) -> String {
-        let periodPhrase = period.lowercased().hasSuffix("period")
-            ? period.lowercased() : "\(period.lowercased()) period"
-        return "**Not seen locally.** Estimated account usage not explained by local activity logs during this \(periodPhrase). It may come from other apps on this Mac, other devices, or missing or delayed data. It does not necessarily mean another device was used."
-    }
-
     // MARK: The Codex grain templates (the `[Width]` / `[grain]` cells; tests compare these)
 
     /// The Codex E-01 cell with its `[Width]` placeholder intact.
@@ -306,7 +350,7 @@ public enum ExplanationRegistry {
 
     /// The Codex E-02 cell with its `[grain]` placeholder intact.
     static let codexSecondaryWindowTemplate =
-        "**Weekly window.** A second, longer quota on top of the [grain] one. You need room in both; the tighter one sets the verdict and the colour."
+        "**Weekly window.** A second quota beside the [grain]; both need room. Running ahead or nearly spent, it leads while the menu bar shows it; spent, it blocks."
 
     /// The Codex E-14 cell with its `[grain]` placeholder intact.
     static let codexWeeklyResetTemplate =
@@ -330,9 +374,9 @@ public enum ExplanationRegistry {
     ///
     /// Placeholder vocabulary, pinned by `ExplanationRegistryTests`: `[start] [reset] [wkReset]
     /// [left] [wkLeft] [used] [grain] [runway] [countdown] [stops] [elapsed] [period] [pace]
-    /// [total] [local] [off] [balance] [limit] [days] [diff] [line]` — plus `[Width]`, which belongs to the
+    /// [balance] [limit] [days] [diff] [line] [age]` — plus `[Width]`, which belongs to the
     /// fixed Codex E-01 cell above and to no live template. `[left]` / `[wkLeft]` are remaining
-    /// (REV-77 / D-97); `[used]` survives in E-07's attribution arithmetic and in the bridge line.
+    /// (REV-77 / D-97); `[used]` survives in the bridge line.
     ///
     /// **`[pace]` names two different things**, deliberately (REV-75 §4.2's implementer note):
     /// in `E-04·pace` it takes one of `over pace` / `under pace` / `on pace` (the anatomy's Pace-row
@@ -359,10 +403,10 @@ public enum ExplanationRegistry {
             let both = "*[used]% of the week used with [elapsed]% of it gone — [diff] points ahead.*"
             cells = (both, both)
         case (.secondaryWindow, .nearlySpent):   // E-02·nearlySpent
-            // The line, named. A reader at 92 % with four days left and a calm five-hour window
-            // needs to be told the *position* is what decided it, not the pace — otherwise the
-            // red reads as a mistake.
-            let both = "*At [used]%, past the [line]% line — that sets the verdict whatever the pace.*"
+            // The line and the week, named. Since the owner ruling of 2026-12-08 the weekly is
+            // red only past the line *and* ahead of its week, so a reader at 92 % with four days
+            // left is told both — and a spent weekly, which shares this line, is both too.
+            let both = "*At [used]%, past the [line]% line and ahead of the week — [elapsed]% of it gone.*"
             cells = (both, both)
         case (.monthlyUsed, .aheadOfPace):   // E-15/E-16·aheadOfPace
             cells = ("*[used]% spent, [elapsed]% of the month gone — [diff] points ahead of even pace.*",
@@ -376,12 +420,24 @@ public enum ExplanationRegistry {
         case (.heroPercent, .pace):   // E-04·pace
             let both = "*[elapsed]% of the [period] gone — you're [pace].*"
             cells = (both, both)
-        case (.offMachine, .live):   // E-07·live
-            let both = "*The account says [total]% used, this Mac explains ≈[local]%, so ≈[off]% came from elsewhere.*"
+        case (.offMachine, .live):   // E-07·live — the limit the estimate is a share of
+            let both = "*Estimate · of the [period] limit*"
             cells = (both, both)
-        case (.offMachine, .none):   // E-07·none
-            let both = "*This window, everything the account shows is explained by this Mac.*"
+        case (.offMachine, .unknown):   // E-07·unknown — the whole card of the `—` row
+            let both = "**Elsewhere.** Kvotar doesn't have a current estimate for this window."
             cells = (both, both)
+        case (.localActivity, .live):   // E-23·live — the newest request of the period
+            let both = "*Newest request here: [age].*"
+            cells = (both, both)
+        case (.breakdownTitle, .today):   // E-25·today
+            cells = ("**Usage breakdown.** Today shows Claude Code activity recorded on this Mac since midnight.",
+                     "**Usage breakdown.** Today shows Codex activity recorded on this Mac since midnight.")
+        case (.breakdownTitle, .fiveHour):   // E-25·fiveHour
+            cells = ("**Usage breakdown.** Anthropic splits usage by product for the week only. Here you see what this Mac recorded.",
+                     "**Usage breakdown.** OpenAI splits usage by product for the week only. Here you see what this Mac recorded.")
+        case (.breakdownTitle, .thisMonth):   // E-25·thisMonth
+            cells = ("**Usage breakdown.** Money spent in this billing cycle, from your account. Tokens and sessions are Claude Code work on this Mac since the reset. Elsewhere is an estimate.",
+                     "**Usage breakdown.** Credits used in this billing cycle, from your account. Tokens and threads are Codex work on this Mac since the reset. Elsewhere is an estimate.")
         case (.verdictDetail, .resetsFirst):   // E-08·resetsFirst
             let both = "**Runway.** How long you can keep going at this speed before the quota runs out. *Yours: about [runway] — longer than the [countdown] to the reset, so the reset comes first.* The `~` means estimate. Reset times are exact."
             cells = (both, both)
@@ -418,6 +474,30 @@ public enum ExplanationRegistry {
         case (.usageCredits, .on):   // E-12·on
             cells = ("*Yours are on — past 100%, work is paid from your [balance] balance until the reset.*",
                      nil)
+        case (.productTotal, .live):   // E-27·live — the bar and total, a live split
+            cells = ("**[used]% used.** How much of the weekly limit this account has used. \(productAgeSentence) Rows are rounded, so they may not add up.",
+                     nil)
+        case (.productTotal, .savedOpen):   // E-27·savedOpen — a saved split, the week still open
+            cells = ("**[used]% used.** \(productAsOfSentence) Rows are rounded, so they may not add up to the total.",
+                     nil)
+        case (.productTotal, .savedClosed):   // E-27·savedClosed — a saved split, a closed week
+            cells = ("**[used]% used.** \(productAsOfSentence) Last meter reading before the week closed: [meter]% at [meterAt]. Rows are rounded, so they may not add up to the total.",
+                     nil)
+        case (.productTotal, .savedClosedNoMeter):   // E-27·savedClosedNoMeter — no last reading known
+            cells = ("**[used]% used.** \(productAsOfSentence) Rows are rounded, so they may not add up to the total.",
+                     nil)
+        case (.productTotal, .codexWeek):   // E-27·codexWeek — a Codex finished week, OpenAI's report
+            cells = (nil,
+                     "**[used]% used.** OpenAI's numbers for the week ending [weekEnd]\(codexDataUpToClause). \(codexApproximateSentence) Rows are rounded, so they may not add up.")
+        case (.productAgent, .agent):   // E-28·agent — a coding-agent product row
+            cells = ("**[product].** Reported by Anthropic. Includes [product] on every computer signed in to this account.",
+                     "**[product].** Reported by OpenAI. Includes [product] on every computer signed in to this account.")
+        case (.productLessThanOne, .lessThanOne):   // E-29·lessThanOne — a Claude `<1%` row
+            cells = ("**[product].** Anthropic reported 0% of the weekly limit and [share]% of this week's usage.",
+                     nil)
+        case (.productNotReported, .notReported):   // E-30·notReported — a `— not reported` row
+            cells = ("**[product].** Anthropic sent no figure for this product.",
+                     "**[product].** OpenAI sent no figure for this product.")
         default:
             return nil
         }
@@ -430,6 +510,187 @@ public enum ExplanationRegistry {
     /// `liveLine` exactly like any other template.
     public static func verdictDetailCard(family: LiveVariant, tool: Tool) -> String? {
         liveTemplate(.verdictDetail, variant: family, tool: tool)
+    }
+
+    /// The Usage breakdown title's card on a week (E-25·week, item 14 hands-on review): what the
+    /// week is and its dates, then what each view drawn counts — the selected view first. With no
+    /// view switch the period has no provider split on screen, and the card names none.
+    ///
+    /// - `dates`: the header's compact dates (`Dec 10–16`), or `nil` when the bounds are unknown.
+    /// - `assumed`: a `Last week` with no record of the previous cycle — said outright.
+    /// - `view`: the view drawn when the period has a split (`nil`: no switch, projects only).
+    public static func breakdownWeekCard(period: LocalReportPeriod, tool: Tool, dates: String?,
+                                         assumed: Bool,
+                                         view: LocalActivitySection.View?) -> String? {
+        let datesClause = dates.map { ", \($0)" } ?? ""
+        let lead: String
+        switch period {
+        case .thisWeek:
+            lead = "This week is the account's current weekly quota cycle\(datesClause), up to its reset."
+        case .lastWeek where assumed:
+            lead = "Last week is assumed\(datesClause): no record shows when the previous weekly cycle ran, so it is taken as the seven days before this week started."
+        case .lastWeek:
+            lead = tool == .codex
+                ? "Last week is the latest finished weekly cycle Kvotar knows of\(datesClause)."
+                : "Last week is the previous weekly quota cycle\(datesClause)."
+        default:
+            return nil
+        }
+        let agent = tool == .claude ? "Claude Code" : "Codex"
+        let projects = "By project counts tokens \(agent) recorded on this Mac, by project folder; other computers aren't included."
+        let products: String
+        switch tool {
+        case .claude:
+            products = "By product is Anthropic's split: each row is a percent of the whole weekly limit, which covers every computer and app signed in to this account."
+        case .codex:
+            products = "By product is OpenAI's report for that finished week: each row is a percent of that week's limit, across every computer signed in to this account."
+        }
+        let body: [String]
+        switch view {
+        case .product?: body = [products, projects]
+        case .project?: body = [projects, products]
+        case nil:
+            body = ["It shows tokens \(agent) recorded on this Mac, by project folder. Other computers and percent of the limit aren't included."]
+        }
+        return (["**Usage breakdown.** \(lead)"] + body).joined(separator: " ")
+    }
+
+    /// The Usage breakdown title's whole card (E-25) for a period, or `nil` on a week, whose card
+    /// depends on its dates and view (`breakdownWeekCard`).
+    public static func breakdownTitleCard(period: LocalReportPeriod, tool: Tool) -> String? {
+        switch period {
+        case .today: return liveTemplate(.breakdownTitle, variant: .today, tool: tool)
+        case .fiveHour: return liveTemplate(.breakdownTitle, variant: .fiveHour, tool: tool)
+        case .thisMonth: return liveTemplate(.breakdownTitle, variant: .thisMonth, tool: tool)
+        case .thisWeek, .lastWeek: return nil
+        }
+    }
+
+    /// E-27·live's age sentence, left out when the provider sent no time for the split: Kvotar's
+    /// own read time is never shown as the provider's.
+    static let productAgeSentence = "Reported by Anthropic [age]."
+    /// The saved split's "as of" sentence in E-27, left out when the provider sent no time.
+    static let productAsOfSentence = "Anthropic's split as of [asOf]."
+    /// E-27·codexWeek's "data up to" clause, left out when OpenAI sent no time for its data.
+    static let codexDataUpToClause = ", with data up to [dataUpTo]"
+    /// E-27·codexWeek's sentence, left out unless OpenAI marked the report approximate: the
+    /// value `approximate` is present only then.
+    static let codexApproximateSentence = "OpenAI calls them approximate."
+
+    /// A product view card (E-27 to E-30), whole, for `variant`: the template filled from
+    /// `values`. A value that is `nil` for `[age]` or `[asOf]` leaves out the sentence that names
+    /// it; any other missing value, or a template the tool has none of, gives `nil`.
+    public static func productCard(_ element: ExplanationElement, variant: LiveVariant,
+                                   tool: Tool, values: [String: String?]) -> String? {
+        productCardText(element, variant: variant, tool: tool, values: values)?.text
+    }
+
+    /// A card whose values are kept apart from its markup: the template's own Markdown is parsed,
+    /// a value never is. `markup` holds the template with each value replaced by a token that
+    /// Markdown leaves alone; `rendered` parses that markup and only then puts each value in as
+    /// literal text, in the style of the place it fills. So a provider's name shows exactly as
+    /// sent whatever it contains, with no list of characters to escape.
+    public struct CardText: Sendable, Equatable {
+        public let markup: String
+        public let literals: [String]
+        /// The card as plain text, every value filled in as sent, built in the same single pass
+        /// over the template that built `markup`: no value is ever searched.
+        public let text: String
+
+        /// The token that stands for `literals[index]` in `markup`: private-use characters
+        /// around a number, which no Markdown construct reads. Templates never contain them.
+        static func token(_ index: Int) -> String { "\u{E000}\(index)\u{E001}" }
+
+        /// The card as drawn: the markup alone parsed as inline Markdown; every token's place is
+        /// found in that parse **before** any value goes in, and the card is then assembled once,
+        /// left to right, from slices of the parse and the values, each value unparsed with the
+        /// attributes of the token it stands in for. Nothing is searched after a value is in, so
+        /// a value can never be read as a token, loop, or change another value.
+        public func rendered() -> AttributedString {
+            let parsed = (try? AttributedString(
+                markdown: markup,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                ?? AttributedString(markup)
+            var places: [(range: Range<AttributedString.Index>, value: String)] = []
+            for (index, value) in literals.enumerated() {
+                if let range = parsed.range(of: Self.token(index)) { places.append((range, value)) }
+            }
+            places.sort { $0.range.lowerBound < $1.range.lowerBound }
+            var drawn = AttributedString()
+            var cursor = parsed.startIndex
+            for place in places where place.range.lowerBound >= cursor {
+                drawn += parsed[cursor..<place.range.lowerBound]
+                let attributes = parsed[place.range].runs.first?.attributes ?? AttributeContainer()
+                drawn += AttributedString(place.value, attributes: attributes)
+                cursor = place.range.upperBound
+            }
+            drawn += parsed[cursor...]
+            return drawn
+        }
+    }
+
+    /// `productCard`'s fill with its values kept apart (`CardText`).
+    public static func productCardText(_ element: ExplanationElement, variant: LiveVariant,
+                                       tool: Tool, values: [String: String?]) -> CardText? {
+        guard var template = liveTemplate(element, variant: variant, tool: tool) else { return nil }
+        for (name, sentence) in [("age", productAgeSentence), ("asOf", productAsOfSentence)]
+        where template.contains("[\(name)]") && (values[name] ?? nil) == nil {
+            template = template.replacingOccurrences(of: sentence + " ", with: "")
+        }
+        if template.contains(codexDataUpToClause), (values["dataUpTo"] ?? nil) == nil {
+            template = template.replacingOccurrences(of: codexDataUpToClause, with: "")
+        }
+        if template.contains(codexApproximateSentence), (values["approximate"] ?? nil) == nil {
+            template = template.replacingOccurrences(of: codexApproximateSentence + " ", with: "")
+        }
+        // One pass over the template, so a value that happens to contain a bracketed word (a
+        // product named by the provider) is never read as a placeholder.
+        // Each placeholder of the template is resolved exactly once, here: the markup gets its
+        // token and the plain text gets the value, side by side.
+        assert(!template.contains("\u{E000}") && !template.contains("\u{E001}"),
+               "a template must not contain the token characters")
+        var markup = ""
+        var text = ""
+        var literals: [String] = []
+        var rest = Substring(template)
+        while let open = rest.firstIndex(of: "[") {
+            markup += rest[..<open]
+            text += rest[..<open]
+            guard let close = rest[open...].firstIndex(of: "]") else { break }
+            let name = String(rest[rest.index(after: open)..<close])
+            guard name.allSatisfy(\.isLetter), !name.isEmpty else {
+                markup += rest[open...close]
+                text += rest[open...close]
+                rest = rest[rest.index(after: close)...]
+                continue
+            }
+            guard let value = values[name] ?? nil else { return nil }
+            markup += CardText.token(literals.count)
+            text += value
+            literals.append(value)
+            rest = rest[rest.index(after: close)...]
+        }
+        markup += rest
+        text += rest
+        return CardText(markup: markup, literals: literals, text: text)
+    }
+
+    /// A live-line value as literal text (a currency code inside a money amount): the characters
+    /// that open emphasis, code or a link are escaped. The product view's cards do not use it:
+    /// their values are kept out of the parse entirely (`CardText`). `<` is escaped only where it
+    /// could open a link (`<` then a letter), so `<1` stays as it is.
+    static func literal(_ value: String) -> String {
+        var out = ""
+        var chars = value.makeIterator()
+        var next = chars.next()
+        while let char = next {
+            next = chars.next()
+            if "\\*_`[]~".contains(char) || (char == "<" && next?.isLetter == true) {
+                out.append("\\")
+            }
+            out.append(char)
+        }
+        return out
     }
 
     /// Fill a live template from the values `DisplayFormatter` supplies (rule 4). The registry
@@ -450,7 +711,7 @@ public enum ExplanationRegistry {
         var line = template
         for (name, value) in values {
             guard let value else { return .dropped(missing) }
-            line = line.replacingOccurrences(of: "[\(name)]", with: value)
+            line = line.replacingOccurrences(of: "[\(name)]", with: literal(value))
         }
         assert(line.range(of: "\\[[A-Za-z]+\\]", options: .regularExpression) == nil,
                "\(element.specID)·\(variant.rawValue) \(tool): unfilled placeholder in \(line)")
@@ -474,12 +735,21 @@ public enum ExplanationRegistry {
 
     /// Fill the bridge line. `nil` utilization (a null / unknown window) drops it like any live
     /// line — the card shows its concept text alone.
-    public static func bridgeLine(utilization: Double?) -> ExplanationLive {
+    public static func bridgeLine(utilization: Double?, asOf: String? = nil) -> ExplanationLive {
         guard let utilization else { return .dropped(.noWindow) }
-        return .shown(bridgeTemplate
+        let figures = bridgeTemplate
             .replacingOccurrences(of: "[left]", with: Fmt.percentNumber(Fmt.remaining(utilization)))
-            .replacingOccurrences(of: "[used]", with: Fmt.percentNumber(utilization)))
+            .replacingOccurrences(of: "[used]", with: Fmt.percentNumber(utilization))
+        // A stale row's figures are dated (owner ruling 2026-12-08): the card says when the
+        // numbers were true, and nothing about now.
+        guard let asOf else { return .shown(figures) }
+        return .shown(datedBridgeTemplate
+            .replacingOccurrences(of: "[figures]", with: figures)
+            .replacingOccurrences(of: "[t]", with: asOf))
     }
+
+    /// The stale form of the bridge line: the last figures and the time they were read.
+    public static let datedBridgeTemplate = "[figures] · at [t]"
 
     // MARK: Source-tag card (rule 4 — the one state-aware entry)
 

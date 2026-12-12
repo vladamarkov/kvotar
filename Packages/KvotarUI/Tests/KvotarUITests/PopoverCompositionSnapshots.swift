@@ -189,7 +189,7 @@ final class PopoverCompositionSnapshots: XCTestCase {
             ("claude-local-unavailable", .localUnavailable),
             ("claude-local-retained", .localRetained),
             ("rev94-claude-fable-warning", rev94FableState()),
-        ]
+        ] + ProductViewPreviewFixture.all
         for (name, state) in claude {
             for dark in [false, true] {
                 snap(AppViewModel.previewModel(claude: state, activeTab: .claude),
@@ -208,7 +208,7 @@ final class PopoverCompositionSnapshots: XCTestCase {
             ("rev94-codex-long-content", rev94LongContentState()),
             ("step197-codex-surfaces", step197SurfacesState()),
             ("step197-codex-surfaces-unknown", step197UnknownSurfaceState()),
-        ]
+        ] + ProductViewPreviewFixture.codex
         for (name, state) in codex {
             for dark in [false, true] {
                 snap(AppViewModel.previewModel(codex: state, activeTab: .codex),
@@ -276,12 +276,30 @@ final class PopoverCompositionSnapshots: XCTestCase {
                                            now: fixtureNow)
         XCTAssertNil(claude.header?.verdict, "the frame being photographed is the removed row")
         XCTAssertNil(codex.header?.verdict)
+        // A not-started Codex weekly beside a live five-hour: the adapter dropped the weekly's
+        // placeholder reset and kept the 0 % and the width. The Other Limits row reads
+        // `100% left` and `not started`; the five-hour keeps its own reset and verdict.
+        let idleWeek = QuotaSnapshot(tool: .codex, primaryUsedPct: 30,
+                                     primaryResetsAt: fixtureNow.addingTimeInterval(2 * 3_600),
+                                     primaryWindowSeconds: 18_000, secondaryUsedPct: 0,
+                                     secondaryResetsAt: nil, secondaryWindowSeconds: 604_800,
+                                     rateLimitReached: false, source: .appServerRPC,
+                                     email: "user@example.com", planType: "plus")
+        let codexWeek = DisplayFormatter.codex(
+            state: .healthy, snapshot: idleWeek,
+            forecast: Forecast(tool: .codex, tier: .fullRunway, runwayMinutes: nil,
+                               burnRatePerMin: 0.1, isEstimate: false, pollCount: 5),
+            pollAsOf: fixtureNow.addingTimeInterval(-44), now: fixtureNow)
+        let weeklyRow = codexWeek.otherLimits?.rows.first { $0.id == .secondaryWindow }
+        XCTAssertEqual(weeklyRow?.reset, "not started")
         for dark in [false, true] {
             let suffix = dark ? "-dark" : "-light"
             snap(AppViewModel.previewModel(claude: claude, activeTab: .claude),
                  name: "step207-claude-not-started\(suffix)", dir: dir, dark: dark)
             snap(AppViewModel.previewModel(codex: codex, activeTab: .codex),
                  name: "step207-codex-not-started\(suffix)", dir: dir, dark: dark)
+            snap(AppViewModel.previewModel(codex: codexWeek, activeTab: .codex),
+                 name: "codex-weekly-not-started\(suffix)", dir: dir, dark: dark)
         }
     }
 

@@ -1,0 +1,53 @@
+{
+  "five_hour": {
+    "resets_at": "2026-09-14T03:29:59.000000+00:00",
+    "utilization": 21.0
+  },
+  "seven_day": {
+    "resets_at": "2026-09-19T09:59:59.000000+00:00",
+    "utilization": 17.0
+  },
+  "limits": [
+    {
+      "group": "weekly",
+      "is_active": false,
+      "kind": "weekly_all",
+      "percent": 17,
+      "resets_at": "2026-09-19T09:59:59.000000+00:00",
+      "scope": null,
+      "severity": "normal"
+    },
+    {
+      "group": "weekly",
+      "is_active": false,
+      "kind": "weekly_scoped",
+      "percent": 23,
+      "resets_at": "2026-09-19T09:59:59.000000+00:00",
+      "scope": {
+        "model": { "display_name": "Fable", "id": null },
+        "surface": null
+      },
+      "severity": "normal"
+    },
+    {
+      "group": "weekly",
+      "is_active": false,
+      "kind": "weekly_scoped",
+      "percent": 6,
+      "resets_at": "2026-09-19T09:59:59.000000+00:00",
+      "scope": {
+        "model": null,
+        "surface": { "id": "surface-example", "display_name": "Example surface" }
+      },
+      "severity": "normal"
+    }
+  ],
+  "extra_usage": {
+    "is_enabled": false,
+    "monthly_limit": null,
+    "used_credits": null,
+    "utilization": null,
+    "currency": null,
+    "disabled_reason": null
+  }
+}

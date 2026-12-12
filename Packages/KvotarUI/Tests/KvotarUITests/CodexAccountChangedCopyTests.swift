@@ -15,13 +15,13 @@ final class CodexAccountChangedCopyTests: XCTestCase {
     }
 
     func testCodexAccountChangedLines() {
-        XCTAssertEqual(DeltaLine.accountChangedLine(email: "name@example.com", planType: "prolite"),
+        XCTAssertEqual(DeltaLine.accountChangedLine(tool: .codex, email: "name@example.com", planType: "prolite"),
                        "Codex account changed · name@example.com · Pro")
-        XCTAssertEqual(DeltaLine.accountChangedLine(email: nil, planType: "plus"),
+        XCTAssertEqual(DeltaLine.accountChangedLine(tool: .codex, email: nil, planType: "plus"),
                        "Codex account changed · Plus")
-        XCTAssertEqual(DeltaLine.accountChangedLine(email: "name@example.com", planType: nil),
+        XCTAssertEqual(DeltaLine.accountChangedLine(tool: .codex, email: "name@example.com", planType: nil),
                        "Codex account changed · name@example.com")
-        XCTAssertEqual(DeltaLine.accountChangedLine(email: nil, planType: nil),
+        XCTAssertEqual(DeltaLine.accountChangedLine(tool: .codex, email: nil, planType: nil),
                        "Codex account changed")
     }
 
@@ -65,8 +65,8 @@ final class CodexAccountChangedCopyTests: XCTestCase {
 
     func testNoPollingWordInAnyForm() {
         var copy = [
-            DeltaLine.accountChangedLine(email: "name@example.com", planType: "team"),
-            DeltaLine.accountChangedLine(email: nil, planType: nil),
+            DeltaLine.accountChangedLine(tool: .codex, email: "name@example.com", planType: "team"),
+            DeltaLine.accountChangedLine(tool: .codex, email: nil, planType: nil),
         ]
         for change in [switched(email: "name@example.com", plan: "team"),
                        switched(email: nil, plan: nil)] {

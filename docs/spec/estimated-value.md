@@ -58,7 +58,7 @@ stated yardstick is read against the monthly plan fee.
 - **Always an estimate, in USD.** The figure is Kvotar's own arithmetic over a USD price list
   ([display semantics](display-semantics.md#rounding-and-number-forms): `Fmt.dollarValue`).
 - **Never called a cost.** The label is `Est. token value` or the section title
-  `LOCAL ACTIVITY · ESTIMATED VALUE`; never `Cost`
+  `Estimated token value` (subtitled `Local usage at published API rates · USD`, item 14); never `Cost`
   ([PATTERNS.md](../../PATTERNS.md#naming-conventions-baseline-4); `HistoryExperienceContractTests.testNoRenderedStringUsesRetiredVocabulary`).
   The ban is on "cost" as the figure's label or noun. Conditional wording that states the
   counterfactual, such as the hover card's "would have cost if you paid per token", may stay

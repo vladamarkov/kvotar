@@ -1,5 +1,6 @@
 import XCTest
 import KvotarCore
+import KvotarUI
 
 // STEP_140 (REV-77 / D-97): notification copy tests — every body says *left*. The presenter's
 // source file is compiled directly into this bundle (there is no app-hosted test target; this
@@ -14,14 +15,15 @@ final class UserNotificationPresenterTests: XCTestCase {
                           credits: Decimal? = nil, limitCents: Int? = nil,
                           currency: String? = nil,
                           episode: BlockEpisode? = nil,
-                          longLimit: LongLimitAssessment? = nil) -> NotificationDecision {
+                          longLimit: LongLimitAssessment? = nil,
+                          fiveHour: FiveHourAssessment? = nil) -> NotificationDecision {
         NotificationDecision(tool: tool, eventType: event, windowStart: 1_756_000_000,
                              copyVariant: variant, utilizationPct: util, runwayMinutes: runway,
                              resetsAt: resetsAt, primaryWindowSeconds: nil, deltaPct: delta,
                              model: nil, project: nil, surfaces: surfaces,
                              extraUsageUsedCredits: credits, extraUsageMonthlyLimit: limitCents,
                              extraUsageCurrency: currency,
-                             blockEpisode: episode, longLimit: longLimit)
+                             blockEpisode: episode, longLimit: longLimit, fiveHour: fiveHour)
     }
 
     private func title(_ d: NotificationDecision) -> String {
@@ -142,6 +144,50 @@ final class UserNotificationPresenterTests: XCTestCase {
         let b = body(decision(.overQuota, tool: .codex, util: 100,
                               resetsAt: Date().addingTimeInterval(45 * 60 + 5)))
         XCTAssertEqual(b, "0% left · Codex CLI will block new requests. Resets in 45 min.")
+    }
+
+    // The notification's `% left` rounds the same figure the popover shows: `100 − used`,
+    // rounded, not the used figure truncated first. At 85.8 % used the popover says 14%.
+    func testFractionalReadingRoundsLikeThePopover() {
+        let reset = Date().addingTimeInterval(11 * 60)
+        XCTAssertTrue(body(decision(.atRisk, util: 85.8, runway: 11.4, resetsAt: reset))
+            .hasPrefix("14% left · "), "85.8")
+        XCTAssertTrue(body(decision(.atRisk, util: 57.6, runway: 11.4, resetsAt: reset))
+            .hasPrefix("42% left · "), "57.6")
+    }
+
+    // Every body that prints the level prints the popover's own string for it, so the two can
+    // never round apart again (including the boundaries: just below one percent left, just above
+    // nothing used, and past the limit).
+    func testEveryLevelBodyPrintsThePopoversFigure() {
+        let reset = Date().addingTimeInterval(45 * 60 + 5)
+        for util in [85.8, 57.6, 99.6, 0.4, 104.3] {
+            let left = "\(Fmt.percentLeft(util)) left"
+            let bodies: [(String, String)] = [
+                ("at risk", body(decision(.atRisk, util: util, runway: 11.4, resetsAt: reset))),
+                ("bad timing", body(decision(.badTiming, util: util, resetsAt: reset))),
+                ("over quota", body(decision(.overQuota, variant: "case_3", util: util,
+                                             resetsAt: reset))),
+                ("over quota case 2", body(decision(.overQuota, variant: "case_2", util: util,
+                                                    resetsAt: reset, credits: 3.2))),
+                ("over quota Codex", body(decision(.overQuota, tool: .codex, util: util,
+                                                   resetsAt: reset))),
+                ("off machine Claude", body(decision(.offMachineBurn, util: util,
+                                                     resetsAt: reset))),
+                ("off machine Codex", body(decision(.offMachineBurn, tool: .codex, util: util,
+                                                    resetsAt: reset))),
+            ]
+            for (name, b) in bodies {
+                XCTAssertTrue(b.contains(left + " "), "\(name) at \(util): \(b)")
+            }
+        }
+    }
+
+    // The floor holds for a fractional reading past the limit.
+    func testFractionalOverQuotaStillSaysZeroLeft() {
+        let b = body(decision(.overQuota, variant: "case_3", util: 104.3,
+                              resetsAt: Date().addingTimeInterval(45 * 60 + 5)))
+        XCTAssertEqual(b, "0% left · hard block. Resets in 45 min.")
     }
 
     // Spec §4.1 event 6: `Likely Claude Desktop here, claude.ai, or another computer. [X]% left ·
@@ -289,19 +335,41 @@ final class UserNotificationPresenterTests: XCTestCase {
 
     // MARK: Event 9 — Limit nearly spent (UI Spec §4.1 event 9)
 
+    /// A five-hour window whose own clocks say its reset comes first.
+    private func fiveHour(_ outlook: FiveHourAssessment.Outlook, used: Double = 36,
+                          runway: Double? = nil) -> FiveHourAssessment {
+        FiveHourAssessment(usedPct: used, resetsAt: Date().addingTimeInterval(120 * 60),
+                           runwayMinutes: runway, outlook: outlook)
+    }
+
     func testNearlySpentWeeklyNamesWhatIsLeftAndHowLongTheWeekHasToRun() {
-        let d = decision(.limitNearlySpent, util: 36, longLimit: weekly(.nearlySpent))
+        let d = decision(.limitNearlySpent, util: 36, longLimit: weekly(.nearlySpent),
+                         fiveHour: fiveHour(.resetComesFirst))
         XCTAssertEqual(title(d), "Claude weekly nearly spent")
         let b = body(d)
         XCTAssertTrue(b.hasPrefix("8% of the weekly left, with 3 days until it resets "), b)
         XCTAssertTrue(b.hasSuffix("Your 5-hour window is fine."), b)
     }
 
-    /// The reassurance is dropped when it would be false — a reader at risk on both clocks must
-    /// not be told the short one is fine.
-    func testNearlySpentDropsTheReassuranceWhenTheFiveHourIsAlsoHot() {
-        let d = decision(.limitNearlySpent, util: 95, longLimit: weekly(.nearlySpent))
+    /// The reassurance is dropped when it would be false — the case the colour review found:
+    /// 70 % used, its reset 120 minutes out and a ten-minute runway. Under the old "under 90 %
+    /// used" test it read *fine*.
+    func testNearlySpentDropsTheReassuranceWhenTheFiveHourRunsOutFirst() {
+        let d = decision(.limitNearlySpent, util: 70, longLimit: weekly(.nearlySpent),
+                         fiveHour: fiveHour(.runsOutFirst, used: 70, runway: 10))
         XCTAssertFalse(body(d).contains("5-hour window is fine"), body(d))
+        let hot = decision(.limitNearlySpent, util: 95, longLimit: weekly(.nearlySpent),
+                           fiveHour: fiveHour(.unknown, used: 95))
+        XCTAssertFalse(body(hot).contains("5-hour window is fine"), body(hot))
+    }
+
+    /// No burn measured yet: nothing says the window is fine, so nothing is said.
+    func testNearlySpentSaysNothingAboutTheFiveHourWithoutEvidence() {
+        let d = decision(.limitNearlySpent, util: 20, longLimit: weekly(.nearlySpent),
+                         fiveHour: fiveHour(.unknown, used: 20))
+        XCTAssertFalse(body(d).contains("5-hour"), body(d))
+        let none = decision(.limitNearlySpent, util: 20, longLimit: weekly(.nearlySpent))
+        XCTAssertFalse(body(none).contains("5-hour"), body(none))
     }
 
     func testNearlySpentMonthlyNamesTheAmountAndWhoCanRaiseIt() {
@@ -342,7 +410,8 @@ final class UserNotificationPresenterTests: XCTestCase {
                                        periodSeconds: 7 * 86_400)
         // Even with a calm utilization on the decision, the sentence must not appear.
         for util in [92.0, 10.0] {
-            let d = decision(.limitNearlySpent, tool: .codex, util: util, longLimit: only)
+            let d = decision(.limitNearlySpent, tool: .codex, util: util, longLimit: only,
+                             fiveHour: fiveHour(.resetComesFirst))
             XCTAssertEqual(title(d), "Codex weekly nearly spent")
             let b = body(d)
             XCTAssertTrue(b.hasPrefix("8% of the weekly left, with 3 days until it resets "), b)

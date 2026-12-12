@@ -74,6 +74,33 @@ public enum LongLimitReading: Sendable, Equatable {
     }
 }
 
+/// What the time slot is saying, so the view can give the weekly its own ink and motion
+/// without reading it back out of a string.
+///
+/// - `plain`: the five-hour reset `↻…`, the urgent runway `◔~…`, a monthly day slot, `est`.
+/// - `weekly`: the **steady weekly slot** `wk30%` — a secondary weekly ahead of its pace, drawn in
+///   amber in place of the five-hour countdown for as long as the warning lasts (owner ruling
+///   2026-12-08). The five-hour countdown is still one click away in the popover.
+/// - `runway`: the urgent runway `◔~20m`, drawn in its tool's dot colour — red or amber — so
+///   the text says what the dot says (owner ruling 2026-12-08).
+public enum MenuBarSlotTone: Sendable, Equatable {
+    case plain
+    case weekly
+    case runway
+}
+
+/// The percentage's ink (owner ruling 2026-12-08). Red text belongs to the weekly's held shapes
+/// alone — `⚠wk 9%` and `⚠wk 0%` — so the colour of the words means "this week is nearly or
+/// wholly gone". Every other percentage, the monthly's `⚠mo` and a weekly-only plan's own
+/// `CX 9%` included, keeps ordinary ink; the dot carries the tier.
+public enum MenuBarPercentTone: Sendable, Equatable {
+    case plain
+    case alert
+    /// The percentage slot shows the account's currency symbol because usage credits are
+    /// confirmed paying (item 14). Drawn in the charging colour; spoken as charging.
+    case money
+}
+
 /// Menu-bar presentation for a single tool. Pure formatted values — no logic (Baseline §14).
 /// The §1.1 string grammar (`[dot] [prefix] [percentText] [timeSlot]`) is the canonical string
 /// form reused inside every display mode (D-29-3).
@@ -83,6 +110,7 @@ public enum LongLimitReading: Sendable, Equatable {
 /// - Null-window:     `percentText = "——"`,   `timeSlot = "est"` → `CX —— est`
 /// - Normal:          `percentText = "62%"`,  `timeSlot = "↻1h52m"` / `"◔~24m"`
 /// - Long-limit block: `percentText = "⚠wk 0%"`, `timeSlot = "↻3d"` (REV-97 §2.5 — STEP_198)
+/// - Steady weekly:   `percentText = "82%"`,  `timeSlot = "wk30%"`, `timeSlotTone = .weekly`
 ///
 /// `percentText` is **remaining** — `100 − utilization`, floored at 0 (REV-77 / D-97, §0.1 /
 /// §1.1); the conditions that pick a mode are still evaluated on utilization.
@@ -102,6 +130,38 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     /// reminder strings are a projection of it, so the bar's cycle and the episode's lifetime
     /// cannot be computed from two different readings.
     public let longLimits: LongLimitReading
+    /// What the time slot says — `.weekly` for the steady weekly slot, `.plain` otherwise.
+    public let timeSlotTone: MenuBarSlotTone
+    /// The percentage's ink — `.alert` (red) on the weekly's held shapes only.
+    public let percentTone: MenuBarPercentTone
+    /// The strings the slot column reserves its width against besides its own: on a reading whose
+    /// weekly could take the slot, the widest countdown and the widest weekly slot, on **both**
+    /// sides of the warning, so the item keeps one width from the countdown to the weekly slot
+    /// and back. Empty otherwise.
+    public let timeSlotReserve: [String]
+    /// Item 14: what the percentage slot read before the confirmed-charging replacement put the
+    /// currency symbol there — `nil` on every other render. Kept so the view model can take the
+    /// replacement back the moment its evidence ends between polls (the reading turns historical,
+    /// or the spent window passes its reset) without waiting for the next poll to rebuild the bar.
+    public var chargingUnderlay: ChargingUnderlay?
+
+    /// The quota reading under a confirmed-charging slot (see `chargingUnderlay`).
+    public struct ChargingUnderlay: Sendable, Equatable {
+        public let percentText: String
+        public let glyph: MoneyGlyph
+        public let percentTone: MenuBarPercentTone
+    }
+
+    /// This render with the charging replacement taken back: the percentage, its ink and the
+    /// held trailing glyph exactly as the quota reading drew them. Unchanged when not replaced.
+    public func withoutChargingReplacement() -> ToolMenuBarDisplay {
+        guard let under = chargingUnderlay else { return self }
+        return ToolMenuBarDisplay(prefix: prefix, dot: dot, percentText: under.percentText,
+                                  timeSlot: timeSlot, glyph: under.glyph,
+                                  moneySymbol: moneySymbol, longLimits: longLimits,
+                                  timeSlotTone: timeSlotTone, timeSlotReserve: timeSlotReserve,
+                                  percentTone: under.percentTone)
+    }
 
     /// The §2.1 reminder strings this tool cycles through while a long limit carries a warning
     /// tier — `CL ⚠wk 8%` — **most severe first** (REV-97 §2.3). Empty is the ordinary case:
@@ -122,7 +182,9 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     ///   render. Immediate.
     /// - `.live`, non-empty, and **not one of them reminds** — a **confirmed block** or an
     ///   **urgent** five-hour state that outranks the long limit. Immediate: a fade is a
-    ///   softening, and nothing about arriving at a block should be soft.
+    ///   softening, and nothing about arriving at a block should be soft. A steady weekly slot
+    ///   lands here too (owner ruling 2026-12-08): it reminds about nothing, so it has no phase
+    ///   to fade into, and its onset is marked by its own pulse instead.
     /// - everything else, `.live([])` recovery included. Animated.
     public var transition: MenuBarRender.TextLine.Transition {
         guard case let .live(statuses) = longLimits else { return .immediate }
@@ -132,7 +194,9 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
 
     public init(prefix: String, dot: StatusDot, percentText: String, timeSlot: String?,
                 glyph: MoneyGlyph = .none, moneySymbol: String = "$",
-                longLimits: LongLimitReading = .unknown) {
+                longLimits: LongLimitReading = .unknown,
+                timeSlotTone: MenuBarSlotTone = .plain, timeSlotReserve: [String] = [],
+                percentTone: MenuBarPercentTone = .plain) {
         self.prefix = prefix
         self.dot = dot
         self.percentText = percentText
@@ -140,6 +204,9 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
         self.glyph = glyph
         self.moneySymbol = moneySymbol
         self.longLimits = longLimits
+        self.timeSlotTone = timeSlotTone
+        self.percentTone = percentTone
+        self.timeSlotReserve = timeSlotReserve
     }
 
     /// The full §1.1 string, e.g. `CL 38% ↻1h52m` (the dot and the §1.6 money glyph are rendered
@@ -175,9 +242,41 @@ public struct MenuBarRender: Sendable, Equatable {
             case immediate
         }
 
+        /// The steady string's three columns, kept apart so the view can line the percentages
+        /// and the slots of both rows up, and give the steady weekly slot its own ink and pulse
+        /// without touching the percentage beside it. `steady` is always these joined by spaces.
+        public struct Fields: Sendable, Equatable {
+            public let prefix: String
+            public let percent: String
+            public let slot: String?
+            public let slotTone: MenuBarSlotTone
+            public let percentTone: MenuBarPercentTone
+            /// The strings the slot column reserves its width against besides its own
+            /// (`ToolMenuBarDisplay.timeSlotReserve`).
+            public let slotReserve: [String]
+
+            public init(prefix: String, percent: String, slot: String?,
+                        slotTone: MenuBarSlotTone = .plain, slotReserve: [String] = [],
+                        percentTone: MenuBarPercentTone = .plain) {
+                self.prefix = prefix
+                self.percent = percent
+                self.slot = slot
+                self.slotTone = slotTone
+                self.percentTone = percentTone
+                self.slotReserve = slotReserve
+            }
+        }
+
         /// The ordinary string for this reading: `CL 64% ↻3h46m`. Also the whole line in every
         /// state that does not remind, which is nearly all of them.
         public let steady: String
+        /// `steady` as columns, or `nil` for a line built from a bare string (previews, tests).
+        public let fields: Fields?
+        /// When the steady weekly slot's onset pulse ends — an **absolute** instant taken from the
+        /// warning's episode, so a poll, a popover open or a runway override that re-renders the
+        /// row cannot restart it; a late paint only shortens it. Set by the schedule, never by
+        /// the formatter, and only for an episode known to be new.
+        public let pulseUntil: Date?
         /// Every reminder this line can show, most severe first (§2.3). Empty = no cycle.
         public let reminders: [String]
         /// Which phase is drawn now — `nil` is steady, otherwise an index into `reminders`.
@@ -213,7 +312,8 @@ public struct MenuBarRender: Sendable, Equatable {
 
         public init(steady: String, reminders: [String] = [], reminderIndex: Int? = nil,
                     dot: StatusDot? = nil, glyph: MoneyGlyph = .none,
-                    moneySymbol: String = "$", transition: Transition = .animated) {
+                    moneySymbol: String = "$", transition: Transition = .animated,
+                    fields: Fields? = nil, pulseUntil: Date? = nil) {
             self.steady = steady
             self.reminders = reminders
             self.reminderIndex = reminderIndex
@@ -221,7 +321,12 @@ public struct MenuBarRender: Sendable, Equatable {
             self.glyph = glyph
             self.moneySymbol = moneySymbol
             self.transition = transition
+            self.fields = fields
+            self.pulseUntil = pulseUntil
         }
+
+        /// Whether the steady weekly slot is what this line shows right now.
+        public var showsWeeklySlot: Bool { reminderIndex == nil && fields?.slotTone == .weekly }
 
         /// What VoiceOver reads for this row — **the warning in both phases** (REV-97 §2.8 —
         /// STEP_199).
@@ -240,6 +345,7 @@ public struct MenuBarRender: Sendable, Equatable {
             var parts = [Self.spoken(text)]
             if let dot { parts.append(dot.accessibilityStatusWord) }
             if reminderIndex == nil { parts.append(contentsOf: reminders.map(Self.spoken)) }
+            if fields?.percentTone == .money { parts.append("extra usage charging") }
             switch glyph {
             case .none:     break
             case .armed:    parts.append("extra usage may start")
@@ -254,6 +360,7 @@ public struct MenuBarRender: Sendable, Equatable {
             var out = text
             for (glyph, word) in [("CL ", "Claude "), ("CX ", "Codex "),
                                   ("⚠wk ", "weekly limit "), ("⚠mo ", "monthly limit "),
+                                  (" wk", " weekly limit "),
                                   ("◔~", "runs out in about "), ("↻", "resets in "),
                                   ("——", "unknown"), ("––", "unknown"), ("…", "loading")] {
                 out = out.replacingOccurrences(of: glyph, with: word)
@@ -266,7 +373,15 @@ public struct MenuBarRender: Sendable, Equatable {
         /// was built.
         public func showingReminder(_ index: Int?) -> TextLine {
             TextLine(steady: steady, reminders: reminders, reminderIndex: index,
-                     dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition)
+                     dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition,
+                     fields: fields, pulseUntil: pulseUntil)
+        }
+
+        /// This line with the steady weekly slot's onset pulse ending at `until`.
+        public func pulsing(until: Date?) -> TextLine {
+            TextLine(steady: steady, reminders: reminders, reminderIndex: reminderIndex,
+                     dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition,
+                     fields: fields, pulseUntil: until)
         }
     }
 
@@ -322,6 +437,15 @@ public struct MenuBarRender: Sendable, Equatable {
         guard case .tools(let lines) = content, lines.indices.contains(lineIndex) else { return self }
         var updated = lines
         updated[lineIndex] = lines[lineIndex].showingReminder(index)
+        return MenuBarRender(lines: updated)
+    }
+
+    /// A copy with one line's steady weekly slot pulsing until `until` — the schedule's other
+    /// write, beside `showingReminder`. An out-of-range line is a no-op for the same reason.
+    public func pulsing(until: Date?, on lineIndex: Int) -> MenuBarRender {
+        guard case .tools(let lines) = content, lines.indices.contains(lineIndex) else { return self }
+        var updated = lines
+        updated[lineIndex] = lines[lineIndex].pulsing(until: until)
         return MenuBarRender(lines: updated)
     }
 }

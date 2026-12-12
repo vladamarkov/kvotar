@@ -69,7 +69,7 @@ final class DisplayFormatterLowAllowanceTests: XCTestCase {
         let display = codex(goSnapshot(), state: .elevated, forecast: liveForecast(), now: goNow)
         XCTAssertEqual(display.header?.accountBurn?.isApplicable, false,
                        "a rate we have failed to model must not be stated — the line does not render")
-        XCTAssertEqual(display.header?.notSeenLocally?.isApplicable, false)
+        XCTAssertNil(display.localActivity?.elsewhere, "no estimate on this shape, in any period")
     }
 
     func testVerdictIsNotRenderedOnTheShape() {

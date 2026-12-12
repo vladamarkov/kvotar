@@ -16,7 +16,8 @@ public actor ClaudeSourceResolver {
     private let unchanged: @Sendable (Data) -> Bool
     private let readKey: @Sendable (Bool) -> ClaudeAppKeyRead
     private let load: @Sendable () async throws -> ClaudeAppBinding
-    private let save: @Sendable (ClaudeAppBinding, Bool) async throws -> Void
+    /// Saves the binding; the account is set when the binding replaced another account's.
+    private let save: @Sendable (ClaudeAppBinding, AccountKey?) async throws -> Void
     private let now: @Sendable () -> Date
     private var binding = ClaudeAppBinding()
     private var loaded = false
@@ -26,11 +27,26 @@ public actor ClaudeSourceResolver {
     private var status = ClaudeAppConnection()
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// A profile 429 met during Connect, which has no poll to end, and when its wait ends. The
+    /// next `resolve` throws it before sending anything, with only the wait still left, so the
+    /// poll that follows the click waits until the deadline the endpoint asked for and no longer.
+    /// A stated wait is capped once, here, by the policy's cap for a first refusal, so the
+    /// deadline the poll driver stores is the one every later step keeps. No deadline (`until`
+    /// nil) is a 429 with a zero or missing wait: the next poll still ends as that refusal, and
+    /// takes the plain retry with no hold stored.
+    private var pendingProfile429: (error: AccountAdapterError, until: Date?)?
+
+    /// The end of the wait a profile 429 met during Connect asked for, while it has not ended.
+    public var connectWaitUntil: Date? {
+        guard let pending = pendingProfile429, case .rateLimited = pending.error,
+              let until = pending.until, until > now() else { return nil }
+        return until
+    }
 
     public init(code: any ClaudeTokenProvider, fetcher: any HTTPFetcher,
                 detector: ClaudeAppDetector,
                 load: @escaping @Sendable () async throws -> ClaudeAppBinding,
-                save: @escaping @Sendable (ClaudeAppBinding, Bool) async throws -> Void,
+                save: @escaping @Sendable (ClaudeAppBinding, AccountKey?) async throws -> Void,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.code = code; self.fetcher = fetcher
         self.detector = { detector.detect() }
@@ -46,7 +62,7 @@ public actor ClaudeSourceResolver {
          unchanged: @escaping @Sendable (Data) -> Bool,
          readKey: @escaping @Sendable (Bool) -> ClaudeAppKeyRead,
          load: @escaping @Sendable () async throws -> ClaudeAppBinding = { .init() },
-         save: @escaping @Sendable (ClaudeAppBinding, Bool) async throws -> Void = { _, _ in },
+         save: @escaping @Sendable (ClaudeAppBinding, AccountKey?) async throws -> Void = { _, _ in },
          now: @escaping @Sendable () -> Date) {
         self.code = code; self.fetcher = fetcher; self.detector = detector
         self.readConfig = readConfig; self.unchanged = unchanged; self.readKey = readKey
@@ -55,19 +71,39 @@ public actor ClaudeSourceResolver {
 
     public var connection: ClaudeAppConnection { status }
 
-    func credentialChanged(baseline: String?) async -> Bool {
+    /// The token each source last handed to a poll, in memory only. A hold compares a source's
+    /// fresh token with that source's own baseline, never Claude Code's with the Claude app's.
+    private var baselines: [QuotaSource: String] = [:]
+    /// The source the last poll used; nil until one has (a hold restored at launch).
+    private var polledSource: QuotaSource?
+
+    /// True when the source the last poll used now holds a different, unexpired token. Zero
+    /// network, no dialog. A source with no baseline yet (after a relaunch) takes its fresh token
+    /// as the baseline and the answer for it is false. Before any poll, each source is watched
+    /// against its own baseline.
+    func credentialChanged() async -> Bool {
         await enter(); defer { leave() }
-        guard let baseline else { return false }
         do {
             try await restore()
-            if binding.identityDigest == nil {
-                guard case .available(let value) = try code.readOutcome() else { return false }
-                return value.accessToken != baseline && !ClaudeAccountAdapter.isCredentialExpired(value, now: now())
+            var fresh: [QuotaSource: ClaudeCredential] = [:]
+            if polledSource != .claudeApp, case .available(let value) = try code.readOutcome() {
+                fresh[.oauth] = value
             }
-            guard !binding.permissionDenied, !binding.requiresReconnect,
-                  detector().canConnect, let selected = try await candidate(allowInteraction: false),
-                  selected.identity.digest == binding.identityDigest else { return false }
-            return selected.credential.accessToken != baseline
+            if polledSource != .oauth, binding.identityDigest != nil, !binding.permissionDenied,
+               !binding.requiresReconnect, detector().canConnect,
+               let selected = try await candidate(allowInteraction: false),
+               selected.identity.digest == binding.identityDigest {
+                fresh[.claudeApp] = selected.credential
+            }
+            var changed = false
+            for (source, credential) in fresh {
+                guard let baseline = baselines[source] else {
+                    baselines[source] = credential.accessToken; continue
+                }
+                if credential.accessToken != baseline,
+                   !ClaudeAccountAdapter.isCredentialExpired(credential, now: now()) { changed = true }
+            }
+            return changed
         } catch { return false }
     }
 
@@ -81,9 +117,9 @@ public actor ClaudeSourceResolver {
     private func restore() async throws {
         if !loaded { binding = try await load(); loaded = true }
     }
-    private func persist(_ next: ClaudeAppBinding, rebound: Bool = false) async throws {
+    private func persist(_ next: ClaudeAppBinding, reboundTo: AccountKey? = nil) async throws {
         guard next != binding else { return }
-        try await save(next, rebound)
+        try await save(next, reboundTo)
         binding = next
     }
 
@@ -102,7 +138,18 @@ public actor ClaudeSourceResolver {
             var next = binding; next.permissionDenied = false; next.connectionRequested = true
             try await persist(next)
             guard let selected = try await candidate(allowInteraction: true) else { return }
-            guard let profile = await verifiedProfile(selected.credential),
+            let checked: ClaudeProfileResponse?
+            do { checked = try await verifiedProfile(selected.credential, source: .claudeApp) }
+            catch let error as AccountAdapterError {
+                var until: Date?
+                if case .rateLimited(let retryAfter, _) = error, retryAfter > 0 {
+                    let wait = min(TimeInterval(retryAfter), PollBackoffPolicy.retryAfterCap)
+                    until = now().addingTimeInterval(wait)
+                }
+                pendingProfile429 = (error, until)
+                throw error
+            }
+            guard let profile = checked,
                   identity(profile) == selected.identity else {
                 status.state = .unreadable; return
             }
@@ -111,7 +158,11 @@ public actor ClaudeSourceResolver {
             }
             let digest = selected.identity.digest
             let rebound = binding.identityDigest.map { $0 != digest } ?? false
-            try await persist(.init(identityDigest: digest, connectionRequested: true), rebound: rebound)
+            let account = ClaudeAccountAdapter.accountKey(
+                accountUuid: selected.identity.account.uuidString,
+                organizationUuid: selected.identity.organization.uuidString)
+            try await persist(.init(identityDigest: digest, connectionRequested: true),
+                              reboundTo: rebound ? account : nil)
             proof = (selected, profile); codeProof = nil
             status = .init(state: .connected, gate: true, appPresent: true, codeAbsent: true, usingApp: true)
         } catch { status.state = .unreadable }
@@ -119,6 +170,25 @@ public actor ClaudeSourceResolver {
 
     func resolve() async throws -> Resolved? {
         await enter(); defer { leave() }
+        if let pending = pendingProfile429 {
+            pendingProfile429 = nil
+            guard case .rateLimited(_, let details) = pending.error else { throw pending.error }
+            guard let until = pending.until else {
+                throw AccountAdapterError.rateLimited(retryAfter: 0, details: details)
+            }
+            let left = Int(until.timeIntervalSince(now()).rounded(.up))
+            // A wait that has ended asks for nothing: the poll goes ahead.
+            if left > 0 { throw AccountAdapterError.rateLimited(retryAfter: left, details: details) }
+        }
+        let resolved = try await selectSource()
+        if let resolved {
+            baselines[resolved.source] = resolved.credential.accessToken
+            polledSource = resolved.source
+        }
+        return resolved
+    }
+
+    private func selectSource() async throws -> Resolved? {
         try await restore()
         let presence = detector()
         let cli: ClaudeCodeCredentialRead
@@ -165,7 +235,10 @@ public actor ClaudeSourceResolver {
         if let cli = codeCredential {
             let checked: ClaudeProfileResponse?
             if let cached = codeProof, cached.0 == cli { checked = cached.1 }
-            else { checked = await verifiedProfile(cli); if let checked { codeProof = (cli, checked) } }
+            else {
+                checked = try await verifiedProfile(cli, source: .oauth)
+                if let checked { codeProof = (cli, checked) }
+            }
             if let checked, identity(checked)?.digest == binding.identityDigest,
                !ClaudeAccountAdapter.isCredentialExpired(cli, now: now()) {
                 status.usingApp = false; status.state = .connected
@@ -185,7 +258,8 @@ public actor ClaudeSourceResolver {
         let profile: ClaudeProfileResponse
         if let cached = proof, cached.0 == selected { profile = cached.1 }
         else {
-            guard let verified = await verifiedProfile(selected.credential) else {
+            guard let verified = try await verifiedProfile(selected.credential,
+                                                           source: .claudeApp) else {
                 status.state = .unreadable; throw unavailable()
             }
             guard identity(verified) == selected.identity,
@@ -262,12 +336,28 @@ public actor ClaudeSourceResolver {
         }
     }
 
-    private func verifiedProfile(_ credential: ClaudeCredential) async -> ClaudeProfileResponse? {
+    /// The credential's verified profile, or nil when there is none to be had. A 429 throws what
+    /// `ClaudeAccountAdapter.profile429` makes of it, so the poll stops there and no other
+    /// request (the Claude app's, after Claude Code's) follows it. The refused token becomes its
+    /// source's baseline and the source the one watched, as a polled token does: the wait that
+    /// follows is that token's, and it is no rotation when the wait ends.
+    private func verifiedProfile(_ credential: ClaudeCredential,
+                                 source: QuotaSource) async throws -> ClaudeProfileResponse? {
         guard !ClaudeAccountAdapter.isCredentialExpired(credential, now: now()) else { return nil }
+        let bytes: Data, response: HTTPURLResponse
         do {
-            let (bytes, response) = try await fetcher.get(ClaudeAccountAdapter.profileURL,
+            (bytes, response) = try await fetcher.get(ClaudeAccountAdapter.profileURL,
                 headers: ["Authorization": "Bearer \(credential.accessToken)",
                           "anthropic-beta": ClaudeAccountAdapter.profileBetaHeader])
+        } catch { return nil }
+        if response.statusCode == 429 {
+            baselines[source] = credential.accessToken
+            polledSource = source
+            throw ClaudeAccountAdapter.profile429(response, data: bytes,
+                                                  token: credential.accessToken,
+                                                  expiresAt: credential.expiresAt, now: now())
+        }
+        do {
             guard (200...299).contains(response.statusCode) else { return nil }
             let profile = try JSONDecoder().decode(ClaudeProfileResponse.self, from: bytes)
             guard identity(profile) != nil else { return nil }

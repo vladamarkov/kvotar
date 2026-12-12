@@ -991,4 +991,37 @@ final class HistoryReportReaderTests: XCTestCase {
         XCTAssertGreaterThan(codex.modelValues.first?.value ?? 0, 0,
                              "the nil-model Codex row prices at the codex fallback rate")
     }
+
+    // MARK: - Worktrees (docs/spec/local-usage.md, "Worktrees")
+
+    /// History groups by the same effective project as the popover: the worktree session's
+    /// tokens sit in the repository's row, in the period rows, the day rows and the session
+    /// labels; past `.claude/worktrees` rows regroup by text alone.
+    func testWorktreeSessionsJoinTheirRepositoryInEveryHistoryView() async throws {
+        let repo = "/u/repo"
+        var wt = event(session: "wt", key: "w", project: "/private/tmp/kvotar-factory/x", daysAgo: 1,
+                       input: 2_000)
+        wt.projectRoot = repo
+        let (reader, _) = try await makeReader([
+            event(session: "direct", key: "d", project: repo, daysAgo: 1),
+            wt,
+            event(session: "builtin", key: "b", project: repo + "/.claude/worktrees/feature",
+                  daysAgo: 1),
+            event(session: "other", key: "o", project: "/u/other", daysAgo: 1, input: 2_500),
+        ])
+        let report = await reader.report(now: now)
+        let claude = try XCTUnwrap(report.tools.first { $0.tool == .claude })
+        XCTAssertEqual(claude.projects.map(\.name), [repo, "/u/other"])
+        XCTAssertEqual(claude.projects.first?.sessions, 3)
+        XCTAssertEqual(claude.projects.first?.tokens, 1_100 + 2_100 + 1_100)
+        XCTAssertEqual(claude.projects.reduce(0) { $0 + $1.tokens }, claude.totalTokens)
+        XCTAssertEqual(claude.topSessions.first { $0.sessionId == "wt" }?.project, repo)
+        XCTAssertEqual(claude.topSessions.first { $0.sessionId == "builtin" }?.project, repo)
+
+        let calendar = Calendar.current
+        let target = calendar.startOfDay(for: now.addingTimeInterval(-86_400))
+        let day = try XCTUnwrap(claude.days.first { calendar.isDate($0.start, inSameDayAs: target) })
+        XCTAssertEqual(day.projects.first?.project, repo)
+        XCTAssertEqual(day.projects.first?.tokens, 4_300)
+    }
 }

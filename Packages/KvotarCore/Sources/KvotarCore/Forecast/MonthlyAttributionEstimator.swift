@@ -75,17 +75,28 @@ public actor MonthlyAttributionEstimator {
     private let store: SQLiteStore?
     private var states: [Tool: AccumState] = [:]
     private var loaded: Set<Tool> = []
+    /// The read from storage in progress for a tool. Every caller that arrives meanwhile waits
+    /// for this one read rather than starting from an empty state.
+    private var pendingLoads: [Tool: Task<AccumState?, Never>] = [:]
+    /// Raised by each `resetAccount`: a read that lands under another value was for the account
+    /// before and is not installed.
+    private var generations: [Tool: Int] = [:]
+    /// Tests only: runs after a read from storage returns and before it is installed.
+    private var beforeLoadLands: (@Sendable () async -> Void)?
+    func setBeforeLoadLandsForTesting(_ hook: (@Sendable () async -> Void)?) {
+        beforeLoadLands = hook
+    }
 
     public init(store: SQLiteStore? = nil) {
         self.store = store
     }
 
-    /// The account each tool's accumulator belongs to (decision record 0006); nil for a tool
-    /// that names none.
+    /// The account each tool's accumulator belongs to (decision record 0006); nil before the
+    /// tool's account is proven.
     private var accounts: [Tool: AccountKey] = [:]
 
     /// The accumulator's `settings` key. One account's running split is never another's, so a
-    /// tool that names its account gets the account key as a suffix.
+    /// proven account gets the account key as a suffix.
     private func key(_ tool: Tool) -> String {
         AccountKey.settingsKey("monthly_attrib_accum_\(tool.rawValue)", account: accounts[tool])
     }
@@ -96,6 +107,8 @@ public actor MonthlyAttributionEstimator {
         accounts[tool] = account
         states[tool] = nil
         loaded.remove(tool)
+        pendingLoads[tool] = nil
+        generations[tool, default: 0] += 1
     }
 
     // MARK: - Record
@@ -111,9 +124,20 @@ public actor MonthlyAttributionEstimator {
     ///     (`AttributionEngine.localValuePerMin` over `now − idleGap … now`). Used only as the
     ///     idle-vs-active discriminator for *this* interval; the 8-minute lookback matches the
     ///     liveness gap so a long turn (which writes no JSONL mid-turn) isn't misread as idle.
+    ///
+    /// A reading belongs to the account the accumulator pointed at when `record` began. When a
+    /// `resetAccount` lands while it waits for the stored state, the reading is dropped and nil
+    /// returned: it is never folded into, or stored under, the next account.
+    ///
+    /// `attributes` false advances the high-water mark without classifying the rise: it stays
+    /// in Unattributed (an interval whose local burn is not known, such as one a running owner
+    /// pass spans).
     public func record(tool: Tool, cycleReset: Date?, usedAmount: Double?,
-                       localValueLast8Min: Double?, now: Date = Date()) async -> MonthlyAttribution? {
+                       localValueLast8Min: Double?, attributes: Bool = true,
+                       now: Date = Date()) async -> MonthlyAttribution? {
+        let generation = generations[tool, default: 0]
         await loadIfNeeded(tool)
+        guard generations[tool, default: 0] == generation else { return nil }
 
         guard let usedAmount, let cycleReset else {
             return states[tool].map(Self.attribution(from:))
@@ -126,7 +150,7 @@ public actor MonthlyAttributionEstimator {
         if var state = states[tool],
            abs(state.cycleResetUnix - resetUnix) <= Self.resetJitterToleranceUnix {
             let delta = max(0, usedAmount - state.lastUsedAmount)
-            if delta > 0 {
+            if delta > 0, attributes {
                 if (localValueLast8Min ?? 0) > 0 {
                     state.localCumAmount += delta    // local active this interval
                 } else {
@@ -162,14 +186,35 @@ public actor MonthlyAttributionEstimator {
 
     // MARK: - Persistence (settings KV; no migration)
 
+    /// Loads the tool's stored state once per account. A tool counts as loaded only when its
+    /// read has landed; a read that lands after a `resetAccount` is dropped and the new account's
+    /// state is read instead.
     private func loadIfNeeded(_ tool: Tool) async {
-        guard !loaded.contains(tool) else { return }
-        loaded.insert(tool)
-        guard let store else { return }
-        guard let raw = (try? await store.readSetting(key: key(tool))) ?? nil,
-              let data = raw.data(using: .utf8),
-              let state = try? JSONDecoder().decode(AccumState.self, from: data) else { return }
-        states[tool] = state
+        while !loaded.contains(tool) {
+            let generation = generations[tool, default: 0]
+            let load: Task<AccumState?, Never>
+            if let pending = pendingLoads[tool] {
+                load = pending
+            } else {
+                let store = self.store, key = key(tool)
+                load = Task { await Self.read(store, key: key) }
+                pendingLoads[tool] = load
+            }
+            let state = await load.value
+            await beforeLoadLands?()
+            guard generations[tool, default: 0] == generation else { continue }
+            pendingLoads[tool] = nil
+            if !loaded.contains(tool) {
+                states[tool] = state
+                loaded.insert(tool)
+            }
+        }
+    }
+
+    private static func read(_ store: SQLiteStore?, key: String) async -> AccumState? {
+        guard let store, let raw = (try? await store.readSetting(key: key)) ?? nil,
+              let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AccumState.self, from: data)
     }
 
     private func persist(_ tool: Tool) async {

@@ -1,6 +1,6 @@
 ---
-summary: How Kvotar reads a Claude account — the three calls it makes and what each sends, how the usage response becomes a reading (the five-hour and weekly windows, reset de-jitter, unreadable resets, model-scoped weekly limits), how Pro/Max, Team and Enterprise seats are told apart, and how extra usage, monthly spend and the prepaid wallet are decoded.
-read_when: Changing ClaudeAccountAdapter or ClaudeResponses (ClaudeUsageResponse, ClaudeProfileResponse, PrepaidCreditsResponse); what a Claude field maps to in QuotaSnapshot; the five_hour / seven_day / limits[] / extra_usage / spend decoding; reset de-jitter; the plan string; prepaid eligibility or the 401/403 latch; the headers sent to api.anthropic.com; or adding a Claude fixture.
+summary: How Kvotar reads a Claude account — the three calls it makes and what each sends, how the usage response becomes a reading (the five-hour and weekly windows, reset de-jitter, unreadable resets, model-scoped weekly limits, the weekly split by product), how Pro/Max, Team and Enterprise seats are told apart, and how extra usage, monthly spend and the prepaid wallet are decoded.
+read_when: Changing ClaudeAccountAdapter or ClaudeResponses (ClaudeUsageResponse, ClaudeProfileResponse, PrepaidCreditsResponse); what a Claude field maps to in QuotaSnapshot; whose account a Claude reading is and how the profile proves it; the five_hour / seven_day / limits[] / seven_day_breakdown / extra_usage / spend decoding; reset de-jitter; the plan string; prepaid eligibility or the 401/403 latch; the headers sent to api.anthropic.com; or adding a Claude fixture.
 ---
 
 # Claude account
@@ -85,6 +85,55 @@ profile-checked. These requests use the existing profile endpoint and headers. T
 serializes connection and selection; a connection change invalidates an in-flight quota result.
 Selection, consent and persistence are specified in [credentials](credentials.md#the-claude-app-connection).
 
+## Whose reading it is
+
+**A reading is returned only with a proven owner** ([decision 0006](../decisions/0006-accounts.md)).
+Every Claude snapshot carries `accountKey`; a reading whose owner is not proven is never returned,
+the poll fails with `ownerNotEstablished` instead, and nothing of it is stored or compared
+([quota readings](quota-readings.md#a-reading-has-an-owner)). A Claude account is one login in one
+organisation. Reason: one login can belong to several organisations, and a switch would otherwise
+land in one history and forecast.
+
+**The owner is the account the profile of the reading's token names**: `account.uuid` and
+`organization.uuid`, as `AccountKey.identified(tool: .claude, …)` of their lower-case UUID form
+(`ClaudeAccountAdapter.accountKey(accountUuid:organizationUuid:)`). The adapter keeps one pair in
+memory, the current token and its owner, email and plan (`TokenIdentity`); nothing about the token
+is stored. The Claude app source hands over the profile it verified
+([Claude app profile proof](#claude-app-profile-proof)), so its readings carry that owner with no
+call of their own. (Tests `testOwnerComesFromTheProfile`, `testKeyIsTheSameWhateverTheCaseOfTheIds`,
+`testOneLoginInTwoOrganisationsGivesTwoKeys`, `testSameTokenKeepsItsOwnerWithNoCall`,
+`testTokenRotationOnOneAccountKeepsTheKey`, `testAToBToAEachReadingNamesItsOwnAccount`,
+`ClaudeAppSourceTests.testAppSourceReadingCarriesTheVerifiedOwner`)
+
+**What one profile call settles about its token** (`fetchProfileIfNeeded`, `ProfileOutcome`):
+
+| Profile answer | The token's readings | Asked again |
+|---|---|---|
+| 2xx naming a valid account and organisation UUID | That account's | No, while the token stays the current one |
+| 401 or 403 (for example a token without the profile scope) | The "account not identified" mode (`AccountKey.unidentified`): one unnamed account, one history, no email | No, for that token |
+| 429 | A refused poll under the polling rules, recorded for the profile endpoint ([polling](polling.md#claudes-secondary-calls)) | After the wait |
+| Network error, any other status, a body that does not decode, missing or non-UUID ids | Not proven: the poll fails as "owner not established" | Yes, on the next warm poll |
+
+A new token on a cold poll has no owner yet either: the profile waits one cadence, and the next
+warm poll reads it. The cold-poll clock advances on such a poll, so the next one is warm.
+(Tests `testNewTokenOnAColdPollWaitsForTheNextPoll`, `testUnreachableProfileWaitsAndIsAskedAgain`,
+`testAnswerThatIsNotAUsableProfileWaitsAndTheSameTokenRecovers`,
+`testRefusedProfileIsTheUnidentifiedModeAndIsNotAskedAgain`, `testProfileWithNoOrganisationIsNotProven`)
+Reason for the refused mode: a token that may never read its profile would otherwise lose the
+Claude reading entirely. Reason for asking again after a failure that may pass: until it answers,
+the token's readings have no owner and are not used.
+
+**Labels and money follow the owner.** The email and plan shown are the owner's own; the email in
+`~/.claude.json` is used only when that file names the same account and organisation. The owner
+check runs before the credits cache is touched, and the credits cache and the prepaid wallet
+belong to the owner they were read for, so another account's amount is never shown. (Tests
+`testNameTravelsWithItsOwner`, `testRefusedProfileAfterANamedAccountBorrowsNoName`,
+`testLocalConfigEmailOnlyForTheAccountItNames`, `testUnprovenReadingLeavesTheCreditsCacheAlone`,
+`testPrepaidWalletIsTheOwnersOwn`, `testCachedCreditsAreTheOwnersOwn`)
+
+**No raw id is stored or logged.** Only the digest reaches the database; a failed profile or
+prepaid request is logged by error domain and code only. (Test `testNoRawIdInTheLogOrAnyTable`)
+
 ## From the usage response to a reading
 
 **One usage response becomes one reading** (`QuotaSnapshot`, tool `.claude`, source `.oauth` for Claude Code or `.claudeApp` for the Claude app).
@@ -97,6 +146,7 @@ Selection, consent and persistence are specified in [credentials](credentials.md
 | Secondary used percent, reset | `seven_day.utilization`, `seven_day.resets_at` | Reset de-jittered. No width set: the shared seven-day fallback applies |
 | Rate limit reached | Primary used percent ≥ 100 | `nil` with no five-hour percent |
 | Model allowances | `limits[]`, kind `weekly_scoped` | [Model-scoped weekly limits](#model-scoped-weekly-limits) |
+| Weekly split by product | `seven_day_breakdown` | [The weekly split by product](#the-weekly-split-by-product) |
 | Extra usage, monthly limit, prepaid wallet | `extra_usage`, `spend`, the prepaid call | [Money fields](#money-fields-decoding-only) |
 | Null-window source | `provider` when `five_hour` is absent or `null` | Diagnostics only |
 | Email, plan | The profile, with fallbacks | [Profile, plan and account kind](#profile-plan-and-account-kind) |
@@ -139,20 +189,60 @@ every poll. Model-scoped resets are not de-jittered (Known gaps).
   `omelette_promotional`, `nimbus_quill`) are never declared.
 - **Strict:** `five_hour`, `seven_day`, `extra_usage`. Each may be absent, but a present value of
   the wrong shape fails the whole poll.
-- **Lenient:** `spend`, `member_dashboard_available`, `limits`. A shape Kvotar does not expect
-  becomes `nil` and the poll survives. Each is all-or-nothing: one malformed `limits[]` entry drops
-  the whole array, with no log line. (`ClaudeUsageResponse.init(from:)`; tests
+- **Lenient:** `spend`, `member_dashboard_available`, `limits`, `seven_day_breakdown`. A shape
+  Kvotar does not expect becomes `nil` and the poll survives. Each is all-or-nothing: one malformed `limits[]` entry drops
+  the whole array, with no log line. `seven_day_breakdown` is the exception: its rows decode one
+  by one ([below](#the-weekly-split-by-product)). (`ClaudeUsageResponse.init(from:)`; tests
   `testLimitsUnexpectedShapeDegradesNeverFailsPoll`,
   `testSpendUnexpectedShapeDegradesToNilNeverFailsPoll`)
 
 Reason: one strict field once made a whole provider response undecodable. Fields that arrived
 later, without notice, get the lenient decode.
 
+## The weekly split by product
+
+`seven_day_breakdown` divides the weekly limit's use by product: `as_of`, `window_started_at`
+and `rows`, each row with `key`, `display_name`, `percent` (the product's share of the week's
+use) and `percent_of_limit` (its points of the weekly limit). The provider documents none of it.
+The reading carries it as `QuotaSnapshot.weeklySplit`; whether it is saved, and for which
+window, is [usage breakdown](usage-breakdown.md#claudes-saved-split)'s. No new request is made.
+(`ClaudeAccountAdapter.weeklySplit(from:)`, `ClaudeUsageResponse.SevenDayBreakdown`)
+
+- **Decoded on its own.** A missing value, or one of an unexpected shape (a string, `rows` that
+  is not a list), gives no split, never fails the poll and never touches the windows: the windows
+  are mapped exactly as without it. (Tests
+  `testBreakdownAsAStringNeverFailsThePollOrTouchesTheWindows`,
+  `testBreakdownWhoseRowsAreNotAListNeverFailsThePollOrTouchesTheWindows`)
+- **Every field is optional, and rows decode one by one.** A row of an unexpected shape is
+  dropped and its siblings are kept; so is a row with neither a key nor a display name (an
+  empty string counts as none). No row left means no split. (Test
+  `testABadRowIsDroppedAndTheGoodOnesKept`)
+- **Both percentages are kept as sent.** The older shape carried `percent` alone; such a row has
+  no figure for the limit, and none is invented. (Tests
+  `testBreakdownMapsBothPercentagesAndItsHeader`, `testShareOnlyBreakdownHasNoFigureForTheLimit`)
+- **Each date decodes on its own and parses like a reset.** A `window_started_at` or `as_of`
+  of the wrong JSON type reads as missing, with no log line. A string that cannot be parsed
+  reads as missing, with one log line naming the field (never its value). Either way the split
+  keeps its rows and the other date, and whether it belongs to the window is judged on the dates
+  that survived ([usage breakdown](usage-breakdown.md#claudes-saved-split)): a readable start of
+  another window or a readable stale `as_of` still refuses it. (Tests
+  `testMalformedHeaderDateWithAValidOtherDateIsSaved`,
+  `testMalformedHeaderDateWithAForeignStartOrStaleAsOfIsRefused`)
+- **The weekly reset is carried twice.** The reading's weekly reset is the de-jittered one, for
+  every ordinary consumer ([Reset de-jitter](#reset-de-jitter)); the reset as the provider
+  reported it rides beside it (`QuotaSnapshot.reportedSecondaryResetsAt`) for the record of
+  weekly windows alone, which groups a window's jitter itself. Only the de-jittered reset is
+  stored with the poll, so after a relaunch the window is found through the poll's own link, not
+  through the restored reset ([usage breakdown](usage-breakdown.md#code-and-tests)). (Tests
+  `testWeeklyRecordGroupsTheReportedResetsNotTheSteadiedOnes`,
+  `testLatestPollsWeeklyWindowSurvivesARelaunch`)
+- **A bad split never costs the poll write.** (Test `testBadSplitNeverFailsOrRollsBackThePollWrite`)
+
 ## Model-scoped weekly limits
 
 `limits[]` carries the bars claude.ai's usage page draws. (`scopedLimits`,
 `ClaudeUsageResponse.LimitEntry`; tests `testScopedWeeklyLimitMapped`,
-`testNoLimitsArrayYieldsNoScopedLimits`)
+`testNoLimitsArrayYieldsNoScopedLimits`, `testObjectInScopeSurfaceKeepsScopedLimits`)
 
 - **Only `kind: "weekly_scoped"` is read.** `session` and `weekly_all` restate `five_hour` and
   `seven_day`, which stay the source of the two windows. `group`, `is_active` and `severity` are
@@ -161,6 +251,8 @@ later, without notice, get the lenient decode.
   nothing keys on an id or on the name's value.
 - **An entry with no model name is skipped**, including a surface-scoped one, and counted in a log
   line. Reason: a placeholder row states a fact about a limit nobody can name.
+- **`scope.surface` is not decoded,** so its value, of any type, cannot affect the list. Nothing
+  reads it, and an object there would otherwise fail its entry and, with it, every scoped limit.
 - **Used percent is the whole-number `percent`, verbatim.** It matches claude.ai's bar.
 - **The reset is parsed like a window's;** an unparseable one becomes `nil`, silently.
 - **The width is seven days,** because `weekly_scoped` names the period. No secondary window.
@@ -181,14 +273,16 @@ Expiry of model windows is [quota-readings.md](quota-readings.md)'s.
 
 ### The profile
 
-**Read once per token**, before the prepaid call, which needs its organization id. A failed or
-non-2xx call is not retried for that token. Timing is [polling.md](polling.md)'s.
+**Read once per token**, before the prepaid call, which needs its organization id, until it
+answers or is refused; a failure that may pass is asked again on the next warm poll
+([Whose reading it is](#whose-reading-it-is)). Timing is [polling.md](polling.md)'s.
 (`fetchProfileIfNeeded`; tests `testProfileFetchedOncePerToken`, `testEmailFromProfileEndpoint`,
-`testEmailFallsBackToLocalConfigWhenProfileFails`)
+`testLocalConfigEmailOnlyForTheAccountItNames`)
 
 | Field | Used for |
 |---|---|
-| `account.email` | The email shown. Fallback: `oauthAccount.emailAddress` in `~/.claude.json` |
+| `account.uuid`, `organization.uuid` | The reading's owner ([Whose reading it is](#whose-reading-it-is)) |
+| `account.email` | The email shown. Fallback: `oauthAccount.emailAddress` in `~/.claude.json`, only when that file's `accountUuid` and `organizationUuid` name the same owner |
 | `account.has_claude_pro`, `has_claude_max` | The plan; prepaid eligibility |
 | `organization.uuid` | The prepaid call's path |
 | `organization.organization_type == "claude_enterprise"` or `seat_tier == "enterprise_usage_based"` | Either marks Enterprise |
@@ -235,11 +329,15 @@ plan signal (`spend` means Enterprise) turned out to be on Pro and Max payloads 
 
 ### A token change is treated as a possible new account
 
-A rotated token cannot be told from a different account. When the token differs from the one the
-profile was last read for, the adapter clears the reset anchors, organization id, cached wallet and
-its fetch time, prepaid eligibility, the prepaid latch and its log flag, and the Enterprise flag,
-then reads the profile again. (`fetchQuotaSnapshot`, the token-transition block; test
-`testTokenChangeReopensThePrepaidGate`) The plan and email are not cleared (Known gaps).
+The adapter's own per-token state does not wait for the profile. When the token differs from the
+one the profile was last read for, the adapter clears the reset anchors, organization id, cached
+wallet and its fetch time, prepaid eligibility, the prepaid latch and its log flag, and the
+Enterprise flag, then reads the profile again, also when the token is an earlier one coming back.
+The email and plan go with the owner they were read for. Whether the token belongs to another
+account is the profile's answer ([Whose reading it is](#whose-reading-it-is)); a rotation on one
+account keeps the key and resets nothing kept per account. (`fetchQuotaSnapshot`, the
+token-transition block; tests `testTokenChangeReopensThePrepaidGate`,
+`testWalletComesBackAfterAColdPollUnderAnotherToken`)
 
 ## Money fields: decoding only
 
@@ -378,7 +476,6 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Scoped resets: no de-jitter, silent parse failure | `scopedLimits` parses raw; failure gives `nil` with no log | De-jitter keyed by name; log a failure. Low risk: readers use the 60 s tolerance |
 | Unreadable reset at 0 % reads not started | Same shape as not started; the warning says "treating window as null" though the percent is kept | Fix the log text; tell a malformed reset from a missing one (as for scoped limits, Question 1) so a malformed one reads unknown |
 | Cookies kept in memory | The ephemeral session accepts and returns host cookies until quit | If wanted: `httpShouldSetCookies = false`, `httpCookieAcceptPolicy = .never`, `urlCache = nil` |
-| Plan and email survive a token change | Not cleared with the other per-token caches; a failed profile call keeps the previous account's plan | Clear them too |
 | Money unit guessed | `monthlyLimit(from:)` falls back to `USD` and exponent 2; `orgManagedExtraUsage` falls back to exponent 2 and passes a missing currency as `nil`. Two missing currencies pass the coherence check | Build nothing when the currency is missing |
 | Enterprise flag written, never read | `cachedIsEnterprise`; its comment says it drives the prepaid skip and badge | Remove it, or fix the comment |
 | Stale code comments | Adapter type doc names `PollEngine` (it is `PollCoordinator`); `coldPollThreshold` cites a 300 s cadence (120 s); `ClaudeUsageResponse.limits` cites a private polling document; `QuotaSnapshot.primaryWindowSeconds` says `nil` on Claude (always 18,000); `HTTPFetcher` and the `ClaudeResponses` header say two endpoints (three); `ExtraUsageResponse.usedCredits` cites a nonexistent `decimalUsedCredits` (it is `decimal(from:)`) | Fix with the next change to each file |
@@ -391,5 +488,5 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Response shapes | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift` |
 | Fetch seam, headers, timeout | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/Seams.swift`, `Packages/ClaudeAdapter/Sources/ClaudeAdapter/URLSessionFetcher.swift` |
 | Reading fields | `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift` |
-| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
-| Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` |
+| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
+| Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` (the split: `usage_seven_day_breakdown*.json`) |

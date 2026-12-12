@@ -1,10 +1,11 @@
 import SwiftUI
+import KvotarCore
 
 /// Claude tab body (UI Spec §REV92). Renders the loading / idle cards or the approved section
 /// stack depending on `phase`. Pure rendering from the display state — no logic.
 ///
 /// The order is the contract's: delta → header → recommendation → `OTHER LIMITS` →
-/// `LOCAL ACTIVITY · TODAY` → `LOCAL ACTIVITY · ESTIMATED VALUE` → credits. The Account-quota,
+/// `USAGE BREAKDOWN` → `LOCAL ACTIVITY · ESTIMATED VALUE` → credits. The Account-quota,
 /// Burn-rate, Monthly and two-part local sections were retired at the STEP_178 cutover; their
 /// facts live on the header and in the two sections above.
 struct ClaudePopoverContent: View {
@@ -14,6 +15,13 @@ struct ClaudePopoverContent: View {
     var onDismissDeltaLine: () -> Void = {}
     /// Opens History at this provider's own local day, on the project breakdown.
     var onOpenProjects: () -> Void = {}
+    /// The reader picked another Usage breakdown period.
+    var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
+    /// The reader picked a view on the `By product | By project` switch.
+    var onSelectView: (LocalActivitySection.View) -> Void = { _ in }
+    /// The in-place expansion of the hidden projects, and the click that opens it.
+    var projectsExpanded: Bool = false
+    var onExpandProjects: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -31,7 +39,8 @@ struct ClaudePopoverContent: View {
                     DeltaLineView(text: deltaLine, onDismiss: onDismissDeltaLine)
                 }
                 if let header = state.header {
-                    HeaderSectionView(header: header, dot: state.dot, tool: .claude)
+                    HeaderSectionView(header: header, dot: state.dot, tool: .claude,
+                                      otherLimits: state.otherLimits)
                 }
                 // Recommendation directly under the header (§0.6 v4.6): in critical states the
                 // action is the second thing seen, not the last. The near-cap deep link
@@ -42,11 +51,13 @@ struct ClaudePopoverContent: View {
                                               linkURL: state.recommendationURL,
                                               linkLabel: "Manage in Claude web ↗")
                 }
-                if let otherLimits = state.otherLimits {
-                    OtherLimitsSectionView(section: otherLimits)
-                }
+                // Other limits are drawn inside the overview since item 14.
                 if let local = state.localActivity {
-                    LocalActivitySectionView(section: local, onOpenProjects: onOpenProjects)
+                    LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
+                                             onOpenProjects: onOpenProjects,
+                                             onExpandProjects: onExpandProjects,
+                                             onSelectPeriod: onSelectPeriod,
+                                             onSelectView: onSelectView)
                     LocalValueSectionView(section: local)
                 }
                 // Usage-credits card (§2.4a): renders last on the Claude tab, below the estimated

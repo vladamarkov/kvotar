@@ -80,6 +80,29 @@ public struct CodexSQLiteMetadataReader: Sendable {
         )
     }
 
+    /// The one thread row behind a rollout path, for the worktree pointer only
+    /// (docs/spec/local-usage.md, "Worktrees"): its id and its folder. Nil unless exactly one row
+    /// has that path, the row has both values, and the stored bytes of each are, in full, valid
+    /// UTF-8 with no NUL; `threadMetadata` keeps its own first-row answer for the token and model
+    /// fallbacks.
+    public struct PointerCandidate: Sendable, Equatable {
+        public let threadId: String
+        public let cwd: String
+    }
+
+    public func pointerCandidate(rolloutPath: String) -> PointerCandidate? {
+        let sql = "SELECT id, cwd FROM threads WHERE rollout_path = ? LIMIT 2"
+        guard let prepared = prepareReadOnly(statePath, sql: sql, context: "threads") else { return nil }
+        defer { prepared.close() }
+        let statement = prepared.statement
+        sqlite3_bind_text(statement, 1, rolloutPath, -1, Self.transient)
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let threadId = exactColumnText(statement, 0), !threadId.isEmpty,
+              let cwd = exactColumnText(statement, 1), !cwd.isEmpty else { return nil }
+        guard sqlite3_step(statement) == SQLITE_DONE else { return nil }
+        return PointerCandidate(threadId: threadId, cwd: cwd)
+    }
+
     /// True when `thread_goals` has any row with `status = 'usage_limited'` (Baseline §8.5 —
     /// secondary over-quota signal). An empty or missing table is the normal case, not an
     /// error — never logged above DEBUG.
@@ -199,6 +222,16 @@ public struct CodexSQLiteMetadataReader: Sendable {
     private func columnText(_ statement: OpaquePointer?, _ index: Int32) -> String? {
         guard let cString = sqlite3_column_text(statement, index) else { return nil }
         return String(cString: cString)
+    }
+
+    /// The column's whole stored value as text, or nil when it holds a NUL or is not valid
+    /// UTF-8 (`columnText` stops at the first NUL).
+    private func exactColumnText(_ statement: OpaquePointer?, _ index: Int32) -> String? {
+        guard let bytes = sqlite3_column_text(statement, index) else { return nil }
+        let count = Int(sqlite3_column_bytes(statement, index))
+        let data = Data(bytes: bytes, count: count)
+        guard !data.contains(0) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     private func logQueryFailure(_ message: String, context: String) {

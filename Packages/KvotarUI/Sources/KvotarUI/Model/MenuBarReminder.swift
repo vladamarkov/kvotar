@@ -66,6 +66,29 @@ public enum MenuBarReminder {
     /// How many cycles one reminder pulses (REV-97 §2.8; four since REV-100 §2.2 — STEP_211).
     public static let pulseCycles: Int = 4
 
+    /// How many cycles the steady weekly slot pulses when its warning begins (owner ruling
+    /// 2026-12-08, the prototype's "Steady weekly"): six of `pulseCycleSeconds`, about ten
+    /// seconds, then still for as long as the warning lasts.
+    public static let weeklyPulseCycles: Int = 6
+    /// `weeklyPulseCycles` as a duration — what the episode's onset is extended by to give the
+    /// pulse its absolute end.
+    public static var weeklyPulseSeconds: TimeInterval {
+        pulseCycleSeconds * Double(weeklyPulseCycles)
+    }
+
+    /// The steady weekly slot's opacity at `date` for a pulse ending at `until`: the reminder's
+    /// floor and cycle, phased from the end so the last cycle finishes at full opacity, and 1
+    /// outside the pulse or under Reduce Motion. A function of the absolute time alone, so a
+    /// re-render cannot restart it.
+    public static func weeklyPulseOpacity(at date: Date, until: Date?,
+                                          reduceMotion: Bool) -> Double {
+        guard !reduceMotion, let until else { return 1 }
+        let left = until.timeIntervalSince(date)
+        guard left > 0, left < weeklyPulseSeconds else { return 1 }
+        let depth = (1 - pulseFloorOpacity) / 2
+        return 1 - depth * (1 - cos(2 * .pi * left / pulseCycleSeconds))
+    }
+
     /// The crossfade between the steady row and the reminder, **both directions** (UI Spec §5,
     /// `menuTransitionSeconds` — REV-98 §2.4a, STEP_203).
     ///

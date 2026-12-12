@@ -99,6 +99,17 @@ what the user sees is [display semantics](display-semantics.md).
   `wham/usage`: when the app-server path fails, or to fill in a missing monthly limit.
   (`CodexWhamHTTPClient.fetchUsage`; `CodexAccountAdapter.fetchViaWham`,
   `supplementMonthlyLimitIfNeeded`) When each leg runs is for the codex-account page.
+- **The same token on the weekly history request.** At most once a day the usage breakdown's
+  history request sends it to `wham/usage/plan_limit_history`, read fresh from the file in the
+  same way, never refreshed, never followed through a redirect
+  ([codex account](codex-account.md#the-weekly-history-request)). That read also records where
+  the file is (`CodexSignInIdentity`: the file's device, inode, size, modification and change
+  time, and the Codex home folder's device and inode only, never its times), held in memory
+  only, never stored or logged, so a rename or rewrite there and back is seen. A sign-in file or
+  Codex home that is a link gets no history request at all; the check is repeated right before
+  the day's attempt is reserved. A whole Codex home moved away and back with its files untouched
+  is accepted: the file is the same file, so the data is that account's
+  ([decision 0006](../decisions/0006-accounts.md)). (`CodexAuthFileReader.signInRead()`)
 - **The file's state on every poll.** Around every poll, app-server polls included, the adapter
   reads `auth.json` passively to learn whose sign-in it holds ([decision 0006](../decisions/0006-accounts.md)):
   its state (`CodexSignInFile`: absent, unreadable, malformed, or present with `tokens.account_id`
@@ -145,7 +156,14 @@ The profile must confirm both selected IDs before first usage. Its verified iden
 saved before use, with connection intent, permission denial and reconnect-required flags in
 `claude_app_connection`. Nothing rebinds silently. A selected identity change stops the source,
 leaves historical readings labelled, and requires Connect again. That action still requires the
-original gate and records one `account_rebound` event for a different verified binding.
+original gate and records one `account_rebound` event for a different verified binding. The event
+holds no binding identity: its `new_value` is the arrived account's key, the same digest a switch
+row holds ([decision 0006](../decisions/0006-accounts.md)), so History folds it into the switch it
+led to ([History](history.md#claude-app-account-reconnection)). The verified profile also names the owner of the
+app source's readings, with no second profile call
+([Claude account](claude-account.md#whose-reading-it-is)). A profile 429 met by the resolver ends
+the poll before any Claude app request; one met during Connect is held and stored as a deadline
+when Connect returns ([polling](polling.md#claudes-secondary-calls)).
 
 A valid CLI credential beside an existing connection wins only after its profile verifies the
 same account and organization. A mismatch or unverifiable identity leaves the app source in use
@@ -260,8 +278,9 @@ The rules are in [AGENTS.md](../../AGENTS.md#the-four-safety-rules). In this cod
 
 ## Files next to the credentials
 
-- **`~/.claude.json`:** read only for the account email, when the profile call fails or has none.
-  Not a credential; owned by the claude-account page. (`ClaudeAccountAdapter.readLocalConfigEmail`)
+- **`~/.claude.json`:** read only for the account email, when the profile names none and the
+  file's `accountUuid` and `organizationUuid` name the reading's own account. Not a credential;
+  owned by the claude-account page. (`ClaudeAccountAdapter.localConfigEmail(for:)`)
 - **Diagnostics:** an ordinary bundle records whether `~/.codex/auth.json` and `~/.claude.json`
   exist, never their contents ([diagnostics](diagnostics.md)). (`DiagnosticsBundle`)
 

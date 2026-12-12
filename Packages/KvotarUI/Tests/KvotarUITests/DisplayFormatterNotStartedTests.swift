@@ -124,8 +124,7 @@ final class DisplayFormatterNotStartedTests: XCTestCase {
         let c = DisplayFormatter.claude(state: .overQuota, snapshot: s,
                                         forecast: unresolved(), now: now)
         XCTAssertNotNil(c.header?.verdict, "the limit that stopped you still speaks")
-        XCTAssertTrue(c.header?.verdict?.line1.hasPrefix("Stopped") == true,
-                      "got: \(c.header?.verdict?.line1 ?? "nil")")
+        XCTAssertEqual(c.header?.verdict?.line1, "Weekly quota exhausted.")
     }
 
     /// **The stale path is unchanged.** A restored not-started snapshot arrives as

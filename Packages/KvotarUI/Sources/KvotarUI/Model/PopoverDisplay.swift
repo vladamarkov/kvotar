@@ -55,7 +55,7 @@ public struct LabeledRow: Sendable, Equatable {
     /// view reads only `.text`.
     public let explanationBridge: ExplanationLive?
     /// The card ends with how activity is grouped (`ExplanationRegistry.accountGroupingSentence`):
-    /// set by `DisplayFormatter` on the Codex local activity summary of an identified account.
+    /// set by `DisplayFormatter` on the local activity summary of an identified account.
     public let explanationGroupedByAccount: Bool
 
     public init(label: String, value: String, dot: StatusDot? = nil,
@@ -72,13 +72,26 @@ public struct LabeledRow: Sendable, Equatable {
         self.explanationGroupedByAccount = explanationGroupedByAccount
     }
 
-    /// The row's card text: the one place both the popover (`RowView`) and the explanation
-    /// snapshot take it from, so the card shown and the card recorded cannot differ. Nil on an
-    /// untagged row.
+    /// The row's card as it is drawn, top to bottom: the concept text, then the live line
+    /// (`explanationLive`, in its own secondary style, drawn by the card view between the two),
+    /// then the closing line: the account-grouping sentence on an identified account's summary
+    /// (E-23), last. The one place both the popover (`RowView`) and the explanation snapshot take
+    /// the card from. Nil on an untagged row.
+    public func explanationCardParts(tool: Tool, grain: String?)
+        -> (body: String, closing: String?)? {
+        guard let explanation,
+              let body = ExplanationRegistry.card(explanation, tool: tool, grain: grain)
+        else { return nil }
+        let closing = explanationGroupedByAccount
+            ? ExplanationRegistry.accountGroupingSentence(tool: tool) : nil
+        return (body, closing)
+    }
+
+    /// The card's text as the explanation snapshot records it: the concept and the closing line
+    /// (`explanationCardParts`); the live line is recorded beside it, as it is drawn beside it.
     public func explanationCard(tool: Tool, grain: String?) -> String? {
-        explanation.flatMap {
-            ExplanationRegistry.card($0, tool: tool, grain: grain,
-                                     groupedByAccount: explanationGroupedByAccount)
+        explanationCardParts(tool: tool, grain: grain).map { parts in
+            parts.closing.map { parts.body + " " + $0 } ?? parts.body
         }
     }
 }
@@ -137,6 +150,9 @@ public enum VerdictFamily: String, Sendable, Equatable {
     // `weeklyElevated` was retired in STEP_194 with the row it named (REV-96 §2.4/§3.7): the
     // weekly no longer takes the header outside a block, and a blocked weekly is `overQuota`.
     case overQuota, exhaustion, longWindowPace, held, resetsFirst
+    /// The secondary weekly leads the popover with its warning (owner ruling 2026-12-08):
+    /// ahead of its pace, or nearly spent.
+    case weeklyWarning
     case measuring, nothingBurning
     /// The window has not started, so no row is drawn at all (D-123 — STEP_207). It is a family
     /// without a rendered verdict on purpose: the §2.8 delta line asks *what was this render*,
@@ -161,6 +177,54 @@ public struct VerdictAnatomy: Sendable, Equatable {
         self.rows = rows
         self.comparison = comparison
         self.flip = flip
+    }
+}
+
+/// The overview's `Forecast details` / `Reading details` disclosure (item 14), decided as one
+/// value so its title, its evidence and its closed summary cannot disagree with each other or
+/// with the verdict above. `Forecast details` only where something is actually forecast — a
+/// runway, a pace, a monthly daily pace — and each figure in its own units; `Reading details`
+/// for a block, a spend stop, a charging lead, a stale or a measuring reading.
+public struct DetailsDisclosure: Sendable, Equatable {
+    public static let forecastTitle = "Forecast details"
+    public static let readingTitle = "Reading details"
+
+    public let title: String
+    /// Evidence rows in their own units — a monthly's daily pace, its amount of cap, its reset.
+    public let facts: [LabeledRow]
+    /// The leading limit's published burn, only where it passes the evidence gate and is the
+    /// limit being forecast. Never a second copy of a rate the anatomy also prints.
+    public let burn: HeaderFact?
+    /// The verdict's own inputs (its anatomy) with the raw rate row removed: the rate is shown
+    /// once, as `burn`, and only where it is published.
+    public let anatomy: VerdictAnatomy?
+    /// The technical source line, revealed when the disclosure is open.
+    public let source: SourceTag?
+    /// The closed row's trailing fact: a fresh reading's age, or a stale reading's as-of stamp
+    /// where nothing above already states it. `nil` when the stamp is already on screen.
+    public let closedSummary: String?
+    /// The summary's age is older than expected (amber, and spoken as such).
+    public let closedSummaryIsWarning: Bool
+
+    public var isForecast: Bool { title == Self.forecastTitle }
+
+    public init(title: String, facts: [LabeledRow] = [], burn: HeaderFact? = nil,
+                anatomy: VerdictAnatomy? = nil, source: SourceTag? = nil,
+                closedSummary: String? = nil, closedSummaryIsWarning: Bool = false) {
+        self.title = title
+        self.facts = facts
+        self.burn = burn
+        self.anatomy = anatomy
+        self.source = source
+        self.closedSummary = closedSummary
+        self.closedSummaryIsWarning = closedSummaryIsWarning
+    }
+
+    /// The same disclosure under a charging lead: a fact, not a forecast — no burn, no verdict
+    /// inputs, the source and its age kept.
+    func asChargingReading() -> DetailsDisclosure {
+        DetailsDisclosure(title: Self.readingTitle, source: source, closedSummary: closedSummary,
+                          closedSummaryIsWarning: closedSummaryIsWarning)
     }
 }
 
@@ -252,8 +316,6 @@ public struct HeaderSection: Sendable {
     /// `Quota burn` → `[tier] · [rate]` — the primary series' rate, or the monthly
     /// meter's; labelled with its interval when the hero is a different limit. `nil` = hidden.
     public let accountBurn: HeaderFact?
-    /// `Not seen locally · ≈[amount] (est.)` — the existing Elsewhere estimate, same scoping.
-    public let notSeenLocally: HeaderFact?
     /// Fresh model-scoped warnings, rendered below the account summary without changing its
     /// verdict, colour, recommendation, or forecast.
     public let modelWarnings: [ModelLimitWarning]
@@ -276,6 +338,27 @@ public struct HeaderSection: Sendable {
     /// STEP_194). `nil` in green, while stale, and whenever the limit already has the hero.
     /// **Drawn by STEP_195**; this step only computes it.
     public let longLimitStrip: LongLimitStrip?
+    /// The confirmed-charging lead (item 14): while credits are paying, the overview opens on the
+    /// money used this month instead of the spent quota. `nil` in every other state, including a
+    /// spent cap, a block with credits off, and any stale reading.
+    public var chargingLead: ChargingLead? = nil
+
+    /// The overview's quiet disclosure (item 14), built by the formatter from the selected limit,
+    /// its assessed reading and its freshness (`DisplayFormatter.detailsDisclosure`). `nil` only
+    /// on a hand-built header (previews), which the view draws as a bare `Reading details`.
+    public var details: DetailsDisclosure? = nil
+
+    /// A calm week's short-term projection (item 14, hands-on review): the evidence and the
+    /// conditional sentence Forecast details shows when the overview has no verdict because the
+    /// week is calm and only the recent burn projects a stop before the reset
+    /// (`DisplayFormatter.calmWeekProjectedRunway`). `nil` everywhere else.
+    public var projection: VerdictAnatomy? = nil
+
+    /// The disclosure's title — `Forecast details` or `Reading details`.
+    public var detailsTitle: String { details?.title ?? DetailsDisclosure.readingTitle }
+
+    /// The burn the disclosure publishes: the leading limit's own measured rate, gated.
+    public var detailsBurn: HeaderFact? { details?.burn }
 
     public init(heroText: String, progress: Double, verdict: HeaderVerdict?,
                 verdictFamily: VerdictFamily? = nil,
@@ -287,7 +370,6 @@ public struct HeaderSection: Sendable {
                 selection: AccountLimitSelection = .empty,
                 limitCaption: String? = nil,
                 accountBurn: HeaderFact? = nil,
-                notSeenLocally: HeaderFact? = nil,
                 modelWarnings: [ModelLimitWarning] = [],
                 heroDetails: [DetailLine] = [],
                 sourceTag: SourceTag? = nil,
@@ -310,13 +392,46 @@ public struct HeaderSection: Sendable {
         self.limit = selection.hero
         self.limitCaption = limitCaption
         self.accountBurn = accountBurn
-        self.notSeenLocally = notSeenLocally
         self.modelWarnings = modelWarnings
         self.heroDetails = heroDetails
         self.sourceTag = sourceTag
         self.heroCue = heroCue
         self.longLimitStrip = longLimitStrip
     }
+}
+
+/// The overview's lead while usage credits are confirmed paying (item 14). Every string is the
+/// formatter's; an amount or cap the account does not report is left out rather than invented.
+public struct ChargingLead: Sendable, Equatable {
+    /// `Usage credits · Charging now`.
+    public let caption: String
+    /// The amount used this month (`€29.96`), or `nil` when the account reports none.
+    public let amount: String?
+    /// `used this month · €70.00 cap` / `used this month` / `Amount not reported`.
+    public let amountLine: String
+    /// Used share of the cap (0…1), `nil` without both figures — then no meter is drawn.
+    public let progress: Double?
+    /// Who pays for the next request: `Your organization is paying for new requests.`
+    public let payer: String
+    /// `Credit cap resets Oct 1`, when the cycle's reset is known.
+    public let reset: String?
+    /// The spent quota that put the account on credits, as an ordinary row with its own reset —
+    /// the included quota stays visible below the money (item 14).
+    public let quotaRow: OtherLimitRow?
+
+    public init(caption: String, amount: String?, amountLine: String, progress: Double?,
+                payer: String, reset: String?, quotaRow: OtherLimitRow?) {
+        self.caption = caption
+        self.amount = amount
+        self.amountLine = amountLine
+        self.progress = progress
+        self.payer = payer
+        self.reset = reset
+        self.quotaRow = quotaRow
+    }
+
+    /// The hero text: the amount, else the plain state.
+    public var heroText: String { amount ?? "Charging now" }
 }
 
 /// Usage-credits card (UI Spec §2.4a, REV-29) — Claude only, always shown when the account exposes
@@ -328,6 +443,11 @@ public struct CreditsCardSection: Sendable {
     /// `Usage credits`, or `Usage credits · set by your organization` on a seat whose
     /// organization pays (REV-102 §2.3 — STEP_220).
     public let title: String
+    /// The open card's attribution line — who set these credits — or `nil` where the user set
+    /// them. The formatter fills it on an organization-paid seat
+    /// (`Usage credits · set by your organization`); the view draws it when present and never
+    /// decides from the title's wording.
+    public let attribution: String?
     public let moneyState: MoneyState
     /// "Usage credits" row (always): status text + a colour cue (charging red, imminent amber, else
     /// neutral). Its `dot` drives the value colour via `RowView`.
@@ -344,12 +464,17 @@ public struct CreditsCardSection: Sendable {
     /// Mixed-provenance stamp (§2.4a.4): dual "Credits: … · Balance/reload: …" when the prepaid call
     /// succeeded, collapsing to the single Claude-account stamp when it did not.
     public let sourceTag: SourceTag
+    /// Credits on and a crossing forecast before the reset — the armed glyph's own test
+    /// (`MoneyModel.isImminent`) on a fresh reading. Decides only whether the card opens.
+    public let aboutToPay: Bool
 
-    public init(title: String = "Usage credits",
+    public init(title: String = "Usage credits", attribution: String? = nil,
                 moneyState: MoneyState, status: LabeledRow, rows: [LabeledRow] = [],
                 subLine: String? = nil, subLineSeverity: HintSeverity? = nil,
-                manageURL: URL? = nil, sourceTag: SourceTag) {
+                manageURL: URL? = nil, sourceTag: SourceTag, aboutToPay: Bool = false) {
+        self.aboutToPay = aboutToPay
         self.title = title
+        self.attribution = attribution
         self.moneyState = moneyState
         self.status = status
         self.rows = rows
@@ -358,6 +483,26 @@ public struct CreditsCardSection: Sendable {
         self.manageURL = manageURL
         self.sourceTag = sourceTag
     }
+
+    /// The collapsed row's title (item 14): `Usage credits · Off`, `Usage credits · Charging now`.
+    public var summaryTitle: String {
+        // While charging the overview already leads with `Usage credits · Charging now`; the
+        // card below keeps only its own facts and controls, under a title that does not repeat it.
+        moneyState == .charging ? "Usage credit details" : "Usage credits · \(status.value)"
+    }
+
+    /// The collapsed row's trailing fact: a reported prepaid balance stays visible while the card
+    /// is closed (`Prepaid $30.24`). `nil` when none is reported.
+    public var summaryDetail: String? {
+        rows.first { $0.label == "Prepaid balance" }.map { "Prepaid \($0.value)" }
+    }
+
+    /// Whether the card opens expanded (item 14). Only armed credits that are **about to pay** —
+    /// on, with a crossing forecast before the reset — open. A calm enabled meter, off, idle,
+    /// spent-cap and charging cards start closed, keeping their status and any prepaid balance
+    /// on the closed row: an imminent block is already the verdict's consequence above, and
+    /// charging already leads the overview.
+    public var startsExpanded: Bool { moneyState == .armed && aboutToPay }
 }
 
 

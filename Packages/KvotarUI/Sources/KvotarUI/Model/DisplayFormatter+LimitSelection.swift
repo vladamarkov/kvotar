@@ -94,6 +94,29 @@ extension DisplayFormatter {
         }
     }
 
+    /// The `5-hour` row's colour (owner ruling 2026-12-08): **its own assessment**, the same
+    /// `FiveHourAssessment` that decides the weekly notice's "Your 5-hour window is fine", so the
+    /// row and the banner cannot give opposite advice.
+    ///
+    /// - Runs out before its reset: amber at least (red where the threshold is already red) —
+    ///   a window at 70 % with ten minutes of runway is never green.
+    /// - The reset comes first, measured: green — the banner's "fine", even at 88 % used with
+    ///   thirty minutes to go and two hours of runway.
+    /// - Unknown (no burn measured yet): neutral grey — nothing says it has room or that it
+    ///   runs out, so the row claims neither, whatever its utilisation.
+    ///
+    /// A primary a day or wider has no assessment (it is not a five-hour window) and keeps the
+    /// threshold dot.
+    static func fiveHourCue(_ assessment: FiveHourAssessment?, used: Double) -> StatusDot {
+        let threshold = Fmt.thresholdDot(used)
+        guard let assessment else { return threshold }
+        switch assessment.outlook {
+        case .runsOutFirst: return threshold == .red ? .red : .amber
+        case .resetComesFirst: return assessment.isFine ? .green : threshold
+        case .unknown: return .grey
+        }
+    }
+
     /// How a strip and a row name the limit they are about: `Weekly`, `Monthly spend` (Claude),
     /// `Monthly usage` (Codex). The two monthly forms mirror the section names the candidates
     /// already carry (`Monthly spend limit` / `Monthly usage limit`) — REV-96 §3.7 writes only
@@ -113,12 +136,23 @@ extension DisplayFormatter {
     /// hero keeps the primary identity so the D-33 unknown form renders exactly as today.
     static func selectLimit(tool: Tool, state: AppState, snapshot rawSnapshot: QuotaSnapshot?,
                             forecast: Forecast?, staleAsOf: Date? = nil,
+                            decision providedDecision: DisplayDecision? = nil,
                             now: Date) -> AccountLimitSelection {
         guard let raw = rawSnapshot else { return .empty }
+        // The reading's one decision: handed in by the view model (the same value the bar was
+        // drawn from), else derived from these inputs. Every tier, lead and colour below reads it.
+        // Only what the rendered snapshot still holds (`keeping(onlyWhatIsIn:)`): a popover
+        // reopened after a reset must not warn about the limit instance that reset.
+        let decision = (providedDecision
+            ?? displayDecision(state: state, snapshot: raw, forecast: forecast, now: now))
+            .keeping(onlyWhatIsIn: raw.degradingExpiredWindows(now: now))
         let snapshot = raw.degradingExpiredWindows(now: now)
         let stale = staleAsOf != nil
         let blocked = state.isHardBlock
         let freshness: LimitAvailability = staleAsOf.map { .stale(asOf: $0) } ?? .fresh
+        // The tiers are the decision's, read at the evaluation's time — the one the bar and the
+        // dot were drawn at (`assessmentTime`) — so a popover reopened between polls cannot run
+        // ahead of them.
 
         // --- 1. Candidates: only what the provider sent. A missing window creates no row. ---
         let primaryGrain = windowGrain(seconds: snapshot.primaryWindowSeconds)
@@ -155,20 +189,30 @@ extension DisplayFormatter {
                 periodSeconds: snapshot.primaryWindowSeconds, periodLabel: primaryGrain,
                 usedPercent: snapshot.primaryUsedPct, resetsAt: snapshot.primaryResetsAt,
                 status: status, statusReason: reason,
-                cue: snapshot.primaryUsedPct.map(Fmt.thresholdDot) ?? .grey,
+                cue: snapshot.primaryUsedPct.map { fiveHourCue(decision.fiveHour, used: $0) }
+                    ?? .grey,
                 availability: unanchored ? .unanchored : freshness, source: snapshot.source)
         }()
 
         // The long limits, assessed once for this render (REV-96 §2.2 — STEP_194). The same
         // derivation `StateEngine` ranked on, so the row, the strip and the state colour cannot
         // disagree about the tier (Baseline §19).
-        let secondaryTier = snapshot.longLimit(.secondary, now: now)
-        let monthlyTier = snapshot.longLimit(.monthly, now: now)
+        let secondaryTier = decision.secondary
+        let monthlyTier = decision.monthly
+        // A stale weekly row is grey (owner ruling 2026-12-08): the last figure, dated, and no
+        // colour that would claim to know how the week is going now. A confirmed weekly block
+        // keeps its red — that is the D-35 exception, a block cannot un-happen while you wait.
+        let weeklyBlockKnown = blocked && snapshot.blockEpisode?.limit == .secondary
 
+        // A not-started weekly (the adapter dropped its placeholder reset) reads as a not-started
+        // primary does: inline `not started`, no tier, no date.
+        let secondaryUnanchored = snapshot.secondaryWindowIsUnanchored
         let secondary: AccountLimitCandidate? = snapshot.secondaryUsedPct.map { used in
             let (status, reason): (LimitStatus, LimitStatusReason)
             if stale, !blocked {
                 (status, reason) = (.unknown, .stale)
+            } else if secondaryUnanchored {
+                (status, reason) = (.notStarted, .unanchored)
             } else if let tier = secondaryTier?.tier {
                 // Straight from the assessment — no second threshold here, which is what the old
                 // `state == .weeklyElevated` fork amounted to once the weekly gained real tiers.
@@ -189,8 +233,11 @@ extension DisplayFormatter {
                 id: .secondaryWindow, scope: .account, unit: .percent, name: "Weekly",
                 periodSeconds: 7 * 86_400, periodLabel: "Weekly", usedPercent: used,
                 resetsAt: snapshot.secondaryResetsAt, status: status, statusReason: reason,
-                cue: tieredCue(secondaryTier, stale: stale, fallback: Fmt.thresholdDot(used)),
-                availability: freshness, source: snapshot.source)
+                cue: stale && !weeklyBlockKnown
+                    ? .grey
+                    : tieredCue(secondaryTier, stale: stale, fallback: Fmt.thresholdDot(used)),
+                availability: secondaryUnanchored ? .unanchored : freshness,
+                source: snapshot.source)
         }
 
         let monthly: AccountLimitCandidate? = snapshot.monthlyLimit.map { m in
@@ -307,6 +354,21 @@ extension DisplayFormatter {
             hero = primary ?? monthly ?? secondary
             reason = primary != nil ? .primaryDefault : (monthly != nil ? .monthlyDefault
                 : (secondary != nil ? .secondaryDefault : .none))
+        } else if let secondary, let lead = decision.weeklyLead {
+            // **The popover leads with the limit that owns the menu-bar warning** (owner ruling
+            // 2026-12-08): the weekly's steady amber slot or its held red shape. The five-hour
+            // stays a row underneath, with its own colour and reset. An urgent five-hour runway
+            // and the five-hour's red states keep the five-hour on top — `weeklyLead` is nil
+            // for both, because they take the bar back too.
+            hero = secondary
+            reason = .weeklyLead(lead)
+        } else if let primary, let lead = decision.primaryWeeklyLead {
+            // A weekly-only plan: the weekly *is* the primary and already the hero, but when it
+            // owns the warning the header speaks about the week in the week's own colour, as the
+            // secondary weekly does when it leads — never a green five-hour sentence over a red
+            // tab. At risk is not a rank, so its runway verdict still leads when it applies.
+            hero = primary
+            reason = .weeklyLead(lead)
         } else if primaryWarningStates.contains(state), let primary {
             hero = primary
             reason = .stateWarning
@@ -334,8 +396,14 @@ extension DisplayFormatter {
             hero = nil
             reason = .none
         }
-        let others = all.filter { $0.id != hero?.id }
-        return AccountLimitSelection(hero: hero, heroReason: reason, others: others)
+        // A five-hour slot with no reading is the `——` placeholder of a hero, never a row: when
+        // the weekly leads or blocks over Claude's overnight shape, an absent five-hour reading
+        // creates no `5-hour —` line underneath (owner ruling 2026-12-08).
+        let others = all.filter {
+            $0.id != hero?.id && !($0.id == .primaryWindow && $0.usedPercent == nil)
+        }
+        return AccountLimitSelection(hero: hero, heroReason: reason, others: others,
+                                     decision: decision)
     }
 
     /// Fresh model constraints that deserve a scoped warning while the account header remains
@@ -387,10 +455,17 @@ extension DisplayFormatter {
     /// The small caption under the hero number naming the selected limit: `5-hour quota left`,
     /// `Weekly quota left`, `Monthly quota left` (a percentage window), `Monthly spend limit left`
     /// / `Monthly usage limit left` (a meter), or `<model> · Weekly quota left`. `nil` with no hero.
-    static func limitCaption(_ hero: AccountLimitCandidate?) -> String? {
+    ///
+    /// A **stale** window hero reads `Last known 5-hour quota` / `Last known weekly quota` (owner
+    /// ruling 2026-12-08): the figure is the last one read, and the caption says so.
+    static func limitCaption(_ hero: AccountLimitCandidate?, stale: Bool = false) -> String? {
         guard let hero else { return nil }
         switch hero.id {
         case .primaryWindow, .secondaryWindow:
+            if stale, hero.usedPercent != nil, hero.availability != .unanchored {
+                let label = hero.periodLabel ?? hero.name
+                return "Last known \(label.first?.isNumber == true ? label : label.lowercased()) quota"
+            }
             return "\(hero.periodLabel ?? hero.name) quota left"
         case .monthly:
             switch hero.unit {
@@ -419,14 +494,18 @@ extension DisplayFormatter {
     static func otherLimitsSection(_ selection: AccountLimitSelection, tool: Tool,
                                    state: AppState = .healthy, snapshot: QuotaSnapshot? = nil,
                                    sourceTag: SourceTag? = nil, staleAsOf: Date? = nil,
+                                   readingAt: Date? = nil,
+                                   creditsPaying: Bool = false,
                                    now: Date) -> OtherLimitsSection? {
         let accountCandidates = selection.others.filter { !$0.id.isModelWindow }
         // In a block every limit that is *not* the blocking one is unusable, whatever its own
-        // number says (REV-96 §2.4). Withheld while stale: a frozen reading cannot be used to
-        // tell a reader their quota is unreachable.
+        // number says (REV-96 §2.4). Withheld while stale — a frozen reading cannot be used to
+        // tell a reader their quota is unreachable — except under a confirmed **weekly** block,
+        // which survives staleness and keeps the header's `Weekly quota exhausted.` (owner
+        // ruling 2026-12-08): the five-hour row under it stays muted and marked, not green.
+        let episodeLimit = state.isHardBlock ? snapshot?.blockEpisode?.limit : nil
         let blockingLimit: BlockEpisode.Limit? =
-            staleAsOf == nil && state.isHardBlock
-            ? snapshot?.blockEpisode?.limit : nil
+            staleAsOf == nil || episodeLimit == .secondary ? episodeLimit : nil
         // The row the §2.2 strip is about (REV-96 §2.4 — STEP_195), from **the strip builder
         // itself** rather than from a second copy of its five gates. One derivation, two readers
         // (Baseline §19) — the same shape `exhaustionRunwayMinutes` gives the menu bar and the
@@ -437,9 +516,11 @@ extension DisplayFormatter {
                                          snapshot: snapshot, staleAsOf: staleAsOf,
                                          now: now)?.limitID
         let rows = accountCandidates.map {
-            otherLimitRow($0, label: $0.name, tool: tool, state: state, snapshot: snapshot,
-                          staleAsOf: staleAsOf, blockingLimit: blockingLimit,
-                          highlighted: highlighted, now: now)
+            otherLimitRow($0, label: accountRowLabel($0), tool: tool, state: state, snapshot: snapshot,
+                          staleAsOf: staleAsOf, readingAt: readingAt,
+                          decision: selection.decision,
+                          blockingLimit: blockingLimit, highlighted: highlighted,
+                          creditsPaying: creditsPaying, now: now)
         }
         // One group per model, first-seen order — `selection.others` is already in `sortKey`
         // order, so the windows inside a group keep the primary-then-secondary sequence.
@@ -455,34 +536,71 @@ extension DisplayFormatter {
             let multiple = candidates.count > 1
             let modelRows = candidates.enumerated().map { index, candidate in
                 let label: String
+                // Every model row names its window and says `quota` (item 14), so `8% left`
+                // can never be read as the account's balance.
                 if multiple {
-                    label = candidate.periodLabel
+                    label = candidate.periodLabel.map { "\($0) quota" }
                         ?? "Window \(index + 1)"
                 } else if let period = periodWord(candidate) {
-                    label = "\(name) \(period)"
+                    label = "\(name) \(period) quota"
                 } else {
-                    label = name
+                    label = "\(name) quota"
                 }
                 return otherLimitRow(candidate, label: label, tool: tool, state: state,
                                      snapshot: snapshot, staleAsOf: staleAsOf,
+                                     readingAt: readingAt,
                                      blockingLimit: blockingLimit, highlighted: highlighted,
+                                     creditsPaying: creditsPaying,
                                      now: now)
             }
+            // A window at its warning line or used up comes before its healthy companion
+            // (item 14), so the model's warning is the first thing read in its group. Stable:
+            // equally calm windows keep the reported order.
+            func severity(_ row: OtherLimitRow) -> Int {
+                row.isModelWarning ? (row.cue == .red ? 2 : 1) : 0
+            }
+            let ordered = modelRows.enumerated().sorted {
+                severity($0.element) != severity($1.element)
+                    ? severity($0.element) > severity($1.element) : $0.offset < $1.offset
+            }.map(\.element)
             return OtherLimitsSection.ModelGroup(name: name, showsHeading: multiple,
-                                                  rows: modelRows)
+                                                  rows: ordered)
         }
         let section = OtherLimitsSection(rows: rows, modelGroups: groups, sourceTag: sourceTag)
         return section.isEmpty ? nil : section
     }
 
+    /// An account row's label: a window names itself as a quota (`5-hour quota`, `Weekly quota`)
+    /// in the caption's vocabulary; a monthly meter keeps its own name (`Monthly spend limit`).
+    static func accountRowLabel(_ c: AccountLimitCandidate) -> String {
+        switch c.id {
+        case .primaryWindow, .secondaryWindow: return "\(c.periodLabel ?? c.name) quota"
+        case .monthly, .modelWindow: return c.name
+        }
+    }
+
     /// One `OTHER LIMITS` row. The reset line keeps the element its own row had on the retired
     /// Account-quota / Monthly sections (E-03 / E-14 / E-17), so nothing is retired by moving.
-    private static func otherLimitRow(_ c: AccountLimitCandidate, label: String,
+    static func otherLimitRow(_ c: AccountLimitCandidate, label: String,
                                       tool: Tool, state: AppState,
                                       snapshot: QuotaSnapshot?, staleAsOf: Date?,
+                                      readingAt: Date? = nil,
+                                      decision: DisplayDecision? = nil,
                                       blockingLimit: BlockEpisode.Limit? = nil,
                                       highlighted: AccountLimitID? = nil,
+                                      creditsPaying: Bool = false,
                                       now: Date) -> OtherLimitRow {
+        // Each row's tier is its own **current** assessment, read off the reading's decision.
+        func own(_ limit: BlockEpisode.Limit) -> LongLimitAssessment? {
+            if let decision {
+                switch limit {
+                case .secondary: return decision.secondary
+                case .monthly: return decision.monthly
+                case .primary: return nil
+                }
+            }
+            return limit == .primary ? nil : snapshot?.longLimit(limit, now: assessedAt(now))
+        }
         // The limit this row is about, as the assessment knows it — `nil` on the primary window
         // and on model windows, neither of which REV-96 tiers.
         let longLimitID: BlockEpisode.Limit? = {
@@ -493,13 +611,33 @@ extension DisplayFormatter {
             case .modelWindow: return nil
             }
         }()
-        let blockedByOther = blockingLimit != nil && longLimitID != blockingLimit
+        // While usage credits pay, the spent window stops only the *included* quota: requests
+        // continue on credits (item 14). A model allowance is then not blocked at all, and an
+        // account window says when its included usage comes back instead of `blocked`.
+        let spentByOther = blockingLimit != nil && longLimitID != blockingLimit
+        let blockedByOther = spentByOther && !creditsPaying
+        let includedPaused = spentByOther && creditsPaying && !c.id.isModelWindow
         // A tier suffix is a claim about now, so a stale reading carries none (D-35), and a
         // blocked row says what blocks it rather than how its own period is going.
         let assessment = staleAsOf == nil && !blockedByOther
-            ? longLimitID.flatMap { $0 == .primary ? nil : snapshot?.longLimit($0, now: now) }
+            ? longLimitID.flatMap(own)
             : nil
-        var value = c.usedPercent.map(Fmt.percentLeft) ?? "—"
+        // A balance says `left` (item 14): `92% left`, `8% left`. Used percentages keep their own
+        // denominator elsewhere (pace evidence, product shares) and never reach this value.
+        var value = c.usedPercent.map { "\(Fmt.percentLeft($0)) left" } ?? "—"
+        // The stale weekly row is the last figure, dated (owner ruling 2026-12-08) — `62% left ·
+        // at 9:15 pm` — in muted ink, with no tier word and no colour. A known weekly block is
+        // not stale in that sense and keeps its red.
+        let weeklyBlockKnown = state.isHardBlock && snapshot?.blockEpisode?.limit == .secondary
+        // A stale model window takes the same dated last-known treatment (item 14): its last
+        // figure, the time it was read, muted ink and no tone.
+        // The block's freshness exception covers the account's own weekly only: a model's
+        // balance is its own figure and stays last-known — dated — while the account block holds.
+        let staleWeekly = (c.id.isModelWindow || (c.id == .secondaryWindow && !weeklyBlockKnown))
+            && staleAsOf != nil && c.usedPercent != nil
+        if staleWeekly, let staleAsOf {
+            value += " · at \(Fmt.clockPastInSentence(staleAsOf, from: now))"
+        }
         // **The row the strip names drops its suffix** (REV-98 §2.5(c) — STEP_201). Exactly one
         // row per render is lifted onto the §2.3 chip *because* the strip states its verdict, so
         // repeating that verdict here says one thing twice and pays for it by wrapping the row to
@@ -508,6 +646,11 @@ extension DisplayFormatter {
         if let assessment, highlighted != c.id { value += " · \(longLimitSuffix(assessment))" }
         if blockedByOther, let blockingLimit {
             value += " · blocked by the \(longLimitName(blockingLimit, tool: tool).lowercased())"
+        }
+        var includedNote: String?
+        if includedPaused, let blockingLimit {
+            includedNote = "Included usage resumes at the "
+                + "\(longLimitName(blockingLimit, tool: tool).lowercased()) reset"
         }
         var detail: String?
         var meta: DetailLine?
@@ -524,10 +667,14 @@ extension DisplayFormatter {
         }
         let reset: String?
         let resetAccessibilityText: String?
+        // Every reset card says the date or time comes from the account and is exact, so a card
+        // is attached only beside a row that shows one — not `not started`, not `reset unknown`.
+        var showsDate = false
         if c.availability == .unanchored {
             reset = "not started"
             resetAccessibilityText = nil
         } else if let at = c.resetsAt, at > now {
+            showsDate = true
             let long = (c.periodSeconds ?? 0) >= 86_400 || c.id == .monthly
             var text = "resets " + (long ? Fmt.monthDay(at) : Fmt.clockDay(at, from: now))
             // `· day 4 of 7` on the weekly (UI Spec §2.3 per REV-96 §3.7) — the pace clock's
@@ -543,27 +690,57 @@ extension DisplayFormatter {
             resetAccessibilityText = nil
         }
         let element: ExplanationElement
-        let resetElement: ExplanationElement?
+        let dateCard: ExplanationElement?
         switch c.id {
-        case .primaryWindow: element = .primaryWindow; resetElement = .reset
-        case .secondaryWindow: element = .secondaryWindow; resetElement = .weeklyReset
-        case .monthly: element = .monthlyUsed; resetElement = .monthlyReset
-        case .modelWindow: element = .scopedLimit; resetElement = nil
+        case .primaryWindow: element = .primaryWindow; dateCard = .reset
+        case .secondaryWindow: element = .secondaryWindow; dateCard = .weeklyReset
+        case .monthly: element = .monthlyUsed; dateCard = .monthlyReset
+        case .modelWindow: element = .scopedLimit; dateCard = nil
+        }
+        let resetElement = showsDate ? dateCard : nil
+        // A model allowance is quiet while healthy, amber from its own warning line and red only
+        // when used up (item 14) — the selection's status, not the generic threshold ramp, so
+        // the row agrees with the model's warning boundary (85 % used) and exhaustion (100 %).
+        let cue: StatusDot?
+        var note: String? = includedNote
+        if c.usedPercent == nil || blockedByOther || includedPaused {
+            // A blocked row drops its dot: a green cue beside quota that cannot be spent is a
+            // claim about headroom the block has already withdrawn.
+            cue = nil
+        } else if c.id.isModelWindow {
+            if staleWeekly {
+                cue = .grey
+            } else {
+                switch c.status {
+                case .critical: cue = .red; note = "Used up · only this model"
+                case .warning: cue = .amber; note = "Running low · only this model"
+                default: cue = nil
+                }
+            }
+        } else {
+            cue = c.cue
         }
         return OtherLimitRow(
             id: c.id, label: label, value: value,
-            // A blocked row drops its dot: a green cue beside quota that cannot be spent is a
-            // claim about headroom the block has already withdrawn.
-            cue: (c.usedPercent == nil || blockedByOther) ? nil : c.cue,
+            cue: cue,
             detail: detail, reset: reset,
             resetAccessibilityText: resetAccessibilityText, meta: meta,
             explanation: element,
             explanationLive: otherLimitLive(c, tool: tool, state: state, snapshot: snapshot,
+                                            own: longLimitID.flatMap(own),
+                                            datedOnly: staleWeekly || blockedByOther,
                                             now: now),
-            explanationBridge: ExplanationRegistry.bridgeLine(utilization: c.usedPercent),
+            explanationBridge: ExplanationRegistry.bridgeLine(
+                utilization: c.usedPercent,
+                // Dated from the reading itself wherever no live line stands beside the figures:
+                // the stale weekly, and a row another limit blocks (fresh or stale).
+                asOf: (staleWeekly ? staleAsOf : blockedByOther ? (staleAsOf ?? readingAt) : nil)
+                    .map { Fmt.clockPastInSentence($0, from: now) }),
             resetExplanation: resetElement,
             isBlocked: blockedByOther,
-            isHighlighted: highlighted == c.id)
+            isHighlighted: highlighted == c.id,
+            isStale: staleWeekly,
+            note: note)
     }
 
     /// The live line an `OTHER LIMITS` row carries — E-01's "this one started at …" on the
@@ -573,29 +750,35 @@ extension DisplayFormatter {
     /// way a weekly does (REV-96 §3.9). `nil` on model windows, which never had one, and on an
     /// on-pace or unassessable monthly — a card that says "nothing is wrong" is a card nobody
     /// opened for a reason.
+    ///
+    /// **A stale or blocked-by-another row carries none** (owner ruling 2026-12-08): every live
+    /// line is a present-tense claim about the limit, and a frozen figure or quota another
+    /// limit has made unusable supports none. The card keeps its definition and the figures.
     private static func otherLimitLive(_ c: AccountLimitCandidate, tool: Tool, state: AppState,
-                                       snapshot: QuotaSnapshot?, now: Date) -> ExplanationLive? {
+                                       snapshot: QuotaSnapshot?,
+                                       own: LongLimitAssessment?, datedOnly: Bool = false,
+                                       now: Date) -> ExplanationLive? {
+        if datedOnly { return nil }
+        let at = assessedAt(now)
         switch c.id {
         case .primaryWindow:
             return primaryWindowLive(snapshot: snapshot, now: now)
         case .secondaryWindow:
             let primary = snapshot?.primaryUsedPct
             let secondary = snapshot?.secondaryUsedPct
-            if let tiered = longLimitCardLive(snapshot?.longLimit(.secondary, now: now),
-                                              tool: tool, snapshot: snapshot, now: now) {
+            if let tiered = longLimitCardLive(own, tool: tool, snapshot: snapshot, now: now) {
                 return tiered
             }
             return ExplanationRegistry.liveLine(
                 .secondaryWindow,
-                variant: secondaryLiveVariant(state: state, snapshot: snapshot, now: now),
+                variant: secondaryLiveVariant(state: state, snapshot: snapshot, now: at),
                 tool: tool,
                 values: ["left": primary.map { Fmt.percentNumber(Fmt.remaining($0)) },
                          "wkLeft": secondary.map { Fmt.percentNumber(Fmt.remaining($0)) },
                          "grain": windowGrain(seconds: snapshot?.primaryWindowSeconds) ?? "5-hour"],
                 missing: .noSecondary)
         case .monthly:
-            return longLimitCardLive(snapshot?.longLimit(.monthly, now: now), tool: tool,
-                                     snapshot: snapshot, now: now)
+            return longLimitCardLive(own, tool: tool, snapshot: snapshot, now: now)
         case .modelWindow:
             return nil
         }
@@ -617,6 +800,8 @@ extension DisplayFormatter {
     /// `in 7h 24m` / `resets in 7h 24m` top to bottom.
     static func heroDetailLines(_ hero: AccountLimitCandidate?, heroReason: HeroReason, tool: Tool,
                                 snapshot: QuotaSnapshot?, staleAsOf: Date?,
+                                verdictStatesReset: Bool = false,
+                                resetWithDate: Bool = false,
                                 now: Date) -> [DetailLine] {
         guard let hero else { return [] }
         switch hero.id {
@@ -633,7 +818,17 @@ extension DisplayFormatter {
             var lines: [DetailLine] = []
             var heroIsTheBlock = false
             if case .blocked = heroReason { heroIsTheBlock = true }
-            if !heroIsTheBlock, let text = heroResetLine(hero, now: now) {
+            // A weekly that leads states its reset in its verdict's detail line already.
+            if case .weeklyLead = heroReason { heroIsTheBlock = true }
+            // So does a weekly-only plan's week speaking its own tier under a monthly owner.
+            if verdictStatesReset { heroIsTheBlock = true }
+            // A calm week with no verdict line states its reset date once (item 14, as agreed:
+            // `Resets Dec 16`); the amber and red weekly warnings keep date and countdown.
+            if !heroIsTheBlock, resetWithDate, let reset = hero.resetsAt {
+                let element: ExplanationElement = hero.id == .primaryWindow ? .reset : .weeklyReset
+                lines.append(DetailLine(text: "Resets \(Fmt.monthDay(reset))",
+                                        explanation: element))
+            } else if !heroIsTheBlock, let text = heroResetLine(hero, now: now) {
                 let element: ExplanationElement = hero.id == .primaryWindow ? .reset : .weeklyReset
                 lines.append(DetailLine(text: text, explanation: element))
             }
@@ -688,8 +883,7 @@ extension DisplayFormatter {
         } else if let pace = monthly.pacePerDay(now: now) {
             let rate = includeRate ? "\(paceToken(pace, unit: monthly.unit)) · " : ""
             if monthlyForecastGateMet(monthly, now: now), let runway = monthly.runwayDays(now: now) {
-                let runsOut = Fmt.monthDay(now.addingTimeInterval(runway * 86_400))
-                parts.append("\(rate)runs out ~\(runsOut)")
+                parts.append("\(rate)\(monthlyRunsOut(runwayDays: runway, now: now))")
             } else {
                 parts.append("\(rate)on pace")
             }
@@ -699,134 +893,61 @@ extension DisplayFormatter {
 
     // MARK: Header facts (Baseline §15.2 "scope of header facts")
 
-    /// `Quota burn` and `Not seen locally`, each scoped to the limit it was measured on. The
-    /// burn is the primary-series forecast (or the monthly meter's hourly rate on a monthly hero);
-    /// the not-seen estimate is the window `Elsewhere` share (or the monthly split's amount).
-    /// A hero that is neither the primary nor the monthly gets the primary's facts **labelled with
-    /// the primary's interval** — never re-denominated — and no estimate at all when nothing was
-    /// measured on that interval. Unknown is `—`; inapplicable is hidden.
+    /// `Quota burn`, scoped to the limit it was measured on: the primary-series forecast, or the
+    /// monthly meter's hourly rate on a monthly hero. A hero that is neither the primary nor the
+    /// monthly gets the primary's burn **labelled with the primary's interval** — never
+    /// re-denominated. Unknown is hidden; inapplicable is `—` with no card. The header says
+    /// nothing about where usage came from: the Elsewhere estimate is a row of the Usage
+    /// breakdown section (`elsewhereRow`).
     static func headerFacts(tool: Tool, selection: AccountLimitSelection, snapshot: QuotaSnapshot?,
-                            forecast: Forecast?, offMachine: WindowAttribution?,
-                            monthlyRatePerHour: Double?, monthlyAttribution: MonthlyAttribution?,
-                            staleAsOf: Date?, retrospective: Bool,
-                            now: Date) -> (burn: HeaderFact?, notSeen: HeaderFact?) {
-        guard let hero = selection.hero else { return (nil, nil) }
+                            forecast: Forecast?, monthlyRatePerHour: Double?,
+                            staleAsOf: Date?, now: Date) -> HeaderFact? {
+        guard let hero = selection.hero else { return nil }
         let stale = staleAsOf != nil
 
         // Monthly hero: the meter's own units (REV-47/D-42, REV-48/D-43).
         if hero.id == .monthly, let monthly = snapshot?.monthlyLimit {
-            let burn: HeaderFact?
-            if !stale, let monthlyRatePerHour {
-                let burnValue = boundedHourlyToken(monthlyRatePerHour, unit: monthly.unit)
-                let (pill, dot) = monthlyBurnTier(monthly, ratePerHour: monthlyRatePerHour, now: now)
-                burn = HeaderFact(limitID: .monthly, label: "Quota burn",
-                                  value: burnDisplayValue(tier: pill, rate: monthlyRatePerHour,
-                                                         token: burnValue),
-                                  dot: dot, intervalLabel: "Monthly", availability: .shown,
-                                  explanation: .spendRate,
-                                  explanationBody: ExplanationRegistry.burnFactCard(
-                                      tool: tool, period: "Monthly", monthly: true),
-                                  tier: pill)
-            } else {
-                burn = nil
-            }
-            let notSeen: HeaderFact?
-            if let split = monthlyAttribution, !stale, split.offMachineAmount == 0 {
-                notSeen = nil
-            } else if let split = monthlyAttribution, !stale {
-                let amount: String
-                if split.offMachineAmount > 0, split.offMachineAmount.rounded() == 0 {
-                    amount = boundedMonthlyAmount(unit: monthly.unit)
-                } else {
-                    amount = "≈\(monthlyAmount(split.offMachineAmount, unit: monthly.unit))"
-                }
-                notSeen = HeaderFact(limitID: .monthly, label: "Not seen locally",
-                                     value: "\(amount) (est.)", dot: .grey,
-                                     intervalLabel: "Monthly", availability: .shown,
-                                     explanation: .monthlyOffMachine,
-                                     explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                        period: "monthly period"))
-            } else {
-                notSeen = HeaderFact(limitID: .monthly, label: "Not seen locally", value: "—",
-                                     dot: .grey, intervalLabel: "Monthly", availability: .unknown,
-                                     explanation: .monthlyOffMachine,
-                                     explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                        period: "monthly period"))
-            }
-            return (burn, notSeen)
+            guard !stale, let monthlyRatePerHour else { return nil }
+            let burnValue = boundedHourlyToken(monthlyRatePerHour, unit: monthly.unit)
+            let (pill, dot) = monthlyBurnTier(monthly, ratePerHour: monthlyRatePerHour, now: now)
+            return HeaderFact(limitID: .monthly, label: "Quota burn",
+                              value: burnDisplayValue(tier: pill, rate: monthlyRatePerHour,
+                                                     token: burnValue),
+                              dot: dot, intervalLabel: "Monthly", availability: .shown,
+                              explanation: .spendRate,
+                              explanationBody: ExplanationRegistry.burnFactCard(
+                                  tool: tool, period: "Monthly", monthly: true),
+                              tier: pill)
         }
 
-        // Windowed: both facts are the primary window's, whoever the hero is.
-        guard let snapshot, snapshot.primaryUsedPct != nil else {
-            return (nil, nil)
-        }
+        // Windowed: the burn is the primary window's, whoever the hero is.
+        guard let snapshot, snapshot.primaryUsedPct != nil else { return nil }
         if snapshot.isLowAllowanceShape {
             let why = "low-allowance shape (D-60): no rate can be stated"
-            return (HeaderFact(limitID: .primaryWindow, label: "Quota burn", value: "—", dot: .grey,
-                               intervalLabel: nil, availability: .inapplicable(why),
-                               explanation: .burn),
-                    HeaderFact(limitID: .primaryWindow, label: "Not seen locally", value: "—", dot: .grey,
-                               intervalLabel: nil, availability: .inapplicable(why),
-                               explanation: .offMachine))
+            return HeaderFact(limitID: .primaryWindow, label: "Quota burn", value: "—", dot: .grey,
+                              intervalLabel: nil, availability: .inapplicable(why),
+                              explanation: .burn)
         }
         let interval = windowGrain(seconds: snapshot.primaryWindowSeconds)
         let heroIsPrimary = hero.id == .primaryWindow
         // Name the interval when it is not the hero's own; otherwise keep the compact label.
         let burnLabel = heroIsPrimary ? "Quota burn" : "Quota burn · \(interval ?? "Window")"
-        let notSeenLabel = heroIsPrimary ? "Not seen locally"
-            : "Not seen locally · \(interval?.lowercased() ?? "window")"
         let window = snapshot.primaryWindowLength
-        let burn: HeaderFact?
-        if !stale, let forecast, burnHasDisplayEvidence(forecast, window: window),
-           let rate = forecast.burnRatePerMin {
-            let (pill, dot) = burnTier(rate, windowSeconds: window)
-            let perHour = window >= burnUnitHourFrom
-            let displayRate = perHour ? rate * 60 : rate
-            let token = rate > 0 && Fmt.oneDecimal(displayRate) == "0.0"
-                ? "<0.1% / \(perHour ? "hr" : "min")"
-                : "\(Fmt.oneDecimal(displayRate))% / \(perHour ? "hr" : "min")"
-            burn = HeaderFact(limitID: .primaryWindow, label: burnLabel,
-                              value: burnDisplayValue(tier: pill, rate: rate, token: token), dot: dot,
-                              intervalLabel: interval, availability: .shown,
-                              explanation: .burn,
-                              explanationBody: ExplanationRegistry.burnFactCard(
-                                tool: tool, period: interval ?? "quota period", monthly: false),
-                              tier: pill)
-        } else {
-            burn = nil
-        }
-        let notSeen: HeaderFact
-        if retrospective {
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: "—", dot: .grey,
-                                 intervalLabel: interval,
-                                 availability: .inapplicable("retrospective grain (D-51): no live window"),
-                                 explanation: .offMachine)
-        } else if stale {
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: "—", dot: .grey,
-                                 intervalLabel: interval, availability: .unknown,
-                                 explanation: .offMachine,
-                                 explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                    period: interval ?? "quota period"))
-        } else if let wa = offMachine, wa.offMachinePct == 0 {
-            return (burn, nil)
-        } else if let wa = offMachine, wa.hasUsage {
-            let pct = Int(wa.offMachinePct.rounded())
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel,
-                                 value: pct == 0 ? "<1% (est.)" : "≈\(pct)% (est.)", dot: .grey,
-                                 intervalLabel: interval, availability: .shown,
-                                 explanation: .offMachine,
-                                 explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                    period: interval ?? "quota period"))
-        } else if offMachine != nil {
-            return (burn, nil)
-        } else {
-            notSeen = HeaderFact(limitID: .primaryWindow, label: notSeenLabel, value: "—", dot: .grey,
-                                 intervalLabel: interval, availability: .unknown,
-                                 explanation: .offMachine,
-                                 explanationBody: ExplanationRegistry.notSeenLocallyFactCard(
-                                    period: interval ?? "quota period"))
-        }
-        return (burn, notSeen)
+        guard !stale, let forecast, burnHasDisplayEvidence(forecast, window: window),
+              let rate = forecast.burnRatePerMin else { return nil }
+        let (pill, dot) = burnTier(rate, windowSeconds: window)
+        let perHour = window >= burnUnitHourFrom
+        let displayRate = perHour ? rate * 60 : rate
+        let token = rate > 0 && Fmt.oneDecimal(displayRate) == "0.0"
+            ? "<0.1% / \(perHour ? "hr" : "min")"
+            : "\(Fmt.oneDecimal(displayRate))% / \(perHour ? "hr" : "min")"
+        return HeaderFact(limitID: .primaryWindow, label: burnLabel,
+                          value: burnDisplayValue(tier: pill, rate: rate, token: token), dot: dot,
+                          intervalLabel: interval, availability: .shown,
+                          explanation: .burn,
+                          explanationBody: ExplanationRegistry.burnFactCard(
+                            tool: tool, period: interval ?? "quota period", monthly: false),
+                          tier: pill)
     }
 
     /// Provider utilization is quantized to whole percentage points. A rate extrapolated from a
@@ -888,8 +1009,20 @@ extension DisplayFormatter {
         let snapshot = raw.degradingExpiredWindows(now: now)
 
         // A confirmed block puts the blocking limit in the hero; nothing is left for a strip.
-        guard !state.isHardBlock, let assessment = snapshot.longLimit(now: now),
-              assessment.isElevated, assessment.tier != .spent else { return nil }
+        // **The weekly has no strip any more** (owner ruling 2026-12-08): where it owns the
+        // menu-bar warning it leads the popover and its verdict says it; under a five-hour hero
+        // it is a coloured `OTHER LIMITS` row. The strip is the monthly's.
+        // The strip is the monthly's, and only while the monthly is **the** ranked warning —
+        // `DisplayDecision.rankedWarning`, the ranking the bar reads too. A weekly (or a
+        // weekly-only plan's seven-day primary) ranked first owns the header, and a second
+        // warning limit beside it keeps its tier word in its row; it never gets a strip under the
+        // weekly verdict.
+        if case .weeklyLead = selection.heroReason { return nil }
+        guard !state.isHardBlock,
+              let assessment = (selection.decision
+                  ?? displayDecision(state: state, snapshot: raw, forecast: nil, now: now))
+                  .rankedWarning,
+              assessment.limit == .monthly else { return nil }
         let heroID: AccountLimitID = assessment.limit == .monthly ? .monthly : .secondaryWindow
         guard selection.hero?.id != heroID else { return nil }
 
@@ -905,21 +1038,22 @@ extension DisplayFormatter {
             left = "\(Fmt.percent(assessment.remainingPct)) left"
         }
         let span = Fmt.daysLong(assessment.resetsAt, from: now).map { " for \($0)" } ?? ""
-        // The monthly's amber tail is its forecast date where REV-38's E6 gate is met — "runs out
-        // ~Sep 19" is the fact that makes an early-running budget worth a line. Everywhere else
-        // the reset is the tail, named by `monthDay` like every other long reset (D-59).
+        // The monthly's amber tail is its forecast stop where REV-38's E6 gate is met — "runs out
+        // around Sep 19" (or "in ~13h" when close) is the fact that makes an early-running budget
+        // worth a line. Everywhere else the reset is the tail, named by `monthDay` like every
+        // other long reset (D-59).
         var tail = "resets \(Fmt.monthDay(assessment.resetsAt))"
         var forecastTail = false
         if assessment.limit == .monthly, assessment.tier == .aheadOfPace,
            let monthly = snapshot.monthlyLimit, monthlyForecastGateMet(monthly, now: now),
            let runway = monthly.runwayDays(now: now) {
-            tail = "runs out ~\(Fmt.monthDay(now.addingTimeInterval(runway * 86_400)))"
+            tail = monthlyRunsOut(runwayDays: runway, now: now)
             forecastTail = true
         }
         // **The amber rung leads with its consequence** (REV-98 §2.5(b) — STEP_201): the strip
         // says what happens rather than naming the comparison that decided it. Where the monthly's
         // forecast tail already names the day it runs out, the lead reverts to the limit's name
-        // alone — "won't last the month … runs out ~Sep 19" states one fact twice (§3.4).
+        // alone — "won't last the month … runs out around Sep 19" states one fact twice (§3.4).
         let lead: String
         if assessment.tier == .aheadOfPace {
             lead = forecastTail
@@ -997,7 +1131,7 @@ extension DisplayFormatter {
         }
     }
 
-    private static func boundedMonthlyAmount(unit: QuotaUnit) -> String {
+    static func boundedMonthlyAmount(unit: QuotaUnit) -> String {
         switch unit {
         case .credits: return "<1 credit"
         case .money: return "<\(monthlyAmount(1, unit: unit))"

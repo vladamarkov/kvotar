@@ -86,7 +86,13 @@ public final class AppViewModel: ObservableObject {
     /// The card **pinned** by a click. Owned here for the same reason as `pinnedAnatomy`: AppKit
     /// releases it on close, and the exclusivity rules need one owner — pinning a card releases a
     /// pinned anatomy and vice versa; one card at a time.
-    @Published public internal(set) var pinnedCard: ExplanationTarget?
+    @Published public internal(set) var pinnedCard: ExplanationTarget? {
+        didSet { pinnedProduct = pinnedCard.flatMap { pinnedSection?.product(at: $0) } }
+    }
+    /// The product a pinned product row belongs to, taken when it was pinned. Transient: never
+    /// stored, never in diagnostics. Another product moving into that row's place releases the
+    /// pin (`releasePinIfNotDrawn`).
+    var pinnedProduct: LocalActivitySection.ProductIdentity?
     /// The pending peek-**in** timer — one element waiting out `hoverPeekDelay`.
     var explanationTimer: Task<Void, Never>?
     /// The pending peek-**out** timer — the showing card waiting out `hoverGraceLeave`. Separate
@@ -155,10 +161,13 @@ public final class AppViewModel: ObservableObject {
         lastSuccessfulPollAt[.claude] = nil; lastMonthlyAttribution[.claude] = nil
         lastLocalDay[.claude] = nil
         reminderEpisodes[.claude] = nil
+        reminderEpisodesRead.remove(.claude)
+        // The previous reading's spans go with it.
+        periodReports[.claude]?.reading = nil
         applyUnavailable(tool: .claude)
     }
-    /// The account each tool's display state belongs to (decision record 0006); absent for a tool
-    /// that names none. The composition root reads it to build the per-account `settings` keys.
+    /// The account each tool's display state belongs to (decision record 0006); absent before the
+    /// tool's account is proven. The composition root reads it to build the per-account `settings` keys.
     public private(set) var accountKeys: [Tool: AccountKey] = [:]
     /// A switch line waiting for the next display of the tool's tab.
     var pendingAccountChange: [Tool: String] = [:]
@@ -180,20 +189,26 @@ public final class AppViewModel: ObservableObject {
         lastSuccessfulPollAt[tool] = nil; lastMonthlyAttribution[tool] = nil
         lastLocalDay[tool] = nil
         reminderEpisodes[tool] = nil
+        reminderEpisodesRead.remove(tool)
         // The outgoing account's day report is never shown, nor kept to stand in for a failed
-        // first read, under the incoming one.
+        // first read, under the incoming one; nor is any of its period reports.
         lastDailyReport[tool] = .loading
+        periodReports[tool] = nil
     }
 
     /// A verified switch: the line is shown at the next display of the tab, also when this
     /// account was never looked at before. It names the account arrived at, never the previous.
     public func noteAccountChanged(tool: Tool, email: String?, planType: String?) {
-        pendingAccountChange[tool] = DeltaLine.accountChangedLine(email: email, planType: planType)
+        pendingAccountChange[tool] = DeltaLine.accountChangedLine(tool: tool, email: email,
+                                                                  planType: planType)
     }
 
     public func applyClaudeAppConnection(_ connection: ClaudeAppConnection?) {
         claudeAppConnection = connection
         renderDisplay(tool: .claude, now: Date())
+        // A source stop turns the reading historical between polls; the bar's charging slot
+        // reads the same evidence as the popover's lead, so it is republished here too.
+        rebuildMenuBar()
     }
     public var onConnectClaudeApp: (() -> Void)?
     public var claudeAppCard: ClaudeAppCard? { DisplayFormatter.claudeAppCard(claudeAppConnection) }
@@ -223,6 +238,10 @@ public final class AppViewModel: ObservableObject {
     /// recovery-then-re-entry were the same event, and all three replayed the reminder from the
     /// top.
     private var reminderEpisodes: [Tool: [BlockEpisode.Limit: ReminderEpisode]] = [:]
+    /// The tools whose current account's stored episodes have been read. Until then an episode a
+    /// poll opened may be one the read is about to replace with an older one, so it is not known
+    /// to be new and its weekly slot does not pulse.
+    private var reminderEpisodesRead: Set<Tool> = []
     /// The one clock for both tools: sleeps to the next phase edge, republishes, repeats. Present
     /// only while something is reminding, so an ordinary green bar has no timer at all.
     private var reminderTask: Task<Void, Never>?
@@ -262,6 +281,26 @@ public final class AppViewModel: ObservableObject {
     /// stale or failed poll must keep rendering it, and a refresh of it must not need a poll.
     /// Never cleared — local evidence outlives an idle or undetected account state.
     private var lastDailyReport: [Tool: DailyLocalReportState] = [:]
+    /// The Usage breakdown period the reader picked on each tab (docs/spec/usage-breakdown.md,
+    /// "The section"). Session-scoped like `manualPick`: not persisted, so a relaunch opens on
+    /// the opening rule; a pick the reading no longer offers is dropped at render time.
+    private var pickedPeriod: [Tool: LocalReportPeriod] = [:]
+    /// The view the reader picked with the `By product | By project` switch: one value for the
+    /// session, not per tab or period (docs/spec/usage-breakdown.md, "Two views"). `nil` until a
+    /// pick, so a period with a split opens on products. Not persisted.
+    public private(set) var pickedView: LocalActivitySection.View?
+    /// The hidden `usage_breakdown_products_enabled` setting as the coordinator last read it:
+    /// one value for the whole app, applied to both tabs in one step. A failed read hands over
+    /// `false`, which hides products until the next successful read.
+    public private(set) var productsEnabled = true
+    /// The local report of each period other than `Today`, per tool, as the coordinator last
+    /// handed it over. `Today` stays `lastDailyReport`, which alone feeds the value rows.
+    private var periodReports: [Tool: PeriodReports] = [:]
+    /// The period whose hidden projects are open in place, per tab. Closed whenever the shown
+    /// period changes (`renderDisplay`), so a return to that period finds the list closed.
+    @Published private var expandedProjects: [Tool: LocalReportPeriod] = [:]
+    /// The expired spans already asked for again, per tab.
+    private var expiryRequested: [Tool: ReadingSpans] = [:]
 
     public init(claudeState: ClaudeDisplayState, codexState: CodexDisplayState, activeTab: Tool = .claude) {
         self.claudeState = claudeState
@@ -298,8 +337,16 @@ public final class AppViewModel: ObservableObject {
                       monthlyAttribution: MonthlyAttribution? = nil,
                       monthlyRatePerHour: Double? = nil,
                       localDay: LocalDayGrain? = nil,
-                      now: Date = Date(), recordsPoll: Bool = true) {
+                      now: Date = Date(), recordsPoll: Bool = true,
+                      readingSpans: ReadingSpans? = nil) {
         lastState[tool] = state
+        // A new reading arrives with its own spans; a new poll without them draws no period
+        // report until they are known, since spans of an earlier reading never stand in.
+        if let readingSpans {
+            periodReports[tool, default: .empty].reading = readingSpans
+        } else if recordsPoll {
+            periodReports[tool]?.reading = nil
+        }
         setUndetected(tool, false)
         if recordsPoll { lastSuccessfulPollAt[tool] = now }
         if let activity = localAttribution?.lastActivityAt { lastLocalActivity[tool] = activity }
@@ -314,9 +361,14 @@ public final class AppViewModel: ObservableObject {
         // §1.6 money glyph — the hysteresis-settled value from StateEngine (display-only, REV-29).
         // D-113 (STEP_172): no local-activity argument — the bar's runway slot reads the same
         // exhaustion decision the popover verdict does, so a quiet JSONL cannot hide it.
+        // **One display decision for this reading** (owner ruling 2026-12-08), built once at
+        // this poll's time and handed to both the bar below and every popover render of it
+        // (`LastRender.live`), so the two surfaces cannot name different limits.
+        let decision = DisplayFormatter.displayDecision(state: state, snapshot: menuSnapshot,
+                                                        forecast: forecast, now: now)
         let menu = DisplayFormatter.toolMenuBar(tool: tool, state: state, snapshot: menuSnapshot,
                                                 forecast: forecast,
-                                                glyph: moneyGlyph, now: now)
+                                                glyph: moneyGlyph, decision: decision, now: now)
         if let monthlyAttribution { lastMonthlyAttribution[tool] = monthlyAttribution }
         // Assigned unconditionally, nil included (STEP_69): the grain now also expresses windowed
         // Codex's window-confidence fork, so a confirmed-window render must *clear* the hold —
@@ -327,7 +379,8 @@ public final class AppViewModel: ObservableObject {
                                  attribution: localAttribution, offMachine: offMachine,
                                  fastBurnDelta: fastBurnDelta, lastActiveWindow: lastActiveWindow,
                                  monthlyAttribution: monthlyAttribution,
-                                 monthlyRatePerHour: monthlyRatePerHour, localDay: localDay)
+                                 monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                                 assessedAt: now, decision: decision)
         renderDisplay(tool: tool, now: now)
         switch tool {
         case .claude: claudeMenu = menu
@@ -350,6 +403,129 @@ public final class AppViewModel: ObservableObject {
         lastDailyReport[tool]
     }
 
+    // MARK: The Usage breakdown period (docs/spec/usage-breakdown.md, "The section")
+
+    /// Asks the coordinator for the local report of a period other than `Today`. Injected by the
+    /// composition root, like `onRecheck`.
+    public var onRequestPeriodReport: ((Tool, LocalReportPeriod) -> Void)?
+
+    /// The reader picked `period` on `tool`'s tab. Only the section changes: the header, the
+    /// recommendation, `OTHER LIMITS` and the value rows are rebuilt from the same inputs.
+    public func selectPeriod(_ period: LocalReportPeriod, tool: Tool, now: Date = Date()) {
+        pickedPeriod[tool] = period
+        renderDisplay(tool: tool, now: now)
+        if let shown = shownPeriod(tool), shown != .today {
+            onRequestPeriodReport?(tool, shown)
+        }
+    }
+
+    /// The reader picked a view on the switch. Remembered across periods and tabs for the
+    /// session; both tabs re-render in one step and only the section changes. A segment's
+    /// click has one job, switching the view: it pins nothing. The `By project` card (E-26)
+    /// shows on hover only.
+    public func selectView(_ view: LocalActivitySection.View, now: Date = Date()) {
+        pickedView = view
+        for tool in Tool.allCases { renderDisplay(tool: tool, now: now) }
+    }
+
+    /// Hands over the hidden setting's value (`false` after a failed read). Both tabs re-render
+    /// in one step when it changes; only the section changes.
+    public func setProductsEnabled(_ enabled: Bool, now: Date = Date()) {
+        guard productsEnabled != enabled else { return }
+        productsEnabled = enabled
+        for tool in Tool.allCases { renderDisplay(tool: tool, now: now) }
+    }
+
+    /// Hands over the products of the reading `reading` resolved again (a retry after a failed
+    /// read, or after a refresh found a week's evidence no longer fits). Applied only while that
+    /// reading's spans are the ones held; the weeks given replace their entries. `spans` are
+    /// merged in the same step: Codex's `Last week` comes back with its span, one render.
+    public func applyProducts(tool: Tool, reading: Int,
+                              _ products: [LocalReportPeriod: ProductResult],
+                              spans: [LocalReportPeriod: LocalPeriodSpan] = [:],
+                              now: Date = Date()) {
+        guard let before = periodReports[tool]?.reading, before.reading == reading else { return }
+        var held = before
+        held.products.merge(products, uniquingKeysWith: { _, new in new })
+        let merged = held.spans.merging(spans, uniquingKeysWith: { _, new in new })
+        held = ReadingSpans(reading: held.reading, spans: merged, validUntil: held.validUntil,
+                            products: held.products)
+        guard held != before else { return }
+        periodReports[tool]?.reading = held
+        renderDisplay(tool: tool, now: now)
+    }
+
+    /// The period the tab's section shows now, `nil` before the tab has a render.
+    public func shownPeriod(_ tool: Tool) -> LocalReportPeriod? {
+        switch tool {
+        case .claude: return claudeState.localActivity?.period
+        case .codex: return codexState.localActivity?.period
+        }
+    }
+
+    /// Hands over one period's local report, bound to the window it was read for, and
+    /// re-renders the tool.
+    public func applyPeriodReport(tool: Tool, period: LocalReportPeriod,
+                                  _ entry: PeriodReportEntry, now: Date = Date()) {
+        periodReports[tool, default: .empty].entries[period] = entry
+        renderDisplay(tool: tool, now: now)
+    }
+
+    /// Asks the coordinator to resolve the spans of the reading on screen again: they expired
+    /// (one of its windows passed its reset), so the effective windows changed under them. It
+    /// carries the number of the reading whose spans expired, so the coordinator resolves that
+    /// reading and no other.
+    public var onReadingSpansExpired: ((Tool, Int) -> Void)?
+
+    /// Hands over the spans the reading on screen resolves to (`ReadingSpans`), for a reading
+    /// already applied; spans of an older reading than the one held are ignored. A new reading
+    /// brings its spans with it (`apply`, `applyCached`).
+    public func applyReadingSpans(tool: Tool, _ spans: ReadingSpans, now: Date = Date()) {
+        if let held = periodReports[tool]?.reading, held.reading > spans.reading { return }
+        guard periodReports[tool]?.reading != spans else { return }
+        periodReports[tool, default: .empty].reading = spans
+        renderDisplay(tool: tool, now: now)
+    }
+
+    /// The spans of the reading on screen, as held (valid or not).
+    public func readingSpans(for tool: Tool) -> ReadingSpans? {
+        periodReports[tool]?.reading
+    }
+
+    /// The span `period` resolves to for the reading on screen at `now`, `nil` while unknown or
+    /// expired: the rule a finished read is handed over under.
+    public func currentSpan(tool: Tool, period: LocalReportPeriod,
+                            now: Date = Date()) -> LocalPeriodSpan? {
+        periodReports[tool]?.currentSpan(period, at: now)
+    }
+
+    /// A reading's spans that expired are asked for again, once per reading.
+    private func requestSpansIfExpired(_ tool: Tool, now: Date) {
+        guard let reading = periodReports[tool]?.reading, !reading.isValid(at: now),
+              expiryRequested[tool] != reading else { return }
+        expiryRequested[tool] = reading
+        onReadingSpansExpired?(tool, reading.reading)
+    }
+
+    /// Opens the hidden projects in place, on the period shown now; only where the overflow
+    /// opens in place (every period but `Today`).
+    public func expandProjects(tool: Tool) {
+        let section = tool == .claude ? claudeState.localActivity : codexState.localActivity
+        guard let section, case .expands? = section.overflow else { return }
+        expandedProjects[tool] = section.period
+    }
+
+    /// Whether the hidden projects are drawn: only on the period they were opened on.
+    public func projectsExpanded(_ tool: Tool) -> Bool {
+        guard let open = expandedProjects[tool] else { return false }
+        return open == shownPeriod(tool)
+    }
+
+    /// The report held for one period, for the coordinator's retain-on-failure rule.
+    public func periodReport(for tool: Tool, period: LocalReportPeriod) -> PeriodReportEntry? {
+        periodReports[tool]?.entries[period]
+    }
+
     /// Applies a *cached* snapshot with a stale marker (STEP_32, §9.3): once poll data ages past
     /// the TTL — or was restored from `poll_snapshots` at launch — the popover keeps showing the
     /// last-known account values with an "as of h:mm" source tag instead of wiping to the idle
@@ -364,8 +540,11 @@ public final class AppViewModel: ObservableObject {
     /// "Reconnecting…" rather than the idle "No active session"; nil on a launch restore.
     public func applyCached(tool: Tool, state: AppState, snapshot: QuotaSnapshot, asOf: Date,
                             localAttribution: LocalAttribution? = nil,
-                            freezeReason: AdapterHealth? = nil, now: Date = Date()) {
+                            freezeReason: AdapterHealth? = nil, now: Date = Date(),
+                            readingSpans: ReadingSpans? = nil) {
         lastState[tool] = state
+        // A restored reading arrives with its own spans; a stale re-render keeps its reading's.
+        if let readingSpans { periodReports[tool, default: .empty].reading = readingSpans }
         setUndetected(tool, false)   // restored/cached data means the tool was detected
         if let activity = localAttribution?.lastActivityAt { lastLocalActivity[tool] = activity }
         // Same D-26 withdrawal as `apply` (REV-80 / D-101), keyed on the cached poll time.
@@ -484,9 +663,61 @@ public final class AppViewModel: ObservableObject {
     /// show the *same* string as the live item, never a re-derivation.
     public func toolMenuBar(_ tool: Tool) -> ToolMenuBarDisplay? {
         switch tool {
-        case .claude: return claudeMenu
-        case .codex:  return codexMenu
+        case .claude: return effectiveMenu(.claude, claudeMenu, now: liveRenderTime(.claude))
+        case .codex:  return effectiveMenu(.codex, codexMenu, now: liveRenderTime(.codex))
         }
+    }
+
+    /// Item 14: the bar as the live reading stands now. A historical Claude reading (the source
+    /// stopped) keeps its bar but takes the charging slot back to the quota reading under it —
+    /// the source-stop policy. A live reading with a window past its reset is redrawn whole from
+    /// the windows still in force (`effectiveLive`): percentage, time slot, the money glyph
+    /// re-read instantly (the reset bypasses the glyph's hold) and therefore the spoken label,
+    /// without waiting for the next poll.
+    private func effectiveMenu(_ tool: Tool, _ menu: ToolMenuBarDisplay?,
+                               now: Date) -> ToolMenuBarDisplay? {
+        guard let menu else { return nil }
+        if tool == .claude, claudeAppConnection?.isHistorical == true {
+            return menu.withoutChargingReplacement()
+        }
+        guard case let .live(snapshot, forecast, _, _, _, _, _, _, _, _, _, _)? = lastRender[tool],
+              let effective = effectiveLive(tool, snapshot: snapshot, forecast: forecast,
+                                            now: now)
+        else { return menu }
+        return DisplayFormatter.toolMenuBar(
+            tool: tool, state: effective.state, snapshot: effective.snapshot, forecast: forecast,
+            glyph: tool == .claude
+                ? MoneyModel.moneyGlyphInstant(snapshot: effective.snapshot, forecast: forecast,
+                                               now: now)
+                : .none,
+            now: now)
+    }
+
+    /// The live reading with every window that has passed its reset since the poll removed —
+    /// the one Core degradation the engine classifies from — and the state the engine's own
+    /// classifier gives those windows. `nil` while every window is still in force, so an
+    /// ordinary render keeps the poll's state and decision untouched.
+    private func effectiveLive(_ tool: Tool, snapshot: QuotaSnapshot, forecast: Forecast,
+                               now: Date) -> (snapshot: QuotaSnapshot, state: AppState)? {
+        let effective = snapshot.degradingExpiredWindows(now: now)
+        guard effective != snapshot else { return nil }
+        let state = StateEngine.classify(
+            StateInputs(tool: tool, snapshot: effective, health: .healthy, forecast: forecast,
+                        trigger: .poll, now: now),
+            isStale: false)
+        return (effective, state)
+    }
+
+    /// The time the bar is judged at: the latest render of this tool's reading (a poll, an open,
+    /// a tick), so the bar and the popover read the windows at one moment.
+    private var renderTimes: [Tool: Date] = [:]
+    private func liveRenderTime(_ tool: Tool) -> Date { renderTimes[tool] ?? clock() }
+
+    /// Whether the live reading has a window past its reset — the bar must be redrawn then.
+    private func liveWindowExpired(_ tool: Tool, now: Date) -> Bool {
+        guard case let .live(snapshot, _, _, _, _, _, _, _, _, _, _, _)? = lastRender[tool]
+        else { return false }
+        return snapshot.degradingExpiredWindows(now: now) != snapshot
     }
 
     // MARK: Popover selection / footer
@@ -638,8 +869,13 @@ public final class AppViewModel: ObservableObject {
     /// `degradingExpiredWindows` exactly as `DisplayFormatter` applies it — never recomputed
     /// from fresh engine state. Nil fields = the tool was showing an unknown/loading
     /// presentation. Call after `selectDefaultTab()` so `tab` is the §15.1 outcome.
-    public func glance(now: Date = Date()) -> PopoverGlance {
-        PopoverGlance(tab: activeTab,
+    ///
+    /// `nil` while the diagnostics override forces a frame: the popover then shows the fixture,
+    /// and a row read from the retained live values would record a glance at a reading the
+    /// reader never saw.
+    public func glance(now: Date = Date()) -> PopoverGlance? {
+        guard forcedFixtures.isEmpty else { return nil }
+        return PopoverGlance(tab: activeTab,
                       claudeState: lastState[.claude]?.rawValue,
                       claudeUsedPct: shownUtilization(for: .claude, now: now),
                       codexState: lastState[.codex]?.rawValue,
@@ -650,7 +886,7 @@ public final class AppViewModel: ObservableObject {
     /// idle/undetected (`lastRender` cleared) or when the (degraded) window is null.
     func shownUtilization(for tool: Tool, now: Date) -> Double? {
         switch lastRender[tool] {
-        case .live(let snapshot, _, _, _, _, _, _, _, _, _), .cached(let snapshot, _, _, _, _):
+        case .live(let snapshot, _, _, _, _, _, _, _, _, _, _, _), .cached(let snapshot, _, _, _, _):
             return snapshot.degradingExpiredWindows(now: now).primaryUsedPct
         case nil:
             return nil
@@ -664,7 +900,7 @@ public final class AppViewModel: ObservableObject {
         -> (snapshot: QuotaSnapshot, attribution: LocalAttribution?, offMachinePct: Double?,
             stale: Bool)? {
         switch lastRender[tool] {
-        case .live(let snapshot, _, _, let attribution, let offMachine, _, _, _, _, _):
+        case .live(let snapshot, _, _, let attribution, let offMachine, _, _, _, _, _, _, _):
             // The §2.4 row's number, on the same gate the row uses (`hasUsage`); nil otherwise.
             let off = offMachine.flatMap { $0.hasUsage ? $0.offMachinePct : nil }
             return (snapshot.degradingExpiredWindows(now: now), attribution, off, false)
@@ -684,7 +920,7 @@ public final class AppViewModel: ObservableObject {
         -> (forecast: Forecast?, attribution: LocalAttribution?, monthly: MonthlyAttribution?,
             monthlyRatePerHour: Double?)? {
         switch lastRender[tool] {
-        case .live(_, let forecast, _, let attribution, _, _, _, let monthly, let rate, _):
+        case .live(_, let forecast, _, let attribution, _, _, _, let monthly, let rate, _, _, _):
             return (forecast, attribution, monthly, rate)
         case .cached(_, _, let attribution, _, _):
             // A stale render holds no forecast (it answers "now") and no fresh monthly rate; the
@@ -700,33 +936,71 @@ public final class AppViewModel: ObservableObject {
     /// Rebuilds one tool's display state from its retained inputs against `now`, mapping the live /
     /// cached distinction onto the formatter's `pollAsOf` (quota freshness `asOf`) and `staleAsOf`.
     func renderDisplay(tool: Tool, now: Date) {
-        guard let render = lastRender[tool] else { return }
-        switch render {
-        case let .live(snapshot, forecast, state, attribution, offMachine, fastBurnDelta,
-                       lastActiveWindow, monthlyAttribution, monthlyRatePerHour, localDay):
-            let pollAsOf = lastSuccessfulPollAt[tool]
+        // The diagnostics override draws the popover from the same frame as the row, so the
+        // look it exists for sees one reading on both surfaces.
+        if let fixture = forcedFixtures[tool] {
             switch tool {
-            case .claude:
-                claudeState = DisplayFormatter.claude(
-                    state: state, snapshot: snapshot,
-                    forecast: claudeAppConnection?.isHistorical == true ? nil : forecast,
-                    localAttribution: attribution, offMachine: offMachine,
-                    fastBurnDelta: fastBurnDelta,
-                    staleAsOf: claudeAppConnection?.isHistorical == true ? pollAsOf : nil,
-                    pollAsOf: pollAsOf,
-                    lastActiveWindow: lastActiveWindow,
-                    monthlyAttribution: monthlyAttribution,
-                    monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
-            case .codex:
-                codexState = DisplayFormatter.codex(
-                    state: state, snapshot: snapshot, forecast: forecast,
-                    localAttribution: attribution, offMachine: offMachine,
-                    fastBurnDelta: fastBurnDelta, pollAsOf: pollAsOf,
-                    lastActiveWindow: lastActiveWindow,
-                    monthlyAttribution: monthlyAttribution,
-                    monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
-                    dailyReport: shownDailyReport(.codex), now: now)
+            case .claude: claudeState = fixture.claude
+            case .codex:  codexState = fixture.codex
+            }
+            return
+        }
+        guard let render = lastRender[tool] else { return }
+        renderTimes[tool] = now
+        let shownBefore = shownPeriod(tool)
+        requestSpansIfExpired(tool, now: now)
+        defer {
+            // A period change closes the in-place list: coming back finds it closed.
+            if shownPeriod(tool) != shownBefore { expandedProjects[tool] = nil }
+            if tool == activeTab { releasePinIfNotDrawn(tool) }
+        }
+        switch render {
+        case let .live(polledSnapshot, forecast, polledState, attribution, offMachine,
+                       fastBurnDelta, lastActiveWindow, monthlyAttribution, monthlyRatePerHour,
+                       localDay, polledAssessedAt, polledDecision):
+            let pollAsOf = lastSuccessfulPollAt[tool]
+            // Past a window's reset the live render speaks from the windows still in force
+            // (`effectiveLive`); otherwise it is the poll's own reading and decision.
+            // A historical Claude reading keeps its own stale-path policy untouched.
+            let historical = tool == .claude && claudeAppConnection?.isHistorical == true
+            let effective = historical ? nil
+                : effectiveLive(tool, snapshot: polledSnapshot, forecast: forecast, now: now)
+            let snapshot = effective?.snapshot ?? polledSnapshot
+            let state = effective?.state ?? polledState
+            let decision: DisplayDecision? = effective == nil ? polledDecision : nil
+            let assessedAt = effective == nil ? polledAssessedAt : now
+            DisplayFormatter.$assessmentTime.withValue(assessedAt) {
+                switch tool {
+                case .claude:
+                    claudeState = DisplayFormatter.claude(
+                        state: state, snapshot: snapshot,
+                        forecast: claudeAppConnection?.isHistorical == true ? nil : forecast,
+                        localAttribution: attribution, offMachine: offMachine,
+                        fastBurnDelta: fastBurnDelta,
+                        staleAsOf: claudeAppConnection?.isHistorical == true ? pollAsOf : nil,
+                        pollAsOf: pollAsOf,
+                        lastActiveWindow: lastActiveWindow,
+                        monthlyAttribution: monthlyAttribution,
+                        monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                        dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
+                        periodReports: shownPeriodReports(.claude),
+                        view: pickedView, productsEnabled: productsEnabled,
+                        connection: claudeAppConnection,
+                        decision: claudeAppConnection?.isHistorical == true ? nil : decision,
+                        now: now)
+                case .codex:
+                    codexState = DisplayFormatter.codex(
+                        state: state, snapshot: snapshot, forecast: forecast,
+                        localAttribution: attribution, offMachine: offMachine,
+                        fastBurnDelta: fastBurnDelta, pollAsOf: pollAsOf,
+                        lastActiveWindow: lastActiveWindow,
+                        monthlyAttribution: monthlyAttribution,
+                        monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
+                        dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
+                        periodReports: shownPeriodReports(.codex),
+                        view: pickedView, productsEnabled: productsEnabled,
+                        decision: decision, now: now)
+                }
             }
         case let .cached(snapshot, state, attribution, asOf, freezeReason):
             switch tool {
@@ -738,7 +1012,10 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.claude],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.claude],
-                    dailyReport: shownDailyReport(.claude), connection: claudeAppConnection, now: now)
+                    dailyReport: shownDailyReport(.claude), period: pickedPeriod[.claude],
+                    periodReports: shownPeriodReports(.claude),
+                    view: pickedView, productsEnabled: productsEnabled,
+                    connection: claudeAppConnection, now: now)
             case .codex:
                 codexState = DisplayFormatter.codex(
                     state: state, snapshot: snapshot, forecast: nil,
@@ -747,8 +1024,22 @@ public final class AppViewModel: ObservableObject {
                     monthlyAttribution: lastMonthlyAttribution[.codex],
                     monthlyRatePerHour: nil,
                     localDay: lastLocalDay[.codex],
-                    dailyReport: shownDailyReport(.codex), now: now)
+                    dailyReport: shownDailyReport(.codex), period: pickedPeriod[.codex],
+                    periodReports: shownPeriodReports(.codex),
+                    view: pickedView, productsEnabled: productsEnabled, now: now)
             }
+        }
+        // A pick the reading no longer offers is dropped, not kept for later: the section opens
+        // on the opening rule from here on, even once the step comes back.
+        if let picked = pickedPeriod[tool], let shown = shownPeriod(tool), shown != picked {
+            pickedPeriod[tool] = nil
+        }
+        // Item 14: a re-render between polls (an open, a tick) can find a window past its
+        // reset; the bar is redrawn from the windows still in force then too (`effectiveMenu`).
+        // Only then, or while a charging slot is up, so an ordinary render never touches it.
+        if liveWindowExpired(tool, now: now)
+            || (tool == .claude && claudeMenu?.chargingUnderlay != nil) {
+            rebuildMenuBar()
         }
     }
 
@@ -793,6 +1084,10 @@ public final class AppViewModel: ObservableObject {
                                                     claude: menuDisplay(.claude),
                                                     codex: menuDisplay(.codex))
         for (index, tool) in renderedTools.enumerated() {
+            if render.lines.indices.contains(index), render.lines[index].showsWeeklySlot,
+               let until = weeklyPulseUntil(tool), until > now {
+                render = render.pulsing(until: until, on: index)
+            }
             guard let episode = schedulingEpisode(tool),
                   let count = menuDisplay(tool)?.reminders.count,
                   let phase = MenuBarReminder.phase(episode: episode, now: now,
@@ -813,6 +1108,28 @@ public final class AppViewModel: ObservableObject {
         guard let lead = menuDisplay(tool)?.longLimits.statuses
             .first(where: { $0.reminderText != nil }) else { return nil }
         return reminderEpisodes[tool]?[lead.limit]
+    }
+
+    /// When the steady weekly slot's onset pulse ends for `tool`, or `nil` where it has none:
+    /// the secondary weekly's episode must be **known to be new** — opened by a live reading in
+    /// this run, after this account's stored episodes were read — still amber, and not yet
+    /// looked at. The end is the episode's own onset plus the pulse, so nothing that re-renders
+    /// the row can move it.
+    private func weeklyPulseUntil(_ tool: Tool) -> Date? {
+        guard reminderEpisodesRead.contains(tool),
+              let episode = reminderEpisodes[tool]?[.secondary],
+              episode.openedThisRun, episode.tier == .aheadOfPace,
+              episode.acknowledgedAt == nil else { return nil }
+        return episode.enteredAt.addingTimeInterval(MenuBarReminder.weeklyPulseSeconds)
+    }
+
+    /// This account's stored episodes have been read — every row there was, possibly none. The
+    /// composition root calls it after the launch read and after each account switch's read.
+    /// From here an episode this run opened is known to be new, so a weekly warning that began
+    /// moments ago pulses for what is left of its ten seconds.
+    public func reminderEpisodesSeeded(tool: Tool) {
+        reminderEpisodesRead.insert(tool)
+        rebuildMenuBar()
     }
 
     /// The §2.3 lifecycle, applied to whatever the last render knows.
@@ -846,7 +1163,7 @@ public final class AppViewModel: ObservableObject {
                     // zero and the full first-hour cadence.
                     let fresh = ReminderEpisode(tool: tool, limit: status.limit, tier: status.tier,
                                                 enteredAt: now, tierAt: now,
-                                                resetsAt: status.resetsAt)
+                                                resetsAt: status.resetsAt, openedThisRun: true)
                     live[status.limit] = fresh
                     persistEpisode(tool: tool, limit: status.limit, value: fresh.storedValue)
                     continue
@@ -923,8 +1240,9 @@ public final class AppViewModel: ObservableObject {
     /// tools is acknowledged, and reminds no more (REV-100 §2.2 — STEP_211).
     ///
     /// Both tools from one look, because the normal user has one account and opens one popover.
-    /// Nothing is republished: a reminder on screen at this instant ends at its own edge through
-    /// the ordinary crossfade, and the dot keeps its colour. An episode still awaiting its resume
+    /// A reminder on screen at this instant ends at its own edge through the ordinary
+    /// crossfade, and the dot keeps its colour; the render is republished only so a steady weekly
+    /// slot still in its onset pulse goes still — the slot itself stays (owner ruling 2026-12-08). An episode still awaiting its resume
     /// is acknowledged too — the reader looked before the first poll confirmed it, and owes no
     /// reminder when it does. Red episodes are left alone; red does not remind.
     public func acknowledgeReminders(now: Date? = nil) {
@@ -945,6 +1263,9 @@ public final class AppViewModel: ObservableObject {
         guard !acknowledged.isEmpty else { return }
         Logger.debug("Menu-bar reminders acknowledged · " + acknowledged.sorted().joined(separator: " "),
                      component: .appLifecycle)
+        // The steady weekly slot stays; only a pulse still running stops. A monthly reminder on
+        // screen is unaffected — it was owed before the look and ends at its own edge.
+        advanceReminderPhase(now: now)
         syncReminderClock()
     }
 
@@ -957,7 +1278,7 @@ public final class AppViewModel: ObservableObject {
     /// leave a fabricated red episode behind for the next launch to restore. The other tool's
     /// rows are untouched — only the forced one is silent.
     private func persistEpisode(tool: Tool, limit: BlockEpisode.Limit, value: String?) {
-        guard Self.menuBarFixture?.tool != tool else { return }
+        guard forcedFixtures[tool] == nil else { return }
         onPersistReminderEpisode?(tool, limit, value)
     }
 
@@ -1041,9 +1362,14 @@ public final class AppViewModel: ObservableObject {
         renderIsCurrentAccount(tool) ? lastDailyReport[tool] : .loading
     }
 
+    /// The period reports to draw, on the same rule as the day report.
+    private func shownPeriodReports(_ tool: Tool) -> PeriodReports {
+        renderIsCurrentAccount(tool) ? periodReports[tool] ?? .empty : .empty
+    }
+
     private func renderIsCurrentAccount(_ tool: Tool) -> Bool {
         switch lastRender[tool] {
-        case .live(let snapshot, _, _, _, _, _, _, _, _, _):
+        case .live(let snapshot, _, _, _, _, _, _, _, _, _, _, _):
             return snapshot.accountKey == accountKeys[tool]
         case .cached(let snapshot, _, _, _, _):
             return snapshot.accountKey == accountKeys[tool]
@@ -1053,19 +1379,25 @@ public final class AppViewModel: ObservableObject {
     }
 
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
-        if let fixture = Self.menuBarFixture, fixture.tool == tool { return fixture.menuBar }
-        return tool == .claude ? claudeMenu : codexMenu
+        if let fixture = forcedFixtures[tool] { return fixture.menuBar }
+        return effectiveMenu(tool, tool == .claude ? claudeMenu : codexMenu,
+                             now: liveRenderTime(tool))
     }
 
-    /// Diagnostics only: forces one `LongLimitFixture` onto the live status item so the amber and
-    /// red phases can be watched on a real menu bar. Read once, never persisted, never surfaced —
-    /// there is no fixture setting (the `KVOTAR_MAX_POPOVER_HEIGHT` precedent). The owner's own
-    /// account has never reached the nearly-spent line, so without this the shipped colour and
-    /// pulse could only ever be looked at in a PNG.
-    static let menuBarFixture: LongLimitFixture? = {
+    /// Diagnostics only: forces a `LongLimitFixture` — or a pair, one per row — onto the live
+    /// status item and the popover so the amber and red phases can be watched on a real menu
+    /// bar. Read once, never persisted, never surfaced — there is no fixture setting (the
+    /// `KVOTAR_MAX_POPOVER_HEIGHT` precedent). The owner's own account has never reached the
+    /// nearly-spent line, so without this the shipped colour and pulse could only ever be looked
+    /// at in a PNG.
+    /// What this view model draws in place of the real readings — `menuBarFixtures` in the app,
+    /// set directly by tests. A forced tool persists nothing: no episode row, no last look.
+    var forcedFixtures: [Tool: LongLimitFixture] = AppViewModel.menuBarFixtures
+
+    static let menuBarFixtures: [Tool: LongLimitFixture] = {
         guard let name = ProcessInfo.processInfo.environment["KVOTAR_MENU_BAR_FIXTURE"],
-              !name.isEmpty else { return nil }
-        return LongLimitFixture.named(name)
+              !name.isEmpty else { return [:] }
+        return LongLimitFixture.forced(name)
     }()
 }
 
@@ -1082,7 +1414,13 @@ private enum LastRender {
               // REV-48 — STEP_67); nil except on a monthly layout, either tool. The Claude
               // formatter consumes them (STEP_66); the Codex one accepts and ignores until STEP_68.
               monthlyAttribution: MonthlyAttribution?, monthlyRatePerHour: Double?,
-              localDay: LocalDayGrain?)
+              localDay: LocalDayGrain?,
+              // The evaluation's time — the one the state and the menu bar were decided at. A
+              // freshness tick re-renders the popover with a later `now` for its countdowns and
+              // stamps, and assesses the long limits and the five-hour window at this one, so the
+              // popover cannot clear (or raise) a weekly warning before the bar and the dot do
+              // (owner ruling 2026-12-08).
+              assessedAt: Date, decision: DisplayDecision)
     // `freezeReason` (REV-37 — STEP_41) is the adapter's `AdapterHealth` at the moment the stale
     // render was applied; the formatter forks the null-window verdict on it (a `.rateLimited`
     // freeze reads "Reconnecting…", not the idle "No active session"). nil on a launch restore.

@@ -61,7 +61,9 @@ public actor CodexLocalAdapter: LocalAdapter {
                   account: AccountKey?)] = [:]
     /// The owners of the files written since the last flush (decision record 0006); nil stands
     /// for a file with no tag. One write is reported per owner.
-    private var pendingWriteOwners: [AccountKey?] = []
+    /// The sessions written since the last flush, each with its file's owner, so the reader can
+    /// take the owner the store keeps for the session.
+    private var pendingWrites: [(session: String, owner: AccountKey?)] = []
     /// Per-file `state_5.sqlite` lookup (task Step 12, §8.5). Refreshed on every flush — `threads.model`
     /// changes when the user switches model mid-session, so this holds the *last resolved* value only
     /// as a fallback for a transient miss (the row can be briefly absent/locked while Codex writes),
@@ -91,6 +93,18 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// Quota-429 observations collected during `parse` (per path), drained by the flush's delta.
     private var pendingQuota429s: [Quota429Observation] = []
 
+    /// The repository of a live request in a linked worktree under `/private/tmp`, one pointer
+    /// read per (session, folder) per run (docs/spec/local-usage.md, "Worktrees"). Asked only by
+    /// the live path, never by the backfill. Keyed by session, not by file, so a rollout that
+    /// moves or is dropped from the per-file caches does not earn a second read.
+    private var worktreeRoots: WorktreeRootCache
+    /// The thread id each file's header names, for the pointer's thread check.
+    private var fileHeaderThreadIds: [String: String] = [:]
+    /// The thread id last seen in each session's header. A different one means the rollout
+    /// started again as another thread, and the session's kept pointer answers are forgotten; an
+    /// archived copy of the same thread keeps them.
+    private var sessionThreadIds: [String: String] = [:]
+
     // Streams.
     public nonisolated let tokenEvents: AsyncStream<[TokenEvent]>
     private let tokenContinuation: AsyncStream<[TokenEvent]>.Continuation
@@ -103,9 +117,11 @@ public actor CodexLocalAdapter: LocalAdapter {
         roots: [URL]? = nil,
         metadataReader: CodexSQLiteMetadataReader = CodexSQLiteMetadataReader(),
         debounceInterval: DispatchTimeInterval = .seconds(5),
-        diagnostics: DiagnosticsSink? = nil
+        diagnostics: DiagnosticsSink? = nil,
+        worktreeRoots: WorktreeRootCache = WorktreeRootCache()
     ) {
         self.metadataReader = metadataReader
+        self.worktreeRoots = worktreeRoots
         // Nil sink ⇒ the parser behaves exactly as it did before STEP_72 (every existing test).
         self.parser = CodexJSONLParser(
             onAnomaly: diagnostics.map { sink in { sink.recordAnomaly($0) } })
@@ -161,42 +177,10 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     // MARK: - Session owners (decision record 0006)
 
-    /// What one pass over the session files found.
-    public struct SessionOwnerSummary: Sendable {
-        /// Session files found under the roots.
-        public var filesScanned = 0
-        /// Files that still exist and could not be opened, looked for again under both roots.
-        public var filesUnreadable = 0
-        /// Files that were opened and have no complete first line: nothing to read, skipped.
-        public var filesWithoutFirstLine = 0
-        /// Files that were listed and then were under neither root: their sessions stay
-        /// unassigned.
-        public var filesGone = 0
-        /// Readable files whose first line names an account.
-        public var filesTagged = 0
-        /// False when any `write` call failed.
-        public var allWritten = true
-        /// True when a root that exists could not be listed in full. A root that does not exist
-        /// holds nothing and is fine.
-        public var listingFailed = false
-        public init() {}
-
-        /// Every file was read or is gone, every root was listed and every owner was stored:
-        /// only then is the pass done. Otherwise it runs again at the next launch.
-        public var complete: Bool { allWritten && !listingFailed && filesUnreadable == 0 }
-    }
-
     /// The account of every session file under the roots, for the one-time pass that gives past
-    /// sessions their owner. Every file is visited, whatever its modification time and whatever
-    /// the backfill watermark says, and only its first line (`session_meta`) is read. Owners are
-    /// handed to `write` in batches of up to `batchSize`, keyed by session id
-    /// (`sessionId(forFilePath:)`); `write` returns false when it could not store a batch. A file
-    /// with no tag yields nothing: its session stays unassigned. Touches no adapter state, so it
-    /// can run beside the live watcher, and it can be stopped and run again.
-    ///
-    /// A file that cannot be opened may have moved between the listing and the read (a rollout
-    /// archived meanwhile): the roots are listed again and the same file name is read wherever it
-    /// now is. See `SessionOwnerSummary.complete` for when the pass counts as done.
+    /// sessions their owner (`SessionOwnerPass`, shared with Claude). Only each file's first line
+    /// (`session_meta`) is read; owners are keyed by session id (`sessionId(forFilePath:)`). A file
+    /// with no tag yields nothing: its session stays unassigned.
     public nonisolated func sessionOwners(
         batchSize: Int = 500,
         write: @Sendable ([String: AccountKey]) async -> Bool
@@ -211,89 +195,21 @@ public actor CodexLocalAdapter: LocalAdapter {
         write: @Sendable ([String: AccountKey]) async -> Bool
     ) async -> SessionOwnerSummary {
         let parser = CodexJSONLParser()
-        var summary = SessionOwnerSummary()
-        var pending: [String: AccountKey] = [:]
-        var notOpened: [String] = []
-        func take(_ line: Data, path: String) async {
-            guard let account = parser.parseSessionMeta(line)?.account else { return }
-            summary.filesTagged += 1
-            pending[Self.sessionId(forFilePath: path)] = account
-            if pending.count >= batchSize {
-                if !(await write(pending)) { summary.allWritten = false }
-                pending.removeAll()
-            }
-        }
-        let listing = Self.sessionFiles(under: jsonlRoots)
-        summary.listingFailed = listing.failed
-        for path in listing.paths {
-            summary.filesScanned += 1
-            beforeRead?(path)
-            switch CodexJSONLParser.readFirstLine(ofFileAtPath: path) {
-            case .line(let line): await take(line, path: path)
-            case .noLine: summary.filesWithoutFirstLine += 1
-            case .notOpened: notOpened.append(path)
-            case .readFailed: summary.filesUnreadable += 1
-            }
-        }
-        if !notOpened.isEmpty {
-            // Where each of those file names is now, under either root.
-            let again = Self.sessionFiles(under: jsonlRoots)
-            if again.failed { summary.listingFailed = true }
-            let byName = Dictionary(grouping: again.paths) { ($0 as NSString).lastPathComponent }
-            for path in notOpened {
-                let candidates = byName[(path as NSString).lastPathComponent] ?? []
-                var outcome: CodexJSONLParser.FirstLine = .notOpened
-                var readFrom = path
-                for candidate in candidates {
-                    outcome = CodexJSONLParser.readFirstLine(ofFileAtPath: candidate)
-                    readFrom = candidate
-                    if outcome != .notOpened { break }
-                }
-                switch outcome {
-                case .line(let line): await take(line, path: readFrom)
-                case .noLine: summary.filesWithoutFirstLine += 1
-                case .readFailed: summary.filesUnreadable += 1
-                case .notOpened:
-                    let stillThere = candidates.contains {
-                        FileManager.default.fileExists(atPath: $0)
+        return await SessionOwnerPass.run(
+            roots: jsonlRoots, batchSize: batchSize, refindsByName: true, beforeRead: beforeRead,
+            read: { path in
+                switch CodexJSONLParser.readFirstLine(ofFileAtPath: path, roots: jsonlRoots) {
+                case .line(let line):
+                    guard let account = parser.parseSessionMeta(line)?.account else {
+                        return .owners([:])
                     }
-                    if stillThere { summary.filesUnreadable += 1 } else { summary.filesGone += 1 }
+                    return .owners([Self.sessionId(forFilePath: path): account])
+                case .noLine: return .nothing
+                case .notOpened: return .notOpened
+                case .readFailed: return .readFailed
                 }
-            }
-        }
-        if !pending.isEmpty, !(await write(pending)) { summary.allWritten = false }
-        return summary
-    }
-
-    /// Every `.jsonl` path under the roots, whatever its modification time. A root that does not
-    /// exist contributes nothing. Any other answer that leaves the root unlisted — it cannot be
-    /// looked up (a parent that cannot be entered), it is not a folder, or it cannot be listed in
-    /// full — sets `failed`.
-    private static func sessionFiles(under roots: [URL]) -> (paths: [String], failed: Bool) {
-        final class Failure: @unchecked Sendable { var seen = false }
-        let failure = Failure()
-        var paths: [String] = []
-        for root in roots {
-            var info = stat()
-            guard stat(root.path, &info) == 0 else {
-                // Only "no such file" (or a path component that is not a folder) means absent.
-                if errno != ENOENT && errno != ENOTDIR { failure.seen = true }
-                continue
-            }
-            guard (info.st_mode & S_IFMT) == S_IFDIR,
-                  let enumerator = FileManager.default.enumerator(
-                    at: root, includingPropertiesForKeys: [.isDirectoryKey],
-                    options: [.skipsHiddenFiles],
-                    errorHandler: { _, _ in failure.seen = true; return true })
-            else {
-                failure.seen = true
-                continue
-            }
-            for case let url as URL in enumerator where url.pathExtension == "jsonl" {
-                paths.append(url.path)
-            }
-        }
-        return (paths, failure.seen)
+            },
+            write: write)
     }
 
     /// Session ids (rollout-file basenames) of every file whose `session_meta` carries a fork
@@ -337,7 +253,8 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     // MARK: - Parsing + emission (Codex-specific)
 
-    private func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
+    /// Internal, not private, so the worktree tests can drive the live path without a watcher.
+    func parseEvents(_ data: Data, path: String) -> [TokenEvent] {
         let sessionId = Self.sessionId(forFilePath: path)
         // A file first seen empty, or with half a header, had nothing to read then. Its header
         // is read again now that a complete line has arrived, so the session is not left
@@ -346,17 +263,25 @@ public actor CodexLocalAdapter: LocalAdapter {
         // Bytes that begin with a session header come from the start of the file: a new file,
         // or one that was cut back and written again, which may now be another account's
         // session under the same path. The header in hand replaces whatever was remembered.
-        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }),
-           let header = parser.parseSessionMeta(first) {
-            fileOriginators[path] = header
+        if let first = data.firstIndex(of: 0x0A).map({ Data(data[data.startIndex..<$0]) }) {
+            // Which thread the file now is, whatever else the header names.
+            if let identity = parser.sessionMetaIdentity(first) {
+                noteHeaderThread(identity.threadId, path: path, session: sessionId)
+            }
+            if let header = parser.parseSessionMeta(first) {
+                fileOriginators[path] = header
+            }
         }
         let resolved = fileOriginators[path]
-        if !pendingWriteOwners.contains(where: { $0 == resolved?.account }) {
-            pendingWriteOwners.append(resolved?.account)
+        if !pendingWrites.contains(where: { $0.session == sessionId }) {
+            pendingWrites.append((sessionId, resolved?.account))
         }
         pendingQuota429s.append(contentsOf: parser.detectQuota429(
-            data, sourceFile: (path as NSString).lastPathComponent, account: resolved?.account))
-        let metadata = resolveMetadata(filePath: path)
+            data, sourceFile: (path as NSString).lastPathComponent, account: resolved?.account,
+            sessionId: sessionId))
+        let lookup = metadataReader.threadMetadata(rolloutPath: path)
+        if let lookup { fileMetadata[path] = lookup }
+        let metadata = lookup ?? fileMetadata[path]
         let batch = parser.parseTokenEvents(
             data,
             sessionId: sessionId,
@@ -371,7 +296,53 @@ public actor CodexLocalAdapter: LocalAdapter {
         )
         if let model = batch.lastTurnContextModel { fileTurnContextModel[path] = model }
         fileCumulativeTotal[path] = batch.lastCumulativeTotal
-        return Self.stamped(batch.events, account: resolved?.account)
+        let events = withWorktreeRoots(batch, session: sessionId, path: path,
+                                       folder: lookup?.cwd)
+        return Self.stamped(events, account: resolved?.account)
+    }
+
+    /// The batch's events, each live request given its repository when the thread's folder is a
+    /// linked worktree. The folder is this flush's own thread-row answer, never the remembered
+    /// fallback. Before any root is used, kept or newly read, the flush must also find exactly one
+    /// row at this rollout path whose id is the thread the file's header names and whose folder
+    /// is this one, both stored as clean text. Checked at most once per flush, and only when a
+    /// live request in an accepted folder asks.
+    private func withWorktreeRoots(_ batch: CodexJSONLParser.ParsedTokenBatch, session: String,
+                                   path: String, folder: String?) -> [TokenEvent] {
+        guard let folder else { return batch.events }
+        let now = Date()
+        var threadMatches: Bool?
+        return batch.events.enumerated().map { index, event in
+            guard event.project == folder else { return event }
+            let sourceTime = index < batch.sourceTimes.count ? batch.sourceTimes[index] : nil
+            var event = event
+            event.projectRoot = worktreeRoots.root(
+                session: session, folder: folder, requestAt: sourceTime, now: now,
+                mayUse: {
+                    if let threadMatches { return threadMatches }
+                    let matches = pointerThreadMatches(path: path, folder: folder)
+                    threadMatches = matches
+                    return matches
+                })
+            return event
+        }
+    }
+
+    private func pointerThreadMatches(path: String, folder: String) -> Bool {
+        guard let header = fileHeaderThreadIds[path],
+              let candidate = metadataReader.pointerCandidate(rolloutPath: path) else { return false }
+        return candidate.threadId == header && candidate.cwd == folder
+    }
+
+    /// Records the thread a file's header names, forgetting the session's kept pointer answers
+    /// when the session's rollout now names another thread.
+    private func noteHeaderThread(_ threadId: String?, path: String, session: String) {
+        fileHeaderThreadIds[path] = threadId
+        guard let threadId else { return }
+        if let known = sessionThreadIds[session], known != threadId {
+            worktreeRoots.forget(session: session)
+        }
+        sessionThreadIds[session] = threadId
     }
 
     /// The events with their session's owner on them.
@@ -384,11 +355,15 @@ public actor CodexLocalAdapter: LocalAdapter {
         // The watcher calls this only when a watched file gained completed lines (`sawData`), so
         // reaching here *is* the local-write fact — token-bearing or not (STEP_170). Liveness
         // only: no tokens, no tripwire, no turn-boundary hook.
-        // One write per owner of the files that grew; the reader decides whose liveness it is.
+        // One write per session that grew; the reader decides whose liveness it is.
         let at = Date()
-        let owners = pendingWriteOwners.isEmpty ? [nil] : pendingWriteOwners
-        pendingWriteOwners.removeAll()
-        for owner in owners { writeContinuation.yield(LocalWrite(at: at, accountKey: owner)) }
+        let writes = pendingWrites
+        pendingWrites.removeAll()
+        if writes.isEmpty { writeContinuation.yield(LocalWrite(at: at)) }
+        for write in writes {
+            writeContinuation.yield(LocalWrite(at: at, accountKey: write.owner,
+                                               sessionId: write.session))
+        }
         if !batch.isEmpty { tokenContinuation.yield(batch) }
         emitDelta(for: batch)
     }
@@ -408,8 +383,13 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     private func captureOriginator(_ path: String) {
         guard fileOriginators[path] == nil else { return }
-        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path),
-              let resolved = parser.parseSessionMeta(firstLine) else { return }
+        guard let firstLine = CodexJSONLParser.firstLine(ofFileAtPath: path, roots: jsonlRoots)
+        else { return }
+        if let identity = parser.sessionMetaIdentity(firstLine) {
+            noteHeaderThread(identity.threadId, path: path,
+                             session: Self.sessionId(forFilePath: path))
+        }
+        guard let resolved = parser.parseSessionMeta(firstLine) else { return }
         fileOriginators[path] = resolved
     }
 
@@ -421,6 +401,7 @@ public actor CodexLocalAdapter: LocalAdapter {
         fileTurnContextModel[path] = nil
         fileCumulativeTotal[path] = nil
         backfillCumulativeTotal[path] = nil
+        fileHeaderThreadIds[path] = nil
     }
 
     // MARK: - SQLite metadata resolution (`state_5.sqlite`, §8.5, task Step 12)

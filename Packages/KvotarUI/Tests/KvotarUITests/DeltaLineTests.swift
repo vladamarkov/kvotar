@@ -334,12 +334,12 @@ final class DeltaLineTests: XCTestCase {
             change(.windowAdded, type: "weekly", new: "604800"),
             change(.windowWidthChanged, type: "five_hour", old: "604800", new: "18000"),
             change(.planChanged, old: "go", new: "plus"),
-        ]), ["windows now 5-hour + weekly (was weekly)"])
+        ], tool: .codex), ["windows now 5-hour + weekly (was weekly)"])
         XCTAssertEqual(DeltaLine.windowFactTokens([
             change(.windowRemoved, type: "five_hour", old: "18000"),
             change(.earlyReset, type: "weekly"),
             change(.windowWidthChanged, type: "5_day", old: "604800", new: "432000"),
-        ]), ["5-hour window removed", "weekly window reset early",
+        ], tool: .codex), ["5-hour window removed", "weekly window reset early",
              "weekly window now 120-hour"])
     }
 

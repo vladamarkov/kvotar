@@ -33,10 +33,13 @@ public enum MenuBarWidth {
     ///
     /// Two renders with the same steady form say the same things and differ only in *which* of
     /// them is on screen right now, so they must share a width. A phase edge changes the drawn
-    /// render and leaves this value alone, which is the whole rule in one comparison.
+    /// render and leaves this value alone, which is the whole rule in one comparison. The weekly
+    /// slot's entry pulse is a phase in the same sense: it changes the slot's opacity, never its
+    /// text, so its start and its end leave the steady form alone.
     public static func steadyForm(_ render: MenuBarRender) -> MenuBarRender {
         guard case .tools(let lines) = render.content else { return render }
-        guard lines.contains(where: { $0.reminderIndex != nil }) else { return render }
-        return MenuBarRender(lines: lines.map { $0.showingReminder(nil) })
+        guard lines.contains(where: { $0.reminderIndex != nil || $0.pulseUntil != nil })
+        else { return render }
+        return MenuBarRender(lines: lines.map { $0.showingReminder(nil).pulsing(until: nil) })
     }
 }

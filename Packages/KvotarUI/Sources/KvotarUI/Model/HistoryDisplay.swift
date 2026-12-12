@@ -604,11 +604,11 @@ public enum HistoryDisplay {
             let grain = grainName(change.windowType)
             switch change.kind {
             case .accountRebound:
-                return ("Claude account changed", "Connected again to the Claude app")
+                return (DeltaLine.accountChanged(.claude), "Connected again to the Claude app")
             case .accountSwitched:
-                let name = DeltaLine.accountNameParts(email: change.email,
+                let name = DeltaLine.accountNameParts(tool: tool, email: change.email,
                                                       planType: change.planType)
-                return (DeltaLine.codexAccountChanged,
+                return (DeltaLine.accountChanged(tool),
                         name.isEmpty ? "—" : name.joined(separator: " · "))
             case .planChanged:
                 let name = { (raw: String?) in

@@ -20,12 +20,16 @@ public protocol AccountAdapter: Sendable {
     func credentialChanged() async -> Bool
     var claudeAppConnection: ClaudeAppConnection? { get async }
     func connectClaudeApp() async
+    /// When the wait asked by a profile 429 met during the last Connect ends, while it has not
+    /// ended; nil otherwise. The poll driver stores it as soon as Connect returns.
+    var connectWaitUntil: Date? { get async }
 }
 
 public extension AccountAdapter {
     func credentialChanged() async -> Bool { false }
     var claudeAppConnection: ClaudeAppConnection? { get async { nil } }
     func connectClaudeApp() async {}
+    var connectWaitUntil: Date? { get async { nil } }
 }
 
 /// Adapter health after the most recent fetch attempt (ARCHITECTURE.md §Data source map,
@@ -157,12 +161,17 @@ public struct RateLimit429Details: Sendable, Equatable {
     public let body: String?
     /// `transient` (Retry-After ≤ floor) / `rate_pressure` (present, larger) / `unknown` (absent).
     public let category: String
+    /// The endpoint that answered 429 when it is not the tool's usage endpoint (the Claude
+    /// profile, read to prove a new token's owner). Nil: the usage endpoint.
+    public let endpoint: PollHealthEndpoint?
 
-    public init(statusCode: Int, headers: [String: String], body: String?, category: String) {
+    public init(statusCode: Int, headers: [String: String], body: String?, category: String,
+                endpoint: PollHealthEndpoint? = nil) {
         self.statusCode = statusCode
         self.headers = headers
         self.body = body
         self.category = category
+        self.endpoint = endpoint
     }
 }
 
@@ -371,10 +380,24 @@ public struct QuotaSnapshot: Sendable, Equatable {
     public let email: String?
     /// Raw plan string, never a Swift enum (PATTERNS.md §Naming conventions).
     public let planType: String?
-    /// The account this reading belongs to (decision record 0006). Codex sets it on every
-    /// snapshot it returns: a reading whose owner is not established is never returned, the poll
-    /// fails instead. Claude leaves it nil, which every reader takes as "one unnamed account".
+    /// The account this reading belongs to (decision record 0006). Codex and Claude set it on
+    /// every snapshot they return: a reading whose owner is not established is never returned,
+    /// the poll fails instead. Nil, which every reader takes as "one unnamed account", is what
+    /// rows recorded before accounts were tracked hold, and what a test reader may return.
     public let accountKey: AccountKey?
+
+    /// The provider's own split of the weekly limit by product, from the same reply (Claude's
+    /// `seven_day_breakdown`). `nil` when the reply carried none or nothing of it could be read;
+    /// Codex never sets it. Decoded on its own: it never changes the windows above. Saved by
+    /// `writePoll` beside the weekly window it belongs to (docs/spec/usage-breakdown.md).
+    public let weeklySplit: WeeklySplit?
+
+    /// The secondary reset exactly as the provider reported it, where the adapter steadies
+    /// `secondaryResetsAt` against wobble (Claude's de-jitter). Read only by the record of weekly
+    /// windows, which groups a window's jitter itself and needs every reported value; every other
+    /// consumer reads the steadied `secondaryResetsAt`. `nil` means the same as
+    /// `secondaryResetsAt`.
+    public let reportedSecondaryResetsAt: Date?
 
     public init(
         tool: Tool,
@@ -399,7 +422,9 @@ public struct QuotaSnapshot: Sendable, Equatable {
         nullWindowSource: NullWindowSource? = nil,
         email: String? = nil,
         planType: String? = nil,
-        accountKey: AccountKey? = nil
+        accountKey: AccountKey? = nil,
+        weeklySplit: WeeklySplit? = nil,
+        reportedSecondaryResetsAt: Date? = nil
     ) {
         self.tool = tool
         self.primaryUsedPct = primaryUsedPct
@@ -424,6 +449,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.email = email
         self.planType = planType
         self.accountKey = accountKey
+        self.weeklySplit = weeklySplit
+        self.reportedSecondaryResetsAt = reportedSecondaryResetsAt
     }
 
     /// True when both quota windows are null — the §13 Null-window state (Codex healthy idle).
@@ -459,6 +486,18 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// semantics are stated exactly rather than left to the stale note.
     public var primaryWindowIsUnanchored: Bool {
         primaryResetsAt == nil && primaryWindowSeconds != nil && primaryUsedPct == 0
+    }
+
+    /// The same shape on the **main secondary** (the weekly on Plus / Pro / Business): the Codex
+    /// adapter drops the placeholder reset a not-started weekly is sent with and keeps the 0 % and
+    /// the width. `longLimitAssessments` already gives such a window no tier (no reset, no pace).
+    ///
+    /// **Does not survive a restore.** `poll_snapshots` stores no secondary width, so a restored
+    /// not-started secondary (used 0, reset nil, width nil) reads `false` and the display shows
+    /// an unknown reset until the first successful poll, seconds after launch. A width is never
+    /// inferred from a zero.
+    public var secondaryWindowIsUnanchored: Bool {
+        secondaryResetsAt == nil && secondaryWindowSeconds != nil && secondaryUsedPct == 0
     }
 
     /// How wide the primary window is. **A read field with a fallback, not a constant** (REV-60):
@@ -648,12 +687,22 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// The tier rule, as one pure function of the two clocks (REV-96 §2.2). Extracted so the
     /// boundary tests can drive it directly and so both limits are classified by one ladder.
     ///
-    /// The order is the whole rule: **spent and nearly-spent are position tests and are
-    /// deliberately not pace-gated** — being past 90 % of a week sets the verdict whatever the
-    /// calendar says — while amber needs all three of a pace that lands past the projection
-    /// line, past the floor, and past the window's opening grace. That asymmetry is the At-risk
-    /// precedent (REV-65 §4): a gate that suppresses false alarms at a window's open must never
-    /// suppress a genuine late one.
+    /// The order is the whole rule: **spent is a position test**, and so is nearly-spent on the
+    /// monthly — being past 90 % of a month sets the verdict whatever the calendar says — while
+    /// amber needs all three of a pace that lands past the projection line, past the floor, and
+    /// past the window's opening grace. That asymmetry is the At-risk precedent (REV-65 §4): a
+    /// gate that suppresses false alarms at a window's open must never suppress a genuine late
+    /// one.
+    ///
+    /// **A weekly's nearly-spent is pace-gated** (`paceGatedNearlySpent`, owner ruling
+    /// 2026-12-08; the secondary and the seven-day primary alike): at or past the line *and* a week-to-date pace that projects past
+    /// 100 % by the reset. 9 % left with four days to go will run out early and is red; 9 % left
+    /// with three hours to go will not, and is calm — the popover still states the figure, but
+    /// nothing turns red and nothing is announced about a week that is about to refill. The
+    /// grace is not applied here: a weekly at 90 % in its first hours is the genuine late case
+    /// the asymmetry above protects, and only a period that has not started at all (no positive
+    /// elapsed time — an invalid or future anchor) is exempt from the pace test, because it has
+    /// no pace to test and the position stands.
     ///
     /// **Amber asks where the pace lands, not whether it is ahead** *(REV-98 §2.1 — STEP_200;
     /// supersedes REV-96 §2.2's bare `used > elapsed`)*. The same two clocks, divided rather than
@@ -663,10 +712,23 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// shape.
     public static func longLimitTier(
         usedPct: Double, elapsedPct: Double, spentByFlag: Bool,
-        nearlySpentPct: Double = StateEngine.longLimitNearlySpentPct
+        nearlySpentPct: Double = StateEngine.longLimitNearlySpentPct,
+        paceGatedNearlySpent: Bool = false
     ) -> LongLimitAssessment.Tier {
         if spentByFlag || usedPct >= 100 { return .spent }
-        if usedPct >= nearlySpentPct { return .nearlySpent }
+        if usedPct >= nearlySpentPct {
+            // Projection past 100 % is `used / elapsed × 100 > 100`, i.e. `used > elapsed`:
+            // compared directly, so neither a division by a near-zero elapsed time nor an IEEE
+            // artifact at the line (91 used at 91 % elapsed is exactly on pace, and calm) can
+            // decide it. An elapsed time that is not positive has no pace to read.
+            guard paceGatedNearlySpent, elapsedPct > 0 else { return .nearlySpent }
+            if usedPct * 100 > elapsedPct * StateEngine.longLimitNearlySpentProjectionPct {
+                return .nearlySpent
+            }
+            // Under the pace line the weekly falls through to the amber test below. It cannot
+            // qualify there — 110 % needs `used > elapsed` too — so it lands calm, which is the
+            // point: a weekly about to refill is not a warning.
+        }
         // The grace is time-shaped (§11.3): ~3.4 h into a week, ~14 h into a month. Any usage at
         // a period's open is "ahead of linear schedule", and a points slack would instead eat
         // genuine mid-period warnings. It also guarantees a non-zero divisor below.
@@ -686,9 +748,10 @@ public struct QuotaSnapshot: Sendable, Equatable {
     ///
     /// **An unanchored or reset-less limit yields nothing**, per §11.3: no reset means no pace
     /// claim and no position to be nearly spent *at* — consistent with REV-57/REV-64, where a
-    /// window that never started cannot be over-spent. The **primary** window is never assessed
-    /// here, including a long one: Codex Plus's seven-day primary keeps its REV-65 "On pace" /
-    /// "Above pace" verdict rows and is deliberately not re-tiered by this revision (§3.3).
+    /// window that never started cannot be over-spent. The **primary** window is never listed
+    /// here: a seven-day primary is assessed by the same tier rule in `primaryWeeklyAssessment`,
+    /// and reaches the state through `rankedLongLimit`, but it is the hero on its own plan and
+    /// never gets a strip or an `OTHER LIMITS` row of its own.
     public func longLimitAssessments(now: Date) -> [LongLimitAssessment] {
         var out: [LongLimitAssessment] = []
         if let used = secondaryUsedPct, let reset = secondaryResetsAt {
@@ -696,7 +759,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
             let elapsed = (Double(seconds) - reset.timeIntervalSince(now)) / Double(seconds) * 100
             out.append(LongLimitAssessment(
                 limit: .secondary,
-                tier: Self.longLimitTier(usedPct: used, elapsedPct: elapsed, spentByFlag: false),
+                tier: Self.longLimitTier(usedPct: used, elapsedPct: elapsed, spentByFlag: false,
+                                         paceGatedNearlySpent: true),
                 usedPct: used, elapsedPct: elapsed, resetsAt: reset, periodSeconds: seconds))
         }
         if let monthly = monthlyLimit, let used = monthly.usedPercentExact,
@@ -747,39 +811,63 @@ public struct QuotaSnapshot: Sendable, Equatable {
         longLimitAssessments(now: now).first { $0.limit == limit }
     }
 
-    // MARK: The weekly, for notifications (Baseline §11.3/§16, REV-106 §2.3 — STEP_232)
+    // MARK: The weekly — one rule for both shapes (Baseline §11.3/§13/§16, owner ruling 2026-12-08)
 
-    /// The one primary width the weekly ladder reads. Provider-reported, never inferred: Codex
-    /// states 10 080 minutes on a Plus / Pro seat, and Claude's primary is never this wide.
+    /// The one primary width read as a weekly. Provider-reported, never inferred: Codex states
+    /// 10 080 minutes on a Plus / Pro seat, and Claude's primary is never this wide.
     public static let weeklyPrimarySeconds = 7 * 86_400
 
-    /// **The account's weekly, for §16 only** (REV-106 §2.3): the secondary window as
-    /// `longLimitAssessments` builds it, otherwise a primary whose reported width is seven days,
-    /// that is anchored, on a shape that is not low-allowance. Same tier rule, same two clocks —
-    /// with one line moved: a seven-day primary is nearly spent at
-    /// `weeklyPrimaryNearlySpentPct` (85), where its tab turns red, not at 90 (STEP_238).
+    /// Whether the primary window **is** the account's weekly: a reported seven-day width on a
+    /// shape that is not low-allowance (a Codex weekly-only plan). On this shape the five-hour
+    /// rules do not apply to the primary — Bad timing is not a state here, and its amber comes
+    /// from the weekly tier rather than from Elevated (owner ruling 2026-12-08: one weekly rule).
+    public var primaryIsWeekly: Bool {
+        primaryWindowSeconds == Self.weeklyPrimarySeconds && !isLowAllowanceShape
+    }
+
+    /// The seven-day primary, assessed by **exactly** the secondary weekly's tiers (owner ruling
+    /// 2026-12-08): amber past the grace, at least 50 % used and projecting past 110 %; red at
+    /// 90 % used or more with a pace that projects past 100 % by the reset; spent at 100 % or on
+    /// the provider's flag. `nil` when the primary is not the weekly (`primaryIsWeekly`), or has
+    /// no reading or no reset (no pace and no instance to key on).
     ///
-    /// `NotificationEngine` is the only reader. `longLimitAssessments`, `longLimitsRanked` and
-    /// `longLimit(now:)` keep excluding the primary, so the strip, ranks 5b and 10, the menu-bar
-    /// reminder and every row are untouched by this — a seven-day primary is assessed so it can
-    /// be *announced*, not so it can be re-tiered on screen.
-    ///
-    /// Out, deliberately: a monthly limit (no evidence on a monthly cycle), a per-model
-    /// allowance (it stops a model, not the account), the 30-day Free / Go primary (REV-59:
-    /// only Over quota fires there) and an unanchored weekly (no reset, so no pace and no
-    /// instance to key on).
-    public func weeklyForNotifications(now: Date) -> LongLimitAssessment? {
-        if let secondary = longLimit(.secondary, now: now) { return secondary }
-        guard primaryWindowSeconds == Self.weeklyPrimarySeconds, !isLowAllowanceShape,
-              let used = primaryUsedPct, let reset = primaryResetsAt,
+    /// It used to be a notification-only assessment with its red line at 85 %, the line Bad
+    /// timing painted the tab red at whatever the pace. That told a reader at 13 % left with
+    /// three hours to go that the week was in trouble when it was about to refill.
+    public func primaryWeeklyAssessment(now: Date) -> LongLimitAssessment? {
+        guard primaryIsWeekly, let used = primaryUsedPct, let reset = primaryResetsAt,
               let elapsed = paceElapsedPct(now: now) else { return nil }
         return LongLimitAssessment(
             limit: .primary,
             tier: Self.longLimitTier(usedPct: used, elapsedPct: elapsed,
                                      spentByFlag: rateLimitReached == true,
-                                     nearlySpentPct: StateEngine.weeklyPrimaryNearlySpentPct),
+                                     paceGatedNearlySpent: true),
             usedPct: used, elapsedPct: elapsed, resetsAt: reset,
             periodSeconds: Self.weeklyPrimarySeconds)
+    }
+
+    /// **The account's weekly**: the secondary window as `longLimitAssessments` builds it,
+    /// otherwise the seven-day primary (`primaryWeeklyAssessment`). One rule, so the ladder, the
+    /// state, the menu bar and the popover read the same tier whichever slot the weekly sits in.
+    ///
+    /// Out, deliberately: a monthly limit (no evidence on a monthly cycle), a per-model
+    /// allowance (it stops a model, not the account), the 30-day Free / Go primary (REV-59:
+    /// only Over quota fires there) and an unanchored weekly (no reset, so no pace and no
+    /// instance to key on).
+    public func weeklyAssessment(now: Date) -> LongLimitAssessment? {
+        longLimit(.secondary, now: now) ?? primaryWeeklyAssessment(now: now)
+    }
+
+    /// The long limit the **state** ranks on (ranks 5b and 10): the head of `longLimitsRanked`,
+    /// or the seven-day primary where that is worse — the same comparator, worst tier first,
+    /// then the nearer reset. The display's strip and rows keep reading `longLimitsRanked`,
+    /// which never contains the primary: on a weekly-only plan the weekly is already the hero.
+    public func rankedLongLimit(now: Date) -> LongLimitAssessment? {
+        let candidates = [longLimit(now: now), primaryWeeklyAssessment(now: now)].compactMap { $0 }
+        return candidates.min { a, b in
+            if a.tier != b.tier { return a.tier > b.tier }
+            return a.resetsAt < b.resetsAt
+        }
     }
 
     /// A window reset is only real when `resets_at` moves by more than this — the usage
@@ -820,7 +908,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// `degradingExpiredWindows`), the weekly and monthly data are untouched. Display-only; the
     /// state engine never sees it.
     public func withdrawingPrimaryWindow() -> QuotaSnapshot {
-        QuotaSnapshot(
+        let rebuilt = QuotaSnapshot(
             tool: tool,
             primaryUsedPct: nil,
             primaryResetsAt: nil,
@@ -843,7 +931,9 @@ public struct QuotaSnapshot: Sendable, Equatable {
             nullWindowSource: nullWindowSource,
             email: email,
             planType: planType,
-            accountKey: accountKey)
+            accountKey: accountKey,
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
+        return rebuilt.carryingWeeklySplit(from: self)
     }
 
     public func degradingExpiredWindows(now: Date) -> QuotaSnapshot {
@@ -880,7 +970,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
             return self
         }
         let spendControlExpired = monthlyLimit != nil ? monthlyExpired : primaryExpired
-        return QuotaSnapshot(
+        let rebuilt = QuotaSnapshot(
             tool: tool,
             primaryUsedPct: primaryExpired ? nil : primaryUsedPct,
             primaryResetsAt: primaryExpired ? nil : primaryResetsAt,
@@ -906,7 +996,212 @@ public struct QuotaSnapshot: Sendable, Equatable {
             nullWindowSource: nullWindowSource,
             email: email,
             planType: planType,
-            accountKey: accountKey)
+            accountKey: accountKey,
+            reportedSecondaryResetsAt: secondaryExpired ? nil : reportedSecondaryResetsAt)
+        return rebuilt.carryingWeeklySplit(from: self)
+    }
+
+    /// `self`, a rebuilt copy of `original`, with the original's split when the weekly window it
+    /// belongs to survived the rebuild, and with none when that window was dropped: a split is
+    /// never left beside a window it does not describe.
+    private func carryingWeeklySplit(from original: QuotaSnapshot) -> QuotaSnapshot {
+        guard let split = original.weeklySplit, let kept = weeklyWindow,
+              let before = original.weeklyWindow, kept.slot == before.slot,
+              kept.resetsAt == before.resetsAt else { return self }
+        return QuotaSnapshot(
+            tool: tool, primaryUsedPct: primaryUsedPct, primaryResetsAt: primaryResetsAt,
+            primaryWindowSeconds: primaryWindowSeconds, secondaryUsedPct: secondaryUsedPct,
+            secondaryResetsAt: secondaryResetsAt, secondaryWindowSeconds: secondaryWindowSeconds,
+            rateLimitReached: rateLimitReached, extraUsage: extraUsage, prepaid: prepaid,
+            rateLimitLimit: rateLimitLimit, rateLimitRemaining: rateLimitRemaining,
+            rateLimitReset: rateLimitReset, spendControlReached: spendControlReached,
+            rateLimitResetCreditsCount: rateLimitResetCreditsCount, creditsBalance: creditsBalance,
+            additionalRateLimits: additionalRateLimits, monthlyLimit: monthlyLimit, source: source,
+            nullWindowSource: nullWindowSource, email: email, planType: planType,
+            accountKey: accountKey, weeklySplit: split,
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
+    }
+
+    // MARK: The weekly window (docs/spec/usage-breakdown.md, "Weeks and their two ends")
+
+    /// The width that makes a window weekly. Provider-reported, never inferred.
+    public static let weeklyWindowSeconds = 7 * 86_400
+
+    /// The reading's weekly window: the primary when its reported width is seven days and it has
+    /// a reset; otherwise the secondary when its reported width is seven days or it reports none
+    /// (Claude's `seven_day`, the shared fallback) and it has a reset; otherwise none. A window
+    /// of any other width is not weekly. A weekly window with no reset (not started, or
+    /// unreadable) is not returned: the record of weekly windows starts a window only once the
+    /// provider has started it. The secondary's reset is the one the provider reported
+    /// (`reportedSecondaryResetsAt`), not the steadied one.
+    public var weeklyWindow: WeeklyWindowReading? {
+        if primaryWindowSeconds == Self.weeklyWindowSeconds, let reset = primaryResetsAt {
+            return WeeklyWindowReading(slot: .primary, usedPct: primaryUsedPct, resetsAt: reset,
+                                       windowSeconds: primaryWindowSeconds)
+        }
+        guard secondaryWindowSeconds == nil || secondaryWindowSeconds == Self.weeklyWindowSeconds,
+              let reset = secondaryResetsAt.map({ reportedSecondaryResetsAt ?? $0 })
+        else { return nil }
+        return WeeklyWindowReading(slot: .secondary, usedPct: secondaryUsedPct, resetsAt: reset,
+                                   windowSeconds: secondaryWindowSeconds)
+    }
+}
+
+/// One reading's weekly window, as `QuotaSnapshot.weeklyWindow` picks it.
+public struct WeeklyWindowReading: Sendable, Equatable {
+    public enum Slot: String, Sendable, Equatable {
+        case primary, secondary
+    }
+
+    public let slot: Slot
+    public let usedPct: Double?
+    public let resetsAt: Date
+    /// `nil` when the provider reports no width (Claude's `seven_day`).
+    public let windowSeconds: Int?
+
+    public init(slot: Slot, usedPct: Double?, resetsAt: Date, windowSeconds: Int?) {
+        self.slot = slot
+        self.usedPct = usedPct
+        self.resetsAt = resetsAt
+        self.windowSeconds = windowSeconds
+    }
+}
+
+/// A provider's own split of one weekly window's use by product (Claude's
+/// `seven_day_breakdown`). Every field is optional because the provider documents none of it.
+public struct WeeklySplit: Sendable, Equatable {
+    /// One product, as the provider sent it. A row has a key or a display name, or both.
+    public struct Row: Sendable, Equatable {
+        public let key: String?
+        public let displayName: String?
+        /// `percent_of_limit`: points of the weekly limit. `nil` in the older share-only shape.
+        public let percentOfLimit: Double?
+        /// `percent`: the product's share of the week's use.
+        public let percentOfUsage: Double?
+
+        /// `nil` when the row has neither a key nor a display name (an empty string counts as
+        /// none): such a row names nothing and is dropped.
+        public init?(key: String?, displayName: String?, percentOfLimit: Double?,
+                     percentOfUsage: Double?) {
+            let key = key.flatMap { $0.isEmpty ? nil : $0 }
+            let displayName = displayName.flatMap { $0.isEmpty ? nil : $0 }
+            guard key != nil || displayName != nil else { return nil }
+            self.key = key
+            self.displayName = displayName
+            self.percentOfLimit = percentOfLimit
+            self.percentOfUsage = percentOfUsage
+        }
+    }
+
+    /// In the provider's order.
+    public let rows: [Row]
+    /// The provider's `window_started_at`.
+    public let windowStartedAt: Date?
+    /// The provider's `as_of`.
+    public let asOf: Date?
+
+    public init(rows: [Row], windowStartedAt: Date?, asOf: Date?) {
+        self.rows = rows
+        self.windowStartedAt = windowStartedAt
+        self.asOf = asOf
+    }
+}
+
+// MARK: Whether a split fits the window the same reply reports
+
+// The checks one reading can make on its own (docs/spec/usage-breakdown.md, "Claude's saved
+// split"). The record of weekly windows applies them before it saves a split, and
+// `QuotaSnapshot.liveWeeklyStart(polledAt:)` before it takes a split's start. Both compare whole
+// seconds, as the record stores them. The check against another recorded window's start needs the
+// stored history and stays with the writer.
+extension WeeklySplit {
+    /// The rows that name a product.
+    var namedRows: [Row] { rows.filter { $0.key != nil || $0.displayName != nil } }
+
+    /// A supplied start fits when it is at most 60 s after the poll and strictly before the reset.
+    static func suppliedStartFits(_ start: Int, reset: Int, polledAt: Int) -> Bool {
+        start <= polledAt + Int(QuotaSnapshot.resetJitterTolerance) && start < reset
+    }
+
+    /// An `as_of` more than 60 s before the window's start describes an earlier window.
+    static func isStale(asOf: Int, windowStart: Int) -> Bool {
+        asOf < windowStart - Int(QuotaSnapshot.resetJitterTolerance)
+    }
+
+    /// Whether a split fits the weekly window it arrived with, and if not, why.
+    public enum Validity: String, Sendable, Equatable {
+        case fits
+        case noProductRow = "no product row"
+        case anotherWindowsStart = "start of another window"
+        case startOutOfRange = "start out of range"
+        case stale
+    }
+
+    /// The one rule that decides whether this split belongs to its window, shared by the writer
+    /// (which saves only a split that fits) and the display (which draws a live split only when
+    /// it fits), so saving and drawing cannot differ. All values are whole seconds.
+    ///
+    /// - `reset`: the window's scheduled reset.
+    /// - `acceptedStart`: the start already accepted for the window, when it has one.
+    /// - `fallbackStart`: the reset less the width; the start used when neither the split nor the
+    ///   window supplies one, never a bound on a supplied start.
+    /// - `otherStarts`: the starts of the account's other recorded windows (empty for an account
+    ///   with no history).
+    /// - `polledAt`: when the reply carrying the split was read.
+    ///
+    /// It refuses a split with no row naming a product; a supplied start within 60 s of another
+    /// window's start (and not of this window's accepted start); a supplied start more than 60 s
+    /// after the poll or not before the reset; and an `as_of` more than 60 s before the effective
+    /// start (supplied, else accepted, else the fallback), also when no start is supplied.
+    /// Whether `validity` reads `otherStarts` for this split: only for a split that names a
+    /// product and supplies its own start. Callers read the other recorded starts only then, so a
+    /// split with no supplied start never depends on reading unrelated windows.
+    public var judgedAgainstOtherStarts: Bool { !namedRows.isEmpty && windowStartedAt != nil }
+
+    public func validity(reset: Int, acceptedStart: Int?, fallbackStart: Int,
+                         otherStarts: [Int], polledAt: Int) -> Validity {
+        guard !namedRows.isEmpty else { return .noProductRow }
+        let tolerance = Int(QuotaSnapshot.resetJitterTolerance)
+        var windowStart = acceptedStart ?? fallbackStart
+        if let supplied = windowStartedAt.map({ Int($0.timeIntervalSince1970) }) {
+            let isOwn = acceptedStart.map { abs(supplied - $0) <= tolerance } ?? false
+            let isAnother = otherStarts.contains { abs(supplied - $0) <= tolerance }
+            if isAnother && !isOwn { return .anotherWindowsStart }
+            if !Self.suppliedStartFits(supplied, reset: reset, polledAt: polledAt) {
+                return .startOutOfRange
+            }
+            windowStart = supplied
+        }
+        if let asOf = asOf.map({ Int($0.timeIntervalSince1970) }),
+           Self.isStale(asOf: asOf, windowStart: windowStart) {
+            return .stale
+        }
+        return .fits
+    }
+}
+
+extension QuotaSnapshot {
+    /// The start of this reading's weekly window, for a report of `This week`. The provider's own
+    /// start when the reading's split names a product, its start is at most 60 s after
+    /// `polledAt` and before the reset, and its `as_of`, when present, is not more than 60 s
+    /// before that start; otherwise the reset less the width, with seven days when the provider
+    /// reports none. `nil` when the reading has no weekly window. `polledAt` is when this reading
+    /// was polled, never the caller's clock: a reading restored or opened later is judged as it
+    /// was read. An account with a stored record prefers the record's start.
+    public func liveWeeklyStart(polledAt: Date) -> Date? {
+        guard let weekly = weeklyWindow else { return nil }
+        let fallback = weekly.resetsAt.addingTimeInterval(
+            -TimeInterval(weekly.windowSeconds ?? Self.weeklyWindowSeconds))
+        guard let split = weeklySplit, !split.namedRows.isEmpty,
+              let supplied = split.windowStartedAt else { return fallback }
+        func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
+        guard WeeklySplit.suppliedStartFits(seconds(supplied), reset: seconds(weekly.resetsAt),
+                                            polledAt: seconds(polledAt)) else { return fallback }
+        if let asOf = split.asOf,
+           WeeklySplit.isStale(asOf: seconds(asOf), windowStart: seconds(supplied)) {
+            return fallback
+        }
+        return supplied
     }
 }
 
@@ -996,7 +1291,7 @@ public struct PrepaidCredits: Sendable, Equatable {
 /// limits are provider credits; Claude Enterprise monthly spend is money in minor units
 /// (`amount_minor` + `exponent`, §8.0.4 — `6916` at exponent 2 = $69.16). The amounts stay
 /// raw in the model; only the display divides by `10^exponent` (STEP_47).
-public enum QuotaUnit: Sendable, Equatable {
+public enum QuotaUnit: Sendable, Hashable {
     case credits
     case money(currency: String, exponent: Int)
 }

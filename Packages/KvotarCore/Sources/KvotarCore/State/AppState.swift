@@ -167,6 +167,10 @@ public struct StateChange: Sendable, Equatable {
     /// a snapshot, and the body has to name the limit, what is left of it and how long its period
     /// still has to run.
     public let longLimit: LongLimitAssessment?
+    /// The short primary window at this transition (`FiveHourAssessment`) — what lets a weekly
+    /// notice say the five-hour window is fine only when its own clocks say so. `nil` where
+    /// there is no short window (a weekly-only plan, no reading).
+    public let fiveHour: FiveHourAssessment?
 
     public init(
         tool: Tool,
@@ -185,7 +189,8 @@ public struct StateChange: Sendable, Equatable {
         extraUsageCurrency: String? = nil,
         extraUsageCurrencyExponent: Int? = nil,
         blockEpisode: BlockEpisode? = nil,
-        longLimit: LongLimitAssessment? = nil
+        longLimit: LongLimitAssessment? = nil,
+        fiveHour: FiveHourAssessment? = nil
     ) {
         self.tool = tool
         self.previous = previous
@@ -204,6 +209,7 @@ public struct StateChange: Sendable, Equatable {
         self.extraUsageCurrencyExponent = extraUsageCurrencyExponent
         self.blockEpisode = blockEpisode
         self.longLimit = longLimit
+        self.fiveHour = fiveHour
     }
 }
 

@@ -49,6 +49,11 @@ extension SQLiteStore {
         /// last_seen_at)` index and takes each session's extreme through the per-session event
         /// index, instead of looking up the session of every event of the tool. Bound values:
         /// the tool, then `arguments`. Nil when no owner is given; the plain form is then used.
+        ///
+        /// The index is named, not left to the planner: SQLite's choice for the `.withUnowned`
+        /// condition turned to the `(tool, last_seen_at)` index when `local_sessions` gained a
+        /// column in `v31`, its estimate of a row's width having changed, and that index reads
+        /// every session of the tool.
         func eventTimeExtremeSQL(_ aggregate: String) -> String? {
             guard owner != nil else { return nil }
             return """
@@ -57,6 +62,7 @@ extension SQLiteStore {
                                    WHERE event.session_id = session.session_id
                                      AND event.tool = session.tool))
                 FROM local_sessions AS session
+                    INDEXED BY local_sessions_tool_account_last_seen_at
                 WHERE session.tool = ? AND \(accountCondition("session"))
                 """
         }

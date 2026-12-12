@@ -274,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { [weak viewModel] in
                 for tool in Tool.allCases {
                     // One account's last look is not another's: the key carries the live account
-                    // for a tool that names one (decision record 0006).
+                    // once the tool's account is proven (decision record 0006).
                     let account = (try? await store.liveAccountKey(tool: tool)) ?? nil
                     viewModel?.setAccount(tool: tool, account: account)
                     let key = AccountKey.settingsKey(LastOpenSnapshot.settingsKey(tool),
@@ -312,6 +312,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                            storedValue: raw)
                         }
                     }
+                    // Read, whether or not a row was there: from here an episode this run opens
+                    // is known to be new, and only that one earns the weekly slot's pulse.
+                    viewModel?.reminderEpisodesSeeded(tool: tool)
                 }
             }
             // The live account's own previous window only (exact owner): another account's
@@ -541,31 +544,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let claudeFetcher: HTTPFetcher = diagnostics.map {
             CapturingHTTPFetcher(wrapping: URLSessionFetcher(), sink: $0)
         } ?? URLSessionFetcher()
-        let codexWham: CodexHTTPFetcher = diagnostics.map {
-            CapturingCodexHTTPFetcher(wrapping: CodexURLSessionFetcher(), sink: $0)
-        } ?? CodexURLSessionFetcher()
+        let codexWham = CodexAdapterComposition.webClient(diagnostics: diagnostics)
         let codeProvider = KeychainTokenProvider()
         let claudeResolver = ClaudeSourceResolver(
             code: codeProvider, fetcher: claudeFetcher, detector: claudeAppDetector,
             load: {
                 guard let store else { throw AccountAdapterError.credentialUnreadable("connection storage unavailable") }
                 return try await store.readClaudeAppBinding()
-            }, save: { binding, rebound in
+            }, save: { binding, reboundTo in
                 guard let store else { throw AccountAdapterError.credentialUnreadable("connection storage unavailable") }
-                try await store.writeClaudeAppBinding(binding, rebound: rebound)
+                try await store.writeClaudeAppBinding(binding, reboundTo: reboundTo)
             })
         let claudeAdapter = ClaudeAccountAdapter(
             tokenProvider: codeProvider, fetcher: claudeFetcher, sourceResolver: claudeResolver)
         let coordinator = PollCoordinator(
             viewModel: viewModel, store: store, presenter: presenter,
             claude: claudeAdapter,
-            codex: CodexAccountAdapter(rpc: codexRPC, wham: CodexWhamHTTPClient(fetcher: codexWham),
+            codex: CodexAccountAdapter(rpc: codexRPC, wham: codexWham,
                                        auth: CodexAuthFileReader()),
             codexRPC: codexRPC,
             diagnostics: diagnostics)
         self.coordinator = coordinator
         // First-run "Re-check" button → force an immediate re-poll of that tool (STEP_30).
         viewModel.onRecheck = { [weak coordinator] tool in coordinator?.recheck(tool: tool) }
+        // A Usage breakdown period other than today was picked → read its local report.
+        viewModel.onRequestPeriodReport = { [weak coordinator] tool, period in
+            coordinator?.refreshPeriodReport(tool, period, reason: "period")
+        }
+        // The spans of a reading on screen expired (a window passed its reset) → resolve again.
+        viewModel.onReadingSpansExpired = { [weak coordinator] tool, reading in
+            coordinator?.refreshReadingSpans(tool, reading: reading)
+        }
         viewModel.onConnectClaudeApp = { [weak coordinator] in
             Task { await coordinator?.connectClaudeApp() }
         }
@@ -596,6 +605,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
             historyWindow?.refreshIfOpen()
+        }
+        // A pass that starts holding local reads takes the window's content away, as an account
+        // change does; the load that follows waits for the pass.
+        coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
+            historyWindow?.accountChanged()
         }
         // The status-item menu item keeps the ordinary opening — Summary · All.
         menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }

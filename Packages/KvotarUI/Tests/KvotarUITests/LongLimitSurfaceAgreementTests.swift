@@ -116,10 +116,24 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
                 let calm = DisplayFormatter.toolMenuBar(tool: f.tool, state: .healthy,
                                                         snapshot: f.snapshot, forecast: f.forecast,
                                                         now: now)
-                XCTAssertEqual(f.menuBar.fullString, calm.fullString,
-                               "\(f.name): amber moved the steady string")
-                XCTAssertFalse(f.menuBar.reminders.isEmpty, "\(f.name): amber with no reminder")
+                XCTAssertEqual(f.menuBar.percentText, calm.percentText,
+                               "\(f.name): amber moved the five-hour percentage")
                 XCTAssertEqual(f.menuBar.dot, .amber, f.name)
+                if let weekly = f.snapshot.longLimit(.secondary, now: now),
+                   weekly.tier == .aheadOfPace {
+                    // The weekly holds the steady slot and reminds about nothing (2026-12-08).
+                    XCTAssertEqual(f.menuBar.timeSlot, "wk\(Fmt.percent(weekly.remainingPct))",
+                                   f.name)
+                    XCTAssertEqual(f.menuBar.timeSlotTone, .weekly, f.name)
+                    XCTAssertEqual(f.menuBar.timeSlotReserve, calm.timeSlotReserve,
+                                   "\(f.name): the same reserve on both sides of the warning")
+                } else {
+                    XCTAssertEqual(f.menuBar.fullString, calm.fullString,
+                                   "\(f.name): an amber monthly moved the steady string")
+                }
+                XCTAssertEqual(f.menuBar.reminders.isEmpty,
+                               f.snapshot.longLimit(.monthly, now: now)?.tier != .aheadOfPace,
+                               "\(f.name): only an amber monthly reminds")
                 continue
             }
             red += 1
@@ -222,16 +236,20 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     }
 
     /// The stale frame inside the same block: the block survives (quota cannot be un-spent), and
-    /// the tier suffixes do not — the `blocked by the` claim is withheld off a frozen reading
-    /// exactly as the tier word is.
+    /// the tier suffixes do not. Under a weekly block the `blocked by the weekly` mark survives
+    /// with it — the block is the one fact a frozen reading still knows.
     func testAStaleBlockKeepsTheBlockAndWithholdsTheTierWords() {
         let f = LongLimitFixture.claudeBlockStale
         XCTAssertNil(f.header?.longLimitStrip)
         for row in f.otherLimits?.rows ?? [] {
-            XCTAssertFalse(row.isBlocked, "a frozen reading must not assert unreachable quota")
             XCTAssertFalse(row.value.contains("· spent"))
             XCTAssertFalse(row.value.contains("· on pace"))
         }
+        // A confirmed **weekly** block survives the stale reading, and so does its effect on the
+        // five-hour row (owner ruling 2026-12-08): still muted and marked, never a green 100%.
+        let five = f.otherLimits?.rows.first { $0.id == .primaryWindow }
+        XCTAssertEqual(five?.isBlocked, true)
+        XCTAssertNil(five?.cue)
     }
 
     /// The hint under a block quotes **the blocking limit's** reset. The five-hour reset frees
@@ -240,11 +258,13 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     func testTheBlockHintQuotesTheBlockingLimitsReset() {
         let f = LongLimitFixture.claudeWeeklySpent
         let hint = f.claude.recommendation ?? ""
-        XCTAssertTrue(hint.contains("3 days"), hint)
+        // Item 14: the hint names the weekly and leaves the time to the verdict below — one
+        // answer to "when does this end", and never the five-hour countdown.
+        XCTAssertTrue(hint.contains("until the weekly resets"), hint)
         XCTAssertFalse(hint.contains("min"), "the five-hour countdown has no business here: \(hint)")
         // And the header above it names the same reset — one answer to "when does this end".
-        XCTAssertTrue(f.header?.verdict?.line1.contains("resets Sep 12") == true,
-                      f.header?.verdict?.line1 ?? "—")
+        XCTAssertEqual(f.header?.verdict?.line1, "Weekly quota exhausted.")
+        XCTAssertEqual(f.header?.verdict?.line2, "Resets in 3 days")
     }
 
     /// A blocked header states its reset once (STEP_223). The hero's `resets in …` line exists
@@ -260,30 +280,31 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
             XCTAssertFalse(details.contains { $0.hasPrefix("resets in") },
                            "\(f.name): \(details)")
         }
-        // The `Stopped —` frames carry the one countdown on verdict line 2 …
-        XCTAssertEqual(LongLimitFixture.claudeWeeklySpent.header?.verdict?.line2, "blocked · in 3d")
+        // The `Weekly quota exhausted.` frames carry the one countdown on verdict line 2 …
+        XCTAssertEqual(LongLimitFixture.claudeWeeklySpent.header?.verdict?.line2, "Resets in 3 days")
         XCTAssertEqual(LongLimitFixture.claudeTeamWeeklySpentCapReached.header?.verdict?.line2,
-                       "blocked · in 18h 7m")
+                       "Resets in 18h 7m")
         XCTAssertEqual(LongLimitFixture.claudeTeamWeeklySpentCreditsSwitchedOff.header?.verdict?.line2,
-                       "blocked · in 7h 24m")
+                       "Resets in 7h 24m")
         // … and the credits-paying frame states the date, with the countdown left to the banner.
         let charging = LongLimitFixture.claudeTeamWeeklySpentCharging
         XCTAssertTrue((charging.header?.verdict?.line2 ?? "").contains("weekly resets "))
-        XCTAssertTrue(charging.claude.recommendation?.hasSuffix("Window resets in 38h 0m.") == true,
-                      charging.claude.recommendation ?? "—")
+        // Item 14: charging leads with the money; the spent weekly keeps its reset on its row.
+        XCTAssertNil(charging.claude.recommendation)
+        XCTAssertTrue(charging.header?.chargingLead?.quotaRow?.reset?.hasPrefix("resets ") == true)
     }
 
     /// The banner under a weekly block names the weekly and speaks in hours (STEP_223) — it read
     /// `until the window resets in 444 min` on the tester's build 16.
     func testTheBlockBannerNamesTheWeeklyInHours() {
         XCTAssertEqual(LongLimitFixture.claudeTeamWeeklySpentCreditsSwitchedOff.claude.recommendation,
-                       "New requests are blocked until the weekly resets in 7h 24m. "
+                       "New requests are blocked until the weekly resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(LongLimitFixture.claudeTeamWeeklySpentCapReached.claude.recommendation,
-                       "New requests are blocked until the weekly resets in 18h 7m. "
+                       "New requests are blocked until the weekly resets. "
                        + "Any task currently running can complete.")
         XCTAssertEqual(LongLimitFixture.claudeWeeklySpent.claude.recommendation,
-                       "New requests are blocked until the weekly resets in 3 days. "
+                       "New requests are blocked until the weekly resets. "
                        + "Any task currently running can complete.")
     }
 
@@ -301,6 +322,8 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
                            f.name)
             XCTAssertEqual(f.claude.creditsCard?.title,
                            "Usage credits · set by your organization", f.name)
+            XCTAssertEqual(f.claude.creditsCard?.attribution,
+                           "Usage credits · set by your organization", f.name)
             XCTAssertNil(f.claude.creditsCard?.manageURL, "\(f.name): the seat cannot self-serve")
             XCTAssertEqual(f.claude.creditsCard?.rows.map(\.label), ["This month"], f.name)
         }
@@ -309,8 +332,10 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     /// Frame A: the weekly is spent and the organization is paying.
     func testFrameAWeeklySpentCharging() {
         let f = LongLimitFixture.claudeTeamWeeklySpentCharging
-        XCTAssertEqual(f.menuBar.fullString, "CL ⚠wk 0% ↻38h00m")
-        XCTAssertEqual(f.menuBar.glyph, .charging)
+        // Item 14: confirmed paying, the currency symbol takes the percentage slot, once.
+        XCTAssertEqual(f.menuBar.fullString, "CL € ↻38h00m")
+        XCTAssertEqual(f.menuBar.percentTone, .money)
+        XCTAssertEqual(f.menuBar.glyph, MoneyGlyph.none)
         XCTAssertEqual(f.menuBar.moneySymbol, "€")
         XCTAssertEqual(f.menuBar.dot, .red)
         XCTAssertEqual(f.header?.limit?.id, .secondaryWindow)
@@ -324,7 +349,13 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         XCTAssertEqual(card?.status.dot, .red)
         XCTAssertTrue(card?.rows.first?.value.hasPrefix("€29.96 of €70.00 · resets ") == true)
         XCTAssertEqual(card?.subLine, "Paid by your organization at API rates.")
-        XCTAssertTrue((f.claude.recommendation ?? "").hasPrefix("Operating on usage credits."))
+        let lead = f.header?.chargingLead
+        XCTAssertEqual(lead?.amount, "€29.96")
+        XCTAssertEqual(lead?.amountLine, "used this month · €70.00 cap")
+        XCTAssertEqual(lead?.payer, "Your organization is paying for new requests.")
+        XCTAssertEqual(lead?.reset?.hasPrefix("Credit cap resets "), true)
+        XCTAssertEqual(lead?.quotaRow?.id, .secondaryWindow)
+        XCTAssertNil(f.claude.recommendation, "the lead replaces the restating banner")
     }
 
     /// Frame B — the bundle's moment: an ordinary weekly block, held, plus the one muted line.
@@ -334,7 +365,7 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         XCTAssertEqual(f.menuBar.glyph, .none)
         XCTAssertTrue(f.menuBar.reminders.isEmpty)
         XCTAssertEqual(f.header?.limit?.id, .secondaryWindow)
-        XCTAssertTrue(f.header?.verdict?.line1.hasPrefix("Stopped — weekly spent, resets ") == true)
+        XCTAssertEqual(f.header?.verdict?.line1, "Weekly quota exhausted.")
         XCTAssertEqual(f.header?.verdict?.moneyPrefix, false)
         let spent = f.header?.heroDetails.map(\.text).filter { $0.hasPrefix("Usage credits") }
         XCTAssertEqual(spent?.count, 1)
@@ -355,7 +386,7 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         let f = LongLimitFixture.claudeTeamWeeklySpentCreditsSwitchedOff
         XCTAssertEqual(f.menuBar.fullString, "CL ⚠wk 0% ↻7h24m")
         XCTAssertEqual(f.menuBar.glyph, .none)
-        XCTAssertTrue(f.header?.verdict?.line1.hasPrefix("Stopped — weekly spent, resets ") == true)
+        XCTAssertEqual(f.header?.verdict?.line1, "Weekly quota exhausted.")
         let spent = f.header?.heroDetails.map(\.text).filter { $0.hasPrefix("Usage credits") }
         XCTAssertEqual(spent?.count, 1)
         XCTAssertTrue(spent?.first?.hasPrefix("Usage credits spent for ") == true)
@@ -413,17 +444,13 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     /// to two lines. The row value is the bare remaining percent — "left" is the §0.1 convention
     /// stated once, in the label, and not repeated on every number (REV-77 / D-97).
     func testTheHighlightedRowDropsItsTierSuffix() {
-        let ahead = LongLimitFixture.claudeAheadOfPace.otherLimits?.rows
-            .first { $0.id == .secondaryWindow }
-        XCTAssertEqual(ahead?.isHighlighted, true)
-        XCTAssertEqual(ahead?.value, "30%")
-        XCTAssertTrue(ahead?.reset?.contains("day 3 of 7") == true, ahead?.reset ?? "—")
-
-        let nearly = LongLimitFixture.claudeNearlySpent.otherLimits?.rows
-            .first { $0.id == .secondaryWindow }
-        XCTAssertEqual(nearly?.isHighlighted, true)
-        XCTAssertEqual(nearly?.value, "9%")
-
+        // The weekly no longer has a strip (owner ruling 2026-12-08): ahead of its pace or nearly
+        // spent it leads the popover, and its verdict is the hero's.
+        for f in [LongLimitFixture.claudeAheadOfPace, .claudeNearlySpent] {
+            XCTAssertEqual(f.header?.limit?.id, .secondaryWindow, f.name)
+            XCTAssertNil(f.header?.longLimitStrip, f.name)
+            XCTAssertNil(f.otherLimits?.rows.first { $0.id == .secondaryWindow }, f.name)
+        }
         let monthly = LongLimitFixture.claudeMonthlyNearlyReached.otherLimits?.rows
             .first { $0.id == .monthly }
         XCTAssertEqual(monthly?.isHighlighted, true)
@@ -433,6 +460,8 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     /// **A second elevated limit has no strip, so it keeps the only verdict it has** (§2.5(c)).
     /// The monthly is nearly reached and takes the strip; the weekly is running out early and is
     /// named nowhere else on the screen. Dropping every suffix unconditionally would silence it.
+    /// The other order — a red weekly that leads, an amber monthly beside it — keeps the
+    /// monthly's suffix in its row the same way, with no strip under the weekly verdict.
     ///
     /// A monthly pool is *reached*, not spent — you do not spend a budget someone else set.
     func testASecondElevatedLimitKeepsItsSuffix() {
@@ -446,11 +475,32 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
         let monthly = try! XCTUnwrap((f.otherLimits?.rows ?? []).first { $0.id == .monthly })
         XCTAssertTrue(monthly.isHighlighted)
         XCTAssertFalse(monthly.value.contains("nearly reached"), monthly.value)
+
+        // The weekly-led order: the weekly is the hero, so the monthly is the second limit.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let s = QuotaSnapshot(
+            tool: .claude, primaryUsedPct: 30, primaryResetsAt: now.addingTimeInterval(7200),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 91,
+            secondaryResetsAt: now.addingTimeInterval(4 * 86_400),
+            rateLimitReached: false, extraUsage: .disabled,
+            monthlyLimit: MonthlyLimit(limitAmount: 40_000, usedAmount: 30_000,
+                                       remainingPercent: 25,
+                                       resetsAt: now.addingTimeInterval(15 * 86_400),
+                                       unit: .money(currency: "USD", exponent: 2)),
+            planType: "max")
+        let led = DisplayFormatter.claude(state: .limitNearlySpent, snapshot: s,
+                                          forecast: nil, now: now)
+        XCTAssertEqual(led.header?.limit?.id, .secondaryWindow)
+        XCTAssertNil(led.header?.longLimitStrip)
+        let second = try! XCTUnwrap((led.otherLimits?.rows ?? []).first { $0.id == .monthly })
+        XCTAssertFalse(second.isHighlighted)
+        XCTAssertTrue(second.value.hasSuffix("· runs out early"), second.value)
     }
 
     /// **`ahead of pace` reads as good news** (REV-98 §1 item 5, §2.5(b)). It was the one rung of
     /// the ladder whose plain sense inverted its meaning, and it is gone from every surface a
-    /// reader sees. The rank's own name is deliberately untouched (Baseline §13).
+    /// reader sees — the weekly-led verdicts included. The rank's own name is deliberately
+    /// untouched (Baseline §13).
     func testNoSurfaceSaysAheadOfPace() {
         for f in LongLimitFixture.all + LongLimitFixture.outsideTheRankSet {
             let strings = [f.header?.longLimitStrip?.text, f.header?.verdict?.line1,
@@ -484,9 +534,11 @@ final class LongLimitSurfaceAgreementTests: XCTestCase {
     /// rest of the row says. This is the owner's live 2026-09-14 reading.
     func testTheAmberWeeklyIsAmberWhereTheThresholdWouldSayGreen() {
         let f = LongLimitFixture.claudeProjection115Amber
-        let weekly = try! XCTUnwrap((f.otherLimits?.rows ?? []).first { $0.id == .secondaryWindow })
         XCTAssertEqual(Fmt.thresholdDot(52), .green, "the threshold rule's own reading")
-        XCTAssertEqual(weekly.cue, .amber)
+        // Amber, it leads the popover (owner ruling 2026-12-08) in its own colour.
+        XCTAssertEqual(f.header?.limit?.id, .secondaryWindow)
+        XCTAssertEqual(f.header?.heroCue, .amber)
+        XCTAssertEqual(f.header?.verdict?.colour, .amber)
     }
 
     /// **Model allowances are not tiered and keep the threshold dot** (§2.5(a)). The section

@@ -73,16 +73,19 @@ Every page uses these words with these meanings.
 
 ## A reading has an owner
 
-**Every reading belongs to one account** ([decision 0006](../decisions/0006-accounts.md)). Codex
-sets `QuotaSnapshot.accountKey` on every reading it returns. Claude leaves it nil, which every
-reader takes as "one unnamed account", as before accounts were tracked.
+**Every reading belongs to one account** ([decision 0006](../decisions/0006-accounts.md)). Both
+adapters set `QuotaSnapshot.accountKey` on every reading they return. A nil key is what rows
+recorded before accounts were tracked hold; readers take it as "one unnamed account".
 
 **A reading whose owner is not established is a failed poll.** The adapter does not return it
 (`AccountAdapterError.ownerNotEstablished`), so it is neither stored under an account nor compared
 with the previous reading. The retained numbers stay, labelled as their own account's last reading
 with its own time, and a polling hold in force is kept ([polling](polling.md)). One account's block
-is never shown as another's. When Codex decides the owner is [Codex account](codex-account.md#whose-reading-it-is)'s.
-(Test `PollCoordinatorAccountSwitchTests.testUnprovenPollKeepsLastVerifiedReadingAndHold`)
+is never shown as another's. When each tool decides the owner is
+[Codex account](codex-account.md#whose-reading-it-is)'s and
+[Claude account](claude-account.md#whose-reading-it-is)'s.
+(Tests `PollCoordinatorAccountSwitchTests.testUnprovenPollKeepsLastVerifiedReadingAndHold`,
+`PollCoordinatorClaudeAccountTests.testUnprovenPollKeepsTheAccount`)
 
 **Comparisons stay inside one account.** Window facts, plan changes, resets and the forecast
 compare a reading only with an earlier reading of the same account. A reading of another account
@@ -150,7 +153,7 @@ Four shapes, each with a different meaning. Keep them apart.
 | Shape | Fields | Meaning | Pointer |
 |---|---|---|---|
 | Null window | used `nil` | The provider sent no window. Normal for an idle Codex account and for a Claude seat whose only limit is monthly. Not an error. | `QuotaSnapshot.isNullWindow` (both slots), `primaryUsedPct == nil` |
-| Not started | used `0`, reset `nil`, width known | The window exists but has not begun. Utilization is real (0 %); the deadline does not exist yet. | `QuotaSnapshot.primaryWindowIsUnanchored` |
+| Not started | used `0`, reset `nil`, width known | The window exists but has not begun. Utilization is real (0 %); the deadline does not exist yet. | `QuotaSnapshot.primaryWindowIsUnanchored`; the main secondary `secondaryWindowIsUnanchored` |
 | Expired | reset more than 60 s in the past | The window is over; its spend is forgiven. | `QuotaSnapshot.degradingExpiredWindows` |
 | Reset unreadable | used known, reset `nil`, not 0 % | A real window that cannot be dated. Keeps its utilization. Not "not started". | [Claude account](claude-account.md#the-five-hour-window-four-shapes) |
 
@@ -164,8 +167,12 @@ Both adapters produce the same shape; how is provider-specific. Claude sends it 
 started" and answers with a sliding placeholder reset, which its adapter recognises and drops
 ([Codex account](codex-account.md#the-placeholder-reset);
 `Packages/CodexAdapter/Sources/CodexAdapter/CodexAccountAdapter.swift`: `isUnanchoredWindow`).
-A model-allowance window uses the same shape test. (`DisplayFormatter+LimitSelection.swift`: the
-`unanchored` test in `selectLimit`)
+The Codex main secondary (the weekly) gets the same rule with its own predecessor, so it has the
+same shape; a weekly in it has no tier and no pace claim (`longLimitAssessments` needs a reset).
+`poll_snapshots` stores no secondary width, so a restored not-started weekly reads as an unknown
+reset until the first successful poll; a width is never inferred from a zero. A model-allowance
+window uses the same shape test. (`DisplayFormatter+LimitSelection.swift`: the `unanchored` tests
+in `selectLimit`)
 
 Everything downstream keys on the shape, never on the tool.
 
@@ -266,6 +273,19 @@ that is correct. (Tests `DiscontinuityDetectorTests`:
 `testEarlyResetAtZeroPercentWritesNothing`, `testEarlyResetSuppressedOnPlanChange`,
 `testWindowRemovedWhenSlotVanishesWithAnchorAheadAndOtherWindowLive`)
 
+**Each weekly window is also recorded on its own,** per account, for both tools, on every
+successful poll that carries one, whatever the primary window holds: the permanent series keeps
+a weekly reading only beside a primary with a value and a reset. The weekly window is the one a
+week wide by its reported width, in either slot (a secondary that reports no width counts as a
+week). The record keeps the scheduled reset and an observed end when a later weekly window was
+read more than 60 s before it. That is the same 60 s timing threshold as `early_reset`, not the
+same rule: the record needs no previous use and is not suppressed on a plan change, so a week
+replaced early at 0 % still gets an observed end. The reset tolerance groups its jitter, on the
+resets as the provider reported them, before any de-jitter. No record is kept for a reading with no account or the unidentified one. What the record
+holds and how it is read is [usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)'s.
+(`QuotaSnapshot.weeklyWindow`, `SQLiteStore+WeeklyWindows.swift`; tests
+`SQLiteStoreWeeklyWindowsTests`)
+
 The monthly limit's cycle end comes from the payload on Codex. On a Claude seat it is derived as the
 start of the next calendar month in UTC and tagged `derived_calendar_month_utc`, never shown as
 payload data. A `monthly_rollover` fact is written when the cycle end advances by more than 60 s.
@@ -301,14 +321,16 @@ Reason: wiping blanked the popover for hours overnight and during runs of refuse
 `StateEngineTests.testStaleHardBlockSurvivesTTLOnPollFailure`)
 
 **A restored reading is never a live one.** At launch the newest stored reading of each tool's
-live account is loaded (an exact-owner read: for Claude, its rows with no account) and goes through
-the stale path. A Codex with no account proven yet restores nothing: its stored rows have no owner,
-so no card, forecast seed or notification comes from them until the first proven reading; History
-still shows them. It seeds the reset anchor (when still live) and the block it
+live account is loaded (an exact-owner read) and goes through the stale path. A tool with no
+account proven yet restores nothing, as at the first launch after accounts were tracked for it:
+its stored rows have no owner, so no card, forecast seed or notification comes from them until
+the first proven reading; History still shows them, and the newest stored poll's time still delays
+the first poll ([polling](polling.md#launch-sleep-and-wake)). It seeds the reset anchor (when still live) and the block it
 proves, but never the poll clock, the success flag or the forecast shown with it.
 (`SQLiteStore.readLatestPollSnapshot`; `PollCoordinator`, the restore block; tests
 `SQLiteStoreAccountsTests.testRestoreAndSeedReadOnlyTheLiveAccount`,
-`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`) A restored not-started
+`PollCoordinatorAccountSwitchTests.testStoredBlockWithNoProvenAccountIsNotRestoredAsLive`,
+`PollCoordinatorClaudeAccountTests.testRelaunchRestoresTheLiveClaudeAccount`) A restored not-started
 reading keeps its width, so it still reads not started; the first live poll corrects it either way.
 
 Other sources keep their own clocks: the local collector ages from its newest local event, and the
