@@ -35,10 +35,10 @@ gaps* below name the change.
 2. **Kvotar keeps its own record of stops, and a plan check is in scope.** A block is recorded
    whenever a tool enters Over quota **or** Spend control, in a record no notification switch
    touches; *Hard blocks* will read it, and the developer can say what happened next. A fifth
-   mode, *Plan check*, sets the recorded run-outs and usage credits against the provider's other
-   plans; it reopens the plan-right-sizing entry under *Rejected alternatives*. The rules are on
-   [stops, past readings and the plan check](stops-and-plan-check.md). Until that work lands,
-   everything below describes today's behavior.
+   mode, *Plan check*, answers from the developer's own record whether limits got in the way and
+   what the plan cost; it reopens the plan-right-sizing entry under *Rejected alternatives*. The
+   rules are on [stops, past readings and the plan check](stops-and-plan-check.md). Until that
+   work lands, everything below describes today's behavior.
 
 ## About this page
 
