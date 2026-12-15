@@ -136,6 +136,33 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         XCTAssertEqual(HXFix.experience(oldOnly).recap.weeks[0].lead.grounding, "Known lockout 2h.")
     }
 
+    /// While the latest block is still closed and no length is known, the card says so; with a
+    /// known length, nothing changes.
+    func testTheSummaryWhileABlockIsGoingOn() {
+        let going = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 0, hour: 9),
+                                                  length: .stillClosed)])
+        let lone = pages([claude([going])]).hardBlocks.consequence
+        XCTAssertEqual(lone?.figure, "Still closed")
+        XCTAssertEqual(lone?.caption, "Its length is known once access returns.")
+
+        let unknown = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 3, hour: 9),
+                                                    length: .unknown)])
+        let several = pages([claude([unknown, going])]).hardBlocks.consequence
+        XCTAssertEqual(several?.figure, "Still closed")
+        XCTAssertEqual(several?.caption, "No length is known yet.")
+
+        let earlierGoing = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 4, hour: 9),
+                                                         length: .stillClosed)])
+        XCTAssertEqual(pages([claude([earlierGoing, unknown])]).hardBlocks.consequence?.figure,
+                       "Unknown", "the latest block is not the one still closed")
+
+        let known = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 3, hour: 9),
+                                                  length: .known(seconds: 1_800))])
+        let some = pages([claude([known, going])]).hardBlocks.consequence
+        XCTAssertEqual(some?.figure, "about 30m")
+        XCTAssertEqual(some?.caption, "Length known for 1 of 2 blocks.")
+    }
+
     // MARK: - On usage credits throughout
 
     func testAStopOnUsageCreditsStaysOutOfEverythingButTheList() throws {

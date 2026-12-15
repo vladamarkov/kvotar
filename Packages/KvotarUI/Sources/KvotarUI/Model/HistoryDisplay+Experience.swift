@@ -412,6 +412,8 @@ extension HistoryDisplay {
     }
 
     static let continuedOnCreditsValue = "limit spent · continued on usage credits"
+    /// The consequence card's figure while the latest block is still closed and no length is known.
+    static let stillClosedFigure = "Still closed"
     static let stillClosedValue = "still closed"
     static let lengthUnknownValue = "length unknown"
 
@@ -681,6 +683,14 @@ extension HistoryDisplay {
     static func observedConsequence(_ blocks: [HistoryReport.LimitBlock]) -> HistoryExperience.Stat {
         let known = blocks.filter { $0.closedSeconds != nil }
         guard !known.isEmpty else {
+            // While the latest block is still closed, the card says that rather than `Unknown`.
+            if let latest = blocks.max(by: { $0.lastAt < $1.lastAt }), latest.isStillClosed {
+                return HistoryExperience.Stat(
+                    label: knownConsequenceLabel, figure: stillClosedFigure,
+                    caption: blocks.count == 1
+                        ? "Its length is known once access returns."
+                        : "No length is known yet.")
+            }
             return HistoryExperience.Stat(label: knownConsequenceLabel, figure: "Unknown",
                                           caption: "No length is known.")
         }
