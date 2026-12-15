@@ -880,6 +880,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | The published prices are unverified | The table does not exist | Part B fills it from the providers' pages on the day, with each address and date in the row; a row that cannot be tied to the provider's field values stays empty |
 | A block across a switch of builds | A block running exactly while builds are switched can show two rows, once: the notification row of one build and the runs of the other | Accepted |
 | Access that came back unseen | Access that came back inside a gap, or in an older build, without a passed reset to prove it, is not seen: two blocks read as one | Accepted: a reopening needs proof ([The reader](#the-reader)) |
+| Two weekly samples in one second | A weekly-only poll and an anchored poll of the same account in the same second can leave one sample in `weekly_series` and one in `quota_series`, each the later of its own table | Part B settles which one wins before it reads the two series as one |
 | Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
 | An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
@@ -894,8 +895,8 @@ Part A1:
   (`newRunReason(for:)`); `Storage/SQLiteStore+ReadingRuns.swift`: `writeReadingRun`,
   `writeWeeklySeries`, `readReadingRuns`; migration `v32_reading_runs`.
 - `History/StopReader.swift`: `StopReader.stops(runs:now:)`, the stops, closings and their lengths.
-- `DiagnosticsCapture.consentText`, `asksForConsentAgain`: the consent window names the record of
-  stops ([diagnostics](diagnostics.md)).
+- `DiagnosticsCapture.consentText`, `saveDecision`, `SavePlan`: the consent window names the record
+  of stops, and an extended save is decided once ([diagnostics](diagnostics.md)).
 - Tests: `ReadingRunsTests` (each rule, credits, the stored text, failures), `StopReaderTests`,
   `DiagnosticsConsentTests`, `DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`,
   `SQLiteStoreWeeklySeriesTests`, `SQLiteStoreReadingRunsMigrationTests`, `StopObservationTests`,
