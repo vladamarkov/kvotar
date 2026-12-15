@@ -40,8 +40,10 @@ pull request.
    logs hold no limit readings, and the page says so rather than showing an empty chart.
    Added 2026-12-06: where the Claude desktop app has kept its own file of past readings, those
    are imported the same way.
-5. **Usage credits spent are kept.** Today the figure lives only in rows deleted after two hours
-   ([storage](storage.md#tables-by-purpose)). The plan check needs it by calendar month.
+5. **Usage credits spent are kept.** Before v32 no row kept the amount: a poll stored only whether
+   credits were on (`extra_usage_is_enabled`), so even an immediate upgrade cannot recover what was
+   spent before it ([storage](storage.md#tables-by-purpose)). Live amounts begin with the v32 runs;
+   earlier spend is unknown. The plan check needs it by calendar month.
 6. **The plan check gives one conclusion per tool, and at most one suggestion.** It replaces two answers
    side by side (2026-12-06). Reason: the facts alone read like a report without a conclusion, and
    most developers will not work out the next step themselves. The rule and the readings are one
@@ -322,6 +324,9 @@ live credits figure with its time, so the last figure of each account's hour is 
 with its currency and cap ([What a run holds](#what-a-run-holds)). It is the provider's own running
 figure for the month, not a sum Kvotar makes.
 
+- **Kept from v32 on, never before.** Earlier builds stored whether credits were on, not the
+  amount. Spend before an account's first v32 run is unknown, and the month of the upgrade is
+  partial.
 - **A month's spend is the last `credits_last` before the month ends.** The month as a UTC month is
   unverified for self-serve credits; Part B must not use it as a confirmed provider month. A month
   Kvotar did not watch to its end is partial and is labelled so. A month before the keeping began is
