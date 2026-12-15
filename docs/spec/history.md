@@ -486,7 +486,7 @@ shown on an empty window ([local usage](local-usage.md#from-requests-to-figures)
 
      | Rung | Eyebrow | When | Example |
      |---|---|---|---|
-     | 1 | `Capacity outcome` | A counted hard block in the week | `Claude ran out of its window once.` (a single monthly block: `Claude reached its monthly limit once.`) / `Work stopped 3 times — Claude 2 times, Codex 1 time.`, then how long: once the week holds a recorded stop, `Closed for about 2h.`, `Closed for about 3h across 2 of 3 blocks; the rest are unknown.` or `How long access was closed is not known.`; with only old rows, the known lockout or `…the lockout is unknown.` |
+     | 1 | `Capacity outcome` | A counted hard block in the week | `Claude ran out of its window once.` (a single monthly block: `Claude reached its monthly limit once.`; a single block known only from a flag or a goal, with no limit seen at 100 %: `Codex was blocked once.`) / `Work stopped 3 times — Claude 2 times, Codex 1 time.`, then how long: once the week holds a recorded stop (counted or not, so a stop on usage credits throughout also switches it), `Closed for about 2h.`, `Closed for about 3h across 2 of 3 blocks; the rest are unknown.` or `How long access was closed is not known.`; with only old rows, the known lockout or `…the lockout is unknown.` |
      | 2 | `Allowance change` | A plan change, or a window added, removed or re-widened | `Codex recorded plan changed · plus → pro.` + `One recorded change this week.` |
      | 3 | `Partly covered` | A clipped week nothing above leads | `Only Sep 17 – Sep 20 of this week is inside the last 30 days.` + `Week totals are not shown for a partly covered week.` — the covered span runs from the period's first (partial) day to the week's last; this lead replaces the coverage note, which would say the same thing twice |
      | 4 | `Work pattern` | A provider's tokens moved 5 % or more against its own previous complete week | `Local token use fell 40% on Claude and 20% on Codex.`; a move of 50 % or more adds a line naming the previous week's figure |
@@ -538,7 +538,10 @@ shown on an empty window ([local usage](local-usage.md#from-requests-to-figures)
      across Sunday midnight gives each week its own length, and a stop that continued on usage
      credits is not in the recap (`RecapEvidence.blocks`, `recapObservedLength`; tests
      `HistoryExperienceStopRecordTests.testEachRecapWeekGetsItsOwnLength`,
-     `testRecapLengthsAndTheMonthlyLimit`). Reason: a block is the one outcome that names a change worth making;
+     `testRecapLengthsAndTheMonthlyLimit`). `ran out` only when every block saw a limit at 100 %;
+     with a block known only from a flag or a goal it reads `Codex was blocked once this week.`
+     (`was blocked 2 times`, `were blocked` for two providers). (`LimitBlock.limitReached`; test
+     `testABlockKnownOnlyFromASignalNeverClaimsALimitRanOut`) Reason: a block is the one outcome that names a change worth making;
      anything softer would be advice the evidence does not carry. (`recapAction`; tests
      `testACalmWeekCarriesNoAction`, `testAHighEndingWindowAloneStillCarriesNoAction`,
      `testABlockedWeekCarriesExactlyOneAction`)
@@ -842,12 +845,16 @@ counts stops. (tests `HistoryStopRecordTests`)
   **Once it holds a recorded stop,** the card sums observed lengths only (ruled 2026-12-15):
   `about 1h 26m` with `Length known for 1 of 3 blocks.`, `Length known for all 3 blocks.`, or with
   one block `Its length is known.`; then `Longest 2h on Dec 14.` when more than one is known; none
-  known: `Unknown` with `No length is known.` An old row and a block still closed count as not
-  known, and a lockout is never added to a length. The count and the card leave out a stop that
-  continued on usage credits; with nothing counted there is no card.
+  known: `Unknown` with `No length is known.`, except while the latest counted block is still
+  closed: `Still closed` with `Its length is known once access returns.` (several blocks: `No
+  length is known yet.`; coordinator's wording, 2026-12-16). An old row and a block still closed
+  count as not known, and a lockout is never added to a length. Which kind of time the card uses
+  comes from the whole slice: a stop that continued on usage credits throughout switches it,
+  while the count and the sum leave it out; with nothing counted there is no card.
   (`blocksConclusion`, `blockConsequence`, `observedConsequence`; tests in
   `HistoryExperienceHardBlocksTests`, `HistoryExperienceStopRecordTests
-  .testOldRowsCountAsNotKnownOnceTheRecordHasAStop`)
+  .testOldRowsCountAsNotKnownOnceTheRecordHasAStop`, `testTheCutoverDecidesTheKindOfTimeFromTheWholeSlice`,
+  `testTheSummaryWhileABlockIsGoingOn`)
 - **Activity by hour.** 24 clock-hour bars of displayed tokens in the report's calendar, one
   lane per provider, with every **short-window** block drawn as its own mark in a band directly
   under its provider's bars. Shown only when a block's window is 6 hours wide or less and there
@@ -866,14 +873,22 @@ counts stops. (tests `HistoryStopRecordTests`)
   bands disagree the clause is dropped (`Blocks landed across the day.`); when they agree, or
   the chart has one lane, it reads `when you work hardest`. A provider whose quarters tie for
   the most work has no busiest band, so the clause is dropped rather than one of them chosen. The hover card's block line names
-  the provider when two lanes draw (`Codex 1 block`). (`experienceHourChart`, `hourCaption`,
+  the provider when two lanes draw (`Codex 1 block`). Once a recorded stop is drawn, a mark is one
+  time access closed, and one block may close it more than once, so the chart's words say so and
+  never count blocks: the legend `Access closed`, the cue `Bars: local tokens by hour over the
+  last 30 days. Dots: each time access closed, on windows of 6 hours or less.`, the caption
+  `Access closed once, in the afternoon…`, `Access closed 2 times, all in the morning…` or
+  `Access closed across the day…`, and the hover line `access closed 2 times` (`Claude · access
+  closed once` on two lanes). With only old rows the words above stand.
+  (`experienceHourChart`, `hourCaption`, `hourChartClosingCue`,
   `hourChartCue`, `shortWindowSeconds`; tests `HistoryExperienceChartTests
   .testTheChartNeedsAShortWindowBlockAndSomeWorkToDrawIt`,
   `testOnlyShortWindowBlocksAreDrawnAndTheCueSaysSo`,
   `testAProviderBlockedWithNoLocalWorkStillGetsALaneForItsDot`,
   `testTheCaptionNamesTheBlockedProvidersOwnBand`,
   `testEveryBlockIsItsOwnMarkAndTheCaptionDescribesTheDrawing`,
-  `testTheHourChartAndTheRhythmReadTheReportsCalendar`)
+  `testTheHourChartAndTheRhythmReadTheReportsCalendar`,
+  `HistoryExperienceStopRecordTests.testTheChartSaysAccessClosedForTheClosingsOfOneBlock`)
 - **Pattern note.** `Most often 2–6 pm` only with 12 or more blocks and more than half of them in
   one 4-hour band, hours only, never weekdays; below that, `Not enough recorded blocks to call a
   typical time.` The note says which it is (`PatternNote.state`): a claim is the amber `Possible
@@ -887,7 +902,9 @@ counts stops. (tests `HistoryStopRecordTests`)
 - **Coverage note.** `Recorded since <date>, when Kvotar began watching. An unknown length does
   not mean zero.` The date is the earliest of the watching date, the first run of the stop record
   and the first block row, so `nothing yet` never stands beside a row. While the first run is
-  inside the period and something is older than it (the watching date or an old row), the middle
+  inside the period and something is older than it (an old row, or a watching date before the
+  first run's UTC hour: the first hourly summary of a new installation starts at the top of the
+  hour its first poll began, and is the same poll), the middle
   sentence says what the older part depended on: `Before <first run's date>, blocks were recorded
   only while Notify me ▸ Over quota was on.`; on `All`, the latest such first run. With no run yet
   (a build that has not polled since the update), today's sentence stands: `Recorded since <date>,
@@ -896,7 +913,7 @@ counts stops. (tests `HistoryStopRecordTests`)
   day Kvotar starts watching — nothing yet.` replaces its first sentence. (`coverageNote`,
   `unknownLengthSentence`, `blocksNeedNotificationsSentence`; tests
   `HistoryExperienceStopRecordTests.testTheCoverageNoteWithAndWithoutOlderWatching`,
-  `testAFirstPollBlockDatesTheCoverageNote`,
+  `testAFirstPollBlockDatesTheCoverageNote`, `testANewInstallationHasNoOlderWatching`,
   `HistoryExperienceHardBlocksTests.testNoBlockStateReportsHonestlyWithoutAChart`)
 
 ### Allowance history and the work-per-1% display gate
@@ -990,6 +1007,7 @@ recorded account changes. It is context near an event, never a claimed cause.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
+| Mixed activity on `All` | With Claude work and a Codex block from another device but no Codex tokens, the day strip's model carries the Codex mark and the view draws only the Claude lane; the block's row carries no provider tag either. Older than the stop record. The one-active-provider tag rule (Shared rules) conflicts with naming these events | Check that rule first; then draw a lane, or tag the row, for a provider that has only marks |
 | An old weekly row may show the wrong reset (until verified) | Old notification rows only (a recorded stop shows no reset). `limitBlock` reads `primaryResetsAtLast` only, and the row's window key is built from the primary window, so a block driven by a spent weekly probably shows the five-hour reset as its lockout end. Unverified | Build a fixture of a block driven by a spent weekly; if confirmed, take the reset of the limit that caused the block |
 | Stale "Summary · All" comments | `HistoryWindowController.show`, the History block in `AppDelegate`, `AppViewModel.onOpenHistory` and the `HistoryViewModelSelectionTests` header still say an ordinary open lands on Summary · All; it lands on Weekly recap. `HistoryExperience.AllowancePanel` still names a Summary title | Fix with the next change to each file |
 | Dead `HistoryDisplay` helpers | `footer` (the old `evidence from <date>` footer), `changeFootnote` with `providerCutSentence`, `projectRows` and the private `work` have no caller; `ToolReport.evidenceFrom` is read only by the dead `footer`, tests and previews | Delete the helpers; then keep or drop `evidenceFrom` |

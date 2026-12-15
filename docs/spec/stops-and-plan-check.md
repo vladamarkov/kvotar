@@ -305,10 +305,12 @@ known. A stop that continued on usage credits is listed and marked as such. A ro
 [History window](history.md#hard-blocks-read-the-stop-record) page.
 
 - **How History reads the record.** For each account the owner rule names, its runs in id order from
-  the last clear run that ended before the period, so a stop that began earlier is read whole;
-  with no clear run before the period, from the account's first run. `StopReader` works out the
+  the nearest clear run (by id) before the first run that can overlap the period (the lowest id
+  ending at or after its start), so a stop that began earlier is read whole; ids, not times, find
+  the edge, because a clock correction can write an earlier time after a later one. With no clear
+  run before it, from the account's first run. `StopReader` works out the
   stops; History only cuts them to the period, and to a day or a recap week. The report also
-  carries the time of the account's first run, where its record begins.
+  carries the time of the account's first run that can be read, where its record begins.
   (`SQLiteStore.stopRecordRuns`, `firstRunAt`; `HistoryReportReader.recordedBlocks`)
 
 - **Hard blocks reads the stop record,** so it lists Spend control stops, no longer depends on a
