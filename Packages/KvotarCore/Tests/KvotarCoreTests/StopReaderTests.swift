@@ -346,28 +346,43 @@ final class StopReaderTests: XCTestCase {
         XCTAssertFalse(found[0].closings[0].isFiveHourClosing)
     }
 
-    /// Credits stop at midnight (the second reading). The 5-hour reads 100,100,0,100 in one
-    /// sequence and 100,0,0,100 in the other: the first has a 5-hour closing at midnight and
-    /// another later, the second only the later one.
+    /// Credits stop at a real UTC midnight (2027-01-16 00:00). The 5-hour reads 100,100,0,100 in
+    /// one sequence and 100,0,0,100 in the other, from 23:58 every two minutes: the first has a
+    /// 5-hour closing at midnight, on the new day, and another later; the second only the later one.
     func testTheMidnightCreditPairDiffers() async throws {
+        let midnight: TimeInterval = 57_600
+        XCTAssertEqual(utcDay(base + midnight), "2027-01-16")
         let sequences: [(AccountKey, [(Double, TimeInterval, Credits)])] = [
             (AccountKey(rawValue: "claude:midnight-a"),
-             [(100, 180, .on), (100, 180, .off), (0, 18_240, .off), (100, 18_240, .off)]),
+             [(100, midnight + 60, .on), (100, midnight + 60, .off),
+              (0, midnight + 120 + 18_000, .off), (100, midnight + 120 + 18_000, .off)]),
             (AccountKey(rawValue: "claude:midnight-b"),
-             [(100, 60, .on), (0, 18_120, .off), (0, 18_120, .off), (100, 18_120, .off)]),
+             [(100, midnight - 60, .on), (0, midnight + 18_000, .off),
+              (0, midnight + 18_000, .off), (100, midnight + 18_000, .off)]),
         ]
         var starts: [[Int]] = []
         for (key, readings) in sequences {
             for (index, r) in readings.enumerated() {
                 try await write(claude(key, five: r.0, fiveReset: r.1, credits: r.2),
-                                at: TimeInterval(index) * 120)
+                                at: midnight - 120 + TimeInterval(index) * 120)
             }
-            let found = try await stops(key, tool: .claude, now: 400)
+            let found = try await stops(key, tool: .claude, now: midnight + 300)
             let closings = found.flatMap(\.closings)
             XCTAssertTrue(closings.allSatisfy(\.isFiveHourClosing), key.rawValue)
+            XCTAssertTrue(closings.allSatisfy {
+                utcDay(Date(timeIntervalSince1970: TimeInterval($0.startAt))) == "2027-01-16"
+            }, key.rawValue)
             starts.append(closings.map { $0.startAt - t0 })
         }
-        XCTAssertEqual(starts, [[120, 360], [360]])
+        XCTAssertEqual(starts, [[57_600, 57_840], [57_840]])
+    }
+
+    private func utcDay(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
     }
 
     func testAFlagBesideAFullWeeklyNamesTheWeeklyOnly() async throws {
@@ -564,20 +579,25 @@ final class StopReaderTests: XCTestCase {
 
     // MARK: What Part B reads from the runs
 
-    /// The monthly limit reached in two months in a row, spent across the month's end: a later
-    /// reset after the old one passed is a new window, so two Spend control stops.
+    /// The monthly limit reached in two real months in a row: spent from 23:50 on 31 January to the
+    /// reset at 1 February 00:00 UTC, and again from 00:02. A later reset after the old one passed
+    /// is a new window, so two Spend control stops, one starting in each month.
     func testTwoMonthsInARow() async throws {
-        let firstEnd: TimeInterval = 600
+        let february: TimeInterval = 1_440_000            // 2027-02-01 00:00 UTC
+        let march: TimeInterval = 3_859_200               // 2027-03-01 00:00 UTC
         let month = { (reset: TimeInterval) in
             MonthlyLimit(limitAmount: 100, usedAmount: 100, remainingPercent: 0,
                          resetsAt: self.base + reset)
         }
-        try await poll(reading(five: 10, monthly: month(firstEnd)), from: 0, to: 540)
-        try await poll(reading(five: 10, monthly: month(firstEnd + 30 * 86_400)), from: 720,
-                       to: 840)
-        let found = try await stops(now: 900)
+        try await poll(reading(five: 10, fiveReset: february + 3_600, monthly: month(february)),
+                       from: february - 600, to: february - 120)
+        try await poll(reading(five: 10, fiveReset: february + 3_600, monthly: month(march)),
+                       from: february + 120, to: february + 600)
+        let found = try await stops(now: february + 660)
         XCTAssertEqual(found.map(\.kind), [.spendControl, .spendControl])
         XCTAssertEqual(found.map(\.closings.count), [1, 1])
+        XCTAssertEqual(found.map { utcDay(Date(timeIntervalSince1970: TimeInterval($0.startAt))) },
+                       ["2027-01-31", "2027-02-01"])
     }
 
     /// A weekly at 100 % with no reset is kept as sent, spent, with and without a primary beside it.
@@ -601,20 +621,26 @@ final class StopReaderTests: XCTestCase {
         XCTAssertEqual(aloneRuns.first?.limits.map(\.slot), ["secondary"], "no primary invented")
     }
 
-    /// A weekly absent from :30, or from :45, read back the next day at :35: each run says when
-    /// the limit was there, to the poll, so the two are told apart.
+    /// A weekly absent from :30, or from :45, then polled every two minutes for a full day and read
+    /// back the next day at :35: every run from the absence on, across each UTC hour, holds no
+    /// weekly, the runs leave no gap, and the two are told apart to the poll.
     func testALimitAbsentFromHalfPastOrQuarterTo() async throws {
+        let nextDay: TimeInterval = 86_400 + 35 * minute
         var lastSeen: [Int] = []
         var goneFrom: [Int] = []
         for minuteGone in [30, 45] {
             let key = AccountKey(rawValue: "codex:absent-\(minuteGone)")
             let gone = TimeInterval(minuteGone) * minute
-            try await poll(reading(key, five: 10, weekly: 40), from: 0, to: gone - 120)
-            try await poll(reading(key, five: 10), from: gone, to: 3_480)
-            let nextDay = base + 86_400 + 35 * minute
+            try await poll(reading(key, five: 10, fiveReset: 2 * 86_400, weekly: 40),
+                           from: 0, to: gone - 120)
+            try await poll(reading(key, five: 10, fiveReset: 2 * 86_400), from: gone, to: nextDay)
             let runs = try await store.readReadingRuns(tool: .codex, account: key)
-            XCTAssertTrue(runs.allSatisfy { $0.lastAt < Int(nextDay.timeIntervalSince1970) })
-            XCTAssertEqual(runs.map { $0.limits.map(\.slot) }, [["primary", "secondary"], ["primary"]])
+            XCTAssertEqual(runs.first?.limits.map(\.slot), ["primary", "secondary"])
+            XCTAssertTrue(runs.dropFirst().allSatisfy { $0.limits.map(\.slot) == ["primary"] })
+            XCTAssertGreaterThanOrEqual(runs.count, 25, "a new UTC hour starts a run")
+            let absent = Array(runs.dropFirst())
+            for (a, b) in zip(absent, absent.dropFirst()) { XCTAssertEqual(b.firstAt - a.lastAt, 120) }
+            XCTAssertGreaterThan(runs.last!.lastAt - t0, Int(nextDay) - 120)
             lastSeen.append(runs[0].lastAt - t0)
             goneFrom.append(runs[1].firstAt - t0)
         }
