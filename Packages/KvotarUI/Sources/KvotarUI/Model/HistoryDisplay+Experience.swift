@@ -633,12 +633,16 @@ extension HistoryDisplay {
     ///
     /// Once the period holds a recorded stop, the card sums observed lengths only (ruled
     /// 2026-12-15): `about 3h 10m` with `Length known for 2 of 3 blocks.`, an old row counting as
-    /// not known. The two kinds of time are never added.
+    /// not known. The two kinds of time are never added. Which kind is used comes from the whole
+    /// slice, a stop on usage credits throughout included; the count and the sum from the blocks
+    /// that count.
     static func blockConsequence(_ scope: [HistoryReport.ToolReport])
         -> HistoryExperience.Stat? {
         let blocks = scope.flatMap(\.countedBlocks)
         guard !blocks.isEmpty else { return nil }
-        if blocks.contains(where: \.isRecorded) { return observedConsequence(blocks) }
+        if scope.contains(where: { $0.limitBlocks.contains(where: \.isRecorded) }) {
+            return observedConsequence(blocks)
+        }
         let timed = blocks.filter { $0.lockoutSeconds != nil }
         guard !timed.isEmpty else {
             return HistoryExperience.Stat(

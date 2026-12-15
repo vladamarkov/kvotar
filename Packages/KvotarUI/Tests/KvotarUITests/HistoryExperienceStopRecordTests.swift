@@ -108,6 +108,34 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         XCTAssertEqual(onlyCredits.hardBlocks.rows.count, 1, "but the row is listed")
     }
 
+    /// The cutover: an old row with a recovered lockout beside a recorded stop on usage credits
+    /// throughout. The slice holds a recorded stop, so the card and the recap use observed
+    /// lengths; only the old row counts, and its lockout is never a length.
+    func testTheCutoverDecidesTheKindOfTimeFromTheWholeSlice() {
+        let days = HXFix.days(Array(repeating: 100_000, count: 14))
+        let old = HXFix.block(at: HXFix.dayStart(index: 1, of: 14).addingTimeInterval(10 * 3600),
+                              lockout: 7_200)
+        let credits = HXFix.recorded([], startedAt: HXFix.dayStart(index: 3, of: 14)
+            .addingTimeInterval(14 * 3600))
+        let codex = HXFix.tool(.codex, limitBlocks: [], days: days)
+        for (name, provider, tools) in [
+            ("one provider", HistoryExperience.Provider.tool(.claude),
+             [claude([old, credits], days: days)]),
+            ("All", .all, [claude([old, credits], days: days), codex]),
+        ] {
+            let page = pages(tools, provider).hardBlocks
+            XCTAssertEqual(page.consequence?.figure, "Unknown", name)
+            XCTAssertEqual(page.consequence?.caption, "No length is known.", name)
+            let week = HXFix.experience(tools).recap.weeks[0]
+            XCTAssertEqual(week.lead.grounding, "How long access was closed is not known.", name)
+            XCTAssertEqual(week.action?.evidence, "How long access was closed is not known.", name)
+        }
+        // Only old rows: today's texts stand.
+        let oldOnly = [claude([old], days: days)]
+        XCTAssertEqual(pages(oldOnly).hardBlocks.consequence?.caption, "The reset was recovered.")
+        XCTAssertEqual(HXFix.experience(oldOnly).recap.weeks[0].lead.grounding, "Known lockout 2h.")
+    }
+
     // MARK: - On usage credits throughout
 
     func testAStopOnUsageCreditsStaysOutOfEverythingButTheList() throws {

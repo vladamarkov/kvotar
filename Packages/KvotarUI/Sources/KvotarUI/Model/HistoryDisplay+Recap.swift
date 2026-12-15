@@ -144,6 +144,16 @@ extension HistoryDisplay {
             .filter { !$0.blocks.isEmpty }
         }
 
+        /// Whether the week holds a recorded stop, counted or not: it decides which kind of time
+        /// the recap speaks of, so a stop on usage credits throughout still switches it.
+        var holdsRecordedStop: Bool {
+            report.tools.contains { t in
+                t.limitBlocks.contains {
+                    $0.sliced(from: week.start, until: week.end)?.isRecorded == true
+                }
+            }
+        }
+
         /// Recorded changes inside the week, already folded. **Early resets are left out**
         /// (owner ruling 2026-09-10): on an account whose weekly window resets early every other
         /// day they would lead every recap, which is a fact about the account and not about the
@@ -254,7 +264,7 @@ extension HistoryDisplay {
             sentence = "Work stopped \(all.count) times — \(names.joined(separator: ", "))."
         }
         let grounding: String
-        if let observed = recapObservedLength(all) {
+        if let observed = recapObservedLength(all, recorded: e.holdsRecordedStop) {
             grounding = observed
         } else if timed.isEmpty {
             grounding = all.count == 1
@@ -679,17 +689,19 @@ extension HistoryDisplay {
             ? "\(names) ran out once this week."
             : "\(names) ran out \(all.count) times this week."
         sentence += " The reset clock for the current window is on the menu bar before a long run."
-        let evidence = recapObservedLength(all) ?? (timed.isEmpty
+        let evidence = recapObservedLength(all, recorded: e.holdsRecordedStop) ?? (timed.isEmpty
             ? "No reset was recovered, so the lockout is unknown."
             : "Known lockout \(Fmt.span(seconds: timed.reduce(0, +))).")
         return HistoryExperience.RecapAction(title: recapActionTitle, sentence: sentence,
                                              evidence: evidence)
     }
 
-    /// How long access was closed in the week, once it holds a recorded stop: observed lengths
-    /// only, an old row counting as not known; nil with only old rows, which keep their own text.
-    static func recapObservedLength(_ blocks: [HistoryReport.LimitBlock]) -> String? {
-        guard blocks.contains(where: \.isRecorded) else { return nil }
+    /// How long access was closed in the week, once it holds a recorded stop (`recorded`, read
+    /// from the whole week): observed lengths only over the counted `blocks`, an old row counting
+    /// as not known; nil with only old rows, which keep their own text.
+    static func recapObservedLength(_ blocks: [HistoryReport.LimitBlock],
+                                    recorded: Bool) -> String? {
+        guard recorded else { return nil }
         let known = blocks.compactMap(\.closedSeconds)
         guard !known.isEmpty else { return "How long access was closed is not known." }
         let total = Fmt.span(seconds: known.reduce(0, +))
