@@ -325,11 +325,16 @@ final class DiagnosticsBundleTests: XCTestCase {
 
     /// Capture ends while the summary is being read: the save, approved for one permission, takes
     /// neither the retained replies nor the database copy. It expires, is turned off, or is turned
-    /// off and on again under another permission.
+    /// off and on again under another permission. A save whose expiry could not be read is bound
+    /// to no permission, so another one never authorizes it either.
     func testCaptureEndingDuringTheSummaryLeavesTheSensitivePartsOut() async throws {
         let approved = "1800086400"
         let endings: [(String, @Sendable (SQLiteStore) async throws -> Void)] = [
             ("expired", { _ in }),
+            ("unreadable, then off then on", { store in
+                try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey,
+                                             value: "1800172800")
+            }),
             ("off", { store in
                 try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
                 DiagnosticsCapture.setEnabled(false)
@@ -346,6 +351,8 @@ final class DiagnosticsBundleTests: XCTestCase {
             DiagnosticsCapture.setEnabled(true)
             // The clock the check uses: past the approved expiry only in the "expired" case.
             let checkAt = name == "expired" ? Date(timeIntervalSince1970: 1_800_086_401) : now
+            // The save's plan as the app makes it: an unreadable expiry binds to nothing.
+            let bound: String? = name.hasPrefix("unreadable") ? nil : approved
             let archive = try await DiagnosticsBundle.build(
                 store: store,
                 facts: .init(appVersion: "0.2.0 (5)", channel: .release,
@@ -353,7 +360,7 @@ final class DiagnosticsBundleTests: XCTestCase {
                 extended: true,
                 isStillAuthorized: {
                     await DiagnosticsCapture.isStillAuthorized(
-                        boundTo: approved, store: store, now: checkAt)
+                        boundTo: bound, store: store, now: checkAt)
                 },
                 afterSummary: { try? await end(store) },
                 logDirectory: logDirectory, destinationDirectory: destination, now: now)

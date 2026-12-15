@@ -83,7 +83,10 @@ keeps those replies for a short, consented window.
   *Save Extended Diagnostics?*, with **Save** and **Cancel**. Save stores the consent for that
   permission and leaves the permission's expiry alone; Cancel saves nothing. A permission whose
   expiry is missing, is not a time or could not be read asks again too, and so does a consent that
-  could not be read: a failed read is never taken for an absent value. Save then stores no consent.
+  could not be read: a failed read is never taken for an absent value. When the permission's
+  expiry was the part that failed, Save reads it once more and binds the save to it (storing the
+  consent for it); still unreadable, missing, not a time or expired, the save is ordinary. A save
+  is never bound to no permission. (`DiagnosticsCapture.rebind`)
 - **A save is decided once, at the click.** The live flag at the click and one read of the
   permission and the consent decide it: ordinary, extended, or ask first. A permission whose
   expiry has passed saves an ordinary bundle. The bundle builder is told which, and never reads the

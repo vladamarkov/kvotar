@@ -45,6 +45,11 @@ public enum DiagnosticsCapture {
         /// Ask with the consent text first. `bindTo` is the permission's expiry the answer is for;
         /// nil when it could not be read or is not a time.
         case askFirst(bindTo: String?)
+
+        /// `DiagnosticsCapture.rebind(_:after:now:)`.
+        public func rebound(after reread: SettingRead, now: Date) -> SaveDecision {
+            DiagnosticsCapture.rebind(self, after: reread, now: now)
+        }
     }
 
     /// Decided from the live flag at the click and from one read of the two settings. Capture off,
@@ -66,6 +71,17 @@ public enum DiagnosticsCapture {
         return .askFirst(bindTo: raw)
     }
 
+    /// Called after Save in the prompt. A decision with no expiry to bind to reads it once more:
+    /// a time not yet passed binds the save to it; anything else (unreadable, none, not a time,
+    /// expired) leaves the save unbound, so it is ordinary. A decision already bound is kept.
+    public static func rebind(_ decision: SaveDecision, after reread: SettingRead,
+                              now: Date) -> SaveDecision {
+        guard case .askFirst(bindTo: nil) = decision else { return decision }
+        guard case .value(let raw?) = reread, let expiry = TimeInterval(raw),
+              expiry > now.timeIntervalSince1970 else { return decision }
+        return .askFirst(bindTo: raw)
+    }
+
     /// What a save does once the decision is made and, when it asked, answered (`confirmed` nil
     /// when it did not ask). Cancel saves nothing; Save keeps the consent for the permission it
     /// was asked for.
@@ -74,8 +90,8 @@ public enum DiagnosticsCapture {
         public let extended: Bool
         /// The value to store as the consent's expiry; nil stores nothing.
         public let consentToStore: String?
-        /// The permission an extended save is bound to, by its expiry; nil when there was none to
-        /// read. `isStillAuthorized` is asked against it before each sensitive part.
+        /// The permission an extended save is bound to, by its expiry; nil for an ordinary save.
+        /// `isStillAuthorized` is asked against it before each sensitive part.
         public let permission: String?
 
         public init(save: Bool, extended: Bool, consentToStore: String?, permission: String?) {
@@ -92,8 +108,11 @@ public enum DiagnosticsCapture {
             case .extended(let permission):
                 self.init(save: true, extended: true, consentToStore: nil, permission: permission)
             case .askFirst(let bindTo):
-                if confirmed == true {
+                if confirmed == true, let bindTo {
                     self.init(save: true, extended: true, consentToStore: bindTo, permission: bindTo)
+                } else if confirmed == true {
+                    // Nothing to bind to, even after `rebind`: an ordinary save.
+                    self.init(save: true, extended: false, consentToStore: nil, permission: nil)
                 } else {
                     self.init(save: false, extended: false, consentToStore: nil, permission: nil)
                 }
@@ -103,15 +122,15 @@ public enum DiagnosticsCapture {
 
     /// Whether an extended save may still take a sensitive part: capture is on, the stored
     /// permission is the one the save was bound to (by its expiry), and it has not expired. A save
-    /// bound to no expiry needs capture on and active. Only ever a reason to leave a part out.
+    /// bound to no expiry is never authorized. Only ever a reason to leave a part out.
     public static func isStillAuthorized(boundTo permission: String?, storedValue: String?,
                                          expiresAtValue: String?, liveFlag: Bool,
                                          now: Date) -> Bool {
         guard liveFlag,
               isAuthorized(storedValue: storedValue, expiresAtValue: expiresAtValue, now: now)
         else { return false }
-        if let permission { return expiresAtValue == permission }
-        return true
+        guard let permission else { return false }
+        return expiresAtValue == permission
     }
 
     /// The same check, reading the two settings from `store` now. A read that fails is a no.

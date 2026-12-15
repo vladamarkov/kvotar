@@ -63,8 +63,10 @@ final class DiagnosticsConsentTests: XCTestCase {
         typealias Plan = DiagnosticsCapture.SavePlan
         XCTAssertEqual(Plan(.askFirst(bindTo: active), confirmed: true),
                        Plan(save: true, extended: true, consentToStore: active, permission: active))
+        // With no expiry to bind to, Save alone extends nothing: `rebound(after:now:)` reads it
+        // once more first.
         XCTAssertEqual(Plan(.askFirst(bindTo: nil), confirmed: true),
-                       Plan(save: true, extended: true, consentToStore: nil, permission: nil))
+                       Plan(save: true, extended: false, consentToStore: nil, permission: nil))
         XCTAssertEqual(Plan(.askFirst(bindTo: active), confirmed: false),
                        Plan(save: false, extended: false, consentToStore: nil, permission: nil))
         XCTAssertEqual(Plan(.extended(permission: active), confirmed: nil),
@@ -86,7 +88,27 @@ final class DiagnosticsConsentTests: XCTestCase {
                        "another permission")
         XCTAssertFalse(check(bound: "1799999999", stored: "1", expiry: "1799999999", live: true),
                        "expired")
-        XCTAssertTrue(check(bound: nil, stored: "1", expiry: active, live: true),
-                      "approved with no expiry to bind to: on and active is enough")
+        XCTAssertFalse(check(bound: nil, stored: "1", expiry: active, live: true),
+                       "bound to no permission: never authorized")
+    }
+
+    /// After Save, an expiry that could not be read is read once more and the save is bound to
+    /// it; still unreadable, missing, not a time or expired, the save is ordinary.
+    func testSaveRebindsToTheExpiryReadAfterTheAnswer() {
+        typealias Plan = DiagnosticsCapture.SavePlan
+        let unbound = DiagnosticsCapture.SaveDecision.askFirst(bindTo: nil)
+        func plan(_ reread: DiagnosticsCapture.SettingRead) -> Plan {
+            Plan(unbound.rebound(after: reread, now: now), confirmed: true)
+        }
+        XCTAssertEqual(plan(.value(later)),
+                       Plan(save: true, extended: true, consentToStore: later, permission: later))
+        let ordinary = Plan(save: true, extended: false, consentToStore: nil, permission: nil)
+        XCTAssertEqual(plan(.unreadable), ordinary, "still unreadable")
+        XCTAssertEqual(plan(.value(nil)), ordinary, "none stored")
+        XCTAssertEqual(plan(.value("junk")), ordinary, "not a time")
+        XCTAssertEqual(plan(.value("1799999999")), ordinary, "expired")
+        // A decision already bound keeps its permission.
+        XCTAssertEqual(DiagnosticsCapture.SaveDecision.askFirst(bindTo: active)
+                        .rebound(after: .value(later), now: now), .askFirst(bindTo: active))
     }
 }

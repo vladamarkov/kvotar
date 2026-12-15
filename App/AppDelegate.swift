@@ -914,7 +914,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             func read(_ key: String) async -> DiagnosticsCapture.SettingRead {
                 do { return .value(try await store.readSetting(key: key)) } catch { return .unreadable }
             }
-            let decision = captureAtClick
+            var decision = captureAtClick
                 ? DiagnosticsCapture.saveDecision(
                     captureEnabled: true,
                     permissionExpiry: await read(DiagnosticsCapture.expiresAtSettingsKey),
@@ -922,9 +922,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     now: Date())
                 : .ordinary
             // A permission that has not seen this consent text, or whose expiry could not be read,
-            // asks again before the database leaves in the bundle. Cancel saves nothing.
+            // asks again before the database leaves in the bundle. Cancel saves nothing. After Save,
+            // an expiry that could not be read is read once more and the save is bound to it;
+            // still unreadable, the save is ordinary.
             var confirmed: Bool?
             if case .askFirst = decision { confirmed = Self.confirmExtendedDiagnosticsSave() }
+            if confirmed == true, case .askFirst(bindTo: nil) = decision {
+                decision = decision.rebound(
+                    after: await read(DiagnosticsCapture.expiresAtSettingsKey), now: Date())
+            }
             let plan = DiagnosticsCapture.SavePlan(decision, confirmed: confirmed)
             guard plan.save else { return }
             if let consent = plan.consentToStore {
