@@ -52,16 +52,36 @@ public struct CodexAccountRead: Decodable, Sendable, Equatable {
 /// nil `balance` instead of failing the whole poll; worst case the row reads "unavailable".
 public struct CodexCredits: Decodable, Sendable, Equatable {
     public let balance: Double?
+    /// The balance for the record of runs only (docs/spec/stops-and-plan-check.md): a finite
+    /// number, or text that is one. The provider sends the balance as text (`"0"` in the
+    /// captures), which `balance` cannot read; `balance` keeps its number-only rule because the
+    /// popover's credit row and the low-allowance shape read it, and neither may change.
+    public let recordedBalance: Double?
 
     private enum CodingKeys: String, CodingKey { case balance }
 
-    public init(balance: Double?) {
+    public init(balance: Double?, recordedBalance: Double? = nil) {
         self.balance = balance
+        self.recordedBalance = recordedBalance ?? balance.flatMap { $0.isFinite ? $0 : nil }
     }
 
     public init(from decoder: Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
         balance = container.flatMap { (try? $0.decodeIfPresent(Double.self, forKey: .balance)) ?? nil }
+        recordedBalance = container.flatMap { Self.recorded(from: $0) }
+    }
+
+    /// A number, or text that `Double(_:)` reads (locale-independent), when it is finite.
+    private static func recorded(from container: KeyedDecodingContainer<CodingKeys>) -> Double? {
+        let value: Double?
+        if let number = (try? container.decodeIfPresent(Double.self, forKey: .balance)) ?? nil {
+            value = number
+        } else if let text = (try? container.decodeIfPresent(String.self, forKey: .balance)) ?? nil {
+            value = Double(text.trimmingCharacters(in: .whitespaces))
+        } else {
+            value = nil
+        }
+        return value.flatMap { $0.isFinite ? $0 : nil }
     }
 }
 

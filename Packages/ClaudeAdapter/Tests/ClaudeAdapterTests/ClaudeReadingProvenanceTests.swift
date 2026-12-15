@@ -1,0 +1,111 @@
+import XCTest
+import KvotarCore
+@testable import ClaudeAdapter
+
+/// The plan fields a Claude reading came with, as each source sent them, with the time that
+/// source's answer was read (docs/spec/stops-and-plan-check.md, "The plan on record"). Synthetic
+/// fixtures only.
+final class ClaudeReadingProvenanceTests: XCTestCase {
+
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Date
+        init(_ value: Date) { self.value = value }
+        var now: Date { lock.withLock { value } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { value += seconds } }
+    }
+
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func adapter(profile: String, tokens: [String] = ["tok"],
+                         subscriptionType: String? = nil,
+                         clock: Clock) throws -> ClaudeAccountAdapter {
+        let fetcher = MockFetcher()
+        fetcher.setRoute(ClaudeAccountAdapter.usageURL,
+                         StubResponse(data: try fixtureData("usage_healthy")))
+        try fetcher.setProfile(.identified(profile))
+        return ClaudeAccountAdapter(
+            tokenProvider: SequenceTokenProvider(tokens, subscriptionType: subscriptionType),
+            fetcher: fetcher, localConfigURL: isolatedConfigURL(), now: { clock.now })
+    }
+
+    private func profilePlan(_ snapshot: QuotaSnapshot) throws -> PlanReading {
+        try XCTUnwrap(snapshot.provenance.plans.first { $0.source == .claudeProfile })
+    }
+
+    func testMaxTeamAndEnterpriseProfilesKeepTheirFieldsAsSent() async throws {
+        let clock = Clock(t0)
+        let max = try profilePlan(try await adapter(profile: "profile_max", clock: clock)
+            .fetchQuotaSnapshot())
+        XCTAssertEqual(max, PlanReading(source: .claudeProfile, readAt: t0, pro: false,
+                                        max: true, tier: "default_claude_max"))
+
+        let team = try profilePlan(try await adapter(profile: "profile_team", clock: clock)
+            .fetchQuotaSnapshot())
+        XCTAssertEqual(team, PlanReading(source: .claudeProfile, readAt: t0, pro: false,
+                                         max: false, tier: "default_raven",
+                                         organizationType: "claude_team"))
+
+        let enterprise = try profilePlan(try await adapter(
+            profile: "profile_enterprise_usage_based", clock: clock).fetchQuotaSnapshot())
+        XCTAssertEqual(enterprise, PlanReading(
+            source: .claudeProfile, readAt: t0, pro: false, max: false,
+            tier: "default_claude_zero", seat: "enterprise_usage_based",
+            organizationType: "claude_enterprise"))
+    }
+
+    /// The reduced word stays what it was; the fields are kept beside it, not in its place.
+    func testThePlanWordShownIsUnchanged() async throws {
+        let snap = try await adapter(profile: "profile_max", clock: Clock(t0))
+            .fetchQuotaSnapshot()
+        XCTAssertEqual(snap.planType, "max")
+    }
+
+    func testTheCredentialIsASecondPlanReadingReadAtEachPoll() async throws {
+        let clock = Clock(t0)
+        let a = try adapter(profile: "profile_max", subscriptionType: "max", clock: clock)
+        let first = try await a.fetchQuotaSnapshot()
+        XCTAssertEqual(first.provenance.plans.map(\.source), [.claudeProfile, .claudeCredential])
+        clock.advance(120)
+        let second = try await a.fetchQuotaSnapshot()
+        let credential = try XCTUnwrap(second.provenance.plans.last)
+        XCTAssertEqual(credential, PlanReading(source: .claudeCredential,
+                                               readAt: t0 + 120, word: "max"))
+
+        let none = try await adapter(profile: "profile_max", clock: clock).fetchQuotaSnapshot()
+        XCTAssertEqual(none.provenance.plans.map(\.source), [.claudeProfile],
+                       "no subscriptionType: no credential reading")
+    }
+
+    /// A profile reused from memory across an hour keeps the time it was read; the same profile
+    /// read again (a new token) is a new reading with its own time, though every field matches.
+    func testAReusedProfileKeepsItsTimeAndAFreshIdenticalOneMovesIt() async throws {
+        let clock = Clock(t0)
+        let a = try adapter(profile: "profile_max", tokens: ["tokA", "tokA", "tokA", "tokB"],
+                            clock: clock)
+        _ = try await a.fetchQuotaSnapshot()
+        clock.advance(120)
+        let reused = try await a.fetchQuotaSnapshot()
+        XCTAssertEqual(try profilePlan(reused).readAt, t0)
+        clock.advance(3_600)
+        let overTheHour = try await a.fetchQuotaSnapshot()
+        XCTAssertEqual(try profilePlan(overTheHour).readAt, t0, "reused, not read again")
+        clock.advance(60)
+        let fresh = try await a.fetchQuotaSnapshot()
+        XCTAssertEqual(try profilePlan(fresh).readAt, t0 + 3_780)
+        XCTAssertEqual(try profilePlan(fresh).tier, try profilePlan(reused).tier)
+    }
+
+    func testNoReachedSignalOnClaude() async throws {
+        let fetcher = MockFetcher()
+        fetcher.setRoute(ClaudeAccountAdapter.usageURL,
+                         StubResponse(data: try fixtureData("usage_over_quota_case3")))
+        try fetcher.setProfile(.identified("profile_max"))
+        let snap = try await ClaudeAccountAdapter(
+            tokenProvider: MockTokenProvider(token: "tok"), fetcher: fetcher,
+            localConfigURL: isolatedConfigURL()).fetchQuotaSnapshot()
+        XCTAssertEqual(snap.rateLimitReached, true)
+        XCTAssertEqual(snap.provenance.reachedSignals, [],
+                       "Claude's flag is the adapter's own test, not the provider's")
+    }
+}

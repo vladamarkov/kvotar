@@ -68,6 +68,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         /// owner's name or none, never one read for another token.
         let email: String?
         let planType: String?
+        /// The profile's plan fields as sent, with the time that profile was read. A profile
+        /// reused from memory keeps its time; nil when the profile refused the token.
+        let profilePlan: PlanReading?
     }
     /// One entry, for the last token whose owner was settled; a new token has none until its
     /// profile is read. Memory only: never stored, never logged.
@@ -307,7 +310,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             profileFetchedForToken = nil
         }
         if let verified = resolved?.profile, Self.accountKey(of: verified) != nil {
-            applyProfile(verified, token: token)
+            // The source keeps a verified profile in memory and hands it back on every poll: the
+            // time it was read comes with it, so a reused profile is not recorded as a new one.
+            applyProfile(verified, token: token, readAt: resolved?.profileReadAt ?? now())
         }
         // Collapse the endpoint's sub-second `resets_at` wobble to one stable value per window so
         // every downstream consumer (state/notification engines, forecast, UI) sees a genuine reset
@@ -478,7 +483,16 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             weeklySplit: weeklySplit,
             // The weekly reset as reported, for the record of weekly windows only: it groups a
             // window's jitter itself, and the steadied value above can hide a reported one.
-            reportedSecondaryResetsAt: parsedSecondaryReset
+            reportedSecondaryResetsAt: parsedSecondaryReset,
+            // The plan as each source sent it: the owner's profile, with the time it was read,
+            // and the credential's `subscriptionType`, read again at every poll. No reached
+            // signal: `rateLimitReached` here is this adapter's own test, not a provider flag.
+            provenance: ReadingProvenance(plans: [
+                owner.profilePlan,
+                credential.subscriptionType.map {
+                    PlanReading(source: .claudeCredential, readAt: nowTime, word: $0)
+                },
+            ].compactMap { $0 })
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,
@@ -838,11 +852,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
         switch await fetchProfile(token: token, expiresAt: expiresAt) {
         case .answered(let profile) where Self.accountKey(of: profile) != nil:
-            applyProfile(profile, token: token)
+            applyProfile(profile, token: token, readAt: now())
         case .refused:
             // No owner to check a name against: the reading carries none.
             tokenIdentity = TokenIdentity(token: token, owner: .unidentified, email: nil,
-                                          planType: nil)
+                                          planType: nil, profilePlan: nil)
         case .answered:
             Logger.info("Claude profile names no usable account — owner not proven yet",
                         component: .claudeAccountAdapter)
@@ -864,13 +878,14 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         return headers
     }
 
-    private func applyProfile(_ profile: ClaudeProfileResponse, token: String) {
+    private func applyProfile(_ profile: ClaudeProfileResponse, token: String, readAt: Date) {
         profileFetchedForToken = token
         if let owner = Self.accountKey(of: profile) {
             tokenIdentity = TokenIdentity(
                 token: token, owner: owner,
                 email: AccountKey.usableId(profile.account.email) ?? localConfigEmail(for: owner),
-                planType: Self.planType(from: profile))
+                planType: Self.planType(from: profile),
+                profilePlan: Self.planReading(from: profile, readAt: readAt))
         }
         cachedOrgId = profile.organization?.uuid
         cachedIsEnterprise = Self.isEnterprise(profile)
@@ -1075,6 +1090,19 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         if profile.account.hasClaudePro == true { return "pro" }
         if isEnterprise(profile) { return "enterprise" }
         return normalizePlan(profile.organization?.rateLimitTier)
+    }
+
+    /// The profile's plan fields exactly as sent, for the record (docs/spec/stops-and-plan-check.md,
+    /// "The plan on record"): the Pro and Max booleans, `rate_limit_tier`, `seat_tier` and
+    /// `organization_type`. Only the organization's type: never its name or id. Nil when the
+    /// profile sent none of them. `planType(from:)` stays the one reduction anything acts on.
+    static func planReading(from profile: ClaudeProfileResponse, readAt: Date) -> PlanReading? {
+        let reading = PlanReading(
+            source: .claudeProfile, readAt: readAt,
+            pro: profile.account.hasClaudePro, max: profile.account.hasClaudeMax,
+            tier: profile.organization?.rateLimitTier, seat: profile.organization?.seatTier,
+            organizationType: profile.organization?.organizationType)
+        return reading.hasFields ? reading : nil
     }
 
     /// Either §8.0.3 REV-40 signal identifies Claude Enterprise (tester capture 2026-07-16:

@@ -527,7 +527,20 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: .appServerRPC,
             email: cachedEmail,
             planType: cachedPlanType,
-            accountKey: accountKey
+            accountKey: accountKey,
+            // Each reply that named a plan is one plan reading, both when the two name different
+            // plans (`planType` above keeps the first); a plan from the cache is none.
+            provenance: ReadingProvenance(
+                plans: [
+                    account.account.planType.map {
+                        PlanReading(source: .codexAccount, readAt: now, word: $0)
+                    },
+                    limits.planType.map {
+                        PlanReading(source: .codexRateLimits, readAt: now, word: $0)
+                    },
+                ].compactMap { $0 },
+                reachedSignals: reached == true ? [.provider] : [],
+                balance: limits.credits?.recordedBalance)
         )
     }
 
@@ -564,6 +577,13 @@ public actor CodexAccountAdapter: AccountAdapter {
                 Logger.info("Codex monthly supplement is for another account — discarded",
                             component: .codexAccountAdapter)
                 return snapshot
+            }
+            // The owner is proven, so the web reply's plan is a plan reading of this account,
+            // also when the reply carries no usable monthly limit and nothing else is merged.
+            var snapshot = snapshot
+            if let plan = result.usage.planType {
+                snapshot.provenance.plans.append(
+                    PlanReading(source: .codexWeb, readAt: Date(), word: plan))
             }
             guard let monthly = Self.monthlyLimit(from: result.usage.spendControl?.individualLimit) else {
                 return snapshot
@@ -622,7 +642,13 @@ public actor CodexAccountAdapter: AccountAdapter {
             nullWindowSource: snapshot.nullWindowSource,
             email: snapshot.email ?? usage.email,
             planType: snapshot.planType ?? usage.planType,
-            accountKey: snapshot.accountKey
+            accountKey: snapshot.accountKey,
+            // The web plan was added once its owner was proven (the caller). The merged reply's
+            // balance wins where it has one, as `creditsBalance` above.
+            provenance: ReadingProvenance(
+                plans: snapshot.provenance.plans,
+                reachedSignals: snapshot.provenance.reachedSignals,
+                balance: usage.credits?.recordedBalance ?? snapshot.provenance.balance)
         )
     }
 
@@ -763,7 +789,13 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: .wham,
             email: cachedEmail,
             planType: cachedPlanType,
-            accountKey: accountKey
+            accountKey: accountKey,
+            provenance: ReadingProvenance(
+                plans: usage.planType.map {
+                    [PlanReading(source: .codexWeb, readAt: now, word: $0)]
+                } ?? [],
+                reachedSignals: reached == true ? [.provider] : [],
+                balance: usage.credits?.recordedBalance)
         )
     }
 
@@ -834,7 +866,11 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: snapshot.source,
             email: snapshot.email,
             planType: snapshot.planType,
-            accountKey: snapshot.accountKey
+            accountKey: snapshot.accountKey,
+            provenance: ReadingProvenance(
+                plans: snapshot.provenance.plans,
+                reachedSignals: snapshot.provenance.reachedSignals.union([.goalDatabase]),
+                balance: snapshot.provenance.balance)
         )
     }
 

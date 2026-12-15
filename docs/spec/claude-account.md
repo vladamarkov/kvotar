@@ -303,6 +303,24 @@ answers or is refused; a failure that may pass is asked again on the next warm p
 `testPlanNormalizesOddKeychainValue`, `testPlanRetainsRawUnrecognizedKeychainValue`,
 `testProfilePlanTakesPrecedenceOverKeychain`, `testPlanNilWhenNoSource`)
 
+### The plan fields kept as read
+
+Beside the plan string, every reading carries the plan fields **as each source sent them**, for the
+record of runs ([stops and plan check](stops-and-plan-check.md#the-plan-on-record)). Nothing shown
+or decided reads them, and the plan string's precedence above does not change.
+
+- **The profile:** `has_claude_pro`, `has_claude_max`, `rate_limit_tier` (raw, interpreted
+  nowhere), `seat_tier` and `organization_type`, with the time that profile was read. Never the
+  organization's name or id. A profile reused from memory keeps the time it was read, also when
+  the Claude app source hands it back each poll; the same profile read again (a new token) is a
+  new reading with its own time, though every field matches.
+- **The credential:** its `subscriptionType`, as stored, read again at every poll.
+- A source that sent none of these fields gives no reading.
+
+`rateLimitReached` here is this adapter's own `>= 100` test, so a Claude reading never carries
+the provider's block signal. (`planReading(from:readAt:)`, `ReadingProvenance`; tests
+`ClaudeReadingProvenanceTests`)
+
 **The profile never yields `team`.** A Team profile has no plan boolean, no Enterprise signal and a
 tier with neither word, so its plan string is whatever the credential holds, which the code does
 not show. The display expects `team` (Known gaps).
@@ -488,5 +506,5 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Response shapes | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift` |
 | Fetch seam, headers, timeout | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/Seams.swift`, `Packages/ClaudeAdapter/Sources/ClaudeAdapter/URLSessionFetcher.swift` |
 | Reading fields | `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift` |
-| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
+| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeReadingProvenanceTests.swift` |
 | Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` (the split: `usage_seven_day_breakdown*.json`) |
