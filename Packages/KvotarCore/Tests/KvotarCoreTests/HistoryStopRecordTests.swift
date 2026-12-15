@@ -370,11 +370,15 @@ final class HistoryStopRecordTests: XCTestCase {
 
     /// Only rows with no mark show: one an older build wrote 8 minutes after a clear run does,
     /// one a build with runs wrote never does.
+    ///
+    /// Retention runs on the wall clock, so the dates are relative to it, and the early polls are
+    /// old enough and superseded, so it really rolls them up.
     func testOnlyUnmarkedNotificationRowsShow() async throws {
-        let now = wednesday
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         let clearAt = now.addingTimeInterval(-3 * 3_600)
-        try await poll(claudeReading(weekly: 30, weeklyReset: now.addingTimeInterval(86_400)),
-                       from: clearAt)
+        let reading = claudeReading(weekly: 30, weeklyReset: now.addingTimeInterval(86_400))
+        try await poll(reading, from: clearAt, to: clearAt.addingTimeInterval(120))
+        try await poll(reading, from: now.addingTimeInterval(-60))
         let older = Int(clearAt.timeIntervalSince1970) + 8 * 60
         let key = claudeKey.rawValue
         try await store.withPool { pool in
@@ -399,10 +403,18 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(claude.limitBlocks.first?.isRecorded, false)
         XCTAssertEqual(claude.limitHitCount, 1)
 
-        // The same after retention.
+        // The same rows after retention (the old row may now recover its reset from the summaries).
         try await store.runRetentionCleanup()
+        let rolled = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT SUM(snapshot_count) FROM history_rollups") ?? 0
+            }
+        }
+        XCTAssertEqual(rolled, 2, "the cleanup rolled the two early polls up")
         let again = try await report(.claude, now: now)
-        XCTAssertEqual(again.limitBlocks, claude.limitBlocks)
+        XCTAssertEqual(again.limitBlocks.map(\.firedAt), claude.limitBlocks.map(\.firedAt))
+        XCTAssertEqual(again.limitBlocks.map(\.isRecorded), [false])
+        XCTAssertEqual(again.limitHitCount, 1)
     }
 
     // MARK: Whose stops

@@ -176,8 +176,9 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         XCTAssertNil(all.hardBlocks.patternNote)
         XCTAssertEqual(all.hardBlocks.rows.first?.row.value,
                        "limit spent · continued on usage credits")
-        XCTAssertNil(all.quota.sections.first?.points.first?.detail.blockLink,
-                     "no Recorded block link")
+        // The window around the stop is drawn, so the missing link is the rule's doing.
+        let point = try XCTUnwrap(all.quota.sections.first?.points.first)
+        XCTAssertNil(point.detail.blockLink, "no Recorded block link")
         let recap = HXFix.experience([HXFix.tool(.claude,
                                                  limitBlocks: [HXFix.recorded([],
                                                      startedAt: HXFix.dayStart(index: 2, of: 14)

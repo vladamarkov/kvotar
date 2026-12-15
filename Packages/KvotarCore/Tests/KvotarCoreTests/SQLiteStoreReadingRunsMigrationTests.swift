@@ -69,26 +69,39 @@ final class SQLiteStoreReadingRunsMigrationTests: XCTestCase {
     }
 
     /// Going back to an older build: its insert and its cleanup on a `v32` database change no run.
+    /// The cleanup runs on the wall clock, so the dates are relative to it, and two polls are old
+    /// enough and superseded, so it really rolls them up.
     func testAnOlderBuildsWritesLeaveTheRunsAlone() async throws {
         let store = try SQLiteStore(path: path)
-        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let base = now.addingTimeInterval(-3 * 3_600)
         let account = AccountKey(rawValue: "claude:synthetic")
-        try await store.writePoll(snapshot: QuotaSnapshot(
+        let reading = QuotaSnapshot(
             tool: .claude, primaryUsedPct: 100, primaryResetsAt: base + 3_600,
             primaryWindowSeconds: 18_000, secondaryUsedPct: 40, secondaryResetsAt: base + 400_000,
-            rateLimitReached: true, accountKey: account), now: base)
+            rateLimitReached: true, accountKey: account)
+        for at in [base, base + 120, now - 60] {
+            try await store.writePoll(snapshot: reading, now: at)
+        }
         let before = try await store.readReadingRuns(tool: .claude, account: account)
-        XCTAssertEqual(before.count, 1)
+        XCTAssertEqual(before.count, 2)
+        let fired = Int(base.timeIntervalSince1970) + 480
 
         let insert = Self.v31NotificationInsert
         try await store.withPool { pool in
             try pool.write { db in
                 try db.execute(sql: insert, arguments: [
-                    "claude", "over_quota", 1_800_000_480, 1_799_985_600, "case_1",
+                    "claude", "over_quota", fired, fired - 14_880, "case_1",
                     "claude:synthetic"])
             }
         }
         try await store.runRetentionCleanup()
+        let rolled = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT SUM(snapshot_count) FROM history_rollups") ?? 0
+            }
+        }
+        XCTAssertEqual(rolled, 2, "the cleanup rolled the two old polls up")
 
         let after = try await store.readReadingRuns(tool: .claude, account: account)
         XCTAssertEqual(after, before)
