@@ -323,6 +323,70 @@ final class DiagnosticsBundleTests: XCTestCase {
         }
     }
 
+    /// Capture ends while the summary is being read: the save, approved for one permission, takes
+    /// neither the retained replies nor the database copy. It expires, is turned off, or is turned
+    /// off and on again under another permission.
+    func testCaptureEndingDuringTheSummaryLeavesTheSensitivePartsOut() async throws {
+        let approved = "1800086400"
+        let endings: [(String, @Sendable (SQLiteStore) async throws -> Void)] = [
+            ("expired", { _ in }),
+            ("off", { store in
+                try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
+                DiagnosticsCapture.setEnabled(false)
+            }),
+            ("off then on", { store in
+                try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey,
+                                             value: "1800172800")
+            }),
+        ]
+        for (name, end) in endings {
+            let store = try SQLiteStore(path: scratch.appendingPathComponent("\(UUID()).db").path)
+            try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
+            try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey, value: approved)
+            DiagnosticsCapture.setEnabled(true)
+            // The clock the check uses: past the approved expiry only in the "expired" case.
+            let checkAt = name == "expired" ? Date(timeIntervalSince1970: 1_800_086_401) : now
+            let archive = try await DiagnosticsBundle.build(
+                store: store,
+                facts: .init(appVersion: "0.2.0 (5)", channel: .release,
+                             notificationAuthorization: "authorized", openAtLogin: true),
+                extended: true,
+                isStillAuthorized: {
+                    await DiagnosticsCapture.isStillAuthorized(
+                        boundTo: approved, store: store, now: checkAt)
+                },
+                afterSummary: { try? await end(store) },
+                logDirectory: logDirectory, destinationDirectory: destination, now: now)
+            let root = try await unzip(archive)
+            let files = relativePaths(under: root)
+            XCTAssertFalse(files.contains { $0.hasSuffix(".db") }, name)
+            XCTAssertFalse(files.contains("extended-payloads.json"), name)
+            DiagnosticsCapture.setEnabled(false)
+        }
+    }
+
+    /// The same check passing keeps the extended parts: the downgrade is the only change it makes.
+    func testAnApprovedSaveThatStaysAuthorizedIsExtended() async throws {
+        let approved = "1800086400"
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
+        try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey, value: approved)
+        DiagnosticsCapture.setEnabled(true)
+        defer { DiagnosticsCapture.setEnabled(false) }
+        let at = now
+        let archive = try await DiagnosticsBundle.build(
+            store: store,
+            facts: .init(appVersion: "0.2.0 (5)", channel: .release,
+                         notificationAuthorization: "authorized", openAtLogin: true),
+            extended: true,
+            isStillAuthorized: {
+                await DiagnosticsCapture.isStillAuthorized(boundTo: approved, store: store, now: at)
+            },
+            logDirectory: logDirectory, destinationDirectory: destination, now: now)
+        let files = relativePaths(under: try await unzip(archive))
+        XCTAssertTrue(files.contains { $0.hasSuffix(".db") })
+    }
+
     /// A save that began ordinary stays ordinary, also when capture is on by the time it is built.
     func testAnOrdinarySaveStaysOrdinaryWhenCaptureTurnsOnMeanwhile() async throws {
         DiagnosticsCapture.setEnabled(true)

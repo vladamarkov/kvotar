@@ -946,10 +946,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pricingUpdated: pricing?.updated,
                 claudeApp: claudeAppDetector.detect())
             do {
-                // Turning capture off meanwhile only takes the extended part away.
+                // Bound to the permission it was approved for: if that expires, is turned off or
+                // is replaced before a sensitive part, the part is left out.
+                let permission = plan.permission
                 let url = try await DiagnosticsBundle.build(
-                    store: store, facts: facts,
-                    extended: plan.extended && DiagnosticsCapture.isEnabled,
+                    store: store, facts: facts, extended: plan.extended,
+                    isStillAuthorized: {
+                        await DiagnosticsCapture.isStillAuthorized(boundTo: permission, store: store)
+                    },
                     explanation: explanation)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {

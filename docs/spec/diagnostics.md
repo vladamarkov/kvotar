@@ -88,11 +88,15 @@ keeps those replies for a short, consented window.
   permission and the consent decide it: ordinary, extended, or ask first. A permission whose
   expiry has passed saves an ordinary bundle. The bundle builder is told which, and never reads the
   flag itself, so a save that began ordinary stays ordinary even if capture comes on while it is
-  being built (for instance as launch restores it); turning capture off meanwhile only takes the
-  extended part away. The manifest, the notes and `environment.txt` describe that decision.
-  (`DiagnosticsCapture.saveDecision`, `DiagnosticsCapture.SavePlan`,
-  `DiagnosticsBundle.build(extended:)`, `AppDelegate.saveDiagnosticsBundle`; tests
-  `DiagnosticsConsentTests`, `DiagnosticsBundleTests`)
+  being built (for instance as launch restores it). An extended save is bound to the permission it
+  was approved for, by its expiry. Right before each sensitive part (the retained responses, then
+  the database copy) the builder asks whether that permission still holds: capture on, the same
+  expiry stored, not expired. A no leaves that part and every later one out, and the notes say
+  capture ended during the save; the check can only take parts away. The manifest, the notes and
+  `environment.txt` describe what was decided. (`DiagnosticsCapture.saveDecision`,
+  `DiagnosticsCapture.SavePlan`, `DiagnosticsCapture.isStillAuthorized`,
+  `DiagnosticsBundle.build(extended:isStillAuthorized:)`, `AppDelegate.saveDiagnosticsBundle`;
+  tests `DiagnosticsConsentTests`, `DiagnosticsBundleTests`)
 - **Off.** While capture is on, the same menu item reads **Turn Off Extended Diagnostics…** and
   switches it off at once (no second dialog). `kvotar capture --disable` does the same from the
   terminal. Off writes `"0"`, clears the expiry and **deletes every captured reply**: off means gone,

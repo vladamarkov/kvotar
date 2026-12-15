@@ -39,8 +39,9 @@ public enum DiagnosticsCapture {
     public enum SaveDecision: Equatable, Sendable {
         /// No database and no retained responses.
         case ordinary
-        /// Consent was given with this text for the permission that is active now.
-        case extended
+        /// Consent was given with this text for the permission that is active now, named by its
+        /// expiry.
+        case extended(permission: String)
         /// Ask with the consent text first. `bindTo` is the permission's expiry the answer is for;
         /// nil when it could not be read or is not a time.
         case askFirst(bindTo: String?)
@@ -59,7 +60,9 @@ public enum DiagnosticsCapture {
             return .askFirst(bindTo: nil)
         }
         guard expiry > now.timeIntervalSince1970 else { return .ordinary }
-        if case .value(let consent) = consentExpiry, consent == raw { return .extended }
+        if case .value(let consent) = consentExpiry, consent == raw {
+            return .extended(permission: raw)
+        }
         return .askFirst(bindTo: raw)
     }
 
@@ -71,24 +74,56 @@ public enum DiagnosticsCapture {
         public let extended: Bool
         /// The value to store as the consent's expiry; nil stores nothing.
         public let consentToStore: String?
+        /// The permission an extended save is bound to, by its expiry; nil when there was none to
+        /// read. `isStillAuthorized` is asked against it before each sensitive part.
+        public let permission: String?
 
-        public init(save: Bool, extended: Bool, consentToStore: String?) {
+        public init(save: Bool, extended: Bool, consentToStore: String?, permission: String?) {
             self.save = save
             self.extended = extended
             self.consentToStore = consentToStore
+            self.permission = permission
         }
 
         public init(_ decision: SaveDecision, confirmed: Bool?) {
             switch decision {
-            case .ordinary: self.init(save: true, extended: false, consentToStore: nil)
-            case .extended: self.init(save: true, extended: true, consentToStore: nil)
+            case .ordinary:
+                self.init(save: true, extended: false, consentToStore: nil, permission: nil)
+            case .extended(let permission):
+                self.init(save: true, extended: true, consentToStore: nil, permission: permission)
             case .askFirst(let bindTo):
                 if confirmed == true {
-                    self.init(save: true, extended: true, consentToStore: bindTo)
+                    self.init(save: true, extended: true, consentToStore: bindTo, permission: bindTo)
                 } else {
-                    self.init(save: false, extended: false, consentToStore: nil)
+                    self.init(save: false, extended: false, consentToStore: nil, permission: nil)
                 }
             }
+        }
+    }
+
+    /// Whether an extended save may still take a sensitive part: capture is on, the stored
+    /// permission is the one the save was bound to (by its expiry), and it has not expired. A save
+    /// bound to no expiry needs capture on and active. Only ever a reason to leave a part out.
+    public static func isStillAuthorized(boundTo permission: String?, storedValue: String?,
+                                         expiresAtValue: String?, liveFlag: Bool,
+                                         now: Date) -> Bool {
+        guard liveFlag,
+              isAuthorized(storedValue: storedValue, expiresAtValue: expiresAtValue, now: now)
+        else { return false }
+        if let permission { return expiresAtValue == permission }
+        return true
+    }
+
+    /// The same check, reading the two settings from `store` now. A read that fails is a no.
+    public static func isStillAuthorized(boundTo permission: String?, store: SQLiteStore,
+                                         now: Date = Date()) async -> Bool {
+        do {
+            let stored = try await store.readSetting(key: settingsKey)
+            let expiry = try await store.readSetting(key: expiresAtSettingsKey)
+            return isStillAuthorized(boundTo: permission, storedValue: stored,
+                                     expiresAtValue: expiry, liveFlag: isEnabled, now: now)
+        } catch {
+            return false
         }
     }
 

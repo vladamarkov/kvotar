@@ -78,11 +78,16 @@ public enum DiagnosticsBundle {
     /// file. `HostFacts` stays host facts — this is a render, not a fact about the machine.
     /// `extended`: the save may include the database copy and the retained responses. The caller
     /// decides it once, when the save is asked for; the builder never reads the live flag, so a
-    /// save that began ordinary stays ordinary across every await.
+    /// save that began ordinary stays ordinary across every await. `isStillAuthorized` is asked
+    /// right before each sensitive part (the retained responses, the database copy): a no leaves
+    /// that part out. It can only take parts away. `afterSummary` runs once the summary is read,
+    /// the point where a slow read gives way (a test seam).
     public static func build(
         store: SQLiteStore,
         facts: HostFacts,
         extended: Bool,
+        isStillAuthorized: @Sendable () async -> Bool = { true },
+        afterSummary: (@Sendable () async -> Void)? = nil,
         explanation: ExplanationSnapshot? = nil,
         logDirectory: URL = Logger.logDirectoryURL,
         destinationDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -102,13 +107,21 @@ public enum DiagnosticsBundle {
         if let summary, let encoded = try? manifestEncoder.encode(summary) {
             try? encoded.write(to: root.appendingPathComponent("diagnostics-summary.json"))
         }
+        await afterSummary?()
         var extendedIncluded = false
         var databaseIncluded = false
+        var extended = extended
+        var endedDuringSave = false
+        // Capture ended before anything sensitive was taken: an ordinary bundle.
+        if extended, !(await isStillAuthorized()) { extended = false }
         if extended {
-            if let extended = try? await store.extendedDiagnosticsJSON() {
-                try? extended.write(to: root.appendingPathComponent("extended-payloads.json"))
+            if let payloads = try? await store.extendedDiagnosticsJSON() {
+                try? payloads.write(to: root.appendingPathComponent("extended-payloads.json"))
                 extendedIncluded = true
             }
+        }
+        if extended, !(await isStillAuthorized()) { endedDuringSave = true }
+        if extended, !endedDuringSave {
             // Checkpointed via VACUUM INTO — a consistent copy, never the live file. Non-fatal: a
             // bundle carrying only its summary still beats no bundle at all, and the manifest and
             // notes both say the copy is missing rather than letting an empty corpus imply calm.
@@ -157,7 +170,7 @@ public enum DiagnosticsBundle {
                 + (explanationIncluded ? [ExplanationSnapshot.filename] : []),
             database: summary,
             notes: notes(summary: summary, logsCollected: logsCollected, extended: extended,
-                         databaseIncluded: databaseIncluded,
+                         databaseIncluded: databaseIncluded, endedDuringSave: endedDuringSave,
                          explanationIncluded: explanationIncluded))
         if let encoded = try? manifestEncoder.encode(manifest) {
             try? encoded.write(to: root.appendingPathComponent("manifest.json"))
@@ -302,6 +315,7 @@ public enum DiagnosticsBundle {
     static func notes(summary: DiagnosticsSummary?, logsCollected: [String],
                       extended: Bool,
                       databaseIncluded: Bool = false,
+                      endedDuringSave: Bool = false,
                       explanationIncluded: Bool = false) -> [String] {
         var notes: [String] = []
         if summary == nil { notes.append("Database summary unavailable — counts omitted.") }
@@ -309,7 +323,10 @@ public enum DiagnosticsBundle {
             notes.append("No log files were found — an absent log means 'nothing on disk', not "
                          + "'nothing happened'.")
         }
-        if extended && !databaseIncluded {
+        if endedDuringSave {
+            notes.append("Extended Diagnostics ended while this bundle was written — the database "
+                         + "copy was left out.")
+        } else if extended && !databaseIncluded {
             notes.append("Extended Diagnostics was on but the database copy failed — this bundle carries "
                          + "its summary only, so an absent row means 'not exported', not 'absent'.")
         }

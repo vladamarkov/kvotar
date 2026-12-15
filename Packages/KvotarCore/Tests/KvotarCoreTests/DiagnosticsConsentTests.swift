@@ -36,7 +36,7 @@ final class DiagnosticsConsentTests: XCTestCase {
         // A permission given later in an older build: a new expiry, the consent left behind.
         XCTAssertEqual(decide(true, .value(later), .value(active)), .askFirst(bindTo: later))
         // Given with this text, still active.
-        XCTAssertEqual(decide(true, .value(active), .value(active)), .extended)
+        XCTAssertEqual(decide(true, .value(active), .value(active)), .extended(permission: active))
         // Capture off: nothing extended is saved, nothing to ask.
         XCTAssertEqual(decide(false, .value(active), .value(active)), .ordinary)
     }
@@ -60,15 +60,33 @@ final class DiagnosticsConsentTests: XCTestCase {
 
     /// Save binds the consent to the permission it was asked for; Cancel saves nothing.
     func testSaveAndCancel() {
-        XCTAssertEqual(DiagnosticsCapture.SavePlan(.askFirst(bindTo: active), confirmed: true),
-                       DiagnosticsCapture.SavePlan(save: true, extended: true, consentToStore: active))
-        XCTAssertEqual(DiagnosticsCapture.SavePlan(.askFirst(bindTo: nil), confirmed: true),
-                       DiagnosticsCapture.SavePlan(save: true, extended: true, consentToStore: nil))
-        XCTAssertEqual(DiagnosticsCapture.SavePlan(.askFirst(bindTo: active), confirmed: false),
-                       DiagnosticsCapture.SavePlan(save: false, extended: false, consentToStore: nil))
-        XCTAssertEqual(DiagnosticsCapture.SavePlan(.extended, confirmed: nil),
-                       DiagnosticsCapture.SavePlan(save: true, extended: true, consentToStore: nil))
-        XCTAssertEqual(DiagnosticsCapture.SavePlan(.ordinary, confirmed: nil),
-                       DiagnosticsCapture.SavePlan(save: true, extended: false, consentToStore: nil))
+        typealias Plan = DiagnosticsCapture.SavePlan
+        XCTAssertEqual(Plan(.askFirst(bindTo: active), confirmed: true),
+                       Plan(save: true, extended: true, consentToStore: active, permission: active))
+        XCTAssertEqual(Plan(.askFirst(bindTo: nil), confirmed: true),
+                       Plan(save: true, extended: true, consentToStore: nil, permission: nil))
+        XCTAssertEqual(Plan(.askFirst(bindTo: active), confirmed: false),
+                       Plan(save: false, extended: false, consentToStore: nil, permission: nil))
+        XCTAssertEqual(Plan(.extended(permission: active), confirmed: nil),
+                       Plan(save: true, extended: true, consentToStore: nil, permission: active))
+        XCTAssertEqual(Plan(.ordinary, confirmed: nil),
+                       Plan(save: true, extended: false, consentToStore: nil, permission: nil))
+    }
+
+    /// Still authorized: the same permission, not expired, not turned off.
+    func testStillAuthorizedIsTheSamePermissionActiveAndOn() {
+        func check(bound: String?, stored: String?, expiry: String?, live: Bool) -> Bool {
+            DiagnosticsCapture.isStillAuthorized(boundTo: bound, storedValue: stored,
+                                                 expiresAtValue: expiry, liveFlag: live, now: now)
+        }
+        XCTAssertTrue(check(bound: active, stored: "1", expiry: active, live: true))
+        XCTAssertFalse(check(bound: active, stored: "1", expiry: active, live: false), "off")
+        XCTAssertFalse(check(bound: active, stored: "0", expiry: active, live: true), "off")
+        XCTAssertFalse(check(bound: active, stored: "1", expiry: later, live: true),
+                       "another permission")
+        XCTAssertFalse(check(bound: "1799999999", stored: "1", expiry: "1799999999", live: true),
+                       "expired")
+        XCTAssertTrue(check(bound: nil, stored: "1", expiry: active, live: true),
+                      "approved with no expiry to bind to: on and active is enough")
     }
 }
