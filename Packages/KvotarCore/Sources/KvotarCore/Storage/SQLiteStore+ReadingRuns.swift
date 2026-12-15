@@ -230,8 +230,8 @@ extension SQLiteStore {
         }
     }
 
-    /// When the stop record begins: the time of the first run (by id) of each account the owner
-    /// condition names, the earliest of them, or nil before any run.
+    /// When the stop record begins: the time of the first run (by id) that can be decoded, of
+    /// each account the owner condition names, the earliest of them, or nil before any run.
     ///
     /// `owner` given: only exactly that account's runs (nil = none: a run always names one).
     public func firstRunAt(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
@@ -254,12 +254,17 @@ extension SQLiteStore {
                         SELECT DISTINCT account_key FROM reading_runs WHERE tool = ?
                         """, arguments: [tool.rawValue])
                 }
-                // Each account's first run by id, through the (tool, account) index.
-                return try accounts.compactMap { account in
-                    try Int.fetchOne(db, sql: """
-                        SELECT first_at FROM reading_runs WHERE tool = ? AND account_key = ?
-                        ORDER BY id LIMIT 1
+                // Each account's first run by id, through the (tool, account) index: the first
+                // that can be decoded, so a damaged row (a time out of range) never dates it.
+                return try accounts.compactMap { account -> Int? in
+                    let rows = try Row.fetchCursor(db, sql: """
+                        SELECT * FROM reading_runs WHERE tool = ? AND account_key = ?
+                        ORDER BY id
                         """, arguments: [tool.rawValue, account])
+                    while let row = try rows.next() {
+                        if let run = ReadingRun(row: row) { return run.firstAt }
+                    }
+                    return nil
                 }
                 .min()
                 .map { Date(timeIntervalSince1970: TimeInterval($0)) }

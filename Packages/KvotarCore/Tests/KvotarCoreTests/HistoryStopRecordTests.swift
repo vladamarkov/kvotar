@@ -292,6 +292,25 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(after.firstRunAt, first)
     }
 
+    /// A damaged first row (a time the run decoder rejects) does not date the record: the first
+    /// run that can be decoded does.
+    func testTheRecordBeginsAtTheFirstRunThatCanBeRead() async throws {
+        let now = wednesday
+        let reset = now.addingTimeInterval(86_400)
+        try await poll(claudeReading(weekly: 20, weeklyReset: reset),
+                       from: now.addingTimeInterval(-3 * 3_600))
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "UPDATE reading_runs SET first_at = ?",
+                               arguments: [Int64.min])
+            }
+        }
+        let good = now.addingTimeInterval(-2 * 3_600)
+        try await poll(claudeReading(weekly: 20, weeklyReset: reset), from: good)
+        let claude = try await report(.claude, now: now)
+        XCTAssertEqual(claude.firstRunAt, good)
+    }
+
     // MARK: Known only from a signal
 
     /// Spend control with the primary at 40 % and the monthly at 40 of 100: the row names the
