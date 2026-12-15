@@ -16,9 +16,9 @@ read_when: Building or changing the stop record, the list of stops in the Plan c
 ## Decided
 
 The maintainer ruled on items 1 to 5 on 2026-12-04 and on item 8 on 2026-12-06. Items 2, 3, 6 and 7
-were replaced and items 9 to 11 added between 2026-12-12 and 2026-12-15. **Part A1 is built:** the
+were replaced and items 9 to 11 added between 2026-12-12 and 2026-12-15. **Part A is built:** the
 record of runs, the weekly readings, the plan fields and credits kept with them, and the reader that
-works out the stops ([How it lands](#how-it-lands)). History reading it (A2) and Part B are not. The
+works out the stops ([How it lands](#how-it-lands)), and History reads it (A2). Part B is not. The
 remaining code changes are the rows of *Known gaps*; they land together, on one branch and in one
 pull request.
 
@@ -822,7 +822,7 @@ follows the merge. The main branch is merged into the branch while the work runs
 
 | Part | Contains | Pages it rewrites |
 |---|---|---|
-| **A. The stop record** | A1 (built): the record of runs and the weekly readings, with the kept usage credits and the plan fields kept as read (one migration, `v32`), written by the poll; the reader that works out the stops; the consent window's copy. A2: Hard blocks, the block count and the blocked days reading the record | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
+| **A. The stop record** | A1 (built): the record of runs and the weekly readings, with the kept usage credits and the plan fields kept as read (one migration, `v32`), written by the poll; the reader that works out the stops; the consent window's copy. A2 (built): Hard blocks, the block count and the blocked days reading the record | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
 | **B. Past readings and the plan check** | The two imports and their table (one migration), the fold reading past readings, the plan table and its tests, the Plan check window with its conclusion, suggestion, question, comparison and request, the popover line, the count of saved resets | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
 
 A is built first, because B's conclusion reads the stop record and the kept usage credits. The
@@ -884,7 +884,6 @@ Everything on this page that is not marked built is a gap until the branch merge
 
 | Gap | Today | Proposed |
 |---|---|---|
-| History does not read the record yet | The runs are written (Part A1), but Hard blocks still reads `over_quota` notification rows; none is written with the group off, and Spend control never is | Part A2 (Decided 1) |
 | Codex's past limit readings are not read | The parser takes token counts from those lines and ignores the limits beside them | Part B (Decided 4) |
 | The Claude desktop app's past readings are not read | The file is not opened | Part B (Decided 4) |
 | Placing a reading that has no reset time | No rule has been tried on real data | Before Part B is built, replay the placement over the maintainer's own file against the windows Kvotar recorded for the same days; if it cannot be placed reliably, the readings show as points and enter no window |
@@ -922,3 +921,14 @@ Part A1:
   `SQLiteStoreWeeklySeriesTests`, `SQLiteStoreReadingRunsMigrationTests`, `StopObservationTests`,
   `ReadingProvenanceTests`, `ClaudeReadingProvenanceTests`, `CodexReadingProvenanceTests`,
   `PollCoordinatorAccountSwitchTests.testArrivalEvaluatesAtTheInstantItWasWritten`.
+
+Part A2:
+
+- `Storage/SQLiteStore+ReadingRuns.swift`: `stopRecordRuns`, `firstRunAt`;
+  `Storage/SQLiteStore+History.swift`: `limitHits` reads only unmarked rows;
+  `History/HistoryReportReader.swift`: `recordedBlocks`; `History/HistoryReport.swift`:
+  `LimitBlock` (a recorded stop or an old row, `sliced(from:until:)`), `countedBlocks`,
+  `firstRunAt`; the History copy in `HistoryDisplay+Experience.swift`, `+Recap.swift`,
+  `+Quota.swift` ([History window](history.md#hard-blocks-read-the-stop-record)).
+- Tests: `HistoryStopRecordTests`, `HistoryExperienceStopRecordTests`,
+  `SQLiteStoreAccountsTests.testHistoryReadersGivenAnOwnerReturnOnlyItsRows`.

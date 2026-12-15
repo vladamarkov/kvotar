@@ -449,10 +449,19 @@ extension HistoryDisplay {
     static func quotaBlockLink(_ window: QuotaWindowOutcome, tool: Tool,
                                report t: HistoryReport.ToolReport)
         -> HistoryExperience.RecapLink? {
-        guard let block = t.limitBlocks.first(where: { quotaWindowHolds(window, $0.firedAt) })
-        else { return nil }
+        // The first counted instant inside the window: a closing of a recorded stop, or an old
+        // row. A stop that continued on usage credits throughout links nowhere.
+        let instants = t.countedBlocks.flatMap { block in
+            block.isRecorded
+                ? block.closings.map { (at: $0.startAt, underWay: $0.alreadyUnderWay) }
+                : [(at: block.firedAt, underWay: false)]
+        }
+        guard let mark = instants.sorted(by: { $0.at < $1.at })
+            .first(where: { quotaWindowHolds(window, $0.at) }) else { return nil }
+        let clock = mark.underWay
+            ? "already under way at \(Fmt.clock(mark.at))" : Fmt.clock(mark.at)
         return HistoryExperience.RecapLink(
-            label: "Recorded block · \(Fmt.monthDay(block.firedAt)), \(Fmt.clock(block.firedAt))",
+            label: "Recorded block · \(Fmt.monthDay(mark.at)), \(clock)",
             destination: HistoryDestination(
                 mode: .hardBlocks, provider: tool,
                 banner: "From quota window · \(tool.tabLabel) · \(quotaSpan(window))"))
@@ -470,6 +479,8 @@ extension HistoryDisplay {
     static func blockWindowLink(_ block: HistoryReport.LimitBlock, tool: Tool,
                                 report t: HistoryReport.ToolReport, period: HistoryReport,
                                 calendar: Calendar) -> HistoryExperience.RecapLink? {
+        // A monthly limit has no window on that page.
+        guard !block.isMonthly else { return nil }
         let tolerance = Int(quotaAdjacencyTolerance)
         let candidates = quotaDrawnWindows(t, period: period, calendar: calendar).filter { window in
             guard quotaWindowHolds(window, block.firedAt) else { return false }
@@ -492,7 +503,7 @@ extension HistoryDisplay {
             destination: .quotaWindow(
                 provider: tool, id: window.id,
                 banner: "From hard block · \(tool.tabLabel) · "
-                    + "\(Fmt.monthDay(block.firedAt)), \(Fmt.clock(block.firedAt))"))
+                    + "\(Fmt.monthDay(block.firedAt)), \(blockClock(block))"))
     }
 
     // MARK: - Date axis

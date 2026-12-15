@@ -210,6 +210,41 @@ private enum HistoryStub {
         limitBlocks: [block(10, hour: 21, minute: 45, lockout: nil, width: nil)],
         watchingSince: now.addingTimeInterval(-12 * 86_400), workPerPercent: .empty)
 
+    /// Claude with the stop record (docs/spec/stops-and-plan-check.md): a 5-hour block of known
+    /// length, a 5-hour stop that continued on usage credits, a weekly block already under way
+    /// and a monthly block, both of unknown length.
+    static var recordClaude: HistoryReport.ToolReport {
+        func at(_ daysBack: Double, _ hour: Int, _ minute: Int) -> Date {
+            now.addingTimeInterval(-daysBack * 86_400 + Double(hour - 12) * 3600
+                                   + Double(minute) * 60)
+        }
+        func closing(_ start: Date, _ length: StopReader.Length, underWay: Bool = false,
+                     _ limit: StopReader.Limit) -> HistoryReport.LimitBlock {
+            HistoryReport.LimitBlock(
+                stopStartedAt: start,
+                closings: [.init(startAt: start, alreadyUnderWay: underWay, limit: limit,
+                                 length: length)],
+                limitWhenOpen: nil)
+        }
+        let five = StopReader.Limit(slot: "primary", seconds: 18_000, reset: nil)
+        return HistoryReport.ToolReport(
+            tool: .claude, sessions: 40, totalTokens: 400_000_000,
+            modelTotals: [totals("claude-opus-5", 400_000_000)], cacheHitRatio: 0.97,
+            value: 320, projects: [], topSessions: [], weeks: [], evidenceFrom: nil,
+            limitBlocks: [
+                closing(at(14, 16, 40), .unknown,
+                        StopReader.Limit(slot: "monthly", seconds: nil, reset: nil)),
+                closing(at(7, 9, 5), .unknown, underWay: true,
+                        StopReader.Limit(slot: "secondary", seconds: nil, reset: nil)),
+                HistoryReport.LimitBlock(stopStartedAt: at(5, 11, 2), closings: [],
+                                         limitWhenOpen: five),
+                closing(at(3, 15, 34), .known(seconds: 5_160), five),
+            ],
+            watchingSince: now.addingTimeInterval(-27 * 86_400), workPerPercent: .empty,
+            workByHour: hours(claudeHourShape, scale: 9_000_000),
+            firstRunAt: now.addingTimeInterval(-27 * 86_400))
+    }
+
     /// A pinned calendar so a preview's recap weeks do not move with the reviewer's locale.
     static let previewCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
@@ -269,6 +304,12 @@ private enum HistoryStub {
 #Preview("Hard blocks · both tools, dense") {
     HistoryView(viewModel: HistoryStub.model([HistoryStub.claude, HistoryStub.codex],
                                              mode: .hardBlocks))
+        .frame(width: 860, height: 640)
+}
+
+#Preview("Hard blocks · the stop record") {
+    HistoryView(viewModel: HistoryStub.model([HistoryStub.recordClaude, HistoryStub.blankCodex],
+                                             mode: .hardBlocks, provider: .tool(.claude)))
         .frame(width: 860, height: 640)
 }
 

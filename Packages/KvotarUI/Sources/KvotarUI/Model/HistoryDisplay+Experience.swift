@@ -335,12 +335,13 @@ extension HistoryDisplay {
         var changes: [(Date, HistoryScreen.RankedRow)] = []
         for t in scope {
             let tag = tagged ? t.tool.tabLabel : nil
+            // Each block cut to the day: a recorded stop shows that day's closings, and their
+            // length. An unknown length takes the warn hue (STEP_163 decision 1): unknown is
+            // never zero.
             blocks += t.limitBlocks
-                .filter { $0.firedAt >= dayStart && $0.firedAt < dayEnd }
-                // An unrecovered reset keeps the `—` §6.1 owns and takes the warn hue
-                // (STEP_163 decision 1): an unknown lockout is not a zero one.
+                .compactMap { $0.sliced(from: dayStart, until: dayEnd) }
                 .map { ($0.firedAt, HistoryScreen.RankedRow(row: blockRow($0), tag: tag,
-                                                            warn: $0.lockoutSeconds == nil,
+                                                            warn: blockRowWarns($0),
                                                             at: $0.firedAt)) }
             observations += t.criticalObservations
                 .filter { $0.at >= dayStart && $0.at < dayEnd }
@@ -365,16 +366,52 @@ extension HistoryDisplay {
             evidenceNote: evidenceNoteSentence)
     }
 
-    /// One recorded block as its row (REV-73 grammar, unchanged): `Aug 12 · 5-hour · 3:34 pm`
-    /// → `locked out 3h 25m`, with the window and the duration dropping out together.
+    /// One block as its row: `Dec 14 · 5-hour · 3:34 pm` → what Kvotar saw (ruled
+    /// 2026-12-15). A recorded stop says `closed about 1h 26m` when every closing in the slice has
+    /// a known length (summed), `still closed` while its last one is, and `length unknown`
+    /// otherwise; one that never closed says `limit spent · continued on usage credits`. A row
+    /// whose closing had begun before Kvotar saw access open reads `already under way at 9:05 am`
+    /// in place of the time. An old notification row keeps its REV-73 grammar: `locked out 3h 25m`,
+    /// or `—`, the window and the duration dropping out together.
     static func blockRow(_ block: HistoryReport.LimitBlock) -> LabeledRow {
         var parts = [Fmt.monthDay(block.firedAt)]
-        if let grain = DisplayFormatter.windowGrain(seconds: block.windowSeconds) {
-            parts.append(grain)
+        if let grain = blockGrain(block) { parts.append(grain) }
+        parts.append(blockClock(block))
+        return LabeledRow(label: parts.joined(separator: " · "), value: blockValue(block))
+    }
+
+    /// The window a row names: `Monthly` for the monthly limit, else the width's grain.
+    static func blockGrain(_ block: HistoryReport.LimitBlock) -> String? {
+        block.isMonthly ? monthlyGrain : DisplayFormatter.windowGrain(seconds: block.windowSeconds)
+    }
+
+    static let monthlyGrain = "Monthly"
+
+    /// `3:34 pm`, or `already under way at 9:05 am` for a closing Kvotar did not see begin.
+    static func blockClock(_ block: HistoryReport.LimitBlock) -> String {
+        block.alreadyUnderWay
+            ? "already under way at \(Fmt.clock(block.firedAt))"
+            : Fmt.clock(block.firedAt)
+    }
+
+    static func blockValue(_ block: HistoryReport.LimitBlock) -> String {
+        guard block.isRecorded else {
+            return block.lockoutSeconds.map { "locked out \(Fmt.span(seconds: $0))" } ?? "—"
         }
-        parts.append(Fmt.clock(block.firedAt))
-        let value = block.lockoutSeconds.map { "locked out \(Fmt.span(seconds: $0))" } ?? "—"
-        return LabeledRow(label: parts.joined(separator: " · "), value: value)
+        if block.continuedOnCredits { return continuedOnCreditsValue }
+        if block.isStillClosed { return stillClosedValue }
+        if let seconds = block.closedSeconds { return "closed about \(Fmt.span(seconds: seconds))" }
+        return lengthUnknownValue
+    }
+
+    static let continuedOnCreditsValue = "limit spent · continued on usage credits"
+    static let stillClosedValue = "still closed"
+    static let lengthUnknownValue = "length unknown"
+
+    /// The warn hue: a length or a lockout that is not known.
+    static func blockRowWarns(_ block: HistoryReport.LimitBlock) -> Bool {
+        let value = blockValue(block)
+        return value == "—" || value == lengthUnknownValue
     }
 
     /// One recorded critical observation: `At risk · 3:34 pm` → `8% left`. The stored figure
@@ -529,7 +566,8 @@ extension HistoryDisplay {
         let eyebrow = "\(providerDisplayName(provider)) · hard blocks"
         guard !scope.allSatisfy({ isBlank($0) }) else {
             return HistoryExperience.HardBlocksPage(eyebrow: eyebrow, conclusion: "",
-                                                    coverageNote: coverageNote(scope),
+                                                    coverageNote: coverageNote(
+                                                        scope, periodStart: report.periodStart),
                                                     emptyMessage: pageEmptyMessage(provider))
         }
         // Chronological merge, newest first, each row named by its provider on All — never an
@@ -540,8 +578,8 @@ extension HistoryDisplay {
                                     row: blockRow($0),
                                     tag: tagged ? t.tool.tabLabel : nil,
                                     accent: t.tool,
-                                    // Unknown lockout → the `—` in warn (STEP_163).
-                                    warn: $0.lockoutSeconds == nil,
+                                    // Unknown length → warn (STEP_163).
+                                    warn: blockRowWarns($0),
                                     at: $0.firedAt,
                                     // The way back to the window on Explore quota, where
                                     // that page draws it.
@@ -558,29 +596,33 @@ extension HistoryDisplay {
             rows: rows,
             chart: experienceHourChart(scope, calendar: calendar),
             patternNote: patternNote(scope, named: tagged, calendar: calendar),
-            coverageNote: coverageNote(scope),
+            coverageNote: coverageNote(scope, periodStart: report.periodStart),
             allowance: allowancePanel(scope, named: tagged, title: allowanceHistoryTitle))
     }
 
     /// The conclusion lead: counts per provider and the last block. The lockout aggregate is
     /// the `consequence` card's job (STEP_160 split), so this never repeats it.
+    /// Counts only the blocks that count: a stop that continued on usage credits throughout is a
+    /// row, never a block in the tally.
     static func blocksConclusion(_ scope: [HistoryReport.ToolReport], named: Bool) -> String {
-        let blocks = scope.flatMap(\.limitBlocks)
+        let blocks = scope.flatMap(\.countedBlocks)
         guard !blocks.isEmpty else {
             return "No recorded hard blocks in the last \(HistoryReport.periodDays) days."
         }
         var lead: String
         if named {
-            lead = scope.filter { !$0.limitBlocks.isEmpty }
+            lead = scope.filter { $0.limitHitCount > 0 }
                 .map { t in
-                    "\(t.tool.tabLabel) \(t.limitBlocks.count) "
-                        + "block\(t.limitBlocks.count == 1 ? "" : "s")"
+                    "\(t.tool.tabLabel) \(t.limitHitCount) "
+                        + "block\(t.limitHitCount == 1 ? "" : "s")"
                 }
                 .joined(separator: " · ")
         } else {
             lead = "\(blocks.count) recorded block\(blocks.count == 1 ? "" : "s")"
         }
-        if let last = blocks.map(\.firedAt).max() { lead += " · last \(Fmt.monthDay(last))" }
+        if let last = scope.compactMap(\.lastLimitHitAt).max() {
+            lead += " · last \(Fmt.monthDay(last))"
+        }
         return lead + "."
     }
 
@@ -588,10 +630,15 @@ extension HistoryDisplay {
     /// known lockout as the figure, the recovery denominator named in the caption whenever a
     /// duration is missing — never a total that silently reads as complete. `Unknown` when
     /// blocks exist but no reset was recovered; nil with no blocks.
+    ///
+    /// Once the period holds a recorded stop, the card sums observed lengths only (ruled
+    /// 2026-12-15): `about 3h 10m` with `Length known for 2 of 3 blocks.`, an old row counting as
+    /// not known. The two kinds of time are never added.
     static func blockConsequence(_ scope: [HistoryReport.ToolReport])
         -> HistoryExperience.Stat? {
-        let blocks = scope.flatMap(\.limitBlocks)
+        let blocks = scope.flatMap(\.countedBlocks)
         guard !blocks.isEmpty else { return nil }
+        if blocks.contains(where: \.isRecorded) { return observedConsequence(blocks) }
         let timed = blocks.filter { $0.lockoutSeconds != nil }
         guard !timed.isEmpty else {
             return HistoryExperience.Stat(
@@ -619,12 +666,38 @@ extension HistoryDisplay {
                                       figure: Fmt.span(seconds: total), caption: caption)
     }
 
+    /// The consequence card over observed lengths: the known ones summed, the denominator named.
+    static func observedConsequence(_ blocks: [HistoryReport.LimitBlock]) -> HistoryExperience.Stat {
+        let known = blocks.filter { $0.closedSeconds != nil }
+        guard !known.isEmpty else {
+            return HistoryExperience.Stat(label: knownConsequenceLabel, figure: "Unknown",
+                                          caption: "No length is known.")
+        }
+        let total = known.reduce(0) { $0 + ($1.closedSeconds ?? 0) }
+        var caption: String
+        if blocks.count == 1 {
+            caption = "Its length is known."
+        } else if known.count == blocks.count {
+            caption = "Length known for all \(blocks.count) blocks."
+        } else {
+            caption = "Length known for \(known.count) of \(blocks.count) blocks."
+        }
+        if known.count > 1,
+           let longest = known.max(by: { ($0.closedSeconds ?? 0) < ($1.closedSeconds ?? 0) }),
+           let seconds = longest.closedSeconds {
+            caption += " Longest \(Fmt.span(seconds: seconds)) on \(Fmt.monthDay(longest.firedAt))."
+        }
+        return HistoryExperience.Stat(label: knownConsequenceLabel,
+                                      figure: "about \(Fmt.span(seconds: total))",
+                                      caption: caption)
+    }
+
     /// Provider-scoped pattern claim, still behind `claimedRhythmFloor` (REV-73). Below the
     /// floor the investigative note states the sample honestly — here and only here — and
     /// says so in its state, so the view draws it as a note rather than a finding.
     static func patternNote(_ scope: [HistoryReport.ToolReport], named: Bool,
                             calendar: Calendar = .current) -> HistoryExperience.PatternNote? {
-        let withBlocks = scope.filter { !$0.limitBlocks.isEmpty }
+        let withBlocks = scope.filter { $0.limitHitCount > 0 }
         guard !withBlocks.isEmpty else { return nil }
         let claims = withBlocks.compactMap { t in
             claimedRhythm(t.limitBlocks, calendar: calendar).map { (tool: t.tool, band: $0) }
@@ -641,20 +714,43 @@ extension HistoryDisplay {
         return HistoryExperience.PatternNote(state: .claimed, text: text)
     }
 
-    /// Coverage, honestly (REV-84 §6 item 5): the watching horizon, the one switch a recorded
-    /// block depends on (a block is an `over_quota` notification row, and a switched-off group
-    /// writes none), and the unknown-reset rule. The old weekly-only clause is gone: a spent
-    /// weekly enters Over quota like a spent five-hour window does (`StateEngine`).
-    static func coverageNote(_ scope: [HistoryReport.ToolReport]) -> String {
-        let horizon = scope.compactMap(\.watchingSince).min()
+    /// Coverage, honestly (REV-84 §6 item 5). The date is the earliest of the watching date, the
+    /// first run of the stop record and the first block row, so `nothing yet` never stands beside
+    /// a row. Once the record has a run, blocks no longer depend on a notification switch: `An
+    /// unknown length does not mean zero.`, and, while the first run is inside the period and
+    /// something is older than it, the middle sentence says what the older part depended on (on
+    /// `All`, the latest such first run). With no run yet, today's sentence stands: the switch and
+    /// the unknown-reset rule.
+    static func coverageNote(_ scope: [HistoryReport.ToolReport], periodStart: Date? = nil) -> String {
+        let since = (scope.compactMap(\.watchingSince) + scope.compactMap(\.firstRunAt)
+            + scope.flatMap { $0.limitBlocks.map(\.stopStartedAt) }).min()
+        let horizon = since
             .map { "Recorded since \(Fmt.monthDay($0)), when Kvotar began watching." }
             ?? "Recorded from the day Kvotar starts watching — nothing yet."
-        return horizon + " " + blocksNeedNotificationsSentence
-            + " An unknown reset means an unknown lockout, not zero."
+        guard scope.contains(where: { $0.firstRunAt != nil }) else {
+            return horizon + " " + blocksNeedNotificationsSentence
+                + " An unknown reset means an unknown lockout, not zero."
+        }
+        // The latest first run inside the period with something older than it.
+        let olderWatching = scope.compactMap { t -> Date? in
+            guard let first = t.firstRunAt, first >= (periodStart ?? .distantPast) else {
+                return nil
+            }
+            let older = (t.watchingSince.map { $0 < first } ?? false)
+                || t.limitBlocks.contains { !$0.isRecorded && $0.firedAt < first }
+            return older ? first : nil
+        }.max()
+        var note = horizon
+        if let first = olderWatching {
+            note += " Before \(Fmt.monthDay(first)), blocks were recorded only while "
+                + "Notify me ▸ Over quota was on."
+        }
+        return note + " " + unknownLengthSentence
     }
 
     static let blocksNeedNotificationsSentence =
         "Blocks are recorded only while Notify me ▸ Over quota is on."
+    static let unknownLengthSentence = "An unknown length does not mean zero."
 
     // MARK: - Provider-safe charts (REV-84 §3.1 — independent scales)
 
@@ -769,9 +865,9 @@ extension HistoryDisplay {
                                     calendar: Calendar = .current)
         -> HistoryScreen.HourChart? {
         let plotted = tools.map { t in
-            (tool: t.tool, blocks: t.limitBlocks.filter {
-                ($0.windowSeconds ?? .max) <= shortWindowSeconds
-            })
+            (tool: t.tool, blocks: blockMarks(t.limitBlocks).filter {
+                ($0.width ?? .max) <= shortWindowSeconds
+            }.map(\.at))
         }
         guard plotted.contains(where: { !$0.blocks.isEmpty }) else { return nil }
         let working = tools.filter { $0.workByHour.contains { $0 > 0 } }
@@ -788,8 +884,8 @@ extension HistoryDisplay {
         var marks: [Int: [Tool]] = [:]
         var counts: [Int: [Tool: Int]] = [:]
         for lane in plotted {
-            for block in lane.blocks {
-                let hour = calendar.component(.hour, from: block.firedAt)
+            for at in lane.blocks {
+                let hour = calendar.component(.hour, from: at)
                 marks[hour, default: []].append(lane.tool)
                 counts[hour, default: [:]][lane.tool, default: 0] += 1
             }
@@ -838,6 +934,17 @@ extension HistoryDisplay {
                                        cue: hourChartCue,
                                        caption: hourCaption(marks: marks, busiest: busiest,
                                                             named: named))
+    }
+
+    /// The instants the hour chart and the pattern note place, with the width each names: every
+    /// closing of a recorded stop except one already under way (its hour is not when it began),
+    /// and every old row. A stop that continued on usage credits places none.
+    static func blockMarks(_ blocks: [HistoryReport.LimitBlock]) -> [(at: Date, width: Int?)] {
+        blocks.flatMap { block -> [(at: Date, width: Int?)] in
+            guard block.isRecorded else { return [(block.firedAt, block.windowSeconds)] }
+            return block.closings.filter { !$0.alreadyUnderWay }
+                .map { ($0.startAt, $0.limit?.effectiveSeconds) }
+        }
     }
 
     private static func hourWork(_ t: HistoryReport.ToolReport, _ hour: Int) -> Int {

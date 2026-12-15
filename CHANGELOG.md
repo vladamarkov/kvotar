@@ -10,6 +10,10 @@ the line of their change.
   account now counts for that account, so it can leave the first account's figures.
 - A notification and the popover now show the same `% left` for a limit; the notification could
   read one percent higher.
+- History's Hard blocks now lists every time a limit stopped a tool, also with Over quota
+  notifications off and for Spend control, and says how long access was closed where Kvotar saw
+  it (`closed about 2h`, `still closed`, `length unknown`). A spent limit that work went on past,
+  paid for by usage credits, is listed but not counted.
 
 ## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
 

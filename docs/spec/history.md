@@ -29,17 +29,17 @@ redesign (#25).
    recorded. (Whether a weekly block shows the right reset is a separate, unverified gap; see
    *Known gaps*.)
 
-The maintainer ruled on this on 2026-12-04. The code does not follow it yet; its rows in *Known
-gaps* below name the change.
+The maintainer ruled on this on 2026-12-04. Hard blocks follows its first half (the record of
+stops, Part A of [stops, past readings and the plan check](stops-and-plan-check.md#how-it-lands));
+the Plan check window is not built yet.
 
 2. **Kvotar keeps its own record of stops, and a plan check is in scope.** A block is recorded
    whenever a tool enters Over quota **or** Spend control, in a record no notification switch
-   touches; *Hard blocks* will read it. A separate
+   touches; *Hard blocks* reads it ([Hard blocks read the stop record](#hard-blocks-read-the-stop-record)). A separate
    *Plan check* window (not a mode of this one; ruled 2026-12-12) gives one conclusion per tool from
    the developer's own record and suggests at most one next step; it reopens the plan-right-sizing entry
    under *Rejected alternatives*. The
-   rules are on [stops, past readings and the plan check](stops-and-plan-check.md). Until that
-   work lands, everything below describes today's behavior.
+   rules are on [stops, past readings and the plan check](stops-and-plan-check.md).
 
 ## About this page
 
@@ -486,7 +486,7 @@ shown on an empty window ([local usage](local-usage.md#from-requests-to-figures)
 
      | Rung | Eyebrow | When | Example |
      |---|---|---|---|
-     | 1 | `Capacity outcome` | A recorded hard block in the week | `Claude ran out of its window once.` / `Work stopped 3 times — Claude 2 times, Codex 1 time.`, then the known lockout or `…the lockout is unknown.` |
+     | 1 | `Capacity outcome` | A counted hard block in the week | `Claude ran out of its window once.` (a single monthly block: `Claude reached its monthly limit once.`) / `Work stopped 3 times — Claude 2 times, Codex 1 time.`, then how long: once the week holds a recorded stop, `Closed for about 2h.`, `Closed for about 3h across 2 of 3 blocks; the rest are unknown.` or `How long access was closed is not known.`; with only old rows, the known lockout or `…the lockout is unknown.` |
      | 2 | `Allowance change` | A plan change, or a window added, removed or re-widened | `Codex recorded plan changed · plus → pro.` + `One recorded change this week.` |
      | 3 | `Partly covered` | A clipped week nothing above leads | `Only Sep 17 – Sep 20 of this week is inside the last 30 days.` + `Week totals are not shown for a partly covered week.` — the covered span runs from the period's first (partial) day to the week's last; this lead replaces the coverage note, which would say the same thing twice |
      | 4 | `Work pattern` | A provider's tokens moved 5 % or more against its own previous complete week | `Local token use fell 40% on Claude and 20% on Codex.`; a move of 50 % or more adds a line naming the previous week's figure |
@@ -534,7 +534,11 @@ shown on an empty window ([local usage](local-usage.md#from-requests-to-figures)
      `testADayCarryingTheWeekAndATopProjectAreObserved`)
   5. **Next week** — one action, **only when the week recorded a hard block**: who ran out and how
      often, then `The reset clock for the current window is on the menu bar before a long run.`
-     and the known lockout. Reason: a block is the one outcome that names a change worth making;
+     and how long, by the lead's rule. A week cuts each stop to its own closings first, so a stop
+     across Sunday midnight gives each week its own length, and a stop that continued on usage
+     credits is not in the recap (`RecapEvidence.blocks`, `recapObservedLength`; tests
+     `HistoryExperienceStopRecordTests.testEachRecapWeekGetsItsOwnLength`,
+     `testRecapLengthsAndTheMonthlyLimit`). Reason: a block is the one outcome that names a change worth making;
      anything softer would be advice the evidence does not carry. (`recapAction`; tests
      `testACalmWeekCarriesNoAction`, `testAHighEndingWindowAloneStillCarriesNoAction`,
      `testABlockedWeekCarriesExactlyOneAction`)
@@ -772,11 +776,26 @@ date and the blocked days are read off the same list (`countedBlocks`, `limitHit
 started; an old row marks its own. Any slice (a day, a recap week) cuts the closings first, then
 counts stops. (tests `HistoryStopRecordTests`)
 
-### A block is a window, a clock and a lockout
+### A block is a window, a clock and what Kvotar saw
 
-- **Row:** `<date> · <width> · <time>` → `locked out 3h 25m`, newest first. The width and the
-  duration drop out together when unknown; an unknown lockout reads `—` in the warn hue, never
-  zero. (`blockRow`; test `HistoryExperienceHardBlocksTests.testUnknownLockoutRowIsFlaggedWarnAndKeepsTheDash`)
+- **Row:** `<date> · <window> · <time>` → what Kvotar saw, newest first, one row per block at its
+  first closing in the period (ruled 2026-12-15). The window is `5-hour`, `Weekly` or another
+  width's grain, and `Monthly` for the monthly limit, also on a Spend control stop that names it
+  (`blockGrain`). A closing that had begun before Kvotar saw access open reads `already under way
+  at 9:05 am` in place of the time (ruled 2026-12-15). The right side of a recorded stop:
+  - `closed about 2h`: every closing of the row has a known length, summed;
+  - `still closed`: its last closing has not ended;
+  - `length unknown`, in the warn hue: otherwise. Never the reset, never zero;
+  - `limit spent · continued on usage credits`: access never closed. Only in the list and the day
+    detail.
+
+  An old row keeps `locked out 3h 25m`, the width and the duration dropping out together when
+  unknown, and an unknown lockout reads `—` in the warn hue. The day detail of Explore usage shows
+  the same rows cut to that day, so each closing is on its own day with its own length.
+  (`blockRow`, `blockValue`, `blockClock`, `blockRowWarns`; tests
+  `HistoryExperienceStopRecordTests.testThePlansPictureOfARecord`,
+  `testStillClosedAndSummedClosings`, `testTheDayDetailShowsThatDaysClosings`,
+  `HistoryExperienceHardBlocksTests.testUnknownLockoutRowIsFlaggedWarnAndKeepsTheDash`)
 - **The way back to the window.** Under the row, `Quota window · <span>` opens Explore quota
   for that provider with the window selected and its detail pinned, under the banner `From
   hard block · <provider> · <date>, <time>` — the mirror of the quota detail's `Recorded block`
@@ -788,15 +807,20 @@ counts stops. (tests `HistoryStopRecordTests`)
   reset is that reset; where the block's width is known, the window's width is that width, so a
   five-hour block never points at the weekly it shares a reset with; both within the fold's
   jitter, the block's width being rounded to the minute. A block of unknown width takes the
-  narrowest window holding it. A block whose window is not on the page carries no link, and the
-  row stands without one. On `All` the link names the row's own provider. The row carries the
+  narrowest window holding it. A recorded stop has no recovered reset: its width is the width of
+  the limit it names. A monthly block has no window on that page and no link. A block whose
+  window is not on the page carries no link, and the row stands without one. The banner and the
+  quota detail's `Recorded block · <date>, <time>` link say `already under way at <time>` for a
+  closing Kvotar did not see begin, and the `Recorded block` link names the first closing or old
+  row inside the window, never a stop that continued on usage credits. On `All` the link names the row's own provider. The row carries the
   link as a typed destination (`RankedRow.link`); the view only follows it.
   (`blockWindowLink`, `quotaDrawnWindows`, `quotaWindowHolds`, `HistoryDestination.quotaWindow`;
   tests `testABlockRowLinksToItsQuotaWindow`,
   `testABlockPicksItsOwnWindowWhereTheWeeklySharesTheReset`,
   `testABlockWhoseWindowIsNotOnThePageCarriesNoLink`,
-  `testAWithdrawnWindowHoldsNoBlockAfterItsActualEnd`, `testOnlyAWindowThePageDrawsCanBeNamed`)
-- **The reset is derived, never guessed.** The block row stores the instant and a window key; the
+  `testAWithdrawnWindowHoldsNoBlockAfterItsActualEnd`, `testOnlyAWindowThePageDrawsCanBeNamed`,
+  `HistoryExperienceStopRecordTests.testLinksNameAClosingAlreadyUnderWayAndAMonthlyBlockHasNone`)
+- **An old row's reset is derived, never guessed.** The block row stores the instant and a window key; the
   reset comes from the primary window's last reset in the `history_rollups` hours. Rules
   (`HistoryReportReader.limitBlock`): candidates come from the fired hour and the hour before,
   keeping only resets at or after the block, and the earliest wins; if the primary dropped inside
@@ -814,12 +838,23 @@ counts stops. (tests `HistoryStopRecordTests`)
   `All 3 resets recovered. Longest 3h 25m on Aug 12.` (the `Longest` sentence follows whenever
   more than one block has a known lockout), or `Unknown` with `No reset could be recovered.`
   With one block: `The reset was recovered.` or `Unknown` with `The reset could not be
-  recovered.` No card without blocks. (`blocksConclusion`, `blockConsequence`; tests in `HistoryExperienceHardBlocksTests`)
+  recovered.` No card without blocks. These are the texts while the period holds only old rows.
+  **Once it holds a recorded stop,** the card sums observed lengths only (ruled 2026-12-15):
+  `about 1h 26m` with `Length known for 1 of 3 blocks.`, `Length known for all 3 blocks.`, or with
+  one block `Its length is known.`; then `Longest 2h on Dec 14.` when more than one is known; none
+  known: `Unknown` with `No length is known.` An old row and a block still closed count as not
+  known, and a lockout is never added to a length. The count and the card leave out a stop that
+  continued on usage credits; with nothing counted there is no card.
+  (`blocksConclusion`, `blockConsequence`, `observedConsequence`; tests in
+  `HistoryExperienceHardBlocksTests`, `HistoryExperienceStopRecordTests
+  .testOldRowsCountAsNotKnownOnceTheRecordHasAStop`)
 - **Activity by hour.** 24 clock-hour bars of displayed tokens in the report's calendar, one
   lane per provider, with every **short-window** block drawn as its own mark in a band directly
   under its provider's bars. Shown only when a block's window is 6 hours wide or less and there
   is work to draw; only those blocks are drawn, so a weekly block or one of unknown width never
-  lands on it. Reason: a seven-day lockout is not about the hour it began. A lane is a provider
+  lands on it. Reason: a seven-day lockout is not about the hour it began. A recorded stop places
+  each of its closings by the width of the limit it names, and skips a closing already under way
+  (its hour is not when it began) and a stop that continued on usage credits (`blockMarks`). A lane is a provider
   with bars or marks, so a provider blocked with no local work still has a lane for its dot;
   with two lanes each is labelled by its provider, as on the day strip. Several blocks in one
   hour are that many dots. No time on a dot: the hour is the bucket and the incident row carries
@@ -845,13 +880,23 @@ counts stops. (tests `HistoryStopRecordTests`)
   pattern` card with the coverage note inside it; below the floor the note is an ordinary panel
   note above the coverage note, no amber and no title, because an amber card over *not enough
   blocks* read as a warning about nothing. The view switches on the state, never on the text.
-  (`claimedRhythm`, `claimedRhythmFloor`, `patternNote`; test `testPatternClaimStaysBehindTheFloor`)
-- **Coverage note.** `Recorded since <date>, when Kvotar began watching. Blocks are recorded
-  only while Notify me ▸ Over quota is on. An unknown reset means an unknown lockout, not
-  zero.`; before any watching, `Recorded from the day Kvotar starts watching — nothing yet.`
-  replaces the first sentence. The middle sentence is the dependency *Hard blocks depend on the
-  Over quota notifications* describes; the old weekly-only clause went with *Decided*, item 1.
-  (`coverageNote`, `blocksNeedNotificationsSentence`; test
+  The note counts the same instants as the chart: each closing not already under way, and each
+  old row. (`claimedRhythm`, `claimedRhythmFloor`, `patternNote`; tests
+  `testPatternClaimStaysBehindTheFloor`,
+  `HistoryExperienceStopRecordTests.testTheHourChartSkipsOnlyClosingsAlreadyUnderWay`)
+- **Coverage note.** `Recorded since <date>, when Kvotar began watching. An unknown length does
+  not mean zero.` The date is the earliest of the watching date, the first run of the stop record
+  and the first block row, so `nothing yet` never stands beside a row. While the first run is
+  inside the period and something is older than it (the watching date or an old row), the middle
+  sentence says what the older part depended on: `Before <first run's date>, blocks were recorded
+  only while Notify me ▸ Over quota was on.`; on `All`, the latest such first run. With no run yet
+  (a build that has not polled since the update), today's sentence stands: `Recorded since <date>,
+  when Kvotar began watching. Blocks are recorded only while Notify me ▸ Over quota is on. An
+  unknown reset means an unknown lockout, not zero.`, and before any watching `Recorded from the
+  day Kvotar starts watching — nothing yet.` replaces its first sentence. (`coverageNote`,
+  `unknownLengthSentence`, `blocksNeedNotificationsSentence`; tests
+  `HistoryExperienceStopRecordTests.testTheCoverageNoteWithAndWithoutOlderWatching`,
+  `testAFirstPollBlockDatesTheCoverageNote`,
   `HistoryExperienceHardBlocksTests.testNoBlockStateReportsHonestlyWithoutAChart`)
 
 ### Allowance history and the work-per-1% display gate
@@ -945,8 +990,7 @@ recorded account changes. It is context near an event, never a claimed cause.
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| Hard blocks depend on a notification switch | With Over quota notifications off, no block is recorded and History says there were none; the coverage note says so, but nothing records the blocks | Read the stop record instead (Decided 2; [stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)) |
-| A weekly block may show the wrong reset (until verified) | `limitBlock` reads `primaryResetsAtLast` only, and the row's window key is built from the primary window, so a block driven by a spent weekly probably shows the five-hour reset as its lockout end. Unverified | Build a fixture of a block driven by a spent weekly; if confirmed, take the reset of the limit that caused the block |
+| An old weekly row may show the wrong reset (until verified) | Old notification rows only (a recorded stop shows no reset). `limitBlock` reads `primaryResetsAtLast` only, and the row's window key is built from the primary window, so a block driven by a spent weekly probably shows the five-hour reset as its lockout end. Unverified | Build a fixture of a block driven by a spent weekly; if confirmed, take the reset of the limit that caused the block |
 | Stale "Summary · All" comments | `HistoryWindowController.show`, the History block in `AppDelegate`, `AppViewModel.onOpenHistory` and the `HistoryViewModelSelectionTests` header still say an ordinary open lands on Summary · All; it lands on Weekly recap. `HistoryExperience.AllowancePanel` still names a Summary title | Fix with the next change to each file |
 | Dead `HistoryDisplay` helpers | `footer` (the old `evidence from <date>` footer), `changeFootnote` with `providerCutSentence`, `projectRows` and the private `work` have no caller; `ToolReport.evidenceFrom` is read only by the dead `footer`, tests and previews | Delete the helpers; then keep or drop `evidenceFrom` |
 | The window's lifecycle has no test | `HistoryWindowController` (one window, close hides, reload on open and focus, frame autosave) is App-level and checked by hand | Add an App-level test that shows, closes and shows again and asserts one window and a reload each time |

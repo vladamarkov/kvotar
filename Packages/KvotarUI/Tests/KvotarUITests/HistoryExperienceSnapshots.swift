@@ -210,6 +210,34 @@ final class HistoryExperienceSnapshots: XCTestCase {
         snap(belowFloor, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 420,
              name: "fixture-hardblocks-belowfloor-560-light", dir: dir)
 
+        // The stop record (docs/spec/stops-and-plan-check.md): the plan's picture of four rows,
+        // in both appearances, and a first poll that was already a block, before any summary.
+        let record = HXFix.experience([
+            HXFix.tool(.claude, limitBlocks: HXFix.recordBlocks,
+                       watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
+                       days: HXFix.days([0, 500_000, 1_000_000, 200_000, 800_000]),
+                       workByHour: (0..<24).map { $0 >= 9 ? ($0 - 7) * 1_000 : 100 },
+                       firstRunAt: HXFix.now.addingTimeInterval(-27 * 86_400)),
+        ])
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), height: 1000,
+             name: "fixture-hardblocks-record-860-light", dir: dir)
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), height: 1000, dark: true,
+             name: "fixture-hardblocks-record-860-dark", dir: dir)
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             name: "fixture-hardblocks-record-560-light", dir: dir)
+        let firstPoll = HXFix.now.addingTimeInterval(-600)
+        let firstPollBlock = HXFix.experience([
+            HXFix.tool(.claude, sessions: 0, totalTokens: 0, modelTotals: [], modelValues: [],
+                       cacheHit: nil, value: 0,
+                       limitBlocks: [HXFix.recorded([HXFix.closing(
+                           at: firstPoll, length: .stillClosed, underWay: true)])],
+                       firstRunAt: firstPoll),
+        ])
+        snap(firstPollBlock, mode: .hardBlocks, provider: .tool(.claude),
+             name: "fixture-hardblocks-first-poll-860-light", dir: dir)
+        snap(firstPollBlock, mode: .hardBlocks, provider: .tool(.claude), dark: true,
+             name: "fixture-hardblocks-first-poll-860-dark", dir: dir)
+
         // A fresh install has no poll evidence and cannot get any back — the quota mode says so
         // rather than drawing an empty axis.
         snap(empty, mode: .exploreQuota, name: "fixture-quota-fresh-install-860-light", dir: dir)
