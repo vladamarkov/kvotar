@@ -192,22 +192,74 @@ weekly row has a savepoint of its own, apart from the run's. (`SQLiteStore.write
   older build used later, still show, and a block is never counted twice.
 - **Going back to an older build** leaves the runs alone. It adds none, so the time is a gap.
 
-### Credits paying is not the same stop
+### The reader
 
-On Claude, Over quota with usage credits paying means the limit is spent and work goes on, paid
-for. The stop row is still written, because the limit was spent. It is shown as
-`limit spent · continued on usage credits`, it is not counted as a time the developer was
-stopped.
+**Built (Part A1).** `StopReader.stops(runs:now:)` works out one account's stops from its runs, in
+id order. It is pure: nothing it decides is stored. History (Part A2) and the plan check (Part B)
+both read it.
 
-Credits can stop paying, and start again, while the tool stays in Over quota the whole time, so the
-state alone does not show it. Every fresh reading during a stop is checked for it. From the instant
-credits stop paying (their own monthly limit is reached, or they are switched off) the row is an
-ordinary stop and is counted, on the day access closed. If they pay again, access is open again.
+**Access in a run:**
 
-### How long work was held up is not known
+| Run | Access |
+|---|---|
+| Clear | Open |
+| Blocked, credits paying | Open, on credits |
+| Blocked, credits not paying | Closed |
+| Blocked, credits not reported | As in the run before it in the same stop; closed at the start of a stop |
 
-**It is never derived from the time to reset.** A stop at 11 pm with a reset at 4 am held nobody up
-for five hours. Kvotar does not guess it from local activity either.
+**A stop** is an unbroken series of blocked runs, whichever limit holds it: one uninterrupted
+closure counts once. A clear run ends it, for good. Two blocked runs side by side are two stops only
+when **a reopening is proven**, however long or short the time between them:
+
+- every account limit at 100 % before has passed its reset, and is not still at 100 % in the same
+  window; and
+- at least one limit is at 100 % after, and each of those was below 100 % before or is in a new
+  window. A limit absent before, or with no percent, proves nothing.
+
+**Widths.** A secondary with no width is seven days (Claude sends none; its adapter states five hours
+for the primary). A primary with no width stays unknown: it proves no new window and is no 5-hour
+limit. *A new window* starts (its reset less its width) no earlier than the old reset, give or take
+60 s, so a moved deadline is the same window. The monthly limit has no width: a later reset after
+the old one passed is a new window. A missing reset, or a block known only from a signal, proves
+nothing. Without proof it is one stop. A stop is a Spend control stop when any of its runs carries
+the spend-control signal or the monthly limit at 100 %.
+
+**A closing** is a stretch of closed access inside a stop. It starts only where access goes from
+open to closed, or where the stop starts closed. So a first `not paying` after `not reported`
+starts nothing.
+
+- **Its cause** is the account limits at 100 % in its first reading, with their resets, and never
+  changes. The row names the one with the latest reset. With none at 100 % (a flag or a goal alone)
+  it names the monthly limit on a Spend control stop that has one, else the primary window by its
+  width; that counts as no 5-hour day. A 5-hour day is a closing with the five-hour limit in its
+  cause, so one spent while another limit already kept access closed adds none.
+- **Already under way** when no reading showed access open in the 10 minutes before it.
+- **Its length** runs to the first reading with access. It is known when a reading showed access
+  closed at most 10 minutes before that, and every longer gap inside it has one limit at 100 % in
+  the same window on both sides. Otherwise it is unknown, and so is one that ended by a proven
+  reopening nobody read. **Never the reset:** a stop at 11 pm with a reset at 4 am held nobody up
+  for five hours, and Kvotar does not guess it from local activity either.
+- **A clock that went back** (a run that starts before the one before it ended) makes the length of
+  the closing it falls in, or ends, unknown, also when the clock catches up later. It is never proof
+  of 10 minutes or less.
+- **What shows it closed:** a blocked reading with credits not paying. Where no reading of the
+  closing reported credits, any blocked reading will do if a clear one ends it, and none if paying
+  does.
+- **Still closed:** the last run is in it, such a reading is at most 10 minutes old, and the resets
+  of the limits at 100 % **in the last reading**, not those of its cause, have not all passed.
+
+**Credits paying is not a closing.** On Claude, Over quota with usage credits paying means the limit
+is spent and work goes on, paid for. The stop is in the record; with no closing it reads
+`limit spent · continued on usage credits` and is not counted as a time the developer was stopped.
+Credits can stop paying, and start again, inside one stop, so the state alone does not show it:
+from the first reading where they stop (their own monthly limit is reached, or they are switched
+off) access is closed, and a closing starts, on the day access closed. If they pay again, access is
+open again.
+
+**Counting** (Part A2). A period holds each closing that starts in it. A stop with one or more of them
+counts once. Each closing marks its own day, and its length belongs to that day and that recap week.
+
+(`History/StopReader.swift`: `StopReader`; tests `StopReaderTests`)
 
 ### The list of stops in the Plan check window
 
@@ -428,7 +480,7 @@ stopping you`.
   is not carried in, and a rise across a gap that crosses the boundary is left out, so the sum is
   a floor. The sum alone proves a tight week, never a run-out.
 - **Reaching a limit and losing access are two things.** A stop that continued on usage credits is
-  a run-out of its limit and not a stop ([above](#credits-paying-is-not-the-same-stop)).
+  a run-out of its limit and not a stop ([above](#the-reader)).
 - **What a reading proves is one-sided.** One reading at 100 % proves the limit ran out. A low
   reading before a gap proves nothing about how high it went.
 - **Imported past readings enter no calculation:** no peak, sum, mark, rescue, coverage or
@@ -816,7 +868,8 @@ Part A1:
 - `History/ReadingRun.swift`: `ReadingRun`, `RunObservation`, the eight rules
   (`newRunReason(for:)`); `Storage/SQLiteStore+ReadingRuns.swift`: `writeReadingRun`,
   `writeWeeklySeries`, `readReadingRuns`; migration `v32_reading_runs`.
-- Tests: `ReadingRunsTests` (each rule, credits, the stored text, failures),
+- `History/StopReader.swift`: `StopReader.stops(runs:now:)`, the stops, closings and their lengths.
+- Tests: `ReadingRunsTests` (each rule, credits, the stored text, failures), `StopReaderTests`,
   `SQLiteStoreWeeklySeriesTests`, `SQLiteStoreReadingRunsMigrationTests`, `StopObservationTests`,
   `ReadingProvenanceTests`, `ClaudeReadingProvenanceTests`, `CodexReadingProvenanceTests`,
   `PollCoordinatorAccountSwitchTests.testArrivalEvaluatesAtTheInstantItWasWritten`.

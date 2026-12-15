@@ -1,0 +1,325 @@
+import Foundation
+
+/// Works out an account's stops from its runs (docs/spec/stops-and-plan-check.md, "The reader").
+/// Pure: one account's runs in id order, and the time of asking. Nothing it decides is stored, so a
+/// wrong rule here is a code fix and not wrong data. Both History and the plan check read it.
+///
+/// - **A stop** is an unbroken series of blocked runs, whichever limit holds it. A clear run ends it
+///   for good. Two blocked runs side by side are two stops only when a reopening is proven
+///   (`reopeningIsProven`), however long or short the time between them.
+/// - **A closing** is a stretch of closed access inside a stop. Its cause, its start, whether it was
+///   already under way and its length are read from the runs; the length is never the reset.
+public enum StopReader {
+
+    // MARK: What it gives
+
+    public enum Kind: String, Sendable, Equatable {
+        case overQuota = "over_quota"
+        case spendControl = "spend_control"
+    }
+
+    /// Access in one run.
+    public enum Access: Sendable, Equatable {
+        case open
+        case openOnCredits
+        case closed
+    }
+
+    /// One limit at 100 % in a closing's first reading.
+    public struct Limit: Sendable, Equatable {
+        public let slot: String
+        /// The width as read; nil when the provider sent none.
+        public let seconds: Int?
+        /// Unix seconds; nil when the reading had none.
+        public let reset: Int?
+
+        /// The width to reason with: a secondary with none is seven days (Claude states none). A
+        /// primary with none stays unknown, and the monthly limit has no width.
+        public var effectiveSeconds: Int? { StopReader.effectiveWidth(slot: slot, seconds: seconds) }
+        /// The five-hour limit: a primary of 18 000 s.
+        public var isFiveHour: Bool { slot == "primary" && seconds == 18_000 }
+        /// The seven-day limit, in either slot.
+        public var isSevenDay: Bool { slot != "monthly" && effectiveSeconds == 604_800 }
+    }
+
+    public enum Length: Sendable, Equatable {
+        /// Seconds from the closing's first reading to the first reading with access.
+        case known(seconds: Int)
+        /// The last reading is in it, at most 10 minutes old, and not every limit holding it has
+        /// passed its reset.
+        case stillClosed
+        case unknown
+    }
+
+    public struct Closing: Sendable, Equatable {
+        /// Unix seconds: the first reading of closed access.
+        public let startAt: Int
+        /// No reading showed access open in the 10 minutes before it.
+        public let alreadyUnderWay: Bool
+        /// The account limits at 100 % in its first reading, with their resets. Never changes.
+        public let cause: [Limit]
+        /// The limit the row names: the cause's latest reset. With no limit at 100 % (a flag or a
+        /// goal alone), the monthly limit on a Spend control stop that has one, else the primary
+        /// window by its width; `namedFromSignal` is then true, and it counts as no 5-hour day.
+        public let named: Limit?
+        public let namedFromSignal: Bool
+        /// Unix seconds: the first reading with access, when one ended it.
+        public let endedAt: Int?
+        public let length: Length
+
+        /// A day the five-hour limit closed access: the five-hour limit is in its cause.
+        public var isFiveHourClosing: Bool { cause.contains(where: \.isFiveHour) }
+    }
+
+    public struct Stop: Sendable, Equatable {
+        public let kind: Kind
+        /// Unix seconds: the first and the last blocked reading.
+        public let startAt: Int
+        public let lastBlockedAt: Int
+        /// Unix seconds: the first clear reading after it, when one ended it.
+        public let endedAt: Int?
+        /// It ended where a proven reopening started the next stop, with no reading in between.
+        public let endedByReopening: Bool
+        /// The ids of its runs, in order.
+        public let runIDs: [Int64]
+        public let closings: [Closing]
+
+        /// A stop whose access never closed: the limit was spent and work went on, paid for.
+        public var continuedOnCreditsThroughout: Bool { closings.isEmpty }
+    }
+
+    /// Ten minutes: the state's own TTL for a cached reading.
+    public static let freshSeconds = 600
+    static let tolerance = Int(QuotaSnapshot.resetJitterTolerance)
+
+    // MARK: Reading
+
+    public static func stops(runs: [ReadingRun], now: Date) -> [Stop] {
+        let nowSeconds = Int(now.timeIntervalSince1970)
+        // Stops as ranges of run indices, each with what ended it.
+        var groups: [(range: ClosedRange<Int>, clearEnd: Int?, byReopening: Bool)] = []
+        var start: Int?
+        for (index, run) in runs.enumerated() {
+            if !run.blocked {
+                if let s = start {
+                    groups.append((s...(index - 1), index, false))
+                    start = nil
+                }
+                continue
+            }
+            if let s = start, reopeningIsProven(before: runs[index - 1], after: run) {
+                groups.append((s...(index - 1), nil, true))
+                start = index
+            } else if start == nil {
+                start = index
+            }
+        }
+        if let s = start { groups.append((s...(runs.count - 1), nil, false)) }
+
+        // Access per run, in order: not reported takes the run before it in the same stop.
+        var access = runs.map { $0.blocked ? Access.closed : Access.open }
+        for group in groups {
+            var previous: Access?
+            for index in group.range {
+                let run = runs[index]
+                let own: Access?
+                switch run.creditsPaying {
+                case true?: own = .openOnCredits
+                case false?: own = .closed
+                case nil: own = nil
+                }
+                access[index] = own ?? previous ?? .closed
+                previous = access[index]
+            }
+        }
+
+        return groups.map { group in
+            let stopRuns = group.range.map { runs[$0] }
+            let spendControl = stopRuns.contains { run in
+                run.signals.contains(.spendControl)
+                    || run.limits.contains { $0.slot == "monthly"
+                        && ($0.first.isAt100(at: run.firstAt) || $0.last.isAt100(at: run.lastAt)) }
+            }
+            let isLastStop = group.range.upperBound == runs.count - 1
+            var closings: [Closing] = []
+            var index = group.range.lowerBound
+            while index <= group.range.upperBound {
+                guard access[index] == .closed else { index += 1; continue }
+                let first = index
+                var last = index
+                while last + 1 <= group.range.upperBound, access[last + 1] == .closed { last += 1 }
+                // The run that ended it: the next in the stop (open on credits), or the clear run.
+                let end: Int? = last + 1 <= group.range.upperBound ? last + 1 : group.clearEnd
+                closings.append(closing(
+                    runs: runs, access: access, first: first, last: last, end: end,
+                    stillOpenAtEnd: isLastStop && end == nil && !group.byReopening,
+                    spendControl: spendControl, now: nowSeconds))
+                index = last + 1
+            }
+            return Stop(
+                kind: spendControl ? .spendControl : .overQuota,
+                startAt: stopRuns[0].firstAt,
+                lastBlockedAt: stopRuns.last!.lastAt,
+                endedAt: group.clearEnd.map { runs[$0].firstAt },
+                endedByReopening: group.byReopening,
+                runIDs: stopRuns.compactMap(\.id),
+                closings: closings)
+        }
+    }
+
+    // MARK: One closing
+
+    private static func closing(runs: [ReadingRun], access: [Access], first: Int, last: Int,
+                                end: Int?, stillOpenAtEnd: Bool, spendControl: Bool,
+                                now: Int) -> Closing {
+        let start = runs[first]
+        // Already under way: no reading showed access open in the 10 minutes before it.
+        var underWay = true
+        if first > 0, access[first - 1] != .closed {
+            let gap = start.firstAt - runs[first - 1].lastAt
+            underWay = !(gap >= 0 && gap <= freshSeconds)
+        }
+
+        let cause = start.limits
+            .filter { !$0.isModel && $0.first.isAt100(at: start.firstAt) }
+            .map { Limit(slot: $0.slot, seconds: $0.seconds, reset: $0.first.reset) }
+        var named = latestReset(cause)
+        var fromSignal = false
+        if named == nil {
+            fromSignal = true
+            let account = start.limits.filter { !$0.isModel }
+            let pick = (spendControl ? account.first { $0.slot == "monthly" } : nil)
+                ?? account.first { $0.slot == "primary" }
+            named = pick.map { Limit(slot: $0.slot, seconds: $0.seconds, reset: $0.first.reset) }
+        }
+
+        let closed = Array(runs[first...last])
+        let length: Length
+        if let end {
+            length = lengthOfEnded(runs: runs, closed: closed, first: first, end: end)
+        } else if stillOpenAtEnd {
+            length = isStillClosed(closed: closed, now: now) ? .stillClosed : .unknown
+        } else {
+            // Ended by a proven reopening that nobody read.
+            length = .unknown
+        }
+        return Closing(startAt: start.firstAt, alreadyUnderWay: underWay, cause: cause,
+                       named: named, namedFromSignal: fromSignal,
+                       endedAt: end.map { runs[$0].firstAt }, length: length)
+    }
+
+    /// The readings that show access closed: a blocked reading with credits not paying. Where no
+    /// reading of the closing reported credits, any blocked reading will do if a clear one ends it,
+    /// and none if paying does.
+    private static func showingClosed(_ closed: [ReadingRun], endedByClear: Bool?) -> [ReadingRun] {
+        if closed.contains(where: { $0.creditsPaying != nil }) {
+            return closed.filter { $0.creditsPaying == false }
+        }
+        return endedByClear == false ? [] : closed
+    }
+
+    private static func lengthOfEnded(runs: [ReadingRun], closed: [ReadingRun], first: Int,
+                                      end: Int) -> Length {
+        let ending = runs[end]
+        // A clock that went back anywhere from the run before it to the reading that ends it.
+        for index in max(first, 1)...end where runs[index].firstAt < runs[index - 1].lastAt {
+            return .unknown
+        }
+        guard let lastShown = showingClosed(closed, endedByClear: !ending.blocked).last,
+              ending.firstAt - lastShown.lastAt <= freshSeconds else { return .unknown }
+        // Every longer gap inside it has one limit at 100 % in the same window on both sides.
+        for (a, b) in zip(closed, closed.dropFirst()) where b.firstAt - a.lastAt > freshSeconds {
+            guard heldAcross(a, b) else { return .unknown }
+        }
+        return .known(seconds: ending.firstAt - closed[0].firstAt)
+    }
+
+    /// Still closed: such a reading is at most 10 minutes old, and the resets of the limits at
+    /// 100 % in the last reading (not those of its cause) have not all passed.
+    private static func isStillClosed(closed: [ReadingRun], now: Int) -> Bool {
+        guard let lastShown = showingClosed(closed, endedByClear: nil).last,
+              now - lastShown.lastAt <= freshSeconds,
+              let lastRun = closed.last else { return false }
+        let holding = lastRun.accountLimitsAt100(first: false)
+        return holding.contains { limit in
+            guard let reset = limit.last.reset else { return true }
+            return now - reset <= tolerance
+        }
+    }
+
+    // MARK: Windows
+
+    static func effectiveWidth(slot: String, seconds: Int?) -> Int? {
+        if slot == "monthly" { return nil }
+        if let seconds { return seconds }
+        return slot == "secondary" ? 604_800 : nil
+    }
+
+    /// The limit's later reading is in a new window: its start (reset less width) is no earlier
+    /// than the old reset, give or take 60 s, so a moved deadline is the same window. The monthly
+    /// limit has no width: a later reset, once the old one passed, is a new window. A missing reset,
+    /// or a primary with no width, proves nothing.
+    static func isNewWindow(slot: String, seconds: Int?, old: Int?, new: Int?, at: Int) -> Bool {
+        guard let old, let new else { return false }
+        if slot == "monthly" { return new > old + tolerance && at > old + tolerance }
+        guard let width = effectiveWidth(slot: slot, seconds: seconds) else { return false }
+        return new - width >= old - tolerance
+    }
+
+    /// One account limit at 100 % in the same window at the end of `a` and the start of `b`.
+    static func heldAcross(_ a: ReadingRun, _ b: ReadingRun) -> Bool {
+        let after = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
+                               uniquingKeysWith: { x, _ in x })
+        return a.accountLimitsAt100(first: false).contains { limit in
+            guard let later = after[limit.identity], later.first.isAt100(at: b.firstAt),
+                  limit.last.reset != nil, later.first.reset != nil else { return false }
+            return !isNewWindow(slot: limit.slot, seconds: later.seconds ?? limit.seconds,
+                                old: limit.last.reset, new: later.first.reset, at: b.firstAt)
+        }
+    }
+
+    /// Two blocked runs side by side are two stops only when a reopening is proven: every account
+    /// limit at 100 % before has passed its reset and is not still at 100 % in the same window;
+    /// and at least one limit is at 100 % after, each of them below 100 % before or in a new
+    /// window. A block known only from a signal proves nothing.
+    static func reopeningIsProven(before a: ReadingRun, after b: ReadingRun) -> Bool {
+        let spent = a.accountLimitsAt100(first: false)
+        let now = b.accountLimitsAt100(first: true)
+        guard !spent.isEmpty, !now.isEmpty else { return false }
+        let earlier = Dictionary(a.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
+                                 uniquingKeysWith: { x, _ in x })
+        let later = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
+                               uniquingKeysWith: { x, _ in x })
+        for limit in spent {
+            guard let reset = limit.last.reset, b.firstAt > reset + tolerance else { return false }
+            if let same = later[limit.identity], same.first.isAt100(at: b.firstAt),
+               !isNewWindow(slot: limit.slot, seconds: same.seconds ?? limit.seconds,
+                            old: reset, new: same.first.reset, at: b.firstAt) {
+                return false
+            }
+        }
+        for limit in now {
+            guard let before = earlier[limit.identity] else { return false }
+            let wasBelow = before.last.percent.map { $0 < StateEngine.overQuotaUtil } ?? false
+            let newWindow = isNewWindow(slot: limit.slot, seconds: limit.seconds ?? before.seconds,
+                                        old: before.last.reset, new: limit.first.reset,
+                                        at: b.firstAt)
+            guard wasBelow || newWindow else { return false }
+        }
+        return true
+    }
+
+    /// The limit with the latest reset; limits without one come after those with one, the monthly
+    /// limit first, then the weekly, then the primary.
+    static func latestReset(_ limits: [Limit]) -> Limit? {
+        let order = ["monthly": 0, "secondary": 1, "primary": 2]
+        return limits.min { x, y in
+            switch (x.reset, y.reset) {
+            case let (a?, b?): return a != b ? a > b : (order[x.slot] ?? 3) < (order[y.slot] ?? 3)
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return (order[x.slot] ?? 3) < (order[y.slot] ?? 3)
+            }
+        }
+    }
+}
