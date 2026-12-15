@@ -175,6 +175,81 @@ extension SQLiteStore {
         }
     }
 
+    /// The runs History works the stops out from, **one account at a time**: for each account
+    /// the owner condition names, its runs in id order from the last clear run that ended before
+    /// `since`, so a stop that began before the period is read whole, and the reading before a
+    /// closing is there to say whether it was already under way. With no clear run before
+    /// `since`, from the account's first run. Rows that cannot be decoded are skipped.
+    ///
+    /// `owner` given: only exactly that account's runs (nil = none: a run always names one).
+    public func stopRecordRuns(tool: Tool, since: Date,
+                               owner: AccountKey?? = nil) throws -> [[ReadingRun]] {
+        try stopRecordRuns(tool: tool, since: since, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same runs: whose runs `history` says.
+    public func stopRecordRuns(tool: Tool, since: Date,
+                               history: HistoryOwner) throws -> [[ReadingRun]] {
+        try stopRecordRuns(tool: tool, since: since, filter: history.filter)
+    }
+
+    private func stopRecordRuns(tool: Tool, since: Date,
+                                filter: OwnerFilter) throws -> [[ReadingRun]] {
+        let start = Int(since.timeIntervalSince1970)
+        return try withPool { pool in
+            try pool.read { db in
+                let accounts: [String]
+                if let keys = filter.keys {
+                    accounts = keys.compactMap { $0 }
+                } else {
+                    accounts = try String.fetchAll(db, sql: """
+                        SELECT DISTINCT account_key FROM reading_runs WHERE tool = ?
+                        ORDER BY account_key
+                        """, arguments: [tool.rawValue])
+                }
+                return try accounts.map { account in
+                    // Walks the (tool, account, last_at) index back from the period's start.
+                    let anchor = try Int64.fetchOne(db, sql: """
+                        SELECT id FROM reading_runs
+                        WHERE tool = ? AND account_key = ? AND last_at < ? AND blocked = 0
+                        ORDER BY last_at DESC, id DESC LIMIT 1
+                        """, arguments: [tool.rawValue, account, start]) ?? 0
+                    return try Row.fetchAll(db, sql: """
+                        SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? AND id >= ?
+                        ORDER BY id
+                        """, arguments: [tool.rawValue, account, anchor])
+                        .compactMap(ReadingRun.init(row:))
+                }
+                .filter { !$0.isEmpty }
+            }
+        }
+    }
+
+    /// When the stop record begins: the first time of the first run of the accounts the owner
+    /// condition names, or nil before any run.
+    ///
+    /// `owner` given: only exactly that account's runs (nil = none: a run always names one).
+    public func firstRunAt(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
+        try firstRunAt(tool: tool, filter: .exact(owner))
+    }
+
+    /// The History window's read of the same runs: whose runs `history` says.
+    public func firstRunAt(tool: Tool, history: HistoryOwner) throws -> Date? {
+        try firstRunAt(tool: tool, filter: history.filter)
+    }
+
+    private func firstRunAt(tool: Tool, filter: OwnerFilter) throws -> Date? {
+        let arguments: [DatabaseValueConvertible?] = [tool.rawValue] + filter.arguments
+        return try withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT MIN(first_at) FROM reading_runs WHERE tool = ? \(filter.sql)
+                    """, arguments: StatementArguments(arguments))
+                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            }
+        }
+    }
+
     /// Rows that cannot be decoded are skipped.
     static func readingRuns(_ db: Database, tool: Tool, account: AccountKey,
                             since: Date?) throws -> [ReadingRun] {

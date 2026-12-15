@@ -283,8 +283,12 @@ from the first reading where they stop (their own monthly limit is reached, or t
 off) access is closed, and a closing starts, on the day access closed. If they pay again, access is
 open again.
 
-**Counting** (Part A2). A period holds each closing that starts in it. A stop with one or more of them
-counts once. Each closing marks its own day, and its length belongs to that day and that recap week.
+**Counting** (built, Part A2). A period holds each closing that starts in it. A stop with one or more of
+them counts once. Each closing marks its own day, and its length belongs to that day and that recap
+week. Any slice (the period, a day, a recap week) cuts the closings first and then counts stops, and a
+stop with no closing in the slice shows there only if it never closed and began there.
+(`HistoryReport.LimitBlock.sliced(from:until:)`, `HistoryReportReader.recordedBlocks`; tests
+`HistoryStopRecordTests`)
 
 (`History/StopReader.swift`: `StopReader`; tests `StopReaderTests`)
 
@@ -297,7 +301,15 @@ known. A stop that continued on usage credits is listed and marked as such. A ro
 
 ### What changes in History
 
-**Not built yet (Part A2).** History still reads `over_quota` notification rows.
+**Built (Part A2).** The rows, the copy and the coverage note are on the
+[History window](history.md#hard-blocks-read-the-stop-record) page.
+
+- **How History reads the record.** For each account the owner rule names, its runs in id order from
+  the last clear run that ended before the period, so a stop that began earlier is read whole;
+  with no clear run before the period, from the account's first run. `StopReader` works out the
+  stops; History only cuts them to the period, and to a day or a recap week. The report also
+  carries the time of the account's first run, where its record begins.
+  (`SQLiteStore.stopRecordRuns`, `firstRunAt`; `HistoryReportReader.recordedBlocks`)
 
 - **Hard blocks reads the stop record,** so it lists Spend control stops, no longer depends on a
   notification switch, and its coverage note loses the sentence about **Notify me ▸ Over

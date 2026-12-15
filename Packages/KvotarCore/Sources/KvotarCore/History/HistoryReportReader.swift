@@ -108,11 +108,20 @@ public struct HistoryReportReader: Sendable {
         // Events — poll-side evidence, recorded from the day the app starts watching.
         let accountChanges = await accountChanges(tool: tool, from: start, until: end,
                                                   owner: owner)
-        // One read, three uses: the block rows, the Events count/newest date derived from them,
-        // and the strip's blocked days.
+        // The blocks: the stops of the stop record, worked out by `StopReader` one account at a
+        // time, and the old notification rows with no `beside_runs` mark. One list, three uses:
+        // the block rows, the count and newest date derived from them, and the strip's blocked
+        // days, so the three change source together.
         let hits = (try? await store.limitHits(tool: tool, since: start, until: end,
                                                history: owner)) ?? []
-        let limitBlocks = await limitBlocks(tool: tool, hits: hits, owner: owner)
+        let oldBlocks = await limitBlocks(tool: tool, hits: hits, owner: owner)
+        let runs = (try? await store.stopRecordRuns(tool: tool, since: start,
+                                                    history: owner)) ?? []
+        let recorded = runs.flatMap { Self.recordedBlocks(runs: $0, from: start, until: end) }
+        let limitBlocks = (oldBlocks + recorded).enumerated()
+            .sorted { ($0.element.firedAt, $0.offset) < ($1.element.firedAt, $1.offset) }
+            .map(\.element)
+        let firstRunAt = (try? await store.firstRunAt(tool: tool, history: owner)) ?? nil
         let watchingSince = (try? await store.watchingSince(tool: tool, history: owner)) ?? nil
         // Recorded entries into the four critical states (STEP_158 — REV-84 §3.2). The raw
         // string is typed here, the reader being the owning component; an unfamiliar stored
@@ -140,7 +149,8 @@ public struct HistoryReportReader: Sendable {
                                                                    until: end, owner: local)) ?? []
         let days = await dayBuckets(tool: tool, hourly: hourly, hourlyProjects: hourlyProjects,
                                     from: start, until: end, owner: local,
-                                    limitHits: hits.map(\.firedAt), calendar: calendar)
+                                    limitHits: limitBlocks.flatMap(\.markedInstants),
+                                    calendar: calendar)
         let workByHour = Self.hourProfile(hourly: hourly, tool: tool, calendar: calendar)
         // Provider-observed quota windows (STEP_181/186 — REV-93 §4). One bounded series read plus
         // durable discontinuity facts: three types can end a window early, while a recorded width
@@ -178,7 +188,47 @@ public struct HistoryReportReader: Sendable {
             workPerPercent: workPerPercent, days: days, workByHour: workByHour,
             criticalObservations: criticalObservations, modelValues: modelValues,
             quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
-            accountIdentified: owner.accountIdentified)
+            accountIdentified: owner.accountIdentified, firstRunAt: firstRunAt)
+    }
+
+    // MARK: - The stop record (docs/spec/stops-and-plan-check.md, "What changes in History")
+
+    /// One account's stops as History's blocks in `[start, end)`. `StopReader` decides; this only
+    /// cuts. A period holds each closing that starts in it, and a stop with one or more of them
+    /// is one block, cut to those closings. A stop with no closing at all (access stayed open on
+    /// usage credits) is a block when it began in the period. Pure.
+    static func recordedBlocks(runs: [ReadingRun], from start: Date,
+                               until end: Date) -> [HistoryReport.LimitBlock] {
+        let byID = Dictionary(runs.compactMap { run in run.id.map { ($0, run) } },
+                              uniquingKeysWith: { first, _ in first })
+        return StopReader.stops(runs: runs, now: end).compactMap { stop in
+            let closings = stop.closings.map { closing in
+                HistoryReport.LimitBlock.Closing(
+                    startAt: Date(timeIntervalSince1970: TimeInterval(closing.startAt)),
+                    alreadyUnderWay: closing.alreadyUnderWay,
+                    limit: closing.named, length: closing.length)
+            }
+            let firstRun = stop.runIDs.first.flatMap { byID[$0] }
+            let block = HistoryReport.LimitBlock(
+                stopStartedAt: Date(timeIntervalSince1970: TimeInterval(stop.startAt)),
+                closings: closings,
+                limitWhenOpen: firstRun.flatMap { namedLimit($0, kind: stop.kind) })
+            return block.sliced(from: start, until: end)
+        }
+    }
+
+    /// The limit a stop that never closed names: the one spent in its first reading with the
+    /// latest reset, by the reader's own rule; with none spent, the monthly limit on a Spend
+    /// control stop that has one, else the primary window.
+    static func namedLimit(_ run: ReadingRun, kind: StopReader.Kind) -> StopReader.Limit? {
+        let account = run.limits.filter { !$0.isModel }
+        let limit = { (l: ReadingRun.Limit) in
+            StopReader.Limit(slot: l.slot, seconds: l.seconds, reset: l.first.reset)
+        }
+        if let spent = StopReader.latestReset(account.filter(\.spent).map(limit)) { return spent }
+        let pick = (kind == .spendControl ? account.first { $0.slot == "monthly" } : nil)
+            ?? account.first { $0.slot == "primary" }
+        return pick.map(limit)
     }
 
     // MARK: - Weekly limits (STEP_227 — REV-104 §4)

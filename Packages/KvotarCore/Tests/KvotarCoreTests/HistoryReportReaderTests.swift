@@ -57,6 +57,22 @@ final class HistoryReportReaderTests: XCTestCase {
                           recordedAt: anchor.addingTimeInterval(-daysAgo * 86_400), dedupKey: key)
     }
 
+    /// A notification row as a build from before the stop record wrote it: no `beside_runs`
+    /// mark. History shows only such rows; a build with runs marks each row it writes.
+    private func writeOldRow(_ store: SQLiteStore, tool: Tool, eventType: NotificationEventType,
+                             firedAt: Int, windowStart: Int, copyVariant: String?) async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO notification_events
+                        (tool, event_type, fired_at, window_start, copy_variant)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, arguments: [tool.rawValue, eventType.rawValue, firedAt, windowStart,
+                                     copyVariant])
+            }
+        }
+    }
+
     private func makeReader(_ events: [TokenEvent]) async throws -> (HistoryReportReader, SQLiteStore) {
         let store = try SQLiteStore(path: dbPath)
         if !events.isEmpty { try await store.writeTokenEvents(events) }
@@ -374,13 +390,13 @@ final class HistoryReportReaderTests: XCTestCase {
                      .init(eventType: .windowReset, windowType: "weekly", utilizationPct: 12)])
         // Three over_quota fires inside, one outside, one at_risk that must not count.
         for daysAgo in [3.0, 9.0, 25.0, 45.0] {
-            try await store.writeNotificationEvent(
+            try await writeOldRow(store,
                 tool: .codex, eventType: .overQuota,
                 firedAt: Int(now.addingTimeInterval(-daysAgo * day).timeIntervalSince1970),
                 windowStart: Int(now.addingTimeInterval(-daysAgo * day).timeIntervalSince1970) - 60,
                 copyVariant: nil)
         }
-        try await store.writeNotificationEvent(
+        try await writeOldRow(store,
             tool: .codex, eventType: .atRisk,
             firedAt: Int(now.addingTimeInterval(-2 * day).timeIntervalSince1970),
             windowStart: 0, copyVariant: nil)
@@ -519,7 +535,7 @@ final class HistoryReportReaderTests: XCTestCase {
         let cal = calendar("UTC")
         let (reader, store) = try await makeReader([event(key: "a", daysAgo: 1)])
         let hitAt = now.addingTimeInterval(-3 * 86_400)
-        try await store.writeNotificationEvent(
+        try await writeOldRow(store,
             tool: .claude, eventType: .overQuota, firedAt: Int(hitAt.timeIntervalSince1970),
             windowStart: Int(hitAt.timeIntervalSince1970) - 60, copyVariant: nil)
 
@@ -773,7 +789,7 @@ final class HistoryReportReaderTests: XCTestCase {
                   daysAgo: Double(Int(now.timeIntervalSince1970) - (hourStart + 120)) / 86_400,
                   input: 1_000, output: 0),
         ])
-        try await store.writeNotificationEvent(
+        try await writeOldRow(store,
             tool: .claude, eventType: .overQuota, firedAt: fired,
             windowStart: reset - 18_000, copyVariant: "case_3")
         try await store.withPool { pool in

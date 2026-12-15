@@ -33,6 +33,12 @@ public enum StopReader {
         /// Unix seconds; nil when the reading had none.
         public let reset: Int?
 
+        public init(slot: String, seconds: Int?, reset: Int?) {
+            self.slot = slot
+            self.seconds = seconds
+            self.reset = reset
+        }
+
         /// The width to reason with: a secondary with none is seven days (Claude states none). A
         /// primary with none stays unknown, and the monthly limit has no width.
         public var effectiveSeconds: Int? { StopReader.effectiveWidth(slot: slot, seconds: seconds) }

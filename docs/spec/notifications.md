@@ -477,14 +477,15 @@ Inside the engine:
   `testOverQuotaDisabledDropsOverQuota`)
 - **Window changed has no group** and cannot be switched off.
 - **Thresholds, caps, cooldowns and priorities do not change** with the groups.
-- **History reads this page's rows.** Its Hard blocks come from `over_quota` rows in
-  `notification_events` (`SQLiteStore.limitHits`). With the Over quota group off, no row is
-  written, so History shows no blocks; Spend control rows are not read at all ([History window](history.md#hard-blocks-depend-on-the-over-quota-notifications)).
+- **History reads only the old rows of this page.** Its Hard blocks come from the stop record,
+  which no switch touches ([History window](history.md#hard-blocks-read-the-stop-record)), and from
+  the `over_quota` rows in `notification_events` with no `beside_runs` mark
+  (`SQLiteStore.limitHits`). Spend control rows are not read.
 - **Every row this build writes carries `beside_runs` = 1** (`writeNotificationEvent`). The mark
-  says the same block is also in the record of runs, which no switch touches
-  ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)). Once History
-  reads the runs (Part A2), it shows an `over_quota` row only when the mark is empty: rows from
-  before the update, and from an older build used later. A banner from a build with runs, also one
+  says the same block is also in the record of runs
+  ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)). History shows an
+  `over_quota` row only when the mark is empty: rows from before the update, and from an older
+  build used later. A banner from a build with runs, also one
   sent at launch from a stored reading, never adds a row there, and such a row is never evidence
   for the plan check. An older build used after the update writes unmarked rows, sends no Spend
   control block and none while its notifications are off.
@@ -691,7 +692,6 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 | `dismissed_at` means opened or dismissed | Any response marks the row; the column name and the record say "dismissed" | Keep the behaviour (an opened notice was seen); say "acknowledged" in the next comment touching `markDismissed` and in [storage](storage.md#tables-by-purpose) |
 | No *Window has reset* across a relaunch | Rollover detection is in memory, so a reset while Kvotar was not running sends nothing | Accept and keep, or persist the last reset per tool; owner's call |
 | Red line reached unannounced, then relaunch | "Reached" is remembered across a relaunch only through event 9's key. If the group was off (or a block came first), the app relaunched and the provider lowered the reading in the same week, an early step could follow | Accepted in the record; no such sequence observed. Persist "reached" if one is |
-| History blocks depend on a switch | `limitHits` reads `over_quota` rows only, so the Over quota group off means no blocks in History, and Spend control blocks never appear | Ruled 2026-12-04: History reads its own stop record, which no switch touches ([stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)). The record and the row mark are built (Part A1); History reading them is not (Part A2) |
 | A capped notice may repeat in the window of the update | Per-window caps count `notification_events` per account, and rows sent before the update name no account; the carry covers the block, nearly-spent, weekly step and pre-reset notices only, so At risk, Bad timing, Spend control or Fast burn sent in the window of the update can be sent once more in that window | Accept (once, at the update) or carry the window's capped rows too |
 | An arrival on a blocked account is silent | The first poll after a switch sends nothing, also when the account arrived at is already blocked; the block shows in the popover and the menu bar ([Accounts](#accounts)) | Proposal, only if the silence hides something: a block notification on arrival |
 | Duplicate thresholds | `NotificationEngine.fastBurnDeltaPct` (20) and `offMachineDeltaPct` (2) copy `StateEngine`'s constants of the same meaning | Point the engine at the `StateEngine` constants with its next change |

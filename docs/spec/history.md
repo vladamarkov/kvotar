@@ -746,21 +746,31 @@ time: `By day` (the default), `By week`, `30-day breakdown`.
 
 Answers: *what happened when access stopped?* (`hardBlocksPage`)
 
-### Hard blocks depend on the Over quota notifications
+### Hard blocks read the stop record
 
-A recorded block is an `over_quota` row of `notification_events`, read by `SQLiteStore.limitHits`.
-Nothing else in History records a block. The notification engine drops a switched-off group
-before it fires, writing no row, so **with Notify me ▸ Over quota switched off, Hard blocks stays
-empty**: `No recorded hard blocks in the last 30 days.`, no consequence card, hour chart or
-pattern note; no day-strip dots and no block rows in an Explore usage day; no `Recorded block`
-link in an Explore quota detail; no block lead and no *Next week* action in the recap; and a tool
-with nothing else recorded counts as blank (`isBlank` reads `limitHitCount`). Blocks while the switch was off never appear later. A row is
-written before delivery, so a denied macOS permission or Focus does not have this effect; only the
-switch does. How many rows a block writes (one per window, one per block episode) is
-[notifications](notifications.md)'s rule. Explore quota is unaffected: its `hit the limit` comes from the
-provider's readings. (`SQLiteStore+History.swift`: `limitHits`; `NotificationEngine.evaluateCycle`,
-`fire`; `NotificationGroup`; test `NotificationGroupTests.testOverQuotaDisabledDropsOverQuota`.
-Whether History should keep its own record: it will, Decided 2.)
+A block comes from one of two sources, read together into one list
+(`HistoryReport.ToolReport.limitBlocks`):
+
+- **A stop of the stop record.** Kvotar keeps a record of runs of readings, and `StopReader` works
+  out the stops from it ([stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)).
+  It does not depend on any notification switch, and it holds Spend control stops as well as Over
+  quota ones. History reads the account it shows, by the owner rule its other quota rows follow,
+  and only cuts the stops to the period: a stop is a block in the period when one of its closings
+  starts there, and the block keeps only those closings; a stop that never closed (access went on,
+  paid for by usage credits) is a block where it began. (`SQLiteStore.stopRecordRuns`,
+  `HistoryReportReader.recordedBlocks`, `HistoryReport.LimitBlock.sliced(from:until:)`)
+- **An old notification row.** An `over_quota` row of `notification_events` with no `beside_runs`
+  mark: one written before the record began, or by an older build used later. A row a build with
+  runs writes is never read, so a block is never counted twice
+  ([notifications](notifications.md)). Its reset is recovered from the hourly summaries as before.
+  (`SQLiteStore.limitHits`)
+
+**What counts.** Every old row, and every recorded stop with a closing in the slice; a stop that
+continued on usage credits throughout is listed and counted nowhere. The count, the last block's
+date and the blocked days are read off the same list (`countedBlocks`, `limitHitCount`,
+`lastLimitHitAt`, `Day.hitLimit`), so they change source together. Each closing marks the day it
+started; an old row marks its own. Any slice (a day, a recap week) cuts the closings first, then
+counts stops. (tests `HistoryStopRecordTests`)
 
 ### A block is a window, a clock and a lockout
 

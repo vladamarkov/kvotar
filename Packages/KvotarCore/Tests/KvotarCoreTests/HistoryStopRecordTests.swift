@@ -1,0 +1,323 @@
+import XCTest
+import GRDB
+@testable import KvotarCore
+
+/// History reading the stop record (docs/spec/stops-and-plan-check.md, "What changes in History").
+/// Synthetic readings go through the real poll writer, then the real History reader: the stops are
+/// `StopReader`'s, and History only cuts them to the period, a day or a week.
+final class HistoryStopRecordTests: XCTestCase {
+
+    /// Sunday 2027-01-17 00:00 UTC.
+    private let sunday = Date(timeIntervalSince1970: 1_800_144_000)
+    private var monday: Date { sunday.addingTimeInterval(86_400) }
+    /// Wednesday 2027-01-20 12:00 UTC.
+    private var wednesday: Date { sunday.addingTimeInterval(3.5 * 86_400) }
+    private let minute: TimeInterval = 60
+    private let claudeKey = AccountKey(rawValue: "claude:synthetic-a")
+    private let codexKey = AccountKey(rawValue: "codex:synthetic-a")
+
+    private var dbPath: String!
+    private var store: SQLiteStore!
+
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        return calendar
+    }
+
+    override func setUpWithError() throws {
+        dbPath = NSTemporaryDirectory().appending("kvotar-history-stops-\(UUID().uuidString).db")
+        store = try SQLiteStore(path: dbPath)
+    }
+
+    override func tearDown() {
+        store = nil
+        for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
+    }
+
+    private func makeReader() throws -> HistoryReportReader {
+        let table = PricingTable(
+            version: "1.0.0", updated: "2026-06-08", models: [:],
+            fallback: Dictionary(uniqueKeysWithValues: Tool.allCases.map {
+                ($0.rawValue, ModelPricing(inputPerMtok: 2.00, outputPerMtok: 8.00,
+                                           cacheCreationPerMtok: 0.50, cacheReadPerMtok: 0.50))
+            }))
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("history-stops-pricing-\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(table).write(to: dir.appendingPathComponent("pricing.json"))
+        let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: dir)))
+        return HistoryReportReader(store: store, valueEngine: engine)
+    }
+
+    private func report(_ tool: Tool, now: Date) async throws -> HistoryReport.ToolReport {
+        let reader = try makeReader()
+        let report = await reader.report(now: now, calendar: utc)
+        return try XCTUnwrap(report.tools.first { $0.tool == tool })
+    }
+
+    // MARK: Readings
+
+    private enum Credits { case on, off }
+
+    /// A Claude reading: the weekly at `weekly` %, its reset fixed at `weeklyReset`, the five-hour
+    /// window at 40 % with a reset of its own; usage credits on (paying once a limit is spent)
+    /// or off.
+    private func claudeReading(weekly: Double, weeklyReset: Date, five: Double = 40,
+                        fiveReset: Date? = nil, credits: Credits = .on,
+                        account: AccountKey? = nil) -> QuotaSnapshot {
+        let extra: ExtraUsage
+        switch credits {
+        case .on: extra = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10,
+                                     currency: "USD", currencyExponent: 2)
+        case .off: extra = ExtraUsage(isEnabled: false, currency: "USD", currencyExponent: 2)
+        }
+        return QuotaSnapshot(
+            tool: .claude, primaryUsedPct: five,
+            primaryResetsAt: fiveReset ?? weeklyReset.addingTimeInterval(-86_400),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: weekly,
+            secondaryResetsAt: weeklyReset, secondaryWindowSeconds: nil,
+            rateLimitReached: weekly >= 100 || five >= 100, extraUsage: extra,
+            accountKey: account ?? claudeKey)
+    }
+
+    /// Polls every two minutes from `from` up to and including `to`.
+    private func poll(_ snapshot: QuotaSnapshot, from: Date, to: Date? = nil) async throws {
+        var at = from
+        repeat {
+            try await store.writePoll(snapshot: snapshot, now: at)
+            at = at.addingTimeInterval(120)
+        } while at <= (to ?? from)
+    }
+
+    /// Sunday 23:30 to 23:50 closed, then on usage credits across midnight, then closed again
+    /// on Monday from 1:00. `endsAt` nil leaves the second closing open.
+    private func sundayAndMonday(endsAt: Date?) async throws {
+        let reset = monday.addingTimeInterval(3 * 86_400)
+        try await poll(claudeReading(weekly: 90, weeklyReset: reset),
+                       from: monday.addingTimeInterval(-60 * minute),
+                       to: monday.addingTimeInterval(-32 * minute))
+        try await poll(claudeReading(weekly: 100, weeklyReset: reset, credits: .off),
+                       from: monday.addingTimeInterval(-30 * minute),
+                       to: monday.addingTimeInterval(-12 * minute))
+        try await poll(claudeReading(weekly: 100, weeklyReset: reset),
+                       from: monday.addingTimeInterval(-10 * minute),
+                       to: monday.addingTimeInterval(58 * minute))
+        let secondEnd = endsAt ?? monday.addingTimeInterval(88 * minute)
+        try await poll(claudeReading(weekly: 100, weeklyReset: reset, credits: .off),
+                       from: monday.addingTimeInterval(60 * minute),
+                       to: secondEnd.addingTimeInterval(-2 * minute))
+        if let endsAt {
+            try await poll(claudeReading(weekly: 30, weeklyReset: reset.addingTimeInterval(86_400)),
+                           from: endsAt, to: endsAt.addingTimeInterval(10 * minute))
+        }
+    }
+
+    // MARK: Days and periods
+
+    /// One stop, two closings: Sunday 20 minutes, Monday 40 minutes. One block; each closing
+    /// marks its own day, and each recap week gets its own length.
+    func testOneStopClosingOnSundayAndMondayIsOneBlockOnTwoDays() async throws {
+        let sundayClosing = monday.addingTimeInterval(-30 * minute)
+        try await sundayAndMonday(endsAt: monday.addingTimeInterval(100 * minute))
+        let claude = try await report(.claude, now: wednesday)
+
+        XCTAssertEqual(claude.limitBlocks.count, 1)
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertTrue(block.isRecorded)
+        XCTAssertEqual(block.closings.map(\.startAt),
+                       [sundayClosing, monday.addingTimeInterval(60 * minute)])
+        XCTAssertEqual(block.firedAt, sundayClosing, "the row stands at its first closing")
+        XCTAssertEqual(block.closings.map(\.length), [.known(seconds: 1_200),
+                                                       .known(seconds: 2_400)])
+        XCTAssertEqual(block.closedSeconds, 3_600)
+        XCTAssertEqual(block.limit?.slot, "secondary", "the weekly held it")
+        XCTAssertEqual(block.windowSeconds, 604_800, "a secondary with no width is seven days")
+        XCTAssertEqual(block.closings.map(\.alreadyUnderWay), [false, false])
+        XCTAssertEqual(claude.limitHitCount, 1, "one stop counts once")
+        XCTAssertEqual(claude.lastLimitHitAt, monday.addingTimeInterval(60 * minute))
+        XCTAssertEqual(claude.days.filter(\.hitLimit).map(\.start),
+                       [sunday, monday])
+
+        // The recap weeks, Monday to Sunday: each slices the closings first, then counts.
+        let lastWeek = try XCTUnwrap(block.sliced(from: monday.addingTimeInterval(-7 * 86_400),
+                                                  until: monday))
+        XCTAssertEqual(lastWeek.closedSeconds, 1_200)
+        let thisWeek = try XCTUnwrap(block.sliced(from: monday,
+                                                  until: monday.addingTimeInterval(7 * 86_400)))
+        XCTAssertEqual(thisWeek.closedSeconds, 2_400)
+        XCTAssertEqual(thisWeek.firedAt, monday.addingTimeInterval(60 * minute))
+        XCTAssertNil(block.sliced(from: monday.addingTimeInterval(86_400),
+                                  until: monday.addingTimeInterval(2 * 86_400)),
+                     "a day with none of its closings has no block")
+    }
+
+    /// The same stop with Monday's closing still under way: Sunday keeps its 20 minutes, Monday
+    /// is still closed, and the whole has no length yet.
+    func testTheSecondClosingStillClosed() async throws {
+        try await sundayAndMonday(endsAt: nil)
+        let claude = try await report(.claude, now: monday.addingTimeInterval(89 * minute))
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertEqual(claude.limitBlocks.count, 1)
+        XCTAssertEqual(block.closings.map(\.length), [.known(seconds: 1_200), .stillClosed])
+        XCTAssertTrue(block.isStillClosed)
+        XCTAssertNil(block.closedSeconds, "a closing still under way has no length")
+        let lastWeek = try XCTUnwrap(block.sliced(from: monday.addingTimeInterval(-7 * 86_400),
+                                                  until: monday))
+        XCTAssertEqual(lastWeek.closedSeconds, 1_200)
+        XCTAssertFalse(lastWeek.isStillClosed)
+        let thisWeek = try XCTUnwrap(block.sliced(from: monday,
+                                                  until: monday.addingTimeInterval(7 * 86_400)))
+        XCTAssertTrue(thisWeek.isStillClosed)
+    }
+
+    /// A stop that began before the period and closed twice inside it: one block, at its first
+    /// closing in the period, with those two closings and nothing from before.
+    func testAStopFromBeforeThePeriodClosingTwiceInsideIt() async throws {
+        let now = wednesday
+        let reset = now.addingTimeInterval(2 * 86_400)
+        let day: TimeInterval = 86_400
+        func closing(at start: Date, for length: TimeInterval) async throws {
+            try await poll(claudeReading(weekly: 100, weeklyReset: reset),
+                           from: start.addingTimeInterval(-10 * minute),
+                           to: start.addingTimeInterval(-2 * minute))
+            try await poll(claudeReading(weekly: 100, weeklyReset: reset, credits: .off),
+                           from: start, to: start.addingTimeInterval(length - 2 * minute))
+            try await poll(claudeReading(weekly: 100, weeklyReset: reset),
+                           from: start.addingTimeInterval(length),
+                           to: start.addingTimeInterval(length + 10 * minute))
+        }
+        try await poll(claudeReading(weekly: 80, weeklyReset: reset),
+                       from: now.addingTimeInterval(-32 * day - 20 * minute))
+        try await closing(at: now.addingTimeInterval(-32 * day), for: 15 * minute)
+        try await closing(at: now.addingTimeInterval(-5 * day), for: 30 * minute)
+        try await closing(at: now.addingTimeInterval(-2 * day), for: 20 * minute)
+        try await poll(claudeReading(weekly: 10, weeklyReset: reset.addingTimeInterval(7 * day)),
+                       from: now.addingTimeInterval(-1 * day))
+
+        let claude = try await report(.claude, now: now)
+        XCTAssertEqual(claude.limitBlocks.count, 1)
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertEqual(block.stopStartedAt, now.addingTimeInterval(-32 * day - 10 * minute))
+        XCTAssertEqual(block.firedAt, now.addingTimeInterval(-5 * day))
+        XCTAssertEqual(block.closings.count, 2, "the closing before the period is not in it")
+        XCTAssertEqual(block.closedSeconds, 50 * 60)
+        XCTAssertEqual(claude.limitHitCount, 1)
+        XCTAssertEqual(claude.days.filter(\.hitLimit).count, 2)
+    }
+
+    // MARK: The first poll is a block
+
+    /// A first poll that is already blocked is a block, before any hourly summary exists: the
+    /// record begins with that run, and nothing waits for the summaries.
+    func testTheFirstPollIsABlock() async throws {
+        let now = wednesday
+        let first = now.addingTimeInterval(-60)
+        let blocked = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 100, primaryResetsAt: now.addingTimeInterval(3_600),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 30,
+            secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+            secondaryWindowSeconds: 604_800, rateLimitReached: true, accountKey: codexKey)
+        try await store.writePoll(snapshot: blocked, now: first)
+
+        let codex = try await report(.codex, now: now)
+        XCTAssertNil(codex.watchingSince, "no hourly summary yet")
+        XCTAssertEqual(codex.firstRunAt, first)
+        XCTAssertEqual(codex.limitBlocks.count, 1)
+        let block = try XCTUnwrap(codex.limitBlocks.first)
+        XCTAssertEqual(block.firedAt, first)
+        XCTAssertEqual(block.closings.first?.alreadyUnderWay, true,
+                       "no reading showed access open before it")
+        XCTAssertEqual(block.closings.first?.length, .stillClosed)
+        XCTAssertEqual(block.windowSeconds, 18_000)
+        XCTAssertEqual(codex.limitHitCount, 1)
+        XCTAssertEqual(codex.days.filter(\.hitLimit).map(\.start), [utc.startOfDay(for: now)])
+    }
+
+    // MARK: On usage credits throughout
+
+    /// A stop whose access never closed is listed, and is in neither the count nor the days.
+    func testAStopOnUsageCreditsThroughoutIsListedAndNotCounted() async throws {
+        let now = wednesday
+        let fiveReset = now.addingTimeInterval(-2 * 3_600)
+        let weeklyReset = now.addingTimeInterval(3 * 86_400)
+        try await poll(claudeReading(weekly: 50, weeklyReset: weeklyReset, five: 70,
+                              fiveReset: fiveReset),
+                       from: now.addingTimeInterval(-5 * 3_600))
+        try await poll(claudeReading(weekly: 50, weeklyReset: weeklyReset, five: 100,
+                              fiveReset: fiveReset),
+                       from: now.addingTimeInterval(-4 * 3_600),
+                       to: now.addingTimeInterval(-3 * 3_600))
+        try await poll(claudeReading(weekly: 52, weeklyReset: weeklyReset, five: 0,
+                              fiveReset: fiveReset.addingTimeInterval(18_000)),
+                       from: now.addingTimeInterval(-2 * 3_600 + 120))
+
+        let claude = try await report(.claude, now: now)
+        XCTAssertEqual(claude.limitBlocks.count, 1)
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertTrue(block.continuedOnCredits)
+        XCTAssertEqual(block.firedAt, now.addingTimeInterval(-4 * 3_600))
+        XCTAssertEqual(block.limit?.slot, "primary")
+        XCTAssertEqual(block.windowSeconds, 18_000)
+        XCTAssertEqual(claude.limitHitCount, 0)
+        XCTAssertNil(claude.lastLimitHitAt)
+        XCTAssertTrue(claude.days.allSatisfy { !$0.hitLimit })
+    }
+
+    // MARK: Old rows
+
+    /// Only rows with no mark show: one an older build wrote 8 minutes after a clear run does,
+    /// one a build with runs wrote never does.
+    func testOnlyUnmarkedNotificationRowsShow() async throws {
+        let now = wednesday
+        let clearAt = now.addingTimeInterval(-3 * 3_600)
+        try await poll(claudeReading(weekly: 30, weeklyReset: now.addingTimeInterval(86_400)),
+                       from: clearAt)
+        let older = Int(clearAt.timeIntervalSince1970) + 8 * 60
+        let key = claudeKey.rawValue
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO notification_events (tool, event_type, fired_at, window_start,
+                                                     account_key)
+                    VALUES ('claude', 'over_quota', ?, ?, ?)
+                    """, arguments: [older, older - 60, key])
+            }
+        }
+        // A banner from a build with runs, here at launch from a stored reading: marked.
+        try await store.writeNotificationEvent(
+            tool: .claude, eventType: .overQuota, firedAt: older + 3_600,
+            windowStart: older + 3_000, copyVariant: nil, account: claudeKey)
+
+        let hits = try await store.limitHits(tool: .claude, since: now.addingTimeInterval(-86_400),
+                                             until: now)
+        XCTAssertEqual(hits.map { Int($0.firedAt.timeIntervalSince1970) }, [older])
+        let claude = try await report(.claude, now: now)
+        XCTAssertEqual(claude.limitBlocks.count, 1)
+        XCTAssertEqual(claude.limitBlocks.first?.isRecorded, false)
+        XCTAssertEqual(claude.limitHitCount, 1)
+
+        // The same after retention.
+        try await store.runRetentionCleanup()
+        let again = try await report(.claude, now: now)
+        XCTAssertEqual(again.limitBlocks, claude.limitBlocks)
+    }
+
+    // MARK: Whose stops
+
+    /// History shows the stops of the account it shows: another account's are never read.
+    func testAnotherAccountsStopsAreNotShown() async throws {
+        let now = wednesday
+        let other = AccountKey(rawValue: "claude:synthetic-b")
+        let reset = now.addingTimeInterval(86_400)
+        try await poll(claudeReading(weekly: 100, weeklyReset: reset, credits: .off, account: other),
+                       from: now.addingTimeInterval(-3 * 3_600),
+                       to: now.addingTimeInterval(-2 * 3_600))
+        // The live account is the last one polled.
+        try await poll(claudeReading(weekly: 20, weeklyReset: reset),
+                       from: now.addingTimeInterval(-30 * minute))
+        let claude = try await report(.claude, now: now)
+        XCTAssertTrue(claude.limitBlocks.isEmpty)
+        XCTAssertEqual(claude.firstRunAt, now.addingTimeInterval(-30 * minute))
+    }
+}
