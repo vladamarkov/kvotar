@@ -447,7 +447,8 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
 - **A limit that went on by credits and a monthly limit reached once** have no rule of their own
   and fall to rule 16, which names them.
 - **`Your weekly allowance held` needs the four weeks watched, with no weekly run-out or rescue.**
-  Otherwise the sentence is left out.
+  Where one of the four weeks ran out, the sentence is `Your weekly limit also ran out once.`
+  Otherwise it is left out. A request follows the same check.
 - **`Your other limits still had room` needs a reading of each, below 100 %, at each of the
   times counted.** A missing reading is not room. The evidence and the suggestion use the same
   check.
