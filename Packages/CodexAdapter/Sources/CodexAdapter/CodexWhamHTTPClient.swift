@@ -22,12 +22,16 @@ public struct CodexWhamHTTPClient: CodexWhamClient {
     /// redirect. Its replies never reach the capture folder.
     private let historyFetcher: CodexHTTPFetcher
     private let tokenProvider: CodexTokenProvider
+    /// Dates the reply when it comes back.
+    private let clock: @Sendable () -> Date
 
     public init(
         fetcher: CodexHTTPFetcher = CodexURLSessionFetcher(),
         historyFetcher: CodexHTTPFetcher = CodexURLSessionFetcher.noRedirects(),
-        tokenProvider: CodexTokenProvider = CodexAuthFileReader()
+        tokenProvider: CodexTokenProvider = CodexAuthFileReader(),
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.clock = clock
         self.fetcher = fetcher
         self.historyFetcher = historyFetcher
         self.tokenProvider = tokenProvider
@@ -56,6 +60,7 @@ public struct CodexWhamHTTPClient: CodexWhamClient {
         }
 
         let (data, response) = try await fetcher.get(Self.usageURL, headers: headers)
+        let receivedAt = clock()
         try checkStatus(response, data: data, token: credential.accessToken)
 
         let usage: CodexWhamUsage
@@ -67,7 +72,8 @@ public struct CodexWhamHTTPClient: CodexWhamClient {
 
         return CodexWhamResult(usage: usage, headers: Self.parseRateLimitHeaders(response),
                                sentWorkspaceId: credential.accountId,
-                               sentFingerprint: read.file.fingerprint)
+                               sentFingerprint: read.file.fingerprint,
+                               receivedAt: receivedAt)
     }
 
     // MARK: - The weekly history request

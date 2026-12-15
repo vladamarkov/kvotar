@@ -440,8 +440,11 @@ stopping you`.
   keeps every plan reading of its polls, one per source (`claude_profile`, `claude_credential`,
   `codex_account`, `codex_rate_limits`, `codex_web`): the plan word, the tier and seat fields
   where the provider sends them, and when the provider's answer was read, first and last
-  ([Claude account](claude-account.md), [Codex account](codex-account.md)). A Claude profile reused
-  from memory keeps its old time. Never an organization's name or id, never the token. A value over
+  ([Claude account](claude-account.md), [Codex account](codex-account.md)). Each answer is dated
+  when it came back, not when it was asked for or when the reading was put together: Codex's two
+  app-server replies keep a time each, and the web reply its own. Claude's credential is dated when
+  it was read, also when it is read again after a refused usage call. A Claude profile reused from
+  memory keeps the time its answer came back. Never an organization's name or id, never the token. A value over
   1,000 characters is left out and named; nothing is cut. The limits that came with the same reading
   are beside it in the run. The hourly quota summary still keeps one reduced plan word.
 - **The plan is identified from all its fields together.** A tier string alone is not enough: an

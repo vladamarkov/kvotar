@@ -71,6 +71,8 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
         var rotateTo: ClaudeCredential?
         /// Seconds the resolver's clock runs past `appNow`.
         var clockOffset: TimeInterval = 0
+        /// Seconds the clock moves while a profile call is answered.
+        var profileTakes: TimeInterval = 0
     }
     private var state = State()
     func change(_ body: (inout State) -> Void) { lock.withLock { body(&state) } }
@@ -115,6 +117,7 @@ private final class AppFixture: ClaudeTokenProvider, HTTPFetcher, @unchecked Sen
             state.requests.append((url.path, token))
             if url.path.hasSuffix("profile") {
                 if state.changeDuringProfile { state.unchanged = false }
+                state.clockOffset += state.profileTakes
                 let org = token.contains("synthetic-cli") ? state.cliOrg : state.profileOrg
                 return json(["account": ["uuid": appAccount.uuidString, "email": "fixture@example.invalid", "has_claude_pro": false],
                              "organization": ["uuid": org.uuidString]])
@@ -530,6 +533,29 @@ final class ClaudeAppSourceTests: XCTestCase {
         fixture.change { $0.keyResult = .password(password) }
         await restarted.connect()
         XCTAssertEqual(fixture.value(\.keyReads), [true, true])
+    }
+
+    /// A verified profile is dated when its answer came back, not when it was asked for, on every
+    /// path: Connect, a relaunch that verifies again, and Claude Code's own credential. Reuse from
+    /// memory keeps that time.
+    func testAVerifiedProfileIsDatedWhenItsAnswerCameBack() async throws {
+        func profileReadAt(_ resolved: ClaudeSourceResolver.Resolved?) -> Date? { resolved?.profileReadAt }
+        let fixture = AppFixture()
+        fixture.change { $0.profileTakes = 2 }
+        let resolver = fixture.resolver()
+        await resolver.connect()
+        let connected = try await resolver.resolve()
+        XCTAssertEqual(profileReadAt(connected), appNow + 2, "Connect")
+
+        let relaunched = try await fixture.resolver().resolve()
+        XCTAssertEqual(profileReadAt(relaunched), appNow + 4, "a relaunch verifies again")
+        let reused = try await resolver.resolve()
+        XCTAssertEqual(profileReadAt(reused), appNow + 2, "reused from memory")
+
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: 9e12)) }
+        let code = try await resolver.resolve()
+        XCTAssertEqual(code?.source, .oauth)
+        XCTAssertEqual(profileReadAt(code), appNow + 6, "Claude Code's credential")
     }
 
     func testRelaunchUsesSuppressedReadAndRemembersRevokedGrant() async throws {

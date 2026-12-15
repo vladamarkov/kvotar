@@ -107,6 +107,47 @@ final class CodexReadingProvenanceTests: XCTestCase {
         XCTAssertFalse(words(other).contains { $0.hasPrefix("codex_web") })
     }
 
+    // MARK: When each answer came back
+
+    /// Two replies either side of an hour boundary keep their own times: two plan words in two
+    /// hours are not a disagreement within one.
+    func testEachReplyIsDatedWhenItCameBack() async throws {
+        let account = Date(timeIntervalSince1970: 1_800_003_599)          // 09:59:59
+        let limits = Date(timeIntervalSince1970: 1_800_003_601)           // 10:00:01
+        let rpc = ScriptedCodexRPC(try rpcReply("account_read_personal", "ratelimits_personal"))
+        rpc.receivedAt = CodexRPCReceipt(account: account, rateLimits: limits)
+        let snap = try await personal(rpc, FakeWhamClient.failing(AccountAdapterError.reauthRequired))
+            .fetchQuotaSnapshot()
+        XCTAssertEqual(snap.provenance.plans.map(\.readAt), [account, limits])
+    }
+
+    /// The web reply is dated when it came back, also through the supplement.
+    func testTheWebReplyIsDatedWhenItCameBack() async throws {
+        let at = Date(timeIntervalSince1970: 1_800_003_601)
+        var web = try whamReply("wham_personal", sent: SyntheticAccount.personal)
+        web.receivedAt = at
+        let viaWeb = try await personal(FakeCodexRPC.failing(), FakeWhamClient(result: .success(web)))
+            .fetchQuotaSnapshot()
+        XCTAssertEqual(viaWeb.provenance.plans.map(\.readAt), [at])
+
+        let owned: (String) -> String = { json in
+            json.replacingOccurrences(
+                of: "{", with: """
+                {"userId": "user-fixture", "accountId": "acct-fixture",
+                 "workspaceRouting": {"chatgptAccountId": "acct-fixture"},
+                """, range: json.range(of: "{"))
+        }
+        var supplement = try whamReply("wham_monthly_limit_enterprise")
+        supplement.receivedAt = at
+        let merged = try await CodexAccountAdapter(
+            rpc: ScriptedCodexRPC(try rpcReply("account_read_healthy_enterprise",
+                                               "ratelimits_null_window_enterprise", edit: owned)),
+            wham: FakeWhamClient(result: .success(supplement)),
+            auth: ScriptedCodexAuth(ScriptedCodexAuth.present(workspace: "acct-fixture")),
+            metadataReader: Self.noGoals).fetchQuotaSnapshot()
+        XCTAssertEqual(merged.provenance.plans.first { $0.source == .codexWeb }?.readAt, at)
+    }
+
     // MARK: Signals
 
     func testTheProviderFlagIsASignalOnBothTransports() async throws {

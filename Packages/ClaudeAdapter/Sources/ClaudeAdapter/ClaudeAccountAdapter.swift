@@ -187,7 +187,10 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func resolveCredential() async throws -> ClaudeSourceResolver.Resolved? {
         if let sourceResolver { return try await sourceResolver.resolve() }
-        return try tokenProvider.credential().map { .init(credential: $0, source: .oauth, profile: nil) }
+        let credential = try tokenProvider.credential()
+        let readAt = now()
+        return credential.map { .init(credential: $0, source: .oauth, profile: nil,
+                                      credentialReadAt: readAt) }
     }
 
     // MARK: - AccountAdapter
@@ -236,6 +239,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         }
 
         var token = credential.accessToken
+        // When the credential this poll uses was read: its plan field is dated by it.
+        var credentialReadAt = resolved?.credentialReadAt ?? now()
 
         var (data, response) = try await fetcher.get(
             Self.usageURL,
@@ -254,6 +259,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             resolved = fresh
             credential = fresh.credential
             token = fresh.credential.accessToken
+            credentialReadAt = fresh.credentialReadAt ?? credentialReadAt
             Logger.info("Claude usage 401/403 with a rotated token on disk — retrying once after re-read",
                         component: .claudeAccountAdapter)
             (data, response) = try await fetcher.get(
@@ -485,12 +491,12 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             // window's jitter itself, and the steadied value above can hide a reported one.
             reportedSecondaryResetsAt: parsedSecondaryReset,
             // The plan as each source sent it: the owner's profile, with the time it was read,
-            // and the credential's `subscriptionType`, read again at every poll. No reached
+            // and the credential's `subscriptionType`, dated when this poll read it. No reached
             // signal: `rateLimitReached` here is this adapter's own test, not a provider flag.
             provenance: ReadingProvenance(plans: [
                 owner.profilePlan,
                 credential.subscriptionType.map {
-                    PlanReading(source: .claudeCredential, readAt: nowTime, word: $0)
+                    PlanReading(source: .claudeCredential, readAt: credentialReadAt, word: $0)
                 },
             ].compactMap { $0 })
         )

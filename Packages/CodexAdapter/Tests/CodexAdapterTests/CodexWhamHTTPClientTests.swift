@@ -23,6 +23,30 @@ final class CodexWhamHTTPClientTests: XCTestCase {
         XCTAssertEqual(result.usage.rateLimitResetCredits?.availableCount, 0)
     }
 
+    /// The reply is dated when it came back, after the request.
+    func testTheReplyIsDatedWhenItCameBack() async throws {
+        final class Clock: @unchecked Sendable {
+            let lock = NSLock(); var value = Date(timeIntervalSince1970: 1_800_000_000)
+            var now: Date { lock.withLock { value } }
+            func advance(_ s: TimeInterval) { lock.withLock { value += s } }
+        }
+        struct Slow: CodexHTTPFetcher {
+            let inner: CodexHTTPFetcher; let clock: Clock
+            func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+                let answer = try await inner.get(url, headers: headers)
+                clock.advance(3)
+                return answer
+            }
+        }
+        let clock = Clock()
+        let client = CodexWhamHTTPClient(
+            fetcher: Slow(inner: try FakeCodexHTTPFetcher.fixture("wham_healthy_null_window_enterprise"),
+                          clock: clock),
+            tokenProvider: FakeCodexAuth(fixedCredential: Self.credential), clock: { clock.now })
+        let result = try await client.fetchUsage()
+        XCTAssertEqual(result.receivedAt, Date(timeIntervalSince1970: 1_800_000_003))
+    }
+
     // MARK: 2 — blocked working assumption (D1)
 
     func testBlockedWorkingAssumption() async throws {

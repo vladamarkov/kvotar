@@ -96,6 +96,55 @@ final class ClaudeReadingProvenanceTests: XCTestCase {
         XCTAssertEqual(try profilePlan(fresh).tier, try profilePlan(reused).tier)
     }
 
+    /// Moves the clock while the provider answers.
+    private final class SlowFetcher: HTTPFetcher, @unchecked Sendable {
+        let inner: MockFetcher
+        let clock: Clock
+        let usageTakes: TimeInterval
+        let profileTakes: TimeInterval
+        init(_ inner: MockFetcher, clock: Clock, usageTakes: TimeInterval, profileTakes: TimeInterval) {
+            self.inner = inner; self.clock = clock
+            self.usageTakes = usageTakes; self.profileTakes = profileTakes
+        }
+        func get(_ url: URL, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+            let answer = try await inner.get(url, headers: headers)
+            clock.advance(url.path.hasSuffix("usage") ? usageTakes : profileTakes)
+            return answer
+        }
+    }
+
+    /// The credential is dated when it was read, before the usage call, and the profile when its
+    /// answer came back.
+    func testTheCredentialIsDatedWhenReadAndTheProfileWhenAnswered() async throws {
+        let clock = Clock(t0)
+        let mock = MockFetcher()
+        mock.setRoute(ClaudeAccountAdapter.usageURL, StubResponse(data: try fixtureData("usage_healthy")))
+        try mock.setProfile(.identified("profile_max"))
+        let snap = try await ClaudeAccountAdapter(
+            tokenProvider: SequenceTokenProvider(["tok"], subscriptionType: "max"),
+            fetcher: SlowFetcher(mock, clock: clock, usageTakes: 3, profileTakes: 5),
+            localConfigURL: isolatedConfigURL(), now: { clock.now }).fetchQuotaSnapshot()
+        XCTAssertEqual(snap.provenance.plans.first { $0.source == .claudeCredential }?.readAt, t0)
+        XCTAssertEqual(try profilePlan(snap).readAt, t0 + 8)
+    }
+
+    /// After a refused usage call, the credential read again is dated when it was read again.
+    func testARetriedCredentialIsDatedWhenItWasReadAgain() async throws {
+        let clock = Clock(t0)
+        let mock = MockFetcher()
+        mock.setRouteSequence(ClaudeAccountAdapter.usageURL, [
+            StubResponse(data: Data("{}".utf8), status: 401),
+            StubResponse(data: try fixtureData("usage_healthy")),
+        ])
+        try mock.setProfile(.identified("profile_max"))
+        let snap = try await ClaudeAccountAdapter(
+            tokenProvider: SequenceTokenProvider(["tokA", "tokB"], subscriptionType: "max"),
+            fetcher: SlowFetcher(mock, clock: clock, usageTakes: 3, profileTakes: 0),
+            localConfigURL: isolatedConfigURL(), now: { clock.now }).fetchQuotaSnapshot()
+        XCTAssertEqual(snap.provenance.plans.first { $0.source == .claudeCredential }?.readAt,
+                       t0 + 3)
+    }
+
     func testNoReachedSignalOnClaude() async throws {
         let fetcher = MockFetcher()
         fetcher.setRoute(ClaudeAccountAdapter.usageURL,

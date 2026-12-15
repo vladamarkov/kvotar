@@ -39,6 +39,8 @@ public final class CodexRPCClient: CodexRPCPolling, @unchecked Sendable {
     /// `account/rateLimits/read`), so nothing needs mapping. Nil by default: every existing test
     /// constructs this client exactly as before.
     private let onResponse: (@Sendable (String, Data) -> Void)?
+    /// Dates each reply when it comes back.
+    private let clock: @Sendable () -> Date
     private let appVersion: String
     private let startupTimeout: Duration
     private let callTimeout: Duration
@@ -138,8 +140,10 @@ public final class CodexRPCClient: CodexRPCPolling, @unchecked Sendable {
         startupTimeout: Duration = .seconds(8),
         callTimeout: Duration = .seconds(2),
         restartCooldown: Duration = .seconds(300),
-        onResponse: (@Sendable (String, Data) -> Void)? = nil
+        onResponse: (@Sendable (String, Data) -> Void)? = nil,
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.clock = clock
         self.transport = transport
         self.locator = locator
         self.onResponse = onResponse
@@ -180,10 +184,19 @@ public final class CodexRPCClient: CodexRPCPolling, @unchecked Sendable {
     /// One poll: `account/read` then `account/rateLimits/read`, each with the 2s call timeout.
     /// Restarts + re-initializes the process first if it is not running (crash recovery, §8.7).
     public func poll() async throws -> (account: CodexAccountRead, rateLimits: CodexRateLimits) {
+        let reply = try await pollWithReceipt()
+        return (reply.account, reply.rateLimits)
+    }
+
+    /// The poll, with each reply dated when it came back: the two calls are sequential, so their
+    /// times can fall either side of an hour.
+    public func pollWithReceipt() async throws -> CodexRPCReceivedReply {
         try await ensureStarted()
 
         let accountData = try await call(method: "account/read", paramsJSON: "{}", timeout: callTimeout)
+        let accountAt = clock()
         let rateLimitData = try await call(method: "account/rateLimits/read", paramsJSON: "{}", timeout: callTimeout)
+        let rateLimitsAt = clock()
 
         let account = try decode(CodexAccountRead.self, from: accountData)
         let rateLimits = try decode(CodexRateLimits.self, from: rateLimitData)
@@ -194,7 +207,7 @@ public final class CodexRPCClient: CodexRPCPolling, @unchecked Sendable {
                         "primary": rateLimits.rateLimits.primary == nil ? "null" : "tracked",
                         "email": account.account.email == nil ? "none" : "<redacted>",
                     ])
-        return (account, rateLimits)
+        return (account, rateLimits, CodexRPCReceipt(account: accountAt, rateLimits: rateLimitsAt))
     }
 
     // MARK: - Startup / crash recovery

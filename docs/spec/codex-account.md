@@ -452,8 +452,9 @@ Sources: app-server `account/read` `account.planType`, else `rateLimits.planType
 
 **Each reply's plan is also kept as read,** for the record of runs
 ([stops and plan check](stops-and-plan-check.md#the-plan-on-record)): one plan reading per reply that
-named a plan, with its source (`codex_account`, `codex_rate_limits`, `codex_web`) and the time it was
-read. When `account/read` and `rateLimits.planType` name different plans, both are kept; the plan
+named a plan, with its source (`codex_account`, `codex_rate_limits`, `codex_web`) and the time that
+reply came back. The two app-server replies are sequential, so each keeps its own time
+(`CodexRPCReceipt`). When `account/read` and `rateLimits.planType` name different plans, both are kept; the plan
 shown still follows `account/read`. A plan taken from the adapter's cache is no reading. The monthly
 supplement's web plan is kept once its owner is proven, also when the reply has no usable monthly
 limit and nothing else of it is merged. (`ReadingProvenance`; tests `CodexReadingProvenanceTests`)

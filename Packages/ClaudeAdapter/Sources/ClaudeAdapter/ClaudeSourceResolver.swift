@@ -8,8 +8,10 @@ public actor ClaudeSourceResolver {
         let credential: ClaudeCredential
         let source: QuotaSource
         let profile: ClaudeProfileResponse?
-        /// When `profile` was read from the provider; it is kept in memory between polls.
+        /// When `profile`'s answer came back from the provider; it is kept in memory between polls.
         var profileReadAt: Date? = nil
+        /// When `credential` was read.
+        var credentialReadAt: Date? = nil
     }
     private let code: any ClaudeTokenProvider
     private let fetcher: any HTTPFetcher
@@ -141,7 +143,6 @@ public actor ClaudeSourceResolver {
             try await persist(next)
             guard let selected = try await candidate(allowInteraction: true) else { return }
             let checked: ClaudeProfileResponse?
-            let readAt = now()
             do { checked = try await verifiedProfile(selected.credential, source: .claudeApp) }
             catch let error as AccountAdapterError {
                 var until: Date?
@@ -152,6 +153,8 @@ public actor ClaudeSourceResolver {
                 pendingProfile429 = (error, until)
                 throw error
             }
+            // Dated when the answer came back, not when it was asked for.
+            let readAt = now()
             guard let profile = checked,
                   identity(profile) == selected.identity else {
                 status.state = .unreadable; return
@@ -200,8 +203,9 @@ public actor ClaudeSourceResolver {
             status.gate = false; status.codeAbsent = false
             if binding.identityDigest == nil { throw error }
             // A connected app source does not depend on the CLI remaining absent/readable.
-            return try await resolveApp(presence: presence, codeCredential: nil)
+            return try await resolveApp(presence: presence, codeCredential: nil, codeReadAt: now())
         }
+        let codeReadAt = now()
         status.gate = cli == .absent && presence.canConnect
         status.codeAbsent = cli == .absent
         status.appPresent = presence.app == .present
@@ -209,7 +213,8 @@ public actor ClaudeSourceResolver {
             status.usingApp = false
             if case .available(let credential) = cli {
                 status.state = .unavailable
-                return .init(credential: credential, source: .oauth, profile: nil)
+                return .init(credential: credential, source: .oauth, profile: nil,
+                             credentialReadAt: codeReadAt)
             }
             if presence.canConnect {
                 status.state = binding.permissionDenied ? .permissionRequired : .ready
@@ -229,25 +234,28 @@ public actor ClaudeSourceResolver {
         if case .available(let value) = cli,
            !ClaudeAccountAdapter.isCredentialExpired(value, now: now()) { credential = value }
         else { credential = nil }
-        return try await resolveApp(presence: presence, codeCredential: credential)
+        return try await resolveApp(presence: presence, codeCredential: credential,
+                                    codeReadAt: codeReadAt)
     }
 
-    private func resolveApp(presence: ClaudeAppPresence, codeCredential: ClaudeCredential?) async throws -> Resolved? {
+    private func resolveApp(presence: ClaudeAppPresence, codeCredential: ClaudeCredential?,
+                            codeReadAt: Date) async throws -> Resolved? {
         status.appPresent = presence.app == .present
         status.usingApp = true
         if let cli = codeCredential {
             let checked: ClaudeProfileResponse?
-            var checkedAt = now()
+            let checkedAt: Date
             if let cached = codeProof, cached.0 == cli { checked = cached.1; checkedAt = cached.2 }
             else {
                 checked = try await verifiedProfile(cli, source: .oauth)
+                checkedAt = now()
                 if let checked { codeProof = (cli, checked, checkedAt) }
             }
             if let checked, identity(checked)?.digest == binding.identityDigest,
                !ClaudeAccountAdapter.isCredentialExpired(cli, now: now()) {
                 status.usingApp = false; status.state = .connected
                 return .init(credential: cli, source: .oauth, profile: checked,
-                             profileReadAt: checkedAt)
+                             profileReadAt: checkedAt, credentialReadAt: codeReadAt)
             }
             status.state = .codeIdentityDiffers
         }
@@ -257,17 +265,19 @@ public actor ClaudeSourceResolver {
         guard !binding.permissionDenied else { status.state = .permissionRequired; throw unavailable() }
         guard !binding.requiresReconnect else { status.state = .accountChanged; throw unavailable() }
         guard let selected = try await candidate(allowInteraction: false) else { throw unavailable() }
+        let selectedAt = now()
         guard selected.identity.digest == binding.identityDigest else {
             try await changedIdentity(); throw unavailable()
         }
         let profile: ClaudeProfileResponse
-        var profileReadAt = now()
+        let profileReadAt: Date
         if let cached = proof, cached.0 == selected { profile = cached.1; profileReadAt = cached.2 }
         else {
             guard let verified = try await verifiedProfile(selected.credential,
                                                            source: .claudeApp) else {
                 status.state = .unreadable; throw unavailable()
             }
+            profileReadAt = now()
             guard identity(verified) == selected.identity,
                   identity(verified)?.digest == binding.identityDigest else {
                 try await changedIdentity(); throw unavailable()
@@ -280,7 +290,7 @@ public actor ClaudeSourceResolver {
         proof = (selected, profile, profileReadAt)
         status.state = codeCredential == nil ? .connected : .codeIdentityDiffers
         return .init(credential: selected.credential, source: .claudeApp, profile: profile,
-                     profileReadAt: profileReadAt)
+                     profileReadAt: profileReadAt, credentialReadAt: selectedAt)
     }
 
     private func changedIdentity() async throws {

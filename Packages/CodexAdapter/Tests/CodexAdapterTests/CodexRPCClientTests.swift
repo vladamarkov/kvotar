@@ -35,6 +35,23 @@ final class CodexRPCClientTests: XCTestCase {
         client.shutdown()
     }
 
+    /// Each reply is dated when it came back: the clock moves between the two calls.
+    func testEachReplyIsDatedWhenItCameBack() async throws {
+        final class Ticks: @unchecked Sendable {
+            let lock = NSLock(); var next = Date(timeIntervalSince1970: 1_800_003_599)
+            func now() -> Date { lock.withLock { defer { next += 2 }; return next } }
+        }
+        let ticks = Ticks()
+        let client = CodexRPCClient(transport: try healthyTransport(), locator: StubBinaryLocator(),
+                                    startupTimeout: .milliseconds(500),
+                                    callTimeout: .milliseconds(500), clock: { ticks.now() })
+        let reply = try await client.pollWithReceipt()
+        XCTAssertEqual(reply.receivedAt, CodexRPCReceipt(
+            account: Date(timeIntervalSince1970: 1_800_003_599),
+            rateLimits: Date(timeIntervalSince1970: 1_800_003_601)))
+        client.shutdown()
+    }
+
     // MARK: 2 — null-window rateLimits treated as valid
 
     func testNullWindowRateLimitsAreValid() async throws {

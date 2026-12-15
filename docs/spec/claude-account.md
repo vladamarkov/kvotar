@@ -310,11 +310,13 @@ record of runs ([stops and plan check](stops-and-plan-check.md#the-plan-on-recor
 or decided reads them, and the plan string's precedence above does not change.
 
 - **The profile:** `has_claude_pro`, `has_claude_max`, `rate_limit_tier` (raw, interpreted
-  nowhere), `seat_tier` and `organization_type`, with the time that profile was read. Never the
-  organization's name or id. A profile reused from memory keeps the time it was read, also when
+  nowhere), `seat_tier` and `organization_type`, with the time that profile's answer came back
+  (on Connect, after a relaunch and for Claude Code's credential alike). Never the
+  organization's name or id. A profile reused from memory keeps that time, also when
   the Claude app source hands it back each poll; the same profile read again (a new token) is a
   new reading with its own time, though every field matches.
-- **The credential:** its `subscriptionType`, as stored, read again at every poll.
+- **The credential:** its `subscriptionType`, as stored, read again at every poll and dated when it
+  was read, before the usage call; after a refused usage call, when it was read again.
 - A source that sent none of these fields gives no reading.
 
 `rateLimitReached` here is this adapter's own `>= 100` test, so a Claude reading never carries

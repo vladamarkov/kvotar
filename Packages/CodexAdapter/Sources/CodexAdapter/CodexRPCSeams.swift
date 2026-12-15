@@ -38,12 +38,35 @@ public protocol CodexRPCPolling: Sendable {
     func start() async throws
     /// One poll: `account/read` then `account/rateLimits/read` (Baseline §8.7).
     func poll() async throws -> (account: CodexAccountRead, rateLimits: CodexRateLimits)
+    /// The same poll, with when each reply came back. A conformance with no clock leaves them nil.
+    func pollWithReceipt() async throws -> CodexRPCReceivedReply
     /// Terminates the process and fails any in-flight calls.
     func shutdown()
     /// Replaces the child with a fresh one, started and initialized. A child keeps the sign-in it
     /// started with, so this is how the adapter follows a change of the sign-in file (decision
     /// record 0006). Throws what `start()` throws.
     func restart() async throws
+}
+
+/// When each of a poll's two replies came back: a plan reading is dated by its own reply.
+public struct CodexRPCReceipt: Sendable, Equatable {
+    public let account: Date
+    public let rateLimits: Date
+
+    public init(account: Date, rateLimits: Date) {
+        self.account = account
+        self.rateLimits = rateLimits
+    }
+}
+
+public typealias CodexRPCReceivedReply = (account: CodexAccountRead, rateLimits: CodexRateLimits,
+                                          receivedAt: CodexRPCReceipt?)
+
+extension CodexRPCPolling {
+    public func pollWithReceipt() async throws -> CodexRPCReceivedReply {
+        let reply = try await poll()
+        return (reply.account, reply.rateLimits, nil)
+    }
 }
 
 /// Resolves the `codex` binary path (Baseline §8.6). Injected so tests avoid disk/PATH lookups.
