@@ -137,8 +137,7 @@ public enum StopReader {
             let stopRuns = group.range.map { runs[$0] }
             let spendControl = stopRuns.contains { run in
                 run.signals.contains(.spendControl)
-                    || run.limits.contains { $0.slot == "monthly"
-                        && ($0.first.isAt100(at: run.firstAt) || $0.last.isAt100(at: run.lastAt)) }
+                    || run.limits.contains { $0.slot == "monthly" && $0.spent }
             }
             let isLastStop = group.range.upperBound == runs.count - 1
             var closings: [Closing] = []
@@ -181,7 +180,7 @@ public enum StopReader {
         }
 
         let cause = start.limits
-            .filter { !$0.isModel && $0.first.isAt100(at: start.firstAt) }
+            .filter { !$0.isModel && $0.spent }
             .map { Limit(slot: $0.slot, seconds: $0.seconds, reset: $0.first.reset) }
         var named = latestReset(cause)
         var fromSignal = false
@@ -240,7 +239,7 @@ public enum StopReader {
         guard let lastShown = showingClosed(closed, endedByClear: nil).last,
               now - lastShown.lastAt <= freshSeconds,
               let lastRun = closed.last else { return false }
-        let holding = lastRun.accountLimitsAt100(first: false)
+        let holding = lastRun.spentAccountLimits
         return holding.contains { limit in
             guard let reset = limit.last.reset else { return true }
             return now - reset <= tolerance
@@ -270,8 +269,8 @@ public enum StopReader {
     static func heldAcross(_ a: ReadingRun, _ b: ReadingRun) -> Bool {
         let after = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
                                uniquingKeysWith: { x, _ in x })
-        return a.accountLimitsAt100(first: false).contains { limit in
-            guard let later = after[limit.identity], later.first.isAt100(at: b.firstAt),
+        return a.spentAccountLimits.contains { limit in
+            guard let later = after[limit.identity], later.spent,
                   limit.last.reset != nil, later.first.reset != nil else { return false }
             return !isNewWindow(slot: limit.slot, seconds: later.seconds ?? limit.seconds,
                                 old: limit.last.reset, new: later.first.reset, at: b.firstAt)
@@ -283,8 +282,8 @@ public enum StopReader {
     /// and at least one limit is at 100 % after, each of them below 100 % before or in a new
     /// window. A block known only from a signal proves nothing.
     static func reopeningIsProven(before a: ReadingRun, after b: ReadingRun) -> Bool {
-        let spent = a.accountLimitsAt100(first: false)
-        let now = b.accountLimitsAt100(first: true)
+        let spent = a.spentAccountLimits
+        let now = b.spentAccountLimits
         guard !spent.isEmpty, !now.isEmpty else { return false }
         let earlier = Dictionary(a.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
                                  uniquingKeysWith: { x, _ in x })
@@ -292,7 +291,7 @@ public enum StopReader {
                                uniquingKeysWith: { x, _ in x })
         for limit in spent {
             guard let reset = limit.last.reset, b.firstAt > reset + tolerance else { return false }
-            if let same = later[limit.identity], same.first.isAt100(at: b.firstAt),
+            if let same = later[limit.identity], same.spent,
                !isNewWindow(slot: limit.slot, seconds: same.seconds ?? limit.seconds,
                             old: reset, new: same.first.reset, at: b.firstAt) {
                 return false

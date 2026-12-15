@@ -195,6 +195,18 @@ final class ReadingRunsTests: XCTestCase {
         XCTAssertEqual(stored.map(\.blocked), [false, false])
     }
 
+    /// A model's window past its reset is not spent, also while the provider still sends 100.
+    func testAModelPastItsResetIsNotSpent() async throws {
+        let full = AdditionalRateLimit(id: "m", name: "M", usedPercent: 100,
+                                       resetsAt: base + 300, primaryWindowSeconds: 18_000)
+        try await write(reading(models: [full]), at: 0)
+        try await write(reading(models: [full]), at: 420)                        // reset + 120 s
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored.map { $0.limits.filter(\.isModel).map(\.spent) }, [[true], [false]])
+        XCTAssertEqual(stored.last?.limits.last?.first.percent, 100, "the percent stays as sent")
+    }
+
     func testRuleFourAResetAppearsGoesOrMovesFromTheRunsFirstReading() async throws {
         // Drift of 30 s at a time: the third step is 90 s from the run's first reading.
         try await write(reading(primaryReset: 9_000), at: 0)
@@ -356,7 +368,41 @@ final class ReadingRunsTests: XCTestCase {
         let stored = try await runs()
         XCTAssertEqual(stored.first?.blocked, false)
         XCTAssertEqual(stored.first?.limits.first?.first.percent, 100, "the percent stays as sent")
-        XCTAssertTrue(stored.first?.accountLimitsAt100(first: true).isEmpty ?? false)
+        XCTAssertTrue(stored.first?.spentAccountLimits.isEmpty ?? false)
+    }
+
+    /// Claude's weekly reset is steadied at 10:20 while the reply reports 10:20:50. At 10:21:20 the
+    /// state has dropped the weekly (80 s past the anchor) and the five-hour still holds the block:
+    /// which limits are spent changed, so a run starts, and only the five-hour is spent in it.
+    func testSpentComesFromTheDegradedReadingNotTheStoredReset() async throws {
+        let key = AccountKey(rawValue: "claude:synthetic")
+        let anchor = base + 1_200
+        let both = { (at: Date) -> QuotaSnapshot in
+            QuotaSnapshot(tool: .claude, primaryUsedPct: 100, primaryResetsAt: self.base + 9_000,
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: 100,
+                          secondaryResetsAt: anchor, rateLimitReached: true, accountKey: key,
+                          reportedSecondaryResetsAt: anchor + 50)
+        }
+        try await write(both(base + 1_140), at: 1_140)     // 10:19
+        try await write(both(base + 1_280), at: 1_280)     // 10:21:20
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored.map(\.blocked), [true, true])
+        XCTAssertEqual(stored.last?.spentAccountLimits.map(\.slot), ["primary"])
+        XCTAssertEqual(stored.last?.limits.last?.first.reset, Int(anchor.timeIntervalSince1970) + 50,
+                       "the reported reset stays as sent")
+    }
+
+    /// At its reset + 60.5 s the limit is past its reset for the state; whole seconds must not
+    /// make it spent again in the record.
+    func testHalfASecondPastTheToleranceIsNotSpent() async throws {
+        let reset = base + 600
+        try await write(reading(primary: 100, primaryReset: 600, flag: true), at: 480)
+        try await store.writePoll(snapshot: reading(primary: 100, primaryReset: 600, flag: true),
+                                  now: reset + 60.5)
+        let stored = try await runs()
+        XCTAssertEqual(stored.map(\.blocked), [true, false])
+        XCTAssertEqual(stored.last?.spentAccountLimits.isEmpty, true)
     }
 
     // MARK: Credits
@@ -437,9 +483,9 @@ final class ReadingRunsTests: XCTestCase {
         }
         let t = Int(base.timeIntervalSince1970)
         XCTAssertEqual(row["limits"], """
-            [{"first":[41,\(t + 9_000)],"last":[41,\(t + 9_000)],"seconds":18000,"slot":"primary"},\
-            {"first":[7,\(t + 400_000)],"last":[7,\(t + 400_000)],"slot":"secondary"},\
-            {"first":[3,\(t + 9_000)],"last":[3,\(t + 9_000)],"model":"Model N","seconds":18000,"slot":"primary"}]
+            [{"first":[41,\(t + 9_000)],"last":[41,\(t + 9_000)],"seconds":18000,"slot":"primary","spent":false},\
+            {"first":[7,\(t + 400_000)],"last":[7,\(t + 400_000)],"slot":"secondary","spent":false},\
+            {"first":[3,\(t + 9_000)],"last":[3,\(t + 9_000)],"model":"Model N","seconds":18000,"slot":"primary","spent":false}]
             """)
         XCTAssertEqual(row["plans"], """
             [{"at":[\(t),\(t)],"omitted":["word"],"source":"codex_account"},\

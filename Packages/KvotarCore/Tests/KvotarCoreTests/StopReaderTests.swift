@@ -486,11 +486,11 @@ final class StopReaderTests: XCTestCase {
         try await poll(reading(five: 10, monthly: month(120, 120)), from: 360)   // again, same hour
         let runs = try await store.readReadingRuns(tool: .codex, account: codex)
         let reached = runs.filter { run in
-            run.limits.contains { $0.slot == "monthly" && $0.first.isAt100(at: run.firstAt) }
+            run.limits.contains { $0.slot == "monthly" && $0.spent }
         }
         XCTAssertEqual(reached.map(\.monthlyCap), [100, 120])
         XCTAssertEqual(runs.first?.signals, [.spendControl])
-        XCTAssertEqual(runs.first?.accountLimitsAt100(first: true).isEmpty, true)
+        XCTAssertEqual(runs.first?.spentAccountLimits.isEmpty, true)
 
         // A goal alone with a balance, and the provider's flag with a balance.
         let goal = AccountKey(rawValue: "codex:goal")

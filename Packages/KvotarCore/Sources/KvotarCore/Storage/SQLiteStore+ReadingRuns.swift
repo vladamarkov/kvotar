@@ -231,6 +231,7 @@ enum ReadingRunCoding {
         let slot: String
         let model: String?
         let seconds: Int?
+        let spent: Bool
         let first: PointJSON
         let last: PointJSON
     }
@@ -301,7 +302,7 @@ enum ReadingRunCoding {
 
     static func limits(_ limits: [ReadingRun.Limit]) throws -> String {
         try text(limits.map {
-            LimitJSON(slot: $0.slot, model: $0.model, seconds: $0.seconds,
+            LimitJSON(slot: $0.slot, model: $0.model, seconds: $0.seconds, spent: $0.spent,
                       first: PointJSON($0.first), last: PointJSON($0.last))
         })
     }
@@ -311,7 +312,7 @@ enum ReadingRunCoding {
             return nil
         }
         return raw.map {
-            ReadingRun.Limit(slot: $0.slot, model: $0.model, seconds: $0.seconds,
+            ReadingRun.Limit(slot: $0.slot, model: $0.model, seconds: $0.seconds, spent: $0.spent,
                              first: $0.first.point, last: $0.last.point)
         }
     }

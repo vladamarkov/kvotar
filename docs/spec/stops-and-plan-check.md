@@ -125,9 +125,13 @@ closings, their lengths and causes are worked out from the runs by one pure read
   ([state](state.md#the-states): one blocked test, shared with the runs), with its evidence beside
   it. It reads the reading, not the displayed state, which holds Over quota for up to three calm
   polls. A model's own limit never decides it.
-- **At 100 % always means after `degradingExpiredWindows(now:)`** at the poll's instant: a limit
-  whose reset has passed is not spent, also when the provider still sends 100. The stored percents
-  stay as sent.
+- **Spent is read once, from the reading as the state judged it,** after
+  `degradingExpiredWindows(now:)` at the poll's instant: a limit whose reset has passed is not
+  spent, also when the provider still sends 100. Each limit, models included, carries that answer
+  as `spent`. Rule 3 keeps it the same through a run, and the blocked column, rule 3 and the reader
+  all use it, so they cannot disagree. It is never worked out again from the stored reset: that is
+  the reset the provider reported, while the state tests the one the adapter steadied, and whole
+  seconds would turn 60.5 s past a reset into 60. The percents and resets stay as sent.
 
 ### When a new run starts
 
@@ -136,7 +140,7 @@ A model's limit is treated like any other limit here. A new run starts when any 
 1. The last reading is more than 10 minutes old (`cachedStateTTL`), or the clock went back.
 2. Blocked or clear changed, or a signal did (the provider's flag, the spend-control flag, the goal
    database).
-3. The set of limits that came with the reading changed, or a width, or which of them are at 100 %.
+3. The set of limits that came with the reading changed, or a width, or which of them are spent.
 4. A limit's reset appeared, went, or moved more than 60 s from the run's **first** reading of it.
 5. A used percent fell, or a used amount did (credits or monthly). A percent that went missing or
    came back counts here too: a fall across the missing reading could not be seen otherwise.
@@ -163,7 +167,7 @@ or the blocked test of it; no field holds a duration.
 |---|---|
 | Tool, account, first and last reading | The reading's own account key, and the instants of the run's first and last poll. The row id orders runs, also within one second |
 | Blocked, signals | The shared blocked test, and the signals beside it: `provider`, `spend_control`, `goal` |
-| Limits | Each limit that came with the reading (`primary`, `secondary`, `monthly`, and each model's window under its id, else its name), its width as reported, and its percent and reset at both ends of the run, either of which may be missing. The weekly's reset is the one the provider reported, where the adapter steadied it |
+| Limits | Each limit that came with the reading (`primary`, `secondary`, `monthly`, and each model's window under its id, else its name), its width as reported, whether it is spent in the run, and its percent and reset at both ends of the run, either of which may be missing. The weekly's reset is the one the provider reported, where the adapter steadied it |
 | Plans | Each plan reading of the run, by source, with the fields as sent and when the first and the last of them were read ([The plan on record](#the-plan-on-record)) |
 | Credits (Claude) | Paying, not paying, or not reported (no credits object; always on Codex). The first and last live figure in the run, each with its own time, as exact decimal text in major units; the cap, the currency and its exponent, and whether the organization manages them, from live readings only |
 | Balance (Codex) | The credit balance at both ends, as the provider sent it, with no unit |

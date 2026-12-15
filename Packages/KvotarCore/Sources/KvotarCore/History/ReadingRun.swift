@@ -20,13 +20,19 @@ public struct ReadingRun: Sendable, Equatable {
         /// The width as the provider reported it (Claude's primary: the adapter's 18 000 s). Nil:
         /// not reported, never guessed.
         public let seconds: Int?
+        /// Spent in the run's readings: at 100 % in the reading as the state judged it, after
+        /// `degradingExpiredWindows(now:)` at the poll's own instant. Never worked out again from
+        /// the stored reset, which is the one the provider reported. Constant within a run (rule 3).
+        public let spent: Bool
         public var first: Point
         public var last: Point
 
-        public init(slot: String, model: String? = nil, seconds: Int?, first: Point, last: Point) {
+        public init(slot: String, model: String? = nil, seconds: Int?, spent: Bool = false,
+                    first: Point, last: Point) {
             self.slot = slot
             self.model = model
             self.seconds = seconds
+            self.spent = spent
             self.first = first
             self.last = last
         }
@@ -45,15 +51,6 @@ public struct ReadingRun: Sendable, Equatable {
         public init(percent: Double?, reset: Int?) {
             self.percent = percent
             self.reset = reset
-        }
-
-        /// At 100 % at `at`: the percent is 100 or more and its reset has not passed, by the same
-        /// 60 s tolerance `degradingExpiredWindows(now:)` uses. A limit past its reset is not spent,
-        /// also when the provider still sends 100.
-        public func isAt100(at: Int) -> Bool {
-            guard let percent, percent >= StateEngine.overQuotaUtil else { return false }
-            guard let reset else { return true }
-            return at - reset <= Int(QuotaSnapshot.resetJitterTolerance)
         }
     }
 
@@ -178,11 +175,8 @@ public struct ReadingRun: Sendable, Equatable {
         self.monthlyExponent = monthlyExponent
     }
 
-    /// The account limits (models left out) at 100 % in the run's first or last reading.
-    public func accountLimitsAt100(first: Bool) -> [Limit] {
-        limits.filter { !$0.isModel && (first ? $0.first.isAt100(at: firstAt)
-                                              : $0.last.isAt100(at: lastAt)) }
-    }
+    /// The account limits (models left out) spent in the run's readings.
+    public var spentAccountLimits: [Limit] { limits.filter { !$0.isModel && $0.spent } }
 }
 
 // MARK: - One reading, as the run writer sees it
@@ -222,6 +216,8 @@ public struct RunObservation: Sendable, Equatable {
         public let slot: String
         public let model: String?
         public let seconds: Int?
+        /// At 100 % in the degraded reading.
+        public let spent: Bool
         public let point: ReadingRun.Point
         public var identity: String { model.map { "model:\($0)|\(slot)" } ?? slot }
     }
@@ -255,7 +251,7 @@ public struct RunObservation: Sendable, Equatable {
         if degraded.spendControlReached == true { signals.insert(.spendControl) }
         self.signals = signals.sorted { $0.rawValue < $1.rawValue }
 
-        limits = Self.limits(of: snapshot)
+        limits = Self.limits(of: snapshot, degraded: degraded)
         plans = snapshot.provenance.plans
             .map { ObservedPlan(source: $0.source.rawValue,
                                 readAt: Int($0.readAt.timeIntervalSince1970),
@@ -315,14 +311,24 @@ public struct RunObservation: Sendable, Equatable {
     /// The limits a reading came with: present when its percent, reset or width was sent. Sorted
     /// by slot, then the models by key and window. A Claude primary the provider did not send (an
     /// absent `five_hour`) carries only the adapter's own width and is left out.
-    static func limits(of snapshot: QuotaSnapshot) -> [ObservedLimit] {
+    static func limits(of snapshot: QuotaSnapshot, degraded: QuotaSnapshot) -> [ObservedLimit] {
         func seconds(_ date: Date?) -> Int? { date.map { Int($0.timeIntervalSince1970) } }
+        func full(_ percent: Double?) -> Bool { (percent ?? 0) >= StateEngine.overQuotaUtil }
+        // Which limits are spent, read from the reading as the state judged it: a window past its
+        // reset is gone from `degraded`, also when the provider still sent 100.
+        var spentModels: Set<String> = []
+        for limit in degraded.additionalRateLimits {
+            guard let key = limit.id ?? limit.name else { continue }
+            if full(limit.primary.usedPercent) { spentModels.insert("model:\(key)|primary") }
+            if full(limit.secondary?.usedPercent) { spentModels.insert("model:\(key)|secondary") }
+        }
         var out: [ObservedLimit] = []
         let primarySent = snapshot.primaryUsedPct != nil || snapshot.primaryResetsAt != nil
             || (snapshot.primaryWindowSeconds != nil && snapshot.nullWindowSource != .provider)
         if primarySent {
             out.append(ObservedLimit(
                 slot: "primary", model: nil, seconds: snapshot.primaryWindowSeconds,
+                spent: full(degraded.primaryUsedPct),
                 point: .init(percent: snapshot.primaryUsedPct,
                              reset: seconds(snapshot.primaryResetsAt))))
         }
@@ -332,11 +338,13 @@ public struct RunObservation: Sendable, Equatable {
             let reset = snapshot.secondaryResetsAt.map { snapshot.reportedSecondaryResetsAt ?? $0 }
             out.append(ObservedLimit(
                 slot: "secondary", model: nil, seconds: snapshot.secondaryWindowSeconds,
+                spent: full(degraded.secondaryUsedPct),
                 point: .init(percent: snapshot.secondaryUsedPct, reset: seconds(reset))))
         }
         if let monthly = snapshot.monthlyLimit {
             out.append(ObservedLimit(
                 slot: "monthly", model: nil, seconds: nil,
+                spent: full(degraded.monthlyLimit?.usedPercentExact),
                 point: .init(percent: monthly.usedPercentExact, reset: seconds(monthly.resetsAt))))
         }
         var models: [ObservedLimit] = []
@@ -349,6 +357,7 @@ public struct RunObservation: Sendable, Equatable {
                 guard let window, !window.isEmpty else { continue }
                 models.append(ObservedLimit(
                     slot: slot, model: key, seconds: window.windowSeconds,
+                    spent: spentModels.contains("model:\(key)|\(slot)"),
                     point: .init(percent: window.usedPercent, reset: seconds(window.resetsAt))))
             }
         }
@@ -356,10 +365,8 @@ public struct RunObservation: Sendable, Equatable {
         return out + models
     }
 
-    /// The limits at 100 % in this reading, by identity.
-    var identitiesAt100: Set<String> {
-        Set(limits.filter { $0.point.isAt100(at: at) }.map(\.identity))
-    }
+    /// The limits spent in this reading, by identity.
+    var spentIdentities: Set<String> { Set(limits.filter(\.spent).map(\.identity)) }
 
     /// The balance's class: not reported, zero, above zero.
     static func balanceClass(_ balance: Double?) -> Int {
@@ -413,8 +420,7 @@ extension ReadingRun {
         if runLimits.contains(where: { $0.value.seconds != seen[$0.key]?.seconds }) {
             return .limits
         }
-        let runAt100 = Set(limits.filter { $0.last.isAt100(at: lastAt) }.map(\.identity))
-        if runAt100 != o.identitiesAt100 { return .limits }
+        if Set(limits.filter(\.spent).map(\.identity)) != o.spentIdentities { return .limits }
         // 4.
         for (identity, limit) in runLimits {
             guard let reading = seen[identity] else { continue }
@@ -461,7 +467,7 @@ extension ReadingRun {
             tool: o.tool, accountKey: o.accountKey, firstAt: o.at, lastAt: o.at,
             blocked: o.blocked, signals: o.signals, creditsPaying: o.creditsPaying,
             limits: o.limits.map {
-                Limit(slot: $0.slot, model: $0.model, seconds: $0.seconds,
+                Limit(slot: $0.slot, model: $0.model, seconds: $0.seconds, spent: $0.spent,
                       first: $0.point, last: $0.point)
             },
             plans: o.plans.map {
