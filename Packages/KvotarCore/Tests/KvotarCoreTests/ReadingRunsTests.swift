@@ -130,7 +130,8 @@ final class ReadingRunsTests: XCTestCase {
         try await write(reading(models: [b, a]), at: 120)
         let stored = try await runs()
         XCTAssertEqual(stored.count, 1)
-        XCTAssertEqual(stored[0].limits.map(\.identity), ["primary", "model:a|primary", "model:b|primary"])
+        XCTAssertEqual(stored[0].limits.map { [$0.slot, $0.model ?? "-"] },
+                       [["primary", "-"], ["primary", "a"], ["primary", "b"]])
     }
 
     // MARK: The eight rules, each on its own
@@ -233,6 +234,27 @@ final class ReadingRunsTests: XCTestCase {
             XCTAssertEqual(stored.last?.limits.filter(\.isModel).map(\.first.percent),
                            order.reversed().map { Optional($0) }, name)
         }
+    }
+
+    /// A second `M` and an entry literally named `M#2` are two limits: the key is the model, its
+    /// occurrence and the slot, never a joined string, so neither overwrites the other.
+    func testASecondOccurrenceAndANameThatLooksLikeItStayApart() async throws {
+        let entry = { (name: String, used: Double) in
+            AdditionalRateLimit(id: nil, name: name, usedPercent: used, resetsAt: self.base + 9_000,
+                                primaryWindowSeconds: 18_000)
+        }
+        let key = AccountKey(rawValue: "codex:look-alike")
+        let models = [entry("M", 10), entry("M", 100), entry("M#2", 20)]
+        try await write(reading(account: key, models: models), at: 0)
+        try await write(reading(account: key, models: models), at: 120)
+        let stored = try await runs(key)
+        XCTAssertEqual(stored.count, 1)
+        let read = try XCTUnwrap(stored.first?.limits.filter(\.isModel))
+        XCTAssertEqual(read.map(\.model), ["M", "M", "M#2"])
+        XCTAssertEqual(read.map(\.occurrence), [nil, 2, nil])
+        XCTAssertEqual(read.map(\.first.percent), [10, 100, 20])
+        XCTAssertEqual(read.map(\.last.percent), [10, 100, 20])
+        XCTAssertEqual(read.map(\.spent), [false, true, false])
     }
 
     /// A model's window past its reset is not spent, also while the provider still sends 100.

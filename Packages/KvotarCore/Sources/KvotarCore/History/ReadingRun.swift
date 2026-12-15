@@ -43,9 +43,7 @@ public struct ReadingRun: Sendable, Equatable {
 
         /// What makes two readings' limits the same limit: the model, if any, with its
         /// occurrence, and the slot.
-        public var identity: String {
-            ReadingRun.identity(slot: slot, model: model, occurrence: occurrence)
-        }
+        public var key: LimitKey { LimitKey(slot: slot, model: model, occurrence: occurrence) }
         public var isModel: Bool { model != nil }
     }
 
@@ -227,11 +225,12 @@ extension ReadingRun {
         return true
     }
 
-    /// A limit's identity: the slot, or for a model its key, its occurrence after the first, and
-    /// its window.
-    static func identity(slot: String, model: String?, occurrence: Int?) -> String {
-        guard let model else { return slot }
-        return "model:\(model)" + (occurrence.map { "#\($0)" } ?? "") + "|\(slot)"
+    /// A limit's identity: the slot, and for a model its key and its occurrence after the first.
+    /// Compared field by field, so a model named `M#2` is never the second `M`.
+    public struct LimitKey: Hashable, Sendable {
+        public let slot: String
+        public let model: String?
+        public let occurrence: Int?
     }
 }
 
@@ -276,8 +275,8 @@ public struct RunObservation: Sendable, Equatable {
         /// At 100 % in the degraded reading.
         public let spent: Bool
         public let point: ReadingRun.Point
-        public var identity: String {
-            ReadingRun.identity(slot: slot, model: model, occurrence: occurrence)
+        public var key: ReadingRun.LimitKey {
+            ReadingRun.LimitKey(slot: slot, model: model, occurrence: occurrence)
         }
     }
 
@@ -441,8 +440,8 @@ public struct RunObservation: Sendable, Equatable {
         return out + models
     }
 
-    /// The limits spent in this reading, by identity.
-    var spentIdentities: Set<String> { Set(limits.filter(\.spent).map(\.identity)) }
+    /// The limits spent in this reading, by key.
+    var spentKeys: Set<ReadingRun.LimitKey> { Set(limits.filter(\.spent).map(\.key)) }
 
     /// The balance's class: not reported, zero, above zero.
     static func balanceClass(_ balance: Double?) -> Int {
@@ -490,16 +489,16 @@ extension ReadingRun {
         // 2.
         if o.blocked != blocked || o.signals != signals { return .blockOrSignal }
         // 3.
-        let runLimits = Dictionary(limits.map { ($0.identity, $0) }, uniquingKeysWith: { a, _ in a })
-        let seen = Dictionary(o.limits.map { ($0.identity, $0) }, uniquingKeysWith: { a, _ in a })
+        let runLimits = Dictionary(limits.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let seen = Dictionary(o.limits.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         if Set(runLimits.keys) != Set(seen.keys) { return .limits }
         if runLimits.contains(where: { $0.value.seconds != seen[$0.key]?.seconds }) {
             return .limits
         }
-        if Set(limits.filter(\.spent).map(\.identity)) != o.spentIdentities { return .limits }
+        if Set(limits.filter(\.spent).map(\.key)) != o.spentKeys { return .limits }
         // 4.
-        for (identity, limit) in runLimits {
-            guard let reading = seen[identity] else { continue }
+        for (key, limit) in runLimits {
+            guard let reading = seen[key] else { continue }
             switch (limit.first.reset, reading.point.reset) {
             case (nil, nil): continue
             case (let a?, let b?):
@@ -509,8 +508,8 @@ extension ReadingRun {
         }
         // 5. A percent that went missing or came back is counted here too: a fall across the
         //    missing reading could not be seen otherwise.
-        for (identity, limit) in runLimits {
-            let now = seen[identity]?.point.percent
+        for (key, limit) in runLimits {
+            let now = seen[key]?.point.percent
             if (limit.last.percent == nil) != (now == nil) { return .fall }
             if let before = limit.last.percent, let now, now < before { return .fall }
         }
@@ -563,11 +562,11 @@ extension ReadingRun {
     public func extended(with o: RunObservation) -> ReadingRun {
         var run = self
         run.lastAt = o.at
-        let seen = Dictionary(o.limits.map { ($0.identity, $0.point) },
+        let seen = Dictionary(o.limits.map { ($0.key, $0.point) },
                               uniquingKeysWith: { a, _ in a })
         run.limits = limits.map { limit in
             var limit = limit
-            if let point = seen[limit.identity] { limit.last = point }
+            if let point = seen[limit.key] { limit.last = point }
             return limit
         }
         run.plans = zip(plans, o.plans).map { plan, reading in

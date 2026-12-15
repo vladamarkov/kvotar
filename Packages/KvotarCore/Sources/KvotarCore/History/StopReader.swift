@@ -297,10 +297,10 @@ public enum StopReader {
 
     /// One account limit spent in the same window, proven, at the end of `a` and the start of `b`.
     static func heldAcross(_ a: ReadingRun, _ b: ReadingRun) -> Bool {
-        let after = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
+        let after = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.key, $0) },
                                uniquingKeysWith: { x, _ in x })
         return a.spentAccountLimits.contains { limit in
-            guard let later = after[limit.identity], later.spent else { return false }
+            guard let later = after[limit.key], later.spent else { return false }
             return relation(slot: limit.slot, laterSeconds: later.seconds,
                             old: limit.last.reset, new: later.first.reset, at: b.firstAt) == .same
         }
@@ -314,20 +314,20 @@ public enum StopReader {
         let spent = a.spentAccountLimits
         let now = b.spentAccountLimits
         guard !spent.isEmpty, !now.isEmpty else { return false }
-        let earlier = Dictionary(a.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
+        let earlier = Dictionary(a.limits.filter { !$0.isModel }.map { ($0.key, $0) },
                                  uniquingKeysWith: { x, _ in x })
-        let later = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
+        let later = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.key, $0) },
                                uniquingKeysWith: { x, _ in x })
         for limit in spent {
             guard let reset = limit.last.reset, b.firstAt > reset + tolerance else { return false }
-            if let same = later[limit.identity], same.spent,
+            if let same = later[limit.key], same.spent,
                relation(slot: limit.slot, laterSeconds: same.seconds, old: reset,
                         new: same.first.reset, at: b.firstAt) != .new {
                 return false
             }
         }
         for limit in now {
-            guard let before = earlier[limit.identity] else { return false }
+            guard let before = earlier[limit.key] else { return false }
             let wasBelow = before.last.percent.map { $0 < StateEngine.overQuotaUtil } ?? false
             let newWindow = relation(slot: limit.slot, laterSeconds: limit.seconds,
                                      old: before.last.reset, new: limit.first.reset,
