@@ -574,6 +574,35 @@ final class ReadingRunsTests: XCTestCase {
         XCTAssertEqual(awaited20, 10)
     }
 
+    /// Every column of the latest run holding a value of the wrong type: the poll goes on, the bad
+    /// row stays as it is, a new run starts, and the next poll extends that one. The reader skips
+    /// the bad row. Nothing traps.
+    func testADamagedColumnOfTheLatestRunNeverStopsAPoll() async throws {
+        let wrong = [
+            "first_at", "last_at", "blocked", "credits_paying", "credits_first_at",
+            "credits_last_at", "credits_exponent", "credits_managed_by_org", "monthly_exponent",
+            "balance_first", "balance_last", "monthly_used_first", "monthly_used_last", "monthly_cap",
+        ].map { ($0, "'oops'") } + [
+            "signals", "limits", "plans", "credits_first", "credits_last", "credits_cap",
+            "credits_currency", "monthly_currency",
+        ].map { ($0, "X'FF'") }
+        let t = Int(base.timeIntervalSince1970)
+        for (column, value) in wrong {
+            let key = AccountKey(rawValue: "codex:damaged-\(column)")
+            try await write(reading(account: key), at: 0)
+            try await execute(
+                "UPDATE reading_runs SET \(column) = \(value) WHERE account_key = '\(key.rawValue)'")
+            try await write(reading(account: key), at: 120)
+            try await write(reading(account: key), at: 240)
+            let total = try await count(
+                "SELECT COUNT(*) FROM reading_runs WHERE account_key = '\(key.rawValue)'")
+            XCTAssertEqual(total, 2, column)
+            let readable = try await runs(key)
+            XCTAssertEqual(readable.map(\.firstAt), [t + 120], column)
+            XCTAssertEqual(readable.map(\.lastAt), [t + 240], column)
+        }
+    }
+
     func testAnUndecodableLatestRunIsLeftAndANewOneStarts() async throws {
         try await write(reading(), at: 0)
         try await execute("UPDATE reading_runs SET limits = 'not json'")

@@ -195,32 +195,48 @@ extension SQLiteStore {
 
 extension ReadingRun {
     /// A stored run, or nil when a column cannot be decoded.
+    /// The run in `row`, or nil when any column cannot be decoded as its type: every column is
+    /// decoded by a throwing read, so one damaged value rejects the row and never traps.
     init?(row: Row) {
-        guard let toolRaw = row["tool"] as String?, let tool = Tool(rawValue: toolRaw),
-              let accountKey = row["account_key"] as String?,
-              let firstAt = row["first_at"] as Int?, let lastAt = row["last_at"] as Int?,
-              let blocked = row["blocked"] as Int?,
-              let signalsText = row["signals"] as String?,
-              let signals = ReadingRunCoding.signals(from: signalsText),
-              let limitsText = row["limits"] as String?,
-              let limits = ReadingRunCoding.limits(from: limitsText),
-              let plansText = row["plans"] as String?,
-              let plans = ReadingRunCoding.plans(from: plansText)
-        else { return nil }
-        self.init(
-            id: row["id"], tool: tool, accountKey: accountKey, firstAt: firstAt, lastAt: lastAt,
-            blocked: blocked != 0, signals: signals,
-            creditsPaying: (row["credits_paying"] as Int?).map { $0 != 0 },
-            limits: limits, plans: plans,
-            creditsFirst: row["credits_first"], creditsFirstAt: row["credits_first_at"],
-            creditsLast: row["credits_last"], creditsLastAt: row["credits_last_at"],
-            creditsCap: row["credits_cap"], creditsCurrency: row["credits_currency"],
-            creditsExponent: row["credits_exponent"],
-            creditsManagedByOrganization: (row["credits_managed_by_org"] as Int?).map { $0 != 0 },
-            balanceFirst: row["balance_first"], balanceLast: row["balance_last"],
-            monthlyUsedFirst: row["monthly_used_first"], monthlyUsedLast: row["monthly_used_last"],
-            monthlyCap: row["monthly_cap"], monthlyCurrency: row["monthly_currency"],
-            monthlyExponent: row["monthly_exponent"])
+        do {
+            func int(_ column: String) throws -> Int? { try row.decode(Int?.self, forColumn: column) }
+            func double(_ column: String) throws -> Double? {
+                try row.decode(Double?.self, forColumn: column)
+            }
+            func text(_ column: String) throws -> String? {
+                try row.decode(String?.self, forColumn: column)
+            }
+            func flag(_ column: String) throws -> Bool? { try int(column).map { $0 != 0 } }
+            guard let id = try int("id"),
+                  let toolRaw = try text("tool"), let tool = Tool(rawValue: toolRaw),
+                  let accountKey = try text("account_key"),
+                  let firstAt = try int("first_at"), let lastAt = try int("last_at"),
+                  let blocked = try flag("blocked"),
+                  let signalsText = try text("signals"),
+                  let signals = ReadingRunCoding.signals(from: signalsText),
+                  let limitsText = try text("limits"),
+                  let limits = ReadingRunCoding.limits(from: limitsText),
+                  let plansText = try text("plans"),
+                  let plans = ReadingRunCoding.plans(from: plansText)
+            else { return nil }
+            self.init(
+                id: Int64(id), tool: tool, accountKey: accountKey, firstAt: firstAt,
+                lastAt: lastAt, blocked: blocked, signals: signals,
+                creditsPaying: try flag("credits_paying"),
+                limits: limits, plans: plans,
+                creditsFirst: try text("credits_first"), creditsFirstAt: try int("credits_first_at"),
+                creditsLast: try text("credits_last"), creditsLastAt: try int("credits_last_at"),
+                creditsCap: try text("credits_cap"), creditsCurrency: try text("credits_currency"),
+                creditsExponent: try int("credits_exponent"),
+                creditsManagedByOrganization: try flag("credits_managed_by_org"),
+                balanceFirst: try double("balance_first"), balanceLast: try double("balance_last"),
+                monthlyUsedFirst: try double("monthly_used_first"),
+                monthlyUsedLast: try double("monthly_used_last"),
+                monthlyCap: try double("monthly_cap"), monthlyCurrency: try text("monthly_currency"),
+                monthlyExponent: try int("monthly_exponent"))
+        } catch {
+            return nil
+        }
     }
 }
 

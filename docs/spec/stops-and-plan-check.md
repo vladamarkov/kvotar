@@ -120,7 +120,9 @@ closings, their lengths and causes are worked out from the runs by one pure read
 - **A failure keeps the poll.** The run has a savepoint of its own: if reading the latest run or
   writing the new one fails, only that part rolls back, one line is logged without contents, and
   the reading, the account switch and the rest of the poll stay. A latest run that cannot be
-  decoded is left as it is and a new run starts, so one bad row cannot block the rest.
+  decoded (any column, also a number column holding text) is left as it is and a new run starts,
+  which the next poll extends; the reader skips the bad row. Every column is read by a throwing
+  decode, so one bad row can neither stop a poll nor block the rest.
 - **Blocked is the one derived column,** from the same test as the state
   ([state](state.md#the-states): one blocked test, shared with the runs), with its evidence beside
   it. It reads the reading, not the displayed state, which holds Over quota for up to three calm
