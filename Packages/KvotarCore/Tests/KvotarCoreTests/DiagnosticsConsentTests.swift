@@ -20,18 +20,55 @@ final class DiagnosticsConsentTests: XCTestCase {
         }
     }
 
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let active = "1800086400"
+    private let later = "1800172800"
+
+    private func decide(_ enabled: Bool, _ permission: DiagnosticsCapture.SettingRead,
+                        _ consent: DiagnosticsCapture.SettingRead) -> DiagnosticsCapture.SaveDecision {
+        DiagnosticsCapture.saveDecision(captureEnabled: enabled, permissionExpiry: permission,
+                                        consentExpiry: consent, now: now)
+    }
+
     func testASaveAsksAgainForAPermissionThatDidNotSeeTheText() {
-        // A permission from before the update: no consent stored.
-        XCTAssertTrue(DiagnosticsCapture.asksForConsentAgain(
-            captureEnabled: true, permissionExpiry: "1800086400", consentExpiry: nil))
+        // A permission from before the update (a restored v31 permission): no consent stored.
+        XCTAssertEqual(decide(true, .value(active), .value(nil)), .askFirst(bindTo: active))
         // A permission given later in an older build: a new expiry, the consent left behind.
-        XCTAssertTrue(DiagnosticsCapture.asksForConsentAgain(
-            captureEnabled: true, permissionExpiry: "1800172800", consentExpiry: "1800086400"))
-        // Given with this text.
-        XCTAssertFalse(DiagnosticsCapture.asksForConsentAgain(
-            captureEnabled: true, permissionExpiry: "1800086400", consentExpiry: "1800086400"))
+        XCTAssertEqual(decide(true, .value(later), .value(active)), .askFirst(bindTo: later))
+        // Given with this text, still active.
+        XCTAssertEqual(decide(true, .value(active), .value(active)), .extended)
         // Capture off: nothing extended is saved, nothing to ask.
-        XCTAssertFalse(DiagnosticsCapture.asksForConsentAgain(
-            captureEnabled: false, permissionExpiry: nil, consentExpiry: nil))
+        XCTAssertEqual(decide(false, .value(active), .value(active)), .ordinary)
+    }
+
+    /// A read that failed is not an absent value: it never lets a save through unasked.
+    func testAnUnreadableOrMissingExpiryAsksAgain() {
+        XCTAssertEqual(decide(true, .value(active), .unreadable), .askFirst(bindTo: active),
+                       "the consent could not be read")
+        XCTAssertEqual(decide(true, .unreadable, .value(active)), .askFirst(bindTo: nil),
+                       "the permission could not be read")
+        XCTAssertEqual(decide(true, .value(nil), .value(nil)), .askFirst(bindTo: nil),
+                       "no expiry stored")
+        XCTAssertEqual(decide(true, .value("junk"), .value("junk")), .askFirst(bindTo: nil),
+                       "an expiry that is not a time")
+    }
+
+    /// An expired permission extends nothing: the save is ordinary.
+    func testAnExpiredPermissionSavesAnOrdinaryBundle() {
+        XCTAssertEqual(decide(true, .value("1799999999"), .value("1799999999")), .ordinary)
+    }
+
+    /// Save binds the consent to the permission it was asked for; Cancel saves nothing.
+    func testSaveAndCancel() {
+        XCTAssertEqual(DiagnosticsCapture.SavePlan(.askFirst(bindTo: active), confirmed: true),
+                       DiagnosticsCapture.SavePlan(save: true, extended: true, consentToStore: active))
+        XCTAssertEqual(DiagnosticsCapture.SavePlan(.askFirst(bindTo: nil), confirmed: true),
+                       DiagnosticsCapture.SavePlan(save: true, extended: true, consentToStore: nil))
+        XCTAssertEqual(DiagnosticsCapture.SavePlan(.askFirst(bindTo: active), confirmed: false),
+                       DiagnosticsCapture.SavePlan(save: false, extended: false, consentToStore: nil))
+        XCTAssertEqual(DiagnosticsCapture.SavePlan(.extended, confirmed: nil),
+                       DiagnosticsCapture.SavePlan(save: true, extended: true, consentToStore: nil))
+        XCTAssertEqual(DiagnosticsCapture.SavePlan(.ordinary, confirmed: nil),
+                       DiagnosticsCapture.SavePlan(save: true, extended: false, consentToStore: nil))
     }
 }

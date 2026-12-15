@@ -109,6 +109,7 @@ final class NoContentStoredTests: XCTestCase {
             store: store,
             facts: .init(appVersion: "0.0.0 (0)", channel: .release,
                          notificationAuthorization: "authorized", openAtLogin: false),
+            extended: false,
             logDirectory: Logger.logDirectoryURL, destinationDirectory: bundleDirectory)
         for path in try unzippedFiles(archive) {
             let bytes = try Data(contentsOf: path)
@@ -176,6 +177,7 @@ final class NoContentStoredTests: XCTestCase {
             store: store,
             facts: .init(appVersion: "0.0.0 (0)", channel: .release,
                          notificationAuthorization: "authorized", openAtLogin: false),
+            extended: false,
             logDirectory: Logger.logDirectoryURL, destinationDirectory: bundleDirectory)
         for path in try unzippedFiles(archive) {
             let bytes = try Data(contentsOf: path)

@@ -906,20 +906,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (STEP_133): the view model is main-actor bound, and a snapshot taken after an await
         // would be a different render from the one the tester was looking at when they clicked.
         let explanation = viewModel.explanationSnapshot()
+        // Whether this save may be extended is read once, at the click: the live flag now, and the
+        // permission and the consent in one read each below. Nothing later turns an ordinary save
+        // into an extended one.
+        let captureAtClick = DiagnosticsCapture.isEnabled
         Task {
-            // A permission given before this consent text, or later in an older build, has not
-            // seen it: ask again before the database leaves in the bundle. Cancel saves nothing.
-            if DiagnosticsCapture.isEnabled {
-                let permission = (try? await store.readSetting(
-                    key: DiagnosticsCapture.expiresAtSettingsKey)) ?? nil
-                let consent = (try? await store.readSetting(
-                    key: DiagnosticsCapture.consentExpirySettingsKey)) ?? nil
-                if DiagnosticsCapture.asksForConsentAgain(
-                    captureEnabled: true, permissionExpiry: permission, consentExpiry: consent) {
-                    guard Self.confirmExtendedDiagnosticsSave() else { return }
-                    try? await store.writeSetting(
-                        key: DiagnosticsCapture.consentExpirySettingsKey, value: permission)
-                }
+            func read(_ key: String) async -> DiagnosticsCapture.SettingRead {
+                do { return .value(try await store.readSetting(key: key)) } catch { return .unreadable }
+            }
+            let decision = captureAtClick
+                ? DiagnosticsCapture.saveDecision(
+                    captureEnabled: true,
+                    permissionExpiry: await read(DiagnosticsCapture.expiresAtSettingsKey),
+                    consentExpiry: await read(DiagnosticsCapture.consentExpirySettingsKey),
+                    now: Date())
+                : .ordinary
+            // A permission that has not seen this consent text, or whose expiry could not be read,
+            // asks again before the database leaves in the bundle. Cancel saves nothing.
+            var confirmed: Bool?
+            if case .askFirst = decision { confirmed = Self.confirmExtendedDiagnosticsSave() }
+            let plan = DiagnosticsCapture.SavePlan(decision, confirmed: confirmed)
+            guard plan.save else { return }
+            if let consent = plan.consentToStore {
+                try? await store.writeSetting(
+                    key: DiagnosticsCapture.consentExpirySettingsKey, value: consent)
             }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             // D-127 (STEP_225): the permission alone could not explain a missed warning.
@@ -936,8 +946,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pricingUpdated: pricing?.updated,
                 claudeApp: claudeAppDetector.detect())
             do {
-                let url = try await DiagnosticsBundle.build(store: store, facts: facts,
-                                                            explanation: explanation)
+                // Turning capture off meanwhile only takes the extended part away.
+                let url = try await DiagnosticsBundle.build(
+                    store: store, facts: facts,
+                    extended: plan.extended && DiagnosticsCapture.isEnabled,
+                    explanation: explanation)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
                 Logger.error("Diagnostics bundle failed", component: .appLifecycle,

@@ -27,7 +27,8 @@ final class ClaudeAppPresenceTests: XCTestCase {
         XCTAssertEqual(presence.codeSessions.presence, .absent)
         let facts = DiagnosticsBundle.HostFacts(appVersion: "test", channel: .release,
             notificationAuthorization: "unknown", openAtLogin: false, claudeApp: presence)
-        let report = DiagnosticsBundle.environmentReport(facts: facts, now: Date(), logsCollected: [])
+        let report = DiagnosticsBundle.environmentReport(facts: facts, now: Date(), logsCollected: [],
+                                                         extended: false)
         for sentinel in ["fake-token-sensitive", "fake-private@example.invalid", "11111111-1111-4111-8111-111111111111"] {
             XCTAssertFalse(report.contains(sentinel))
         }

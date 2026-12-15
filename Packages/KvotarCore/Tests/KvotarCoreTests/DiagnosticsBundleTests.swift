@@ -271,7 +271,17 @@ final class DiagnosticsBundleTests: XCTestCase {
             "Kvotar-diagnostics-\(stamp)-0.2.0-5-release")
     }
 
-    private func buildBundle(capture: Bool,
+    /// A save that began ordinary stays ordinary, also when capture is on by the time it is built.
+    func testAnOrdinarySaveStaysOrdinaryWhenCaptureTurnsOnMeanwhile() async throws {
+        DiagnosticsCapture.setEnabled(true)
+        defer { DiagnosticsCapture.setEnabled(false) }
+        let archive = try await buildBundle(capture: true, extended: false)
+        let root = try await unzip(archive)
+        XCTAssertFalse(relativePaths(under: root).contains { $0.hasSuffix(".db") })
+        XCTAssertFalse(relativePaths(under: root).contains("extended-payloads.json"))
+    }
+
+    private func buildBundle(capture: Bool, extended: Bool? = nil,
                              explanation: ExplanationSnapshot? = nil) async throws -> URL {
         if !capture { DiagnosticsCapture.setEnabled(false) }
         let store = try SQLiteStore(path: dbPath)
@@ -284,8 +294,8 @@ final class DiagnosticsBundleTests: XCTestCase {
             appVersion: "0.2.0 (5)", channel: .release,
             notificationAuthorization: "authorized", openAtLogin: true)
         return try await DiagnosticsBundle.build(
-            store: store, facts: facts, explanation: explanation, logDirectory: logDirectory,
-            destinationDirectory: destination, now: now)
+            store: store, facts: facts, extended: extended ?? capture, explanation: explanation,
+            logDirectory: logDirectory, destinationDirectory: destination, now: now)
     }
 
     private func unzip(_ archive: URL) async throws -> URL {

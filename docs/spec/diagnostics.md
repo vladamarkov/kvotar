@@ -80,9 +80,19 @@ keeps those replies for a short, consented window.
   on and `diagnostics_consent_expiry` differs from `diagnostics_capture_expires_at` (a permission
   from before the text changed, which stored no consent, or one given later in an older build, which
   writes the permission and not the consent), **Save Diagnostics…** first shows the same text under
-  *Save Extended Diagnostics?*, with **Save** and **Cancel**. Save stores the consent and leaves the
-  permission's expiry alone; Cancel saves nothing. (`DiagnosticsCapture.asksForConsentAgain`,
-  `AppDelegate.saveDiagnosticsBundle`; tests `DiagnosticsConsentTests`)
+  *Save Extended Diagnostics?*, with **Save** and **Cancel**. Save stores the consent for that
+  permission and leaves the permission's expiry alone; Cancel saves nothing. A permission whose
+  expiry is missing, is not a time or could not be read asks again too, and so does a consent that
+  could not be read: a failed read is never taken for an absent value. Save then stores no consent.
+- **A save is decided once, at the click.** The live flag at the click and one read of the
+  permission and the consent decide it: ordinary, extended, or ask first. A permission whose
+  expiry has passed saves an ordinary bundle. The bundle builder is told which, and never reads the
+  flag itself, so a save that began ordinary stays ordinary even if capture comes on while it is
+  being built (for instance as launch restores it); turning capture off meanwhile only takes the
+  extended part away. The manifest, the notes and `environment.txt` describe that decision.
+  (`DiagnosticsCapture.saveDecision`, `DiagnosticsCapture.SavePlan`,
+  `DiagnosticsBundle.build(extended:)`, `AppDelegate.saveDiagnosticsBundle`; tests
+  `DiagnosticsConsentTests`, `DiagnosticsBundleTests`)
 - **Off.** While capture is on, the same menu item reads **Turn Off Extended Diagnostics…** and
   switches it off at once (no second dialog). `kvotar capture --disable` does the same from the
   terminal. Off writes `"0"`, clears the expiry and **deletes every captured reply**: off means gone,

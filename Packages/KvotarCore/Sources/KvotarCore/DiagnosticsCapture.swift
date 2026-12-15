@@ -28,12 +28,68 @@ public enum DiagnosticsCapture {
     /// The title of the alert that asks again before a save.
     public static let consentAgainTitle = "Save Extended Diagnostics?"
 
-    /// A save asks again when capture is on and the permission's expiry is not the one consent was
+    /// One setting as read for a save: its value (nil when none is stored), or a read that failed.
+    /// A failed read is never taken for an absent value.
+    public enum SettingRead: Equatable, Sendable {
+        case value(String?)
+        case unreadable
+    }
+
+    /// What a save may include, decided once when it is asked for.
+    public enum SaveDecision: Equatable, Sendable {
+        /// No database and no retained responses.
+        case ordinary
+        /// Consent was given with this text for the permission that is active now.
+        case extended
+        /// Ask with the consent text first. `bindTo` is the permission's expiry the answer is for;
+        /// nil when it could not be read or is not a time.
+        case askFirst(bindTo: String?)
+    }
+
+    /// Decided from the live flag at the click and from one read of the two settings. Capture off,
+    /// or a permission whose expiry has passed: ordinary. A permission whose expiry is missing,
+    /// unreadable or not a time asks again. So does one whose expiry is not the one consent was
     /// last given for: a permission from before this text (no consent stored), or one given later
-    /// in an older build, which writes the permission and not the consent.
-    public static func asksForConsentAgain(captureEnabled: Bool, permissionExpiry: String?,
-                                           consentExpiry: String?) -> Bool {
-        captureEnabled && permissionExpiry != consentExpiry
+    /// in an older build, which writes the permission and not the consent. A consent that could
+    /// not be read asks again too.
+    public static func saveDecision(captureEnabled: Bool, permissionExpiry: SettingRead,
+                                    consentExpiry: SettingRead, now: Date) -> SaveDecision {
+        guard captureEnabled else { return .ordinary }
+        guard case .value(let raw?) = permissionExpiry, let expiry = TimeInterval(raw) else {
+            return .askFirst(bindTo: nil)
+        }
+        guard expiry > now.timeIntervalSince1970 else { return .ordinary }
+        if case .value(let consent) = consentExpiry, consent == raw { return .extended }
+        return .askFirst(bindTo: raw)
+    }
+
+    /// What a save does once the decision is made and, when it asked, answered (`confirmed` nil
+    /// when it did not ask). Cancel saves nothing; Save keeps the consent for the permission it
+    /// was asked for.
+    public struct SavePlan: Equatable, Sendable {
+        public let save: Bool
+        public let extended: Bool
+        /// The value to store as the consent's expiry; nil stores nothing.
+        public let consentToStore: String?
+
+        public init(save: Bool, extended: Bool, consentToStore: String?) {
+            self.save = save
+            self.extended = extended
+            self.consentToStore = consentToStore
+        }
+
+        public init(_ decision: SaveDecision, confirmed: Bool?) {
+            switch decision {
+            case .ordinary: self.init(save: true, extended: false, consentToStore: nil)
+            case .extended: self.init(save: true, extended: true, consentToStore: nil)
+            case .askFirst(let bindTo):
+                if confirmed == true {
+                    self.init(save: true, extended: true, consentToStore: bindTo)
+                } else {
+                    self.init(save: false, extended: false, consentToStore: nil)
+                }
+            }
+        }
     }
 
     /// Darwin notification name posted after the setting is flipped. Payload-less and

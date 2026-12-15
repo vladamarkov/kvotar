@@ -76,9 +76,13 @@ public enum DiagnosticsBundle {
     /// root, which reads it off the view model on the main actor before this call; `nil` when no
     /// tab had a render, which the manifest then says in a note rather than shipping an empty
     /// file. `HostFacts` stays host facts — this is a render, not a fact about the machine.
+    /// `extended`: the save may include the database copy and the retained responses. The caller
+    /// decides it once, when the save is asked for; the builder never reads the live flag, so a
+    /// save that began ordinary stays ordinary across every await.
     public static func build(
         store: SQLiteStore,
         facts: HostFacts,
+        extended: Bool,
         explanation: ExplanationSnapshot? = nil,
         logDirectory: URL = Logger.logDirectoryURL,
         destinationDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -100,7 +104,7 @@ public enum DiagnosticsBundle {
         }
         var extendedIncluded = false
         var databaseIncluded = false
-        if DiagnosticsCapture.isEnabled {
+        if extended {
             if let extended = try? await store.extendedDiagnosticsJSON() {
                 try? extended.write(to: root.appendingPathComponent("extended-payloads.json"))
                 extendedIncluded = true
@@ -133,7 +137,8 @@ public enum DiagnosticsBundle {
         let logsCollected = collectLogs(from: logDirectory, into: root)
 
         // 3. Environment + manifest.
-        let environment = environmentReport(facts: facts, now: now, logsCollected: logsCollected)
+        let environment = environmentReport(facts: facts, now: now, logsCollected: logsCollected,
+                                            extended: extended)
         try? Data(environment.utf8)
             .write(to: root.appendingPathComponent("environment.txt"))
 
@@ -142,7 +147,7 @@ public enum DiagnosticsBundle {
             generatedAtLocal: BundleTime.iso(now),
             appVersion: facts.appVersion,
             channel: facts.channel.rawValue,
-            captureEnabled: DiagnosticsCapture.isEnabled,
+            captureEnabled: extended,
             timeZone: TimeZone.current.identifier,
             contents: ["diagnostics-summary.json", "environment.txt", "manifest.json",
                        whatLookedWrongName]
@@ -151,7 +156,7 @@ public enum DiagnosticsBundle {
                 + (databaseIncluded ? [ProductIdentity.databaseFilename] : [])
                 + (explanationIncluded ? [ExplanationSnapshot.filename] : []),
             database: summary,
-            notes: notes(summary: summary, logsCollected: logsCollected,
+            notes: notes(summary: summary, logsCollected: logsCollected, extended: extended,
                          databaseIncluded: databaseIncluded,
                          explanationIncluded: explanationIncluded))
         if let encoded = try? manifestEncoder.encode(manifest) {
@@ -176,7 +181,7 @@ public enum DiagnosticsBundle {
         let size = (try? fm.attributesOfItem(atPath: archive.path)[.size] as? Int) ?? nil
         Logger.info("Diagnostics bundle written", component: .appLifecycle,
                     metadata: ["name": "\(name).zip", "bytes": "\(size ?? 0)",
-                               "capture": "\(DiagnosticsCapture.isEnabled)",
+                               "capture": "\(extended)",
                                "channel": facts.channel.rawValue])
         return archive
     }
@@ -244,7 +249,8 @@ public enum DiagnosticsBundle {
     /// UTC hour buckets and reset deadlines, so a tester in another timezone produces burn rates and
     /// rollup buckets that look exactly like engine bugs. A genuinely skewed clock stays readable by
     /// comparing `Generated` below against the newest database row and log line, both in the bundle.
-    static func environmentReport(facts: HostFacts, now: Date, logsCollected: [String]) -> String {
+    static func environmentReport(facts: HostFacts, now: Date, logsCollected: [String],
+                                  extended: Bool) -> String {
         let tz = TimeZone.current
         let home = FileManager.default.homeDirectoryForCurrentUser
         func exists(_ relative: String) -> String {
@@ -256,7 +262,7 @@ public enum DiagnosticsBundle {
             "",
             "App version:            \(facts.appVersion)",
             "Build channel:          \(facts.channel.rawValue)",
-            "Extended Diagnostics:   \(DiagnosticsCapture.isEnabled ? "on" : "off")",
+            "Extended Diagnostics:   \(extended ? "on" : "off")",
             "Debug logging:          \(Logger.isDebugModeEnabled ? "on" : "off")",
             "macOS:                  \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Architecture:           \(machineArchitecture())",
@@ -294,6 +300,7 @@ public enum DiagnosticsBundle {
     }
 
     static func notes(summary: DiagnosticsSummary?, logsCollected: [String],
+                      extended: Bool,
                       databaseIncluded: Bool = false,
                       explanationIncluded: Bool = false) -> [String] {
         var notes: [String] = []
@@ -302,7 +309,7 @@ public enum DiagnosticsBundle {
             notes.append("No log files were found — an absent log means 'nothing on disk', not "
                          + "'nothing happened'.")
         }
-        if DiagnosticsCapture.isEnabled && !databaseIncluded {
+        if extended && !databaseIncluded {
             notes.append("Extended Diagnostics was on but the database copy failed — this bundle carries "
                          + "its summary only, so an absent row means 'not exported', not 'absent'.")
         }
@@ -314,7 +321,7 @@ public enum DiagnosticsBundle {
             notes.append("Models priced at the provider fallback (no pricing.json row): \(names). "
                          + "Their est. token value figures used the fallback rate.")
         }
-        if !DiagnosticsCapture.isEnabled {
+        if !extended {
             notes.append("Extended Diagnostics was OFF when this bundle was written — an empty "
                          + "payload set means 'not captured', not 'nothing happened'.")
         }
