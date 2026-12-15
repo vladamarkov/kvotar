@@ -225,8 +225,8 @@ extension SQLiteStore {
         }
     }
 
-    /// When the stop record begins: the first time of the first run of the accounts the owner
-    /// condition names, or nil before any run.
+    /// When the stop record begins: the time of the first run (by id) of each account the owner
+    /// condition names, the earliest of them, or nil before any run.
     ///
     /// `owner` given: only exactly that account's runs (nil = none: a run always names one).
     public func firstRunAt(tool: Tool, owner: AccountKey?? = nil) throws -> Date? {
@@ -239,13 +239,25 @@ extension SQLiteStore {
     }
 
     private func firstRunAt(tool: Tool, filter: OwnerFilter) throws -> Date? {
-        let arguments: [DatabaseValueConvertible?] = [tool.rawValue] + filter.arguments
-        return try withPool { pool in
+        try withPool { pool in
             try pool.read { db in
-                try Int.fetchOne(db, sql: """
-                    SELECT MIN(first_at) FROM reading_runs WHERE tool = ? \(filter.sql)
-                    """, arguments: StatementArguments(arguments))
-                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                let accounts: [String]
+                if let keys = filter.keys {
+                    accounts = keys.compactMap { $0 }
+                } else {
+                    accounts = try String.fetchAll(db, sql: """
+                        SELECT DISTINCT account_key FROM reading_runs WHERE tool = ?
+                        """, arguments: [tool.rawValue])
+                }
+                // Each account's first run by id, through the (tool, account) index.
+                return try accounts.compactMap { account in
+                    try Int.fetchOne(db, sql: """
+                        SELECT first_at FROM reading_runs WHERE tool = ? AND account_key = ?
+                        ORDER BY id LIMIT 1
+                        """, arguments: [tool.rawValue, account])
+                }
+                .min()
+                .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }
         }
     }
