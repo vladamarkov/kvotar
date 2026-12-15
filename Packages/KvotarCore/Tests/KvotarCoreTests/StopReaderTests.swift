@@ -424,6 +424,22 @@ final class StopReaderTests: XCTestCase {
         XCTAssertEqual(found[0].closings[0].length, .unknown, "its only reset has passed")
     }
 
+    /// A closing held only by a flag or a goal: the signal in the last reading holds it, so a
+    /// reading at most 10 minutes old is still closed; an older one is not.
+    func testAFlagOrAGoalAloneHoldsAFreshClosingStillClosed() async throws {
+        try await poll(reading(five: 40, flag: true, signals: [.provider]), from: 0, to: 600)
+        var found = try await stops(now: 1_200)
+        XCTAssertEqual(found[0].closings[0].length, .stillClosed, "the flag holds it")
+        found = try await stops(now: 1_260)
+        XCTAssertEqual(found[0].closings[0].length, .unknown, "the last reading is 11 minutes old")
+
+        let goal = AccountKey(rawValue: "codex:goal-alone")
+        try await poll(reading(goal, five: 40, flag: true, signals: [.goalDatabase],
+                               balance: 0), from: 0, to: 600)
+        found = try await stops(goal, now: 900)
+        XCTAssertEqual(found[0].closings[0].length, .stillClosed, "the goal holds it")
+    }
+
     // MARK: Widths
 
     /// Claude states no weekly width: it reads as seven days, so a new week proves a reopening.

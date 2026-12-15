@@ -233,13 +233,15 @@ public enum StopReader {
         return .known(seconds: ending.firstAt - closed[0].firstAt)
     }
 
-    /// Still closed: such a reading is at most 10 minutes old, and the resets of the limits at
-    /// 100 % in the last reading (not those of its cause) have not all passed.
+    /// Still closed: such a reading is at most 10 minutes old, and the resets of the limits spent
+    /// in the last reading (not those of its cause) have not all passed. With no limit spent there,
+    /// the flag or the goal in that reading holds it.
     private static func isStillClosed(closed: [ReadingRun], now: Int) -> Bool {
         guard let lastShown = showingClosed(closed, endedByClear: nil).last,
               now - lastShown.lastAt <= freshSeconds,
-              let lastRun = closed.last else { return false }
+              let lastRun = closed.last, lastRun.blocked else { return false }
         let holding = lastRun.spentAccountLimits
+        if holding.isEmpty { return true }
         return holding.contains { limit in
             guard let reset = limit.last.reset else { return true }
             return now - reset <= tolerance

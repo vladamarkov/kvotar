@@ -250,7 +250,9 @@ starts nothing.
   closing reported credits, any blocked reading will do if a clear one ends it, and none if paying
   does.
 - **Still closed:** the last run is in it, such a reading is at most 10 minutes old, and the resets
-  of the limits at 100 % **in the last reading**, not those of its cause, have not all passed.
+  of the limits spent **in the last reading**, not those of its cause, have not all passed. With no
+  limit spent in the last reading (a flag or a goal alone), the signal in that reading holds it, so
+  it is still closed while such a reading is at most 10 minutes old.
 
 **Credits paying is not a closing.** On Claude, Over quota with usage credits paying means the limit
 is spent and work goes on, paid for. The stop is in the record; with no closing it reads
