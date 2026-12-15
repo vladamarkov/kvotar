@@ -957,23 +957,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         // weekly with it, and one allowance expiring must not take its siblings. An allowance is
         // dropped only once it has no window left, which is exactly the single-reset behaviour
         // this rule had before the second window existed.
-        let liveScopedLimits = additionalRateLimits.compactMap { limit -> AdditionalRateLimit? in
-            let primaryGone = limit.resetsAt.map { now.timeIntervalSince($0) > tolerance } ?? false
-            let secondaryGone = limit.secondary?.resetsAt
-                .map { now.timeIntervalSince($0) > tolerance } ?? false
-            if !primaryGone && !secondaryGone { return limit }
-            let primary = primaryGone
-                ? AdditionalRateLimit.Window(usedPercent: nil, resetsAt: nil,
-                                             windowSeconds: limit.primaryWindowSeconds)
-                : limit.primary
-            let secondary = secondaryGone ? nil : limit.secondary
-            // The width survives expiry, as the main window's does (it is a property of the
-            // plan); an allowance with neither a percent nor a reset on any window is gone.
-            if primary.usedPercent == nil, primary.resetsAt == nil, secondary == nil { return nil }
-            return AdditionalRateLimit(id: limit.id, name: limit.name,
-                                       usedPercent: primary.usedPercent, resetsAt: primary.resetsAt,
-                                       primaryWindowSeconds: primary.windowSeconds,
-                                       secondary: secondary)
+        let liveScopedLimits = additionalRateLimits.compactMap {
+            $0.withoutExpiredWindows(now: now, tolerance: tolerance)
         }
         let scopedExpired = liveScopedLimits != additionalRateLimits
         guard primaryExpired || secondaryExpired || monthlyExpired || scopedExpired else {
@@ -1531,5 +1516,32 @@ public struct MonthlyLimit: Sendable, Equatable {
         calendar.timeZone = TimeZone(identifier: "UTC")!
         guard let monthInterval = calendar.dateInterval(of: .month, for: date) else { return nil }
         return monthInterval.end
+    }
+}
+
+extension AdditionalRateLimit {
+    /// This allowance as the state judges it at `now`: a window whose own reset has passed by more
+    /// than `tolerance` is cleared, the other kept; nil once no window is left. Shared by
+    /// `degradingExpiredWindows(now:)` and the record of runs, which judges each allowance on its
+    /// own, also when two carry the same name.
+    public func withoutExpiredWindows(
+        now: Date, tolerance: TimeInterval = QuotaSnapshot.resetJitterTolerance
+    ) -> AdditionalRateLimit? {
+        let primaryGone = resetsAt.map { now.timeIntervalSince($0) > tolerance } ?? false
+        let secondaryGone = secondary?.resetsAt
+            .map { now.timeIntervalSince($0) > tolerance } ?? false
+        if !primaryGone && !secondaryGone { return self }
+        let primary = primaryGone
+            ? AdditionalRateLimit.Window(usedPercent: nil, resetsAt: nil,
+                                         windowSeconds: primaryWindowSeconds)
+            : self.primary
+        let secondary = secondaryGone ? nil : self.secondary
+        // The width survives expiry, as the main window's does (it is a property of the
+        // plan); an allowance with neither a percent nor a reset on any window is gone.
+        if primary.usedPercent == nil, primary.resetsAt == nil, secondary == nil { return nil }
+        return AdditionalRateLimit(id: id, name: name,
+                                   usedPercent: primary.usedPercent, resetsAt: primary.resetsAt,
+                                   primaryWindowSeconds: primary.windowSeconds,
+                                   secondary: secondary)
     }
 }

@@ -157,6 +157,10 @@ A model's limit is treated like any other limit here. A new run starts when any 
 **What never starts a run:** a percent or a spend that rises, a positive balance that falls to
 another positive one, a placeholder reset (the adapters remove those before the store sees them).
 Limits are compared by slot, with models by key and then window, so a change of order is no change.
+Two model entries with the same key are told apart by their order in the reply: the first keeps the
+plain key, the next ones carry an occurrence number (2, 3, …). Each is judged on its own, spent
+included, so they never share a fact; if the provider swaps them, a percent falls or the spent set
+changes, and rule 5 or 3 starts a run.
 An account that starts more than 300 runs in a UTC day logs one line, with no values.
 
 (`History/ReadingRun.swift`: `ReadingRun.newRunReason(for:)`, `RunObservation`;
@@ -171,7 +175,7 @@ or the blocked test of it; no field holds a duration.
 |---|---|
 | Tool, account, first and last reading | The reading's own account key, and the instants of the run's first and last poll. The row id orders runs, also within one second |
 | Blocked, signals | The shared blocked test, and the signals beside it: `provider`, `spend_control`, `goal` |
-| Limits | Each limit that came with the reading (`primary`, `secondary`, `monthly`, and each model's window under its id, else its name), its width as reported, whether it is spent in the run, and its percent and reset at both ends of the run, either of which may be missing. The weekly's reset is the one the provider reported, where the adapter steadied it |
+| Limits | Each limit that came with the reading (`primary`, `secondary`, `monthly`, and each model's window under its id, else its name, with `occurrence` from the second entry with that key on), its width as reported, whether it is spent in the run, and its percent and reset at both ends of the run, either of which may be missing. The weekly's reset is the one the provider reported, where the adapter steadied it |
 | Plans | Each plan reading of the run, by source, with the fields as sent and when the first and the last of them were read ([The plan on record](#the-plan-on-record)) |
 | Credits (Claude) | Paying, not paying, or not reported (no credits object; always on Codex). The first and last live figure in the run, each with its own time, as exact decimal text in major units; the cap, the currency and its exponent, and whether the organization manages them, from live readings only |
 | Balance (Codex) | The credit balance at both ends, as the provider sent it, with no unit |

@@ -195,6 +195,46 @@ final class ReadingRunsTests: XCTestCase {
         XCTAssertEqual(stored.map(\.blocked), [false, false])
     }
 
+    /// Two model entries with the same key and window: each keeps its own facts, in provider order,
+    /// the second with an occurrence number. Encoded, reread and extended, in both orders; a swap of
+    /// the two starts a run.
+    func testTwoModelEntriesWithTheSameKeyKeepTheirOwnFacts() async throws {
+        let entry = { (used: Double) in
+            AdditionalRateLimit(id: nil, name: "M", usedPercent: used, resetsAt: self.base + 9_000,
+                                primaryWindowSeconds: 18_000)
+        }
+        let t = Int(base.timeIntervalSince1970)
+        for (name, order) in [("low-first", [10.0, 100.0]), ("full-first", [100.0, 10.0])] {
+            let key = AccountKey(rawValue: "codex:twins-\(name)")
+            try await write(reading(account: key, models: order.map(entry)), at: 0)
+            try await write(reading(account: key, models: order.map(entry)), at: 120)
+            var stored = try await runs(key)
+            XCTAssertEqual(stored.count, 1, name)
+            let models = try XCTUnwrap(stored.first?.limits.filter(\.isModel))
+            XCTAssertEqual(models.map(\.occurrence), [nil, 2], name)
+            XCTAssertEqual(models.map(\.first.percent), order.map { Optional($0) }, name)
+            XCTAssertEqual(models.map(\.last.percent), order.map { Optional($0) }, name)
+            XCTAssertEqual(models.map(\.spent), order.map { $0 >= 100 }, name)
+            XCTAssertEqual(stored.first?.blocked, false, name)
+            let text = try await store.withPool { pool in
+                try pool.read { db in
+                    try String.fetchOne(db, sql: "SELECT limits FROM reading_runs WHERE account_key = ?",
+                                        arguments: [key.rawValue]) ?? ""
+                }
+            }
+            XCTAssertTrue(text.contains(#""model":"M","occurrence":2,"#), name)
+            XCTAssertEqual(text.components(separatedBy: "\"occurrence\"").count - 1, 1, name)
+            XCTAssertTrue(text.contains("[\(order[1] == 100 ? 100 : 10),\(t + 9_000)]"), name)
+
+            // The provider swaps the two: the spent one moved, so a new run starts.
+            try await write(reading(account: key, models: order.reversed().map(entry)), at: 240)
+            stored = try await runs(key)
+            XCTAssertEqual(stored.count, 2, name)
+            XCTAssertEqual(stored.last?.limits.filter(\.isModel).map(\.first.percent),
+                           order.reversed().map { Optional($0) }, name)
+        }
+    }
+
     /// A model's window past its reset is not spent, also while the provider still sends 100.
     func testAModelPastItsResetIsNotSpent() async throws {
         let full = AdditionalRateLimit(id: "m", name: "M", usedPercent: 100,
