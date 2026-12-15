@@ -258,6 +258,31 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(codex.days.filter(\.hitLimit).map(\.start), [utc.startOfDay(for: now)])
     }
 
+    // MARK: Known only from a signal
+
+    /// Spend control with the primary at 40 % and the monthly at 40 of 100: the row names the
+    /// monthly limit, and the block says no limit was reached, also once cut to a week.
+    func testABlockKnownOnlyFromASignalSaysNoLimitWasReached() async throws {
+        let now = wednesday
+        let month = MonthlyLimit(limitAmount: 100, usedAmount: 40, remainingPercent: 60,
+                                 resetsAt: now.addingTimeInterval(20 * 86_400))
+        let goal = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 40, primaryResetsAt: now.addingTimeInterval(3_600),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: false, spendControlReached: true,
+            monthlyLimit: month, accountKey: codexKey)
+        try await poll(goal, from: now.addingTimeInterval(-60 * minute),
+                       to: now.addingTimeInterval(-40 * minute))
+
+        let codex = try await report(.codex, now: now)
+        let block = try XCTUnwrap(codex.limitBlocks.first)
+        XCTAssertTrue(block.isMonthly, "the row's name")
+        XCTAssertFalse(block.limitReached)
+        XCTAssertEqual(block.closings.first?.namedFromSignal, true)
+        let week = try XCTUnwrap(block.sliced(from: now.addingTimeInterval(-86_400), until: now))
+        XCTAssertFalse(week.limitReached, "carried through the slice")
+    }
+
     // MARK: On usage credits throughout
 
     /// A stop whose access never closed is listed, and is in neither the count nor the days.

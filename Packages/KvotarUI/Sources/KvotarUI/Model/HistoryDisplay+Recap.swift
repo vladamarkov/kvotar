@@ -257,9 +257,13 @@ extension HistoryDisplay {
         }
         let sentence: String
         if groups.count == 1 && all.count == 1 {
-            sentence = all[0].isMonthly
-                ? "\(groups[0].tool.tabLabel) reached its monthly limit once."
-                : "\(groups[0].tool.tabLabel) ran out of its window once."
+            // A block known only from a flag or a goal says no limit was reached.
+            let name = groups[0].tool.tabLabel
+            sentence = !all[0].limitReached
+                ? "\(name) was blocked once."
+                : all[0].isMonthly
+                    ? "\(name) reached its monthly limit once."
+                    : "\(name) ran out of its window once."
         } else {
             sentence = "Work stopped \(all.count) times — \(names.joined(separator: ", "))."
         }
@@ -685,9 +689,12 @@ extension HistoryDisplay {
         let all = groups.flatMap(\.blocks)
         let timed = all.compactMap(\.lockoutSeconds)
         let names = groups.map(\.tool.tabLabel).joined(separator: " and ")
+        // "Ran out" only when every block saw a limit reached; a flag or a goal alone was a block.
+        let verb = all.allSatisfy(\.limitReached)
+            ? "ran out" : (groups.count == 1 ? "was blocked" : "were blocked")
         var sentence = all.count == 1
-            ? "\(names) ran out once this week."
-            : "\(names) ran out \(all.count) times this week."
+            ? "\(names) \(verb) once this week."
+            : "\(names) \(verb) \(all.count) times this week."
         sentence += " The reset clock for the current window is on the menu bar before a long run."
         let evidence = recapObservedLength(all, recorded: e.holdsRecordedStop) ?? (timed.isEmpty
             ? "No reset was recovered, so the lockout is unknown."

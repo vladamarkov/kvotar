@@ -206,29 +206,34 @@ public struct HistoryReportReader: Sendable {
                 HistoryReport.LimitBlock.Closing(
                     startAt: Date(timeIntervalSince1970: TimeInterval(closing.startAt)),
                     alreadyUnderWay: closing.alreadyUnderWay,
-                    limit: closing.named, length: closing.length)
+                    limit: closing.named, namedFromSignal: closing.namedFromSignal,
+                    length: closing.length)
             }
             let firstRun = stop.runIDs.first.flatMap { byID[$0] }
+            let open = firstRun.map { namedLimit($0, kind: stop.kind) }
             let block = HistoryReport.LimitBlock(
                 stopStartedAt: Date(timeIntervalSince1970: TimeInterval(stop.startAt)),
                 closings: closings,
-                limitWhenOpen: firstRun.flatMap { namedLimit($0, kind: stop.kind) })
+                limitWhenOpen: open?.limit, openFromSignal: open?.fromSignal ?? true)
             return block.sliced(from: start, until: end)
         }
     }
 
     /// The limit a stop that never closed names: the one spent in its first reading with the
     /// latest reset, by the reader's own rule; with none spent, the monthly limit on a Spend
-    /// control stop that has one, else the primary window.
-    static func namedLimit(_ run: ReadingRun, kind: StopReader.Kind) -> StopReader.Limit? {
+    /// control stop that has one, else the primary window, and `fromSignal` says so.
+    static func namedLimit(_ run: ReadingRun, kind: StopReader.Kind)
+        -> (limit: StopReader.Limit?, fromSignal: Bool) {
         let account = run.limits.filter { !$0.isModel }
         let limit = { (l: ReadingRun.Limit) in
             StopReader.Limit(slot: l.slot, seconds: l.seconds, reset: l.first.reset)
         }
-        if let spent = StopReader.latestReset(account.filter(\.spent).map(limit)) { return spent }
+        if let spent = StopReader.latestReset(account.filter(\.spent).map(limit)) {
+            return (spent, false)
+        }
         let pick = (kind == .spendControl ? account.first { $0.slot == "monthly" } : nil)
             ?? account.first { $0.slot == "primary" }
-        return pick.map(limit)
+        return (pick.map(limit), true)
     }
 
     // MARK: - Weekly limits (STEP_227 — REV-104 §4)

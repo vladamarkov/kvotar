@@ -218,6 +218,39 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         XCTAssertEqual(week([monthly]).lead.sentence, "Claude reached its monthly limit once.")
     }
 
+    /// A block known only from a flag or a goal never says a limit was reached or ran out; the
+    /// row keeps its planned label.
+    func testABlockKnownOnlyFromASignalNeverClaimsALimitRanOut() {
+        let days = HXFix.days(Array(repeating: 100_000, count: 14))
+        func instant(_ index: Int) -> Date {
+            HXFix.dayStart(index: index, of: 14).addingTimeInterval(14 * 3600)
+        }
+        func signal(_ index: Int, limit: StopReader.Limit = HXFix.monthly) -> HistoryReport.LimitBlock {
+            HXFix.recorded([HistoryReport.LimitBlock.Closing(
+                startAt: instant(index), alreadyUnderWay: false, limit: limit,
+                namedFromSignal: true, length: .unknown)])
+        }
+        func week(_ blocks: [HistoryReport.LimitBlock]) -> HistoryExperience.RecapWeek {
+            HXFix.experience([HXFix.tool(.codex, limitBlocks: blocks, days: days)]).recap.weeks[0]
+        }
+        let one = week([signal(2)])
+        XCTAssertEqual(one.lead.sentence, "Codex was blocked once.")
+        XCTAssertEqual(one.action?.sentence, "Codex was blocked once this week. The reset clock "
+                       + "for the current window is on the menu bar before a long run.")
+        XCTAssertEqual(week([signal(2, limit: HXFix.fiveHour)]).lead.sentence,
+                       "Codex was blocked once.")
+        let reached = HXFix.recorded([HXFix.closing(at: instant(4), length: .unknown)])
+        let several = week([signal(2), reached])
+        XCTAssertEqual(several.lead.sentence, "Work stopped 2 times — Codex 2 times.")
+        XCTAssertEqual(several.action?.sentence, "Codex was blocked 2 times this week. The reset "
+                       + "clock for the current window is on the menu bar before a long run.")
+        XCTAssertEqual(week([reached]).action?.sentence, "Codex ran out once this week. The reset "
+                       + "clock for the current window is on the menu bar before a long run.")
+        let row = HXFix.pages([HXFix.tool(.codex, limitBlocks: [signal(2)], days: days)],
+                              .tool(.codex)).hardBlocks.rows.first?.row.label
+        XCTAssertEqual(row, "\(Fmt.monthDay(instant(2))) · Monthly · \(Fmt.clock(instant(2)))")
+    }
+
     // MARK: - Links
 
     func testLinksNameAClosingAlreadyUnderWayAndAMonthlyBlockHasNone() throws {

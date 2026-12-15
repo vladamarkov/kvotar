@@ -171,13 +171,17 @@ public struct HistoryReport: Sendable, Equatable {
             public let alreadyUnderWay: Bool
             /// The limit the row names (`StopReader.Closing.named`); nil when the reading held none.
             public let limit: StopReader.Limit?
+            /// No limit was at 100 %: the closing is known only from a flag or a goal, and
+            /// `limit` is the reader's fallback name (`StopReader.Closing.namedFromSignal`).
+            public let namedFromSignal: Bool
             public let length: StopReader.Length
 
             public init(startAt: Date, alreadyUnderWay: Bool, limit: StopReader.Limit?,
-                        length: StopReader.Length) {
+                        namedFromSignal: Bool = false, length: StopReader.Length) {
                 self.startAt = startAt
                 self.alreadyUnderWay = alreadyUnderWay
                 self.limit = limit
+                self.namedFromSignal = namedFromSignal
                 self.length = length
             }
         }
@@ -206,6 +210,10 @@ public struct HistoryReport: Sendable, Equatable {
         /// The limit a recorded stop names: its first closing's here, or, where access never
         /// closed, the limit spent in its first reading.
         public let limit: StopReader.Limit?
+        /// A recorded stop known only from a flag or a goal: no limit was at 100 % in any of its
+        /// closings here (or, where access never closed, in its first reading). Its `limit` is
+        /// only a name for the row; nothing says that limit was reached.
+        public let limitFromSignal: Bool
 
         /// An old notification row.
         public init(firedAt: Date, resetAt: Date?, windowSeconds: Int?) {
@@ -216,12 +224,14 @@ public struct HistoryReport: Sendable, Equatable {
             self.closings = []
             self.stopStartedAt = firedAt
             self.limit = nil
+            self.limitFromSignal = false
         }
 
         /// One stop of the stop record, cut to a slice: `closings` are those that start inside it.
         /// `limitWhenOpen` is the limit spent in the stop's first reading, named only when no
-        /// closing is in the slice.
-        public init(stopStartedAt: Date, closings: [Closing], limitWhenOpen: StopReader.Limit?) {
+        /// closing is in the slice; `openFromSignal` says it is only a fallback name.
+        public init(stopStartedAt: Date, closings: [Closing], limitWhenOpen: StopReader.Limit?,
+                    openFromSignal: Bool = false) {
             self.isRecorded = true
             self.closings = closings
             self.stopStartedAt = stopStartedAt
@@ -229,6 +239,8 @@ public struct HistoryReport: Sendable, Equatable {
             self.limit = closings.isEmpty ? limitWhenOpen : closings[0].limit
             self.resetAt = nil
             self.windowSeconds = limit?.effectiveSeconds
+            self.limitFromSignal = closings.isEmpty
+                ? openFromSignal : closings.allSatisfy(\.namedFromSignal)
         }
 
         /// An old row's lockout, `resetAt − firedAt`. `nil` whenever the reset is unknown, and
@@ -244,8 +256,12 @@ public struct HistoryReport: Sendable, Equatable {
         /// Counted as a block: an old row, or a recorded stop with a closing in the slice.
         public var isCounted: Bool { !continuedOnCredits }
 
-        /// The row names the monthly limit.
+        /// The row names the monthly limit (also as a fallback name: see `limitReached`).
         public var isMonthly: Bool { limit?.slot == "monthly" }
+
+        /// A limit was seen at 100 %: always for an old row (an Over quota notification), and for
+        /// a recorded stop unless it is known only from a flag or a goal.
+        public var limitReached: Bool { !limitFromSignal }
 
         /// The row's closing began before Kvotar saw access open.
         public var alreadyUnderWay: Bool { closings.first?.alreadyUnderWay ?? false }
