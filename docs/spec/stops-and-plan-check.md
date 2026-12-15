@@ -222,12 +222,19 @@ when **a reopening is proven**, however long or short the time between them:
 - at least one limit is at 100 % after, and each of those was below 100 % before or is in a new
   window. A limit absent before, or with no percent, proves nothing.
 
-**Widths.** A secondary with no width is seven days (Claude sends none; its adapter states five hours
-for the primary). A primary with no width stays unknown: it proves no new window and is no 5-hour
-limit. *A new window* starts (its reset less its width) no earlier than the old reset, give or take
-60 s, so a moved deadline is the same window. The monthly limit has no width: a later reset after
-the old one passed is a new window. A missing reset, or a block known only from a signal, proves
-nothing. Without proof it is one stop. A stop is a Spend control stop when any of its runs carries
+**Widths.** Each reading is judged by its own width, never one borrowed from the reading before
+it. A secondary with no width is seven days (Claude sends none; its adapter states five hours for
+the primary). A primary with no width stays unknown: it proves no new window and is no 5-hour
+limit. Whether a later reading is in the same window as an earlier one has three answers:
+
+- *The same window:* the same deadline, give or take 60 s; or, with a known width, a later window
+  that starts (its reset less its width) before the old reset, less 60 s: a moved deadline.
+- *A new window:* with a known width, one that starts no earlier than the old reset, give or take
+  60 s. The monthly limit has no width: a later reset after the old one passed is a new window.
+- *Unknown:* a missing reset, or a moved deadline with no width to judge it by. Unknown proves no
+  reopening and bridges no long gap.
+
+A block known only from a signal proves nothing either. Without proof it is one stop. A stop is a Spend control stop when any of its runs carries
 the spend-control signal or the monthly limit at 100 %.
 
 **A closing** is a stretch of closed access inside a stop. It starts only where access goes from
@@ -241,8 +248,8 @@ starts nothing.
   cause, so one spent while another limit already kept access closed adds none.
 - **Already under way** when no reading showed access open in the 10 minutes before it.
 - **Its length** runs to the first reading with access. It is known when a reading showed access
-  closed at most 10 minutes before that, and every longer gap inside it has one limit at 100 % in
-  the same window on both sides. Otherwise it is unknown, and so is one that ended by a proven
+  closed at most 10 minutes before that, and every longer gap inside it has one limit spent on both
+  sides and proven to be in the same window. Otherwise it is unknown, and so is one that ended by a proven
   reopening nobody read. **Never the reset:** a stop at 11 pm with a reset at 4 am held nobody up
   for five hours, and Kvotar does not guess it from local activity either.
 - **A clock that went back** (a run that starts before the one before it ended) makes the length of

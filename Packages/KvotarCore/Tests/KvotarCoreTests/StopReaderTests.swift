@@ -460,6 +460,37 @@ final class StopReaderTests: XCTestCase {
         XCTAssertEqual(found.count, 1)
     }
 
+    /// Each reading uses its own width: a later spent primary with none cannot prove a new window,
+    /// though the earlier one had a width that would.
+    func testALaterPrimaryWithNoWidthBorrowsNoWidth() async throws {
+        try await poll(reading(five: 100, fiveReset: 600), from: 0, to: 540)
+        try await poll(reading(five: 100, fiveReset: 600 + 5 * hour, fiveWidth: nil), from: 900)
+        let found = try await stops(now: 960)
+        XCTAssertEqual(found.count, 1)
+    }
+
+    /// With no width on either side and a deadline that moved, whether one window held across a
+    /// long gap is unknown: the gap is not bridged and the length is unknown.
+    func testAnUnknownWindowBridgesNoLongGap() async throws {
+        try await poll(reading(five: 100, fiveReset: 600, fiveWidth: nil), from: 0, to: 540)
+        try await poll(reading(five: 100, fiveReset: 36_540 + 5 * hour, fiveWidth: nil),
+                       from: 36_540)
+        try await poll(reading(five: 0, fiveReset: 36_540 + 5 * hour, fiveWidth: nil),
+                       from: 36_660)
+        let found = try await stops(now: 36_700)
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(found[0].closings[0].length, .unknown)
+    }
+
+    /// The same deadline is the same window, with or without a width.
+    func testTheSameDeadlineBridgesALongGapWithNoWidth() async throws {
+        try await poll(reading(five: 100, fiveReset: 9 * hour, fiveWidth: nil), from: 0, to: 540)
+        try await poll(reading(five: 100, fiveReset: 9 * hour + 30, fiveWidth: nil), from: 3_600)
+        try await poll(reading(five: 0, fiveReset: 14 * hour, fiveWidth: nil), from: 3_720)
+        let found = try await stops(now: 3_800)
+        XCTAssertEqual(found[0].closings[0].length, .known(seconds: 3_720))
+    }
+
     func testALimitPastItsResetThatStillSays100EndsTheStop() async throws {
         try await poll(reading(five: 100, fiveReset: 600), from: 0, to: 600)
         try await poll(reading(five: 100, fiveReset: 600, flag: true), from: 720)

@@ -256,26 +256,35 @@ public enum StopReader {
         return slot == "secondary" ? 604_800 : nil
     }
 
-    /// The limit's later reading is in a new window: its start (reset less width) is no earlier
-    /// than the old reset, give or take 60 s, so a moved deadline is the same window. The monthly
-    /// limit has no width: a later reset, once the old one passed, is a new window. A missing reset,
-    /// or a primary with no width, proves nothing.
-    static func isNewWindow(slot: String, seconds: Int?, old: Int?, new: Int?, at: Int) -> Bool {
-        guard let old, let new else { return false }
-        if slot == "monthly" { return new > old + tolerance && at > old + tolerance }
-        guard let width = effectiveWidth(slot: slot, seconds: seconds) else { return false }
-        return new - width >= old - tolerance
+    /// How a limit's later reading stands to its earlier one.
+    enum WindowRelation: Equatable { case same, new, unknown }
+
+    /// The later reading's window against the earlier one's, by the later reading's own width,
+    /// never one borrowed from the earlier reading. The same deadline, give or take 60 s, is the
+    /// same window. Otherwise a known width decides: the later window starts (its reset less its
+    /// width) no earlier than the old reset, give or take 60 s, and it is new; earlier, and it is
+    /// the same window with a moved deadline. The monthly limit has no width: a later reset, once
+    /// the old one passed, is a new window. A missing reset, or a primary with no width, leaves it
+    /// unknown: that proves no reopening and bridges no long gap.
+    static func relation(slot: String, laterSeconds: Int?, old: Int?, new: Int?,
+                         at: Int) -> WindowRelation {
+        guard let old, let new else { return .unknown }
+        if abs(new - old) <= tolerance { return .same }
+        if slot == "monthly" {
+            return new > old + tolerance && at > old + tolerance ? .new : .unknown
+        }
+        guard let width = effectiveWidth(slot: slot, seconds: laterSeconds) else { return .unknown }
+        return new - width >= old - tolerance ? .new : .same
     }
 
-    /// One account limit at 100 % in the same window at the end of `a` and the start of `b`.
+    /// One account limit spent in the same window, proven, at the end of `a` and the start of `b`.
     static func heldAcross(_ a: ReadingRun, _ b: ReadingRun) -> Bool {
         let after = Dictionary(b.limits.filter { !$0.isModel }.map { ($0.identity, $0) },
                                uniquingKeysWith: { x, _ in x })
         return a.spentAccountLimits.contains { limit in
-            guard let later = after[limit.identity], later.spent,
-                  limit.last.reset != nil, later.first.reset != nil else { return false }
-            return !isNewWindow(slot: limit.slot, seconds: later.seconds ?? limit.seconds,
-                                old: limit.last.reset, new: later.first.reset, at: b.firstAt)
+            guard let later = after[limit.identity], later.spent else { return false }
+            return relation(slot: limit.slot, laterSeconds: later.seconds,
+                            old: limit.last.reset, new: later.first.reset, at: b.firstAt) == .same
         }
     }
 
@@ -294,17 +303,17 @@ public enum StopReader {
         for limit in spent {
             guard let reset = limit.last.reset, b.firstAt > reset + tolerance else { return false }
             if let same = later[limit.identity], same.spent,
-               !isNewWindow(slot: limit.slot, seconds: same.seconds ?? limit.seconds,
-                            old: reset, new: same.first.reset, at: b.firstAt) {
+               relation(slot: limit.slot, laterSeconds: same.seconds, old: reset,
+                        new: same.first.reset, at: b.firstAt) != .new {
                 return false
             }
         }
         for limit in now {
             guard let before = earlier[limit.identity] else { return false }
             let wasBelow = before.last.percent.map { $0 < StateEngine.overQuotaUtil } ?? false
-            let newWindow = isNewWindow(slot: limit.slot, seconds: limit.seconds ?? before.seconds,
-                                        old: before.last.reset, new: limit.first.reset,
-                                        at: b.firstAt)
+            let newWindow = relation(slot: limit.slot, laterSeconds: limit.seconds,
+                                     old: before.last.reset, new: limit.first.reset,
+                                     at: b.firstAt) == .new
             guard wasBelow || newWindow else { return false }
         }
         return true
