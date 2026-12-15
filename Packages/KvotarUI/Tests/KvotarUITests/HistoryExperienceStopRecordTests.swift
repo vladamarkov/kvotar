@@ -296,6 +296,44 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
                        "3–7 pm")
     }
 
+    /// One block, two closings in one hour (credits paying between them): two marks, and the
+    /// chart's words say access closed twice, never two blocks. The page still counts one block.
+    func testTheChartSaysAccessClosedForTheClosingsOfOneBlock() throws {
+        let stop = HXFix.recorded([
+            HXFix.closing(at: HXFix.at(daysBack: 2, hour: 8), length: .known(seconds: 600)),
+            HXFix.closing(at: HXFix.at(daysBack: 2, hour: 8, minute: 20),
+                          length: .known(seconds: 600)),
+        ])
+        let page = pages([claude([stop], workByHour: (0..<24).map { $0 >= 18 ? 5_000 : 1_000 })])
+            .hardBlocks
+        XCTAssertEqual(page.conclusion, "1 recorded block · last \(Fmt.monthDay(HXFix.at(daysBack: 2, hour: 8))).")
+        let chart = try XCTUnwrap(page.chart)
+        XCTAssertEqual(chart.points[8].blockCounts[.claude], 2, "both marks are drawn")
+        XCTAssertTrue(chart.points[8].hoverBody.hasSuffix("\naccess closed 2 times"),
+                      chart.points[8].hoverBody)
+        XCTAssertEqual(chart.caption, "Access closed 2 times, all in the morning, though you "
+                       + "work hardest in the evening.")
+        XCTAssertEqual(chart.cue, "Bars: local tokens by hour over the last 30 days. Dots: each "
+                       + "time access closed, on windows of 6 hours or less.")
+        XCTAssertEqual(chart.legend.last?.label, "Access closed")
+        for text in [chart.caption, chart.cue] + chart.points.map(\.hoverBody) {
+            XCTAssertFalse(text.contains("block"), text)
+        }
+        // A single closing.
+        let one = try XCTUnwrap(pages([claude([HXFix.recorded([HXFix.closing(
+            at: HXFix.at(daysBack: 2, hour: 14))])], workByHour: (0..<24).map { _ in 1_000 })])
+            .hardBlocks.chart)
+        XCTAssertEqual(one.caption, "Access closed once, in the afternoon.")
+        XCTAssertTrue(one.points[14].hoverBody.hasSuffix("\naccess closed once"))
+        // Only old rows: today's words.
+        let old = try XCTUnwrap(pages([claude([HXFix.block(at: HXFix.at(daysBack: 2, hour: 14))],
+                                              workByHour: (0..<24).map { _ in 1_000 })])
+            .hardBlocks.chart)
+        XCTAssertEqual(old.caption, "The one block landed in the afternoon.")
+        XCTAssertEqual(old.cue, HistoryDisplay.hourChartCue)
+        XCTAssertTrue(old.points[14].hoverBody.hasSuffix("\n1 block"))
+    }
+
     // MARK: - Coverage note
 
     func testTheCoverageNoteWithAndWithoutOlderWatching() {

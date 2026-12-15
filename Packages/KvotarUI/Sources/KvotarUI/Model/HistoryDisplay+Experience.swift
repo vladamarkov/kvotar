@@ -61,6 +61,13 @@ extension HistoryDisplay {
     static let hourChartCue = "Bars: local tokens by hour over the last "
         + "\(HistoryReport.periodDays) days. Dots: recorded blocks on windows of "
         + "\(shortWindowSeconds / 3600) hours or less."
+    /// The same cue once a recorded stop is drawn: a mark is one time access closed, and one
+    /// block can close access more than once.
+    static let hourChartClosingCue = "Bars: local tokens by hour over the last "
+        + "\(HistoryReport.periodDays) days. Dots: each time access closed, on windows of "
+        + "\(shortWindowSeconds / 3600) hours or less."
+    /// The hour chart's dot in its legend once a recorded stop is drawn.
+    static let accessClosedLegendLabel = "Access closed"
     static let possiblePatternTitle = "Possible pattern"
     static let whatHappenedTitle = "What happened"
     static let selectedQuotaWindowEyebrow = "Selected quota window"
@@ -879,6 +886,16 @@ extension HistoryDisplay {
         }
         guard plotted.contains(where: { !$0.blocks.isEmpty }) else { return nil }
         let working = tools.filter { $0.workByHour.contains { $0 > 0 } }
+        // A recorded stop's marks are its closings, several per block at times: the chart's
+        // words then say access closed. Only old rows keep the block wording.
+        let closings = tools.contains { t in
+            t.limitBlocks.contains { block in
+                block.isRecorded && block.closings.contains {
+                    !$0.alreadyUnderWay
+                        && ($0.limit?.effectiveSeconds ?? .max) <= shortWindowSeconds
+                }
+            }
+        }
         guard !working.isEmpty else { return nil }
 
         var ownMax: [Tool: Int] = [:]
@@ -923,8 +940,10 @@ extension HistoryDisplay {
             // The block line names its provider on a two-lane chart, as the figures do.
             for tool in lanes {
                 guard let blocks = counts[hour]?[tool], blocks > 0 else { continue }
-                let fact = "\(blocks) block\(blocks == 1 ? "" : "s")"
-                hover += "\n" + (named ? "\(tool.tabLabel) \(fact)" : fact)
+                let fact = closings
+                    ? "access closed " + (blocks == 1 ? "once" : "\(blocks) times")
+                    : "\(blocks) block\(blocks == 1 ? "" : "s")"
+                hover += "\n" + (named ? "\(tool.tabLabel) \(closings ? "· " : "")\(fact)" : fact)
             }
             points.append(HistoryScreen.HourPoint(
                 bars: bars, blockCounts: counts[hour] ?? [:],
@@ -936,12 +955,13 @@ extension HistoryDisplay {
         if named {
             legend = lanes.map { HistoryScreen.DayLegendEntry(label: $0.tabLabel, tool: $0) }
         }
-        legend.append(HistoryScreen.DayLegendEntry(label: limitHitLegendLabel, tool: nil,
-                                                   marker: .limitHit))
+        legend.append(HistoryScreen.DayLegendEntry(
+            label: closings ? accessClosedLegendLabel : limitHitLegendLabel, tool: nil,
+            marker: .limitHit))
         return HistoryScreen.HourChart(points: points, lanes: lanes, legend: legend,
-                                       cue: hourChartCue,
+                                       cue: closings ? hourChartClosingCue : hourChartCue,
                                        caption: hourCaption(marks: marks, busiest: busiest,
-                                                            named: named))
+                                                            named: named, closings: closings))
     }
 
     /// The instants the hour chart and the pattern note place, with the width each names: every

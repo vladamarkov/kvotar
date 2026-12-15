@@ -439,12 +439,22 @@ public enum HistoryDisplay {
     /// band summed across providers would describe a drawing nobody sees. When the blocked
     /// providers disagree the clause is dropped; when the band is one named provider's on a
     /// chart with two lanes, that provider is named (`when Claude works hardest`).
+    /// With `closings` (a recorded stop is drawn) a mark is one time access closed, and the lead
+    /// says so: `Access closed 2 times, all in the morning`.
     static func hourCaption(marks: [Int: [Tool]], busiest: [Tool: DayBand],
-                            named: Bool) -> String {
+                            named: Bool, closings: Bool = false) -> String {
         let count = marks.values.reduce(0) { $0 + $1.count }
         let bands = Set(marks.keys.map { dayBand($0) })
         let lead: String
-        if let band = bands.count == 1 ? bands.first : nil {
+        if closings {
+            if let band = bands.count == 1 ? bands.first : nil {
+                lead = count == 1
+                    ? "Access closed once, \(bandPhrase(band))"
+                    : "Access closed \(count) times, all \(bandPhrase(band))"
+            } else {
+                lead = "Access closed across the day"
+            }
+        } else if let band = bands.count == 1 ? bands.first : nil {
             lead = count == 1
                 ? "The one block landed \(bandPhrase(band))"
                 : "Every block landed \(bandPhrase(band))"
