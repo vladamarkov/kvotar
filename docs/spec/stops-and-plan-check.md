@@ -261,7 +261,9 @@ starts nothing.
 - **Still closed:** the last run is in it, such a reading is at most 10 minutes old, and the resets
   of the limits spent **in the last reading**, not those of its cause, have not all passed. With no
   limit spent in the last reading (a flag or a goal alone), the signal in that reading holds it, so
-  it is still closed while such a reading is at most 10 minutes old.
+  it is still closed while such a reading is at most 10 minutes old. An age is never negative: a
+  reading later than now (the clock was corrected back) is not fresh, and neither is evidence read
+  before a clock that went back between it and the last reading.
 
 **Credits paying is not a closing.** On Claude, Over quota with usage credits paying means the limit
 is spent and work goes on, paid for. The stop is in the record; with no closing it reads

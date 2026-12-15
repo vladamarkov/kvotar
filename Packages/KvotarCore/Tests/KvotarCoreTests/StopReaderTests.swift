@@ -519,6 +519,24 @@ final class StopReaderTests: XCTestCase {
         XCTAssertEqual(found[0].closings[0].length, .unknown)
     }
 
+    /// A reading from the future (the clock was corrected back) is not fresh: a negative age is
+    /// never 10 minutes or less.
+    func testAReadingFromTheFutureIsNotStillClosed() async throws {
+        try await poll(reading(five: 100, fiveReset: 4 * hour), from: 2 * hour)
+        let found = try await stops(now: hour)
+        XCTAssertEqual(found[0].closings[0].length, .unknown)
+    }
+
+    /// The evidence that access was closed was read before a clock went back; the readings after
+    /// it say nothing about credits. It does not hold the closing still closed.
+    func testARollbackAfterTheEvidenceIsNotStillClosed() async throws {
+        try await poll(claude(fiveReset: 5 * hour, credits: .off), from: 600, to: 900)
+        try await poll(claude(fiveReset: 5 * hour, credits: .absent), from: 300, to: 840)
+        let found = try await claudeStops(now: 1_000)
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(found[0].closings[0].length, .unknown)
+    }
+
     // MARK: What Part B reads from the runs
 
     func testTheFactsPartBReads() async throws {

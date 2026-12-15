@@ -176,7 +176,7 @@ public enum StopReader {
         var underWay = true
         if first > 0, access[first - 1] != .closed {
             let gap = start.firstAt - runs[first - 1].lastAt
-            underWay = !(gap >= 0 && gap <= freshSeconds)
+            underWay = !isFresh(gap)
         }
 
         let cause = start.limits
@@ -225,7 +225,7 @@ public enum StopReader {
             return .unknown
         }
         guard let lastShown = showingClosed(closed, endedByClear: !ending.blocked).last,
-              ending.firstAt - lastShown.lastAt <= freshSeconds else { return .unknown }
+              isFresh(ending.firstAt - lastShown.lastAt) else { return .unknown }
         // Every longer gap inside it has one limit at 100 % in the same window on both sides.
         for (a, b) in zip(closed, closed.dropFirst()) where b.firstAt - a.lastAt > freshSeconds {
             guard heldAcross(a, b) else { return .unknown }
@@ -236,10 +236,19 @@ public enum StopReader {
     /// Still closed: such a reading is at most 10 minutes old, and the resets of the limits spent
     /// in the last reading (not those of its cause) have not all passed. With no limit spent there,
     /// the flag or the goal in that reading holds it.
+    /// An age is fresh only when it is not negative: a reading from the future, or one read before
+    /// the clock went back, is not evidence of now.
     private static func isStillClosed(closed: [ReadingRun], now: Int) -> Bool {
         guard let lastShown = showingClosed(closed, endedByClear: nil).last,
-              now - lastShown.lastAt <= freshSeconds,
-              let lastRun = closed.last, lastRun.blocked else { return false }
+              let shownIndex = closed.lastIndex(of: lastShown),
+              isFresh(now - lastShown.lastAt),
+              let lastRun = closed.last, lastRun.blocked,
+              isFresh(now - lastRun.lastAt) else { return false }
+        // No clock that went back between the evidence relied on and the last reading.
+        for index in closed.indices.dropFirst() where index > shownIndex
+            && closed[index].firstAt < closed[index - 1].lastAt {
+            return false
+        }
         let holding = lastRun.spentAccountLimits
         if holding.isEmpty { return true }
         return holding.contains { limit in
@@ -249,6 +258,9 @@ public enum StopReader {
     }
 
     // MARK: Windows
+
+    /// At most 10 minutes, and never negative.
+    static func isFresh(_ age: Int) -> Bool { age >= 0 && age <= freshSeconds }
 
     static func effectiveWidth(slot: String, seconds: Int?) -> Int? {
         if slot == "monthly" { return nil }
