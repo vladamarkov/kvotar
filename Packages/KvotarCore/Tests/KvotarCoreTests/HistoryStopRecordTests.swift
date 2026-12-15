@@ -206,6 +206,30 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(claude.days.filter(\.hitLimit).count, 2)
     }
 
+    /// A clock correction at the period's left edge: in id order, clear 20 minutes before the
+    /// edge, blocked 5 minutes after it, clear again at 5 minutes before (the clock went back),
+    /// then clear. The edge is found by id, so the blocked run is read: one block, counted, on
+    /// its day.
+    func testAClockCorrectionAtTheLeftEdgeKeepsTheBlock() async throws {
+        let now = wednesday
+        let edge = now.addingTimeInterval(-TimeInterval(HistoryReport.periodDays) * 86_400)
+        let reset = now.addingTimeInterval(2 * 86_400)
+        try await poll(claudeReading(weekly: 80, weeklyReset: reset),
+                       from: edge.addingTimeInterval(-20 * minute))
+        try await poll(claudeReading(weekly: 100, weeklyReset: reset, credits: .off),
+                       from: edge.addingTimeInterval(5 * minute))
+        try await poll(claudeReading(weekly: 80, weeklyReset: reset),
+                       from: edge.addingTimeInterval(-5 * minute))
+        try await poll(claudeReading(weekly: 80, weeklyReset: reset),
+                       from: edge.addingTimeInterval(10 * minute))
+
+        let claude = try await report(.claude, now: now)
+        XCTAssertEqual(claude.limitBlocks.map(\.firedAt), [edge.addingTimeInterval(5 * minute)])
+        XCTAssertEqual(claude.limitHitCount, 1)
+        // The strip's first day begins at the period's start.
+        XCTAssertEqual(claude.days.filter(\.hitLimit).map(\.start), [edge])
+    }
+
     // MARK: The first poll is a block
 
     /// A first poll that is already blocked is a block, before any hourly summary exists: the

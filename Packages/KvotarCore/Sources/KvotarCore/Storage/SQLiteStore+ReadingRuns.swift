@@ -176,10 +176,13 @@ extension SQLiteStore {
     }
 
     /// The runs History works the stops out from, **one account at a time**: for each account
-    /// the owner condition names, its runs in id order from the last clear run that ended before
-    /// `since`, so a stop that began before the period is read whole, and the reading before a
-    /// closing is there to say whether it was already under way. With no clear run before
-    /// `since`, from the account's first run. Rows that cannot be decoded are skipped.
+    /// the owner condition names, its runs in id order from the nearest clear run before (by id)
+    /// the first run that can overlap the period (the lowest id ending at or after `since`), so a
+    /// stop that began before the period is read whole, and the reading before a closing is there
+    /// to say whether it was already under way. Ids, not times, find the edge: a clock correction
+    /// can write an earlier time after a later one. With no clear run before it, from the
+    /// account's first run; with no run overlapping the period, none. Rows that cannot be decoded
+    /// are skipped.
     ///
     /// `owner` given: only exactly that account's runs (nil = none: a run always names one).
     public func stopRecordRuns(tool: Tool, since: Date,
@@ -208,12 +211,14 @@ extension SQLiteStore {
                         """, arguments: [tool.rawValue])
                 }
                 return try accounts.map { account in
-                    // Walks the (tool, account, last_at) index back from the period's start.
+                    guard let first = try Int64.fetchOne(db, sql: """
+                        SELECT MIN(id) FROM reading_runs
+                        WHERE tool = ? AND account_key = ? AND last_at >= ?
+                        """, arguments: [tool.rawValue, account, start]) else { return [] }
                     let anchor = try Int64.fetchOne(db, sql: """
-                        SELECT id FROM reading_runs
-                        WHERE tool = ? AND account_key = ? AND last_at < ? AND blocked = 0
-                        ORDER BY last_at DESC, id DESC LIMIT 1
-                        """, arguments: [tool.rawValue, account, start]) ?? 0
+                        SELECT MAX(id) FROM reading_runs
+                        WHERE tool = ? AND account_key = ? AND id < ? AND blocked = 0
+                        """, arguments: [tool.rawValue, account, first]) ?? 0
                     return try Row.fetchAll(db, sql: """
                         SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? AND id >= ?
                         ORDER BY id
