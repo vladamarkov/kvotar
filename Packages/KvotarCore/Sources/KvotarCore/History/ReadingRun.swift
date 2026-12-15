@@ -187,6 +187,46 @@ public struct ReadingRun: Sendable, Equatable {
 }
 
 extension ReadingRun {
+    /// The latest time a run may hold: 2200-01-01 UTC. Times and resets run from 0 to it.
+    public static let latestTime = 7_258_118_400
+    /// The widest width a limit may state: ten years.
+    public static let widestWidth = 3_650 * 86_400
+
+    /// Unix seconds, or nil outside 0 … `latestTime` (also for a time that is not a number).
+    public static func saneTime(_ date: Date) -> Int? {
+        let t = date.timeIntervalSince1970
+        guard t.isFinite, t >= 0, t <= Double(latestTime) else { return nil }
+        return Int(t)
+    }
+
+    static func saneTime(_ value: Int) -> Bool { value >= 0 && value <= latestTime }
+
+    /// The width, or nil outside 0 … `widestWidth`.
+    static func saneWidth(_ value: Int) -> Int? { value >= 0 && value <= widestWidth ? value : nil }
+
+    /// Every time, reset and width within its range, the first reading no later than the last,
+    /// and an occurrence, if any, of 2 or more. A stored run that fails this is rejected on
+    /// decode, so no arithmetic after it can overflow; the writer never writes one.
+    var isWithinRange: Bool {
+        guard Self.saneTime(firstAt), Self.saneTime(lastAt), firstAt <= lastAt else { return false }
+        for time in [creditsFirstAt, creditsLastAt].compactMap({ $0 }) where !Self.saneTime(time) {
+            return false
+        }
+        for limit in limits {
+            if let seconds = limit.seconds, Self.saneWidth(seconds) == nil { return false }
+            if let occurrence = limit.occurrence, occurrence < 2 { return false }
+            for reset in [limit.first.reset, limit.last.reset].compactMap({ $0 })
+            where !Self.saneTime(reset) {
+                return false
+            }
+        }
+        for plan in plans {
+            guard Self.saneTime(plan.firstReadAt), Self.saneTime(plan.lastReadAt),
+                  plan.firstReadAt <= plan.lastReadAt else { return false }
+        }
+        return true
+    }
+
     /// A limit's identity: the slot, or for a model its key, its occurrence after the first, and
     /// its window.
     static func identity(slot: String, model: String?, occurrence: Int?) -> String {
@@ -254,10 +294,11 @@ public struct RunObservation: Sendable, Equatable {
     public let balance: Double?
     public let monthly: Monthly?
 
-    /// The reading at `now`, or nil when it names no account: such a reading writes no run.
+    /// The reading at `now`, or nil when it names no account, or `now` is outside the sane range:
+    /// such a reading writes no run.
     public init?(snapshot: QuotaSnapshot, now: Date) {
-        guard let account = snapshot.accountKey else { return nil }
-        let at = Int(now.timeIntervalSince1970)
+        guard let account = snapshot.accountKey,
+              let at = ReadingRun.saneTime(now) else { return nil }
         let degraded = snapshot.degradingExpiredWindows(now: now)
         tool = snapshot.tool
         accountKey = account.rawValue
@@ -271,10 +312,15 @@ public struct RunObservation: Sendable, Equatable {
         self.signals = signals.sorted { $0.rawValue < $1.rawValue }
 
         limits = Self.limits(of: snapshot, degraded: degraded, degradedAt: now)
+        // A plan reading dated outside the sane range is left out rather than stored as a row the
+        // reader would reject.
         plans = snapshot.provenance.plans
-            .map { ObservedPlan(source: $0.source.rawValue,
-                                readAt: Int($0.readAt.timeIntervalSince1970),
-                                fields: Self.fields(of: $0)) }
+            .compactMap { plan in
+                ReadingRun.saneTime(plan.readAt).map {
+                    ObservedPlan(source: plan.source.rawValue, readAt: $0,
+                                 fields: Self.fields(of: plan))
+                }
+            }
             .sorted { $0.source < $1.source }
         balance = snapshot.provenance.balance
 
@@ -332,7 +378,9 @@ public struct RunObservation: Sendable, Equatable {
     /// absent `five_hour`) carries only the adapter's own width and is left out.
     static func limits(of snapshot: QuotaSnapshot, degraded: QuotaSnapshot,
                        degradedAt: Date) -> [ObservedLimit] {
-        func seconds(_ date: Date?) -> Int? { date.map { Int($0.timeIntervalSince1970) } }
+        // A reset or width outside the sane range is stored as missing.
+        func seconds(_ date: Date?) -> Int? { date.flatMap(ReadingRun.saneTime) }
+        func width(_ value: Int?) -> Int? { value.flatMap(ReadingRun.saneWidth) }
         func full(_ percent: Double?) -> Bool { (percent ?? 0) >= StateEngine.overQuotaUtil }
         // Which limits are spent, read from the reading as the state judged it: a window past its
         // reset is gone from `degraded`, also when the provider still sent 100. A model entry is
@@ -343,7 +391,8 @@ public struct RunObservation: Sendable, Equatable {
             || (snapshot.primaryWindowSeconds != nil && snapshot.nullWindowSource != .provider)
         if primarySent {
             out.append(ObservedLimit(
-                slot: "primary", model: nil, occurrence: nil, seconds: snapshot.primaryWindowSeconds,
+                slot: "primary", model: nil, occurrence: nil,
+                seconds: width(snapshot.primaryWindowSeconds),
                 spent: full(degraded.primaryUsedPct),
                 point: .init(percent: snapshot.primaryUsedPct,
                              reset: seconds(snapshot.primaryResetsAt))))
@@ -353,7 +402,8 @@ public struct RunObservation: Sendable, Equatable {
             // The reset as the provider reported it, where the adapter steadied it.
             let reset = snapshot.secondaryResetsAt.map { snapshot.reportedSecondaryResetsAt ?? $0 }
             out.append(ObservedLimit(
-                slot: "secondary", model: nil, occurrence: nil, seconds: snapshot.secondaryWindowSeconds,
+                slot: "secondary", model: nil, occurrence: nil,
+                seconds: width(snapshot.secondaryWindowSeconds),
                 spent: full(degraded.secondaryUsedPct),
                 point: .init(percent: snapshot.secondaryUsedPct, reset: seconds(reset))))
         }
@@ -380,7 +430,7 @@ public struct RunObservation: Sendable, Equatable {
             for (slot, window, liveWindow) in windows {
                 guard let window, !window.isEmpty else { continue }
                 models.append(ObservedLimit(
-                    slot: slot, model: key, occurrence: occurrence, seconds: window.windowSeconds,
+                    slot: slot, model: key, occurrence: occurrence, seconds: width(window.windowSeconds),
                     spent: full(liveWindow?.usedPercent),
                     point: .init(percent: window.usedPercent, reset: seconds(window.resetsAt))))
             }

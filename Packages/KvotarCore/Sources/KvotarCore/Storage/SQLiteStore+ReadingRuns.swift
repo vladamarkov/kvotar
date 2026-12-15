@@ -237,6 +237,8 @@ extension ReadingRun {
         } catch {
             return nil
         }
+        // Right type, wrong range: rejected too.
+        guard isWithinRange else { return nil }
     }
 }
 

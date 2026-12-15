@@ -124,7 +124,11 @@ closings, their lengths and causes are worked out from the runs by one pure read
   the reading, the account switch and the rest of the poll stay. A latest run that cannot be
   decoded (any column, also a number column holding text) is left as it is and a new run starts,
   which the next poll extends; the reader skips the bad row. Every column is read by a throwing
-  decode, so one bad row can neither stop a poll nor block the rest.
+  decode, so one bad row can neither stop a poll nor block the rest. A value of the right type but
+  out of range rejects the row the same way: a time or reset outside 0 to 2200-01-01, a width
+  outside 0 to ten years, a first reading after the last, an occurrence below 2. A reading's reset
+  or width outside those ranges is stored as missing, and a plan reading dated outside them is left
+  out, so the writer never writes a row it would reject.
 - **Blocked is the one derived column,** from the same test as the state
   ([state](state.md#the-states): one blocked test, shared with the runs), with its evidence beside
   it. It reads the reading, not the displayed state, which holds Over quota for up to three calm

@@ -643,6 +643,57 @@ final class ReadingRunsTests: XCTestCase {
         }
     }
 
+    /// Numbers of the right type but outside any sane range, in the latest run: the row is
+    /// rejected on decode, so no arithmetic meets them. The next poll starts a healthy run and the
+    /// one after extends it.
+    func testAnOutOfRangeNumberInTheLatestRunNeverStopsAPoll() async throws {
+        let damage = [
+            ("last-min", "UPDATE reading_runs SET last_at = -9223372036854775808"),
+            ("last-max", "UPDATE reading_runs SET last_at = 9223372036854775807"),
+            ("first-after-last", "UPDATE reading_runs SET first_at = last_at + 1"),
+            ("after-2200", "UPDATE reading_runs SET first_at = 7258118401, last_at = 7258118401"),
+            ("credits-time", "UPDATE reading_runs SET credits_last_at = -9223372036854775808"),
+            ("reset", #"UPDATE reading_runs SET limits = '[{"first":[10,9223372036854775807],"last":[10,9223372036854775807],"seconds":18000,"slot":"primary","spent":false}]'"#),
+            ("negative-reset", #"UPDATE reading_runs SET limits = '[{"first":[10,-9223372036854775808],"last":[10,1800009000],"seconds":18000,"slot":"primary","spent":false}]'"#),
+            ("width", #"UPDATE reading_runs SET limits = '[{"first":[10,1800009000],"last":[10,1800009000],"seconds":9223372036854775807,"slot":"primary","spent":false}]'"#),
+            ("occurrence", #"UPDATE reading_runs SET limits = '[{"first":[10,1800009000],"last":[10,1800009000],"model":"M","occurrence":1,"seconds":18000,"slot":"primary","spent":false}]'"#),
+            ("plan-time", #"UPDATE reading_runs SET plans = '[{"at":[9223372036854775807,9223372036854775807],"source":"codex_account","word":"x"}]'"#),
+        ]
+        let t = Int(base.timeIntervalSince1970)
+        for (name, sql) in damage {
+            let key = AccountKey(rawValue: "codex:range-\(name)")
+            try await write(reading(account: key), at: 0)
+            try await execute(sql + " WHERE account_key = '\(key.rawValue)'")
+            try await write(reading(account: key), at: 120)
+            try await write(reading(account: key), at: 240)
+            let total = try await count(
+                "SELECT COUNT(*) FROM reading_runs WHERE account_key = '\(key.rawValue)'")
+            XCTAssertEqual(total, 2, name)
+            let readable = try await runs(key)
+            XCTAssertEqual(readable.map(\.firstAt), [t + 120], name)
+            XCTAssertEqual(readable.map(\.lastAt), [t + 240], name)
+        }
+    }
+
+    /// A reading's reset or width outside the sane range is stored as missing, so the writer never
+    /// writes a row it would reject.
+    func testAnOutOfRangeResetOrWidthInAReadingIsStoredAsMissing() async throws {
+        let far = Date(timeIntervalSince1970: 9e18)
+        let snapshot = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 10, primaryResetsAt: far,
+            primaryWindowSeconds: Int.max, secondaryUsedPct: 20,
+            secondaryResetsAt: Date(timeIntervalSince1970: -5), secondaryWindowSeconds: -1,
+            rateLimitReached: false, accountKey: account)
+        try await write(snapshot, at: 0)
+        try await write(snapshot, at: 120)
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored.first?.lastAt, Int(base.timeIntervalSince1970) + 120)
+        XCTAssertEqual(stored.first?.limits.map(\.first.reset), [nil, nil])
+        XCTAssertEqual(stored.first?.limits.map(\.seconds), [nil, nil])
+        XCTAssertEqual(stored.first?.limits.map(\.first.percent), [10, 20])
+    }
+
     func testAnUndecodableLatestRunIsLeftAndANewOneStarts() async throws {
         try await write(reading(), at: 0)
         try await execute("UPDATE reading_runs SET limits = 'not json'")
