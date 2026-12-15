@@ -869,7 +869,10 @@ Part A1:
   (`newRunReason(for:)`); `Storage/SQLiteStore+ReadingRuns.swift`: `writeReadingRun`,
   `writeWeeklySeries`, `readReadingRuns`; migration `v32_reading_runs`.
 - `History/StopReader.swift`: `StopReader.stops(runs:now:)`, the stops, closings and their lengths.
+- `DiagnosticsCapture.consentText`, `asksForConsentAgain`: the consent window names the record of
+  stops ([diagnostics](diagnostics.md)).
 - Tests: `ReadingRunsTests` (each rule, credits, the stored text, failures), `StopReaderTests`,
+  `DiagnosticsConsentTests`, `DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`,
   `SQLiteStoreWeeklySeriesTests`, `SQLiteStoreReadingRunsMigrationTests`, `StopObservationTests`,
   `ReadingProvenanceTests`, `ClaudeReadingProvenanceTests`, `CodexReadingProvenanceTests`,
   `PollCoordinatorAccountSwitchTests.testArrivalEvaluatesAtTheInstantItWasWritten`.

@@ -68,12 +68,21 @@ keeps those replies for a short, consented window.
   Diagnostics for 24 Hours…**. It opens a confirmation alert, *Enable Extended Diagnostics for 24
   Hours?*, with the buttons **Enable for 24 Hours** and **Cancel**. Confirming writes
   `diagnostics_capture_enabled = "1"` **and** `diagnostics_capture_expires_at` (now + 24 hours, unix
-  seconds). (`App/MenuBarController.swift`, the menu; `AppDelegate.configureExtendedDiagnostics`)
+  seconds), and `diagnostics_consent_expiry` with the same value: the permission this text was
+  agreed for. (`App/MenuBarController.swift`, the menu; `AppDelegate.configureExtendedDiagnostics`)
 - **The alert text says:** *Kvotar will temporarily retain safety-filtered quota and account response
   details. A diagnostics bundle saved while it is on also includes an unredacted copy of Kvotar's
-  database, with your account email and project folder names. It never retains prompts, code,
-  transcripts, tool output, credentials, or local session files. The data is deleted automatically
-  when the window expires, or immediately if you turn it off.*
+  database, with your account email, your project folder names and the record of each time a limit
+  stopped a tool. It never retains prompts, code, transcripts, tool output, credentials, or local
+  session files. Only the retained responses are deleted when the window expires, or immediately if
+  you turn it off. Kvotar keeps its own database.* (`DiagnosticsCapture.consentText`)
+- **A permission that did not see this text asks again at the next extended save.** When capture is
+  on and `diagnostics_consent_expiry` differs from `diagnostics_capture_expires_at` (a permission
+  from before the text changed, which stored no consent, or one given later in an older build, which
+  writes the permission and not the consent), **Save Diagnostics…** first shows the same text under
+  *Save Extended Diagnostics?*, with **Save** and **Cancel**. Save stores the consent and leaves the
+  permission's expiry alone; Cancel saves nothing. (`DiagnosticsCapture.asksForConsentAgain`,
+  `AppDelegate.saveDiagnosticsBundle`; tests `DiagnosticsConsentTests`)
 - **Off.** While capture is on, the same menu item reads **Turn Off Extended Diagnostics…** and
   switches it off at once (no second dialog). `kvotar capture --disable` does the same from the
   terminal. Off writes `"0"`, clears the expiry and **deletes every captured reply**: off means gone,
@@ -247,7 +256,11 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   windows, Claude's saved splits, product names and percentages included
   ([usage breakdown](usage-breakdown.md#claudes-saved-split)), and Codex's saved finished weeks
   with OpenAI's week ids, product keys and figures
-  ([usage breakdown](usage-breakdown.md#what-is-saved)); the default bundle holds none of them. That is why it is behind the consent window. If the copy fails, the manifest
+  ([usage breakdown](usage-breakdown.md#what-is-saved)), and the record of each time a limit
+  stopped a tool: every account's runs and weekly readings
+  ([stops and plan check](stops-and-plan-check.md#the-stop-record)). The default bundle, its
+  summary and its logs hold none of them (`DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`).
+  That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.
 

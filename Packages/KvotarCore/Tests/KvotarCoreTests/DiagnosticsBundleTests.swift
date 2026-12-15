@@ -72,6 +72,36 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertTrue(manifest.contains("kvotar.db"), "manifest must list what it shipped")
     }
 
+    /// The record of runs travels in the extended copy of the database, and only there: the
+    /// ordinary bundle and its logs hold none of it.
+    func testTheRunsTravelInTheExtendedCopyOnly() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 100, primaryResetsAt: now.addingTimeInterval(3_600),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: true, accountKey: AccountKey(rawValue: "codex:synthetic")),
+                                  now: now)
+
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await unzip(try await buildBundle(capture: true))
+        let copy = try DatabaseQueue(path: extended.appendingPathComponent("kvotar.db").path)
+        let runs = try await copy.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_runs") ?? 0
+        }
+        XCTAssertEqual(runs, 1)
+
+        let ordinary = try await unzip(try await buildBundle(capture: false))
+        for path in relativePaths(under: ordinary) {
+            XCTAssertFalse(path.hasSuffix(".db"), path)
+            let text = (try? String(contentsOf: ordinary.appendingPathComponent(path),
+                                    encoding: .utf8)) ?? ""
+            // The summary names the newest migration, `v32_reading_runs`, and nothing of a run.
+            XCTAssertFalse(text.contains("\"slot\":"), path)
+            XCTAssertFalse(text.contains("\"first\":["), path)
+            XCTAssertFalse(text.contains("codex:synthetic"), path)
+        }
+    }
+
     /// The other half of the same rule, and the one that protects a tester who never consented:
     /// no capture window, no database — whatever else changes.
     func testOrdinaryArchiveStillCarriesNoDatabase() async throws {

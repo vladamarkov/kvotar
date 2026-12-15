@@ -10,6 +10,32 @@ public enum DiagnosticsCapture {
     public static let expiresAtSettingsKey = "diagnostics_capture_expires_at"
     public static let maximumDuration: TimeInterval = 24 * 60 * 60
 
+    /// The permission's expiry (`expiresAtSettingsKey`) at the moment the developer last agreed to
+    /// `consentText`. Enabling writes it beside the permission; a save that asks again writes it
+    /// when the developer chooses Save. Leaves the permission's own expiry alone.
+    public static let consentExpirySettingsKey = "diagnostics_consent_expiry"
+
+    /// What the developer agrees to, word for word (docs/spec/diagnostics.md). Shown when extended
+    /// diagnostics are enabled, and again before a save under a permission given to another text.
+    public static let consentText = "Kvotar will temporarily retain safety-filtered quota and "
+        + "account response details. A diagnostics bundle saved while it is on also includes an "
+        + "unredacted copy of Kvotar's database, with your account email, your project folder "
+        + "names and the record of each time a limit stopped a tool. It never retains prompts, "
+        + "code, transcripts, tool output, credentials, or local session files. Only the retained "
+        + "responses are deleted when the window expires, or immediately if you turn it off. "
+        + "Kvotar keeps its own database."
+
+    /// The title of the alert that asks again before a save.
+    public static let consentAgainTitle = "Save Extended Diagnostics?"
+
+    /// A save asks again when capture is on and the permission's expiry is not the one consent was
+    /// last given for: a permission from before this text (no consent stored), or one given later
+    /// in an older build, which writes the permission and not the consent.
+    public static func asksForConsentAgain(captureEnabled: Bool, permissionExpiry: String?,
+                                           consentExpiry: String?) -> Bool {
+        captureEnabled && permissionExpiry != consentExpiry
+    }
+
     /// Darwin notification name posted after the setting is flipped. Payload-less and
     /// level-triggered — the receiver always re-reads the row, so coalesced or dropped duplicates
     /// are harmless (the `DebugMode` contract, verbatim).

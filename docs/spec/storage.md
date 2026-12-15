@@ -388,7 +388,7 @@ The keys in use, by owner:
 | Key | Owner |
 |---|---|
 | `schema_version` | This page ([Migrations](#migrations)) |
-| `debug_mode_enabled`, `diagnostics_capture_enabled`, `diagnostics_capture_expires_at` | [Diagnostics](diagnostics.md) |
+| `debug_mode_enabled`, `diagnostics_capture_enabled`, `diagnostics_capture_expires_at`, `diagnostics_consent_expiry` (the permission's expiry when the current consent text was agreed to) | [Diagnostics](diagnostics.md) |
 | `poll_cooldown_until.<tool>` (per tool, never per account) | [Polling](polling.md#the-hold) |
 | `onboarding_completed` | [First-run window](first-run-window.md) |
 | `notification_<group>_enabled` (`at_risk`, `fast_burn`, `over_quota`, `window_reset`), `notification_project_name_enabled` | [First-run window](first-run-window.md); [notifications](notifications.md) |

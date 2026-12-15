@@ -844,23 +844,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "Enable Extended Diagnostics for 24 Hours?"
-        alert.informativeText = "Kvotar will temporarily retain safety-filtered quota and account "
-            + "response details. A diagnostics bundle saved while it is on also includes an "
-            + "unredacted copy of Kvotar's database, with your account email and project folder "
-            + "names. It never retains prompts, code, transcripts, tool output, "
-            + "credentials, or local session files. The data is deleted automatically when the "
-            + "window expires, or immediately if you turn it off."
+        alert.informativeText = DiagnosticsCapture.consentText
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Enable for 24 Hours")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn, let store else { return }
 
         let expiry = Date().addingTimeInterval(DiagnosticsCapture.maximumDuration)
+        let expiryValue = String(Int(expiry.timeIntervalSince1970))
         Task { [weak self] in
             try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
             try? await store.writeSetting(
-                key: DiagnosticsCapture.expiresAtSettingsKey,
-                value: String(Int(expiry.timeIntervalSince1970)))
+                key: DiagnosticsCapture.expiresAtSettingsKey, value: expiryValue)
+            // The consent given with this text, for this permission: a save asks again only for a
+            // permission this text was not shown for.
+            try? await store.writeSetting(
+                key: DiagnosticsCapture.consentExpirySettingsKey, value: expiryValue)
             DiagnosticsCapture.setEnabled(true, expiresAt: expiry)
             self?.scheduleDiagnosticsExpiry(at: expiry)
             Logger.info("Extended diagnostics authorized", component: .appLifecycle,
@@ -908,6 +907,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // would be a different render from the one the tester was looking at when they clicked.
         let explanation = viewModel.explanationSnapshot()
         Task {
+            // A permission given before this consent text, or later in an older build, has not
+            // seen it: ask again before the database leaves in the bundle. Cancel saves nothing.
+            if DiagnosticsCapture.isEnabled {
+                let permission = (try? await store.readSetting(
+                    key: DiagnosticsCapture.expiresAtSettingsKey)) ?? nil
+                let consent = (try? await store.readSetting(
+                    key: DiagnosticsCapture.consentExpirySettingsKey)) ?? nil
+                if DiagnosticsCapture.asksForConsentAgain(
+                    captureEnabled: true, permissionExpiry: permission, consentExpiry: consent) {
+                    guard Self.confirmExtendedDiagnosticsSave() else { return }
+                    try? await store.writeSetting(
+                        key: DiagnosticsCapture.consentExpirySettingsKey, value: permission)
+                }
+            }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             // D-127 (STEP_225): the permission alone could not explain a missed warning.
             let authorization = Self.describe(settings.authorizationStatus)
@@ -932,6 +945,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.presentDiagnosticsFailure("\(error.localizedDescription)")
             }
         }
+    }
+
+    /// The consent text again, with Save and Cancel. Save keeps the permission's expiry as it is.
+    private static func confirmExtendedDiagnosticsSave() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = DiagnosticsCapture.consentAgainTitle
+        alert.informativeText = DiagnosticsCapture.consentText
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private static func describe(_ status: UNAuthorizationStatus) -> String {
