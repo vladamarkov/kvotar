@@ -181,6 +181,8 @@ final class PollCoordinator {
     var afterQuota429LookupForTesting: (() async -> Void)?
     /// Tests only: runs once the owner pass counts as running, before it reads any file.
     var whileOwnerPassRunsForTesting: ((Tool) async -> Void)?
+    /// Tests only: the launch backfill's watermark read fails, as a database read can.
+    var watermarkReadFailsForTesting = false
 
     /// True while the tool's owner pass runs and the live account is its first identified
     /// account, whose local read the pass will widen. Its local section then shows the loading
@@ -2719,36 +2721,169 @@ final class PollCoordinator {
     /// horizon on first run), log what was recovered, then advance the watermark to *sweep start*
     /// — a crash mid-sweep leaves the old watermark, so the next launch simply re-sweeps and the
     /// `(tool, dedup_key)` guard in `backfillTokenEvents` makes the re-read free.
-    private func runBackfill(tool: Tool) async {
+    ///
+    /// **Compressed Codex sessions, once.** Codex compresses a session log that has not changed
+    /// for a week (`.jsonl.zst`) and gives the archive the plain file's modification time, so an
+    /// install with a watermark never sees an old archive as changed. Until the catch-up is done
+    /// (`Self.zstCatchUpDoneKey`), the Codex sweep also reads every archive newer than a lower
+    /// bound stored on the first attempt (`Self.zstCatchUpCutoffKey`: the earlier of the
+    /// watermark cutoff and 90 days ago) and kept for every retry, so a retry covers the same
+    /// range however far the watermark and the clock have moved. The done key is written only
+    /// when the sweep met nothing transient (`JSONLBackfillReader.Summary.complete`) and the
+    /// task was not cancelled; otherwise the next launch tries again, and rows already stored
+    /// are skipped. Until the bound is stored the routine watermark does not move, because the
+    /// bound is computed from it: an absent watermark is a first install, but one that could
+    /// not be read starts no catch-up and moves nothing.
+    func runBackfill(tool: Tool) async {
         guard let store else { return }
         let key = "jsonl_backfill_watermark_\(tool.rawValue)"
-        let stored = (try? await store.readSetting(key: key)) ?? nil
+        let stored: String?
+        var watermarkUnread = false
+        do {
+            if watermarkReadFailsForTesting { throw CocoaError(.fileReadUnknown) }
+            stored = try await store.readSetting(key: key)
+        } catch {
+            stored = nil
+            watermarkUnread = true
+        }
         let watermark = stored.flatMap { Int($0) }
             .map { Date(timeIntervalSince1970: TimeInterval($0)) }
-        let sweepStart = Date()
+        let sweepStart = clock()
         let cutoff = watermark ?? sweepStart.addingTimeInterval(-Self.backfillHorizon)
         let write: @Sendable ([TokenEvent]) async -> JSONLBackfillReader.WriteCounts? = { events in
             try? await store.backfillTokenEvents(events)
         }
         let summary: JSONLBackfillReader.Summary
+        var catchUp = ZstCatchUp.done
         switch tool {
         case .claude: summary = await claudeLocal.backfillEvents(since: cutoff, write: write)
-        case .codex: summary = await codexLocal.backfillEvents(since: cutoff, write: write)
+        case .codex:
+            catchUp = await zstCatchUp(store: store, cutoff: cutoff, now: sweepStart,
+                                       mayStart: !watermarkUnread)
+            summary = await codexLocal.backfillEvents(
+                since: cutoff, compressedSince: catchUp.cutoff, write: write)
         }
         // The record STEP_95 task 4 asks for: the one-off jump in the 30-day figures after this
         // ships must be explainable from the log rather than alarming.
+        var metadata = ["first_run": watermark == nil ? "true" : "false",
+                        "cutoff": "\(Int(cutoff.timeIntervalSince1970))",
+                        "files": "\(summary.filesScanned)",
+                        "vanished": "\(summary.filesVanished)",
+                        "unreadable": "\(summary.filesUnreadable)",
+                        "undecodable": "\(summary.filesUndecodable)",
+                        "lines_over_limit": "\(summary.linesOverLimit)",
+                        "writes_failed": "\(summary.writesFailed)",
+                        "listing_failed": summary.listingFailed ? "true" : "false",
+                        "complete": summary.complete ? "true" : "false",
+                        "parsed": "\(summary.eventsParsed)",
+                        "inserted": "\(summary.eventsInserted)",
+                        "inserted_tokens": "\(summary.insertedTokens)",
+                        "duration_s": "\(Int(Date().timeIntervalSince(sweepStart)))"]
+        if let bound = catchUp.cutoff {
+            metadata["compressed_catchup_cutoff"] = "\(Int(bound.timeIntervalSince1970))"
+        }
+        metadata["slices_not_text"] = "\(summary.slicesNotText)"
         Logger.info("JSONL backfill complete", component: tool == .claude
                         ? .claudeLocalAdapter : .codexLocalAdapter,
-                    metadata: ["first_run": watermark == nil ? "true" : "false",
-                               "cutoff": "\(Int(cutoff.timeIntervalSince1970))",
-                               "files": "\(summary.filesScanned)",
-                               "vanished": "\(summary.filesVanished)",
-                               "parsed": "\(summary.eventsParsed)",
-                               "inserted": "\(summary.eventsInserted)",
-                               "inserted_tokens": "\(summary.insertedTokens)",
-                               "duration_s": "\(Int(Date().timeIntervalSince(sweepStart)))"])
+                    metadata: metadata)
+        if case .pending(_, durable: true) = catchUp, summary.complete, !Task.isCancelled {
+            try? await store.writeSetting(
+                key: Self.zstCatchUpDoneKey, value: String(Int(sweepStart.timeIntervalSince1970)))
+        }
+        // The catch-up's range is computed from the watermark until its bound is stored: moving
+        // the watermark first would narrow the range a retry reads.
+        guard catchUp.keepsWatermark == false else { return }
         try? await store.writeSetting(
             key: key, value: String(Int(sweepStart.timeIntervalSince1970)))
+    }
+
+    /// Where the one-time read of compressed Codex sessions stands at a sweep.
+    enum ZstCatchUp: Equatable {
+        /// Done, or not a tool that has one.
+        case done
+        /// Not done: archives from `cutoff` are read. `durable` is false when the bound could
+        /// not be stored, so the sweep records nothing that would narrow a retry.
+        case pending(cutoff: Date, durable: Bool)
+        /// Whether it is done, or from where, is not known (a settings read failed): archives in
+        /// the routine range only, and nothing recorded.
+        case unknown
+
+        var cutoff: Date? {
+            if case .pending(let cutoff, _) = self { return cutoff }
+            return nil
+        }
+
+        /// True while a catch-up may still be owed but its bound is not stored.
+        var keepsWatermark: Bool {
+            switch self {
+            case .done, .pending(_, durable: true): return false
+            case .pending(_, durable: false), .unknown: return true
+            }
+        }
+    }
+
+    /// Set when the one-time read of compressed Codex sessions has finished with nothing
+    /// transient in the way (docs/spec/storage.md).
+    static let zstCatchUpDoneKey = "jsonl_zst_catchup_done_codex"
+    /// The lower bound of that read, stored on its first attempt and used by every retry; left
+    /// in place, unused, once the read is done.
+    static let zstCatchUpCutoffKey = "jsonl_zst_catchup_cutoff_codex"
+
+    /// The catch-up's state at this sweep. A bound already stored is used as it is. Otherwise
+    /// the bound is set only when `mayStart` (the watermark it comes from was read, or is
+    /// absent on a first install), and stored before the sweep.
+    private func zstCatchUp(store: SQLiteStore, cutoff: Date, now: Date,
+                            mayStart: Bool) async -> ZstCatchUp {
+        let done: String?
+        let kept: String?
+        do {
+            done = try await store.readSetting(key: Self.zstCatchUpDoneKey)
+            kept = try await store.readSetting(key: Self.zstCatchUpCutoffKey)
+        } catch {
+            return .unknown
+        }
+        guard done == nil else { return .done }
+        if let kept, let seconds = Int(kept) {
+            return .pending(cutoff: Date(timeIntervalSince1970: TimeInterval(seconds)),
+                            durable: true)
+        }
+        guard mayStart else { return .unknown }
+        let bound = min(cutoff, now.addingTimeInterval(-Self.backfillHorizon))
+        let stored = (try? await store.writeSetting(
+            key: Self.zstCatchUpCutoffKey, value: String(Int(bound.timeIntervalSince1970)))) != nil
+        return .pending(cutoff: bound, durable: stored)
+    }
+
+    /// The sessions a one-time repair may delete from: each read exactly once in this repair's
+    /// own sweep, from its first byte to a clean end with no line skipped (docs/spec/local-usage.md,
+    /// "The one-time repairs"). A damaged archive, a file gone or unreadable mid-sweep, a last
+    /// record still being written, and a session id two files share give no such evidence.
+    static func sessionsReadWhole(
+        _ files: [JSONLBackfillReader.FileRead]
+    ) -> [String: JSONLBackfillReader.FileRead] {
+        var reads: [String: [JSONLBackfillReader.FileRead]] = [:]
+        for file in files {
+            reads[CodexLocalAdapter.sessionId(forFilePath: file.path), default: []].append(file)
+        }
+        var whole: [String: JSONLBackfillReader.FileRead] = [:]
+        for (session, list) in reads where list.count == 1 && list[0].readWhole {
+            whole[session] = list[0]
+        }
+        return whole
+    }
+
+    /// Whether a deleting repair may act on its sweep: not when a root could not be listed in
+    /// full (a session id that looks unique may have another file there, holding the rows a
+    /// deletion would judge) nor when the sweep was cancelled. The repair then deletes nothing
+    /// and leaves its key unset, so the next launch runs it again.
+    static func repairMayDelete(_ summary: JSONLBackfillReader.Summary, repair: String) -> Bool {
+        guard summary.listingFailed || summary.cancelled || Task.isCancelled else { return true }
+        Logger.warning("One-time repair deferred", component: .codexLocalAdapter,
+                       metadata: ["repair": repair,
+                                  "listing_failed": summary.listingFailed ? "true" : "false",
+                                  "cancelled": summary.cancelled || Task.isCancelled
+                                      ? "true" : "false"])
+        return false
     }
 
     /// STEP_93's one-shot attribution enrichment (user ruling 2026-08-12): re-read the 90-day
@@ -2807,7 +2942,7 @@ final class PollCoordinator {
     /// clean parse yields per session, then let the store delete rows whose key a clean parse
     /// no longer produces. Completion-stamped like the enrichment; the store method carries the
     /// safety bounds (near-now rows exempt, mass-deletion guard per session).
-    private func runCodexReEmissionCleanup() async {
+    func runCodexReEmissionCleanup() async {
         guard let store else { return }
         let key = "jsonl_reemission_cleanup_done_codex"
         guard ((try? await store.readSetting(key: key)) ?? nil) == nil else { return }
@@ -2822,8 +2957,11 @@ final class PollCoordinator {
             return JSONLBackfillReader.WriteCounts(inserted: 0, insertedTokens: 0)
         }
         let summary = await codexLocal.backfillEvents(since: .distantPast, write: collect)
+        guard Self.repairMayDelete(summary, repair: "Re-emission cleanup") else { return }
+        // Only a session read whole in this sweep can show that a stored row is a re-record.
+        let whole = Self.sessionsReadWhole(summary.files)
         let deleted = (try? await store.reconcileCodexReEmissions(
-            keptKeys: kept.withLock { $0 },
+            keptKeys: kept.withLock { $0 }.filter { whole[$0.key] != nil },
             olderThan: sweepStart.addingTimeInterval(-600))) ?? 0
         Logger.info("Re-emission cleanup complete", component: .codexLocalAdapter,
                     metadata: ["files": "\(summary.filesScanned)",
@@ -2843,13 +2981,15 @@ final class PollCoordinator {
     /// collecting every dedup key a clean parse still yields, then hand the store **only the
     /// fork-marked sessions'** kept-sets to delete against.
     ///
-    /// The kept-keys map is seeded from `forkMarkedSessionIds()` — every marker session starts
-    /// with an **empty** set — before the parse fills them in. This is load-bearing: the
+    /// The kept-keys map is seeded from the sweep's own file reads — every fork-marked session
+    /// read whole starts with an **empty** set — before the parse fills them in. The marker and
+    /// the kept keys come from the same read of the same file, and a session not read whole in
+    /// this sweep (`sessionsReadWhole`) is left alone. Seeding is load-bearing: the
     /// 2026-07-03 fork is a 100% phantom whose clean parse yields zero events, so an
     /// event-driven collection alone would never name it and its 32 rows would survive.
     /// Completion-stamped like its siblings; a crash before the stamp costs a free re-run
     /// (deleting already-deleted keys is a no-op).
-    private func runCodexForkedHistoryCleanup() async {
+    func runCodexForkedHistoryCleanup() async {
         guard let store else { return }
         let key = "jsonl_forked_history_cleanup_done_codex"
         guard ((try? await store.readSetting(key: key)) ?? nil) == nil else { return }
@@ -2864,9 +3004,10 @@ final class PollCoordinator {
             return JSONLBackfillReader.WriteCounts(inserted: 0, insertedTokens: 0)
         }
         let summary = await codexLocal.backfillEvents(since: .distantPast, write: collect)
-        // Read *after* the sweep: each file visit runs `captureOriginator`, so by now the
-        // adapter has seen every file's `session_meta` and the marker list is complete.
-        let markerIds = await codexLocal.forkMarkedSessionIds()
+        guard Self.repairMayDelete(summary, repair: "Forked-history cleanup") else { return }
+        // The fork marker of each session read whole, from that same read's header.
+        let markerIds = Self.sessionsReadWhole(summary.files)
+            .filter { $0.value.header?.forkMarkerAt != nil }.map(\.key)
         let allKept = kept.withLock { $0 }
         var markerKept: [String: Set<String>] = [:]
         for id in markerIds { markerKept[id] = allKept[id] ?? [] }

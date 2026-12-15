@@ -133,6 +133,27 @@ struct CodexJSONLParser {
         return .noLine
     }
 
+    /// The header line of a session for local usage (the backfill's owner pass): a compressed
+    /// session (`.jsonl.zst`) is read too, and either form stands in for the other when one is
+    /// gone. The line must end within `SessionFile.headerLimit` decoded bytes, the rule the
+    /// backfill applies to the same line. `readFirstLine` above stays plain-only: the account
+    /// adapter's goal lookup reads paths from Codex's own database and does not read archives.
+    static func readLocalFirstLine(
+        ofSessionAt path: String, roots: [URL],
+        read: @escaping (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
+    ) -> SessionFile.FirstLineRead {
+        SessionFile.readFirstLine(ofSessionAt: path, roots: roots, compressed: true, read: read)
+    }
+
+    /// The header a `session_meta` line gives the backfill: `parseSessionMeta` and the thread
+    /// id together; nil when the line is not a usable header.
+    func sessionHeader(_ line: Data) -> SessionHeader? {
+        guard let meta = parseSessionMeta(line) else { return nil }
+        return SessionHeader(originator: meta.originator, surfaceBucket: meta.surfaceBucket,
+                             forkMarkerAt: meta.forkMarkerAt, account: meta.account,
+                             threadId: sessionMetaIdentity(line)?.threadId)
+    }
+
     /// The owner of the session file at `path`, from its first line; nil when the file is
     /// missing, unreadable or carries no tag.
     func sessionOwner(ofFileAtPath path: String) -> AccountKey? {

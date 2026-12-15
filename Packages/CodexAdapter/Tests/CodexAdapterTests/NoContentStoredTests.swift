@@ -117,6 +117,106 @@ final class NoContentStoredTests: XCTestCase {
         }
     }
 
+    /// The same rule for a compressed session: decoded in memory only. The marker reaches no
+    /// table, log or bundle, and nothing is created in the session folders while the sweep
+    /// decodes: every folder of the tree is watched for entries made or removed from before the
+    /// sweep starts until after it ends, so a file made and deleted again is seen too. A control
+    /// sweep that makes and deletes a file in the archive's folder proves the watch sees that.
+    func testCompressedSessionContentReachesNoTableLogOrBundleAndNoFile() async throws {
+        let sessions = root.appendingPathComponent("sessions")
+        let folder = sessions.appendingPathComponent("2026/01/01", isDirectory: true)
+        let file = folder.appendingPathComponent(
+            "rollout-2026-01-01T00-00-00-01900000-0000-7000-8000-0000000000ab.jsonl.zst")
+        try ZstdTestFrame.make(sessionMeta + turn("a") + turn("b")).write(to: file)
+        let folders = [sessions, sessions.appendingPathComponent("2026"),
+                       sessions.appendingPathComponent("2026/01"), folder]
+        let store = try SQLiteStore(path: dbPath)
+        let adapter = CodexLocalAdapter(
+            roots: [sessions],
+            metadataReader: CodexSQLiteMetadataReader(
+                statePath: root.appendingPathComponent("state_5.sqlite"),
+                goalsPath: root.appendingPathComponent("goals_1.sqlite")),
+            diagnostics: LiveDiagnosticsSink(store: store))
+
+        // The control: a file made and deleted during a sweep is seen.
+        let control = try FolderEvents(watching: folders)
+        let probe = folder.appendingPathComponent("probe")
+        _ = await adapter.backfillEvents(since: .distantPast) { _ in
+            FileManager.default.createFile(atPath: probe.path, contents: Data("x".utf8))
+            try? FileManager.default.removeItem(at: probe)
+            return .init(inserted: 0, insertedTokens: 0)
+        }
+        let seenByControl = await control.finish(waitingFor: 1)
+        XCTAssertGreaterThan(seenByControl, 0, "the watch sees a file made and deleted")
+
+        let watch = try FolderEvents(watching: folders)
+        let summary = await adapter.backfillEvents(since: .distantPast) { events in
+            (try? await store.backfillTokenEvents(events)) ?? .init(inserted: 0, insertedTokens: 0)
+        }
+        let seen = await watch.finish(waitingFor: nil)
+        XCTAssertEqual(summary.eventsInserted, 2)
+        XCTAssertEqual(seen, 0, "the sweep made or removed an entry in the session folders")
+
+        try await waitUntil { (try? self.count("parse_anomalies")) ?? 0 >= 1 }
+        let logURL = Logger.logFileURL(basename: logBasename)
+        let sentinel = "r1-probe-complete-\(UUID().uuidString)"
+        Logger.info(sentinel, component: .codexLocalAdapter)
+        try await waitUntil {
+            ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").contains(sentinel)
+        }
+        for (table, column) in try cellsContaining(marker) {
+            XCTFail("R1: content stored in \(table).\(column)")
+        }
+        XCTAssertFalse(try String(contentsOf: logURL, encoding: .utf8).contains(marker))
+
+        DiagnosticsCapture.setEnabled(false)
+        let bundleDirectory = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDirectory, withIntermediateDirectories: true)
+        let archive = try await DiagnosticsBundle.build(
+            store: store,
+            facts: .init(appVersion: "0.0.0 (0)", channel: .release,
+                         notificationAuthorization: "authorized", openAtLogin: false),
+            logDirectory: Logger.logDirectoryURL, destinationDirectory: bundleDirectory)
+        for path in try unzippedFiles(archive) {
+            let bytes = try Data(contentsOf: path)
+            XCTAssertNil(bytes.range(of: Data(marker.utf8)),
+                         "R1: content in the diagnostics bundle at \(path.lastPathComponent)")
+        }
+    }
+
+    /// Counts entries made, removed or renamed in some folders, from creation to `finish`.
+    private final class FolderEvents: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "folder-events")
+        private var sources: [DispatchSourceFileSystemObject] = []
+        private var count = 0
+
+        init(watching folders: [URL]) throws {
+            for folder in folders {
+                let descriptor = open(folder.path, O_EVTONLY)
+                guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: descriptor, eventMask: [.write, .link, .rename, .delete],
+                    queue: queue)
+                source.setEventHandler { [unowned self] in self.count += 1 }
+                source.setCancelHandler { close(descriptor) }
+                source.resume()
+                sources.append(source)
+            }
+        }
+
+        /// Waits for late events (until `expected` arrive, or half a second when nil), stops
+        /// watching and returns the count.
+        func finish(waitingFor expected: Int?) async -> Int {
+            for _ in 0..<(expected == nil ? 5 : 50) {
+                if let expected, queue.sync(execute: { count }) >= expected { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let seen = queue.sync { count }
+            for source in sources { source.cancel() }
+            return seen
+        }
+    }
+
     // MARK: - Fixture
 
     private var sessionMeta: String {

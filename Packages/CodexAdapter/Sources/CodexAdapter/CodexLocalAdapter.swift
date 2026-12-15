@@ -86,6 +86,15 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// already at end-of-file would drop every event as "not advanced". Reset at each file's
     /// first chunk (`isFirstChunk`) so consecutive sweeps over the same file start clean.
     private var backfillCumulativeTotal: [String: Int] = [:]
+    /// The backfill's own `turn_context` model carry, reset at each file's first chunk like the
+    /// cumulative carry, so a re-read from byte 0 does not start with the model a previous read
+    /// ended on.
+    private var backfillTurnContextModel: [String: String] = [:]
+    /// The most bytes the backfill keeps waiting for a newline (`JSONLBackfillReader`).
+    private let backfillLineLimit: Int
+    /// The one read call of the backfill and the owner pass; tests replace it to make a read
+    /// fail the way an I/O error or the decoder running out of memory does.
+    private let fileRead: @Sendable (FileHandle, Int) throws -> Data?
 
     // Delta tracking (cumulative for the adapter's lifetime).
     private var seenSurfaceBuckets: Set<String> = []
@@ -118,9 +127,15 @@ public actor CodexLocalAdapter: LocalAdapter {
         metadataReader: CodexSQLiteMetadataReader = CodexSQLiteMetadataReader(),
         debounceInterval: DispatchTimeInterval = .seconds(5),
         diagnostics: DiagnosticsSink? = nil,
-        worktreeRoots: WorktreeRootCache = WorktreeRootCache()
+        worktreeRoots: WorktreeRootCache = WorktreeRootCache(),
+        backfillLineLimit: Int = JSONLBackfillReader.codexLineLimit,
+        fileRead: @escaping @Sendable (FileHandle, Int) throws -> Data? = {
+            try $0.read(upToCount: $1)
+        }
     ) {
         self.metadataReader = metadataReader
+        self.backfillLineLimit = backfillLineLimit
+        self.fileRead = fileRead
         self.worktreeRoots = worktreeRoots
         // Nil sink ⇒ the parser behaves exactly as it did before STEP_72 (every existing test).
         self.parser = CodexJSONLParser(
@@ -161,16 +176,26 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// One-shot sweep over the bytes the watcher's end-of-file seed skips — see the Claude twin
     /// and `JSONLBackfillReader` for the full contract (token events only; no 429 replay, no
     /// delta emission; `write` persists and reports inserts).
+    ///
+    /// Compressed sessions (`.jsonl.zst`) are read too, decoded in memory: a session is swept
+    /// when its `.jsonl` changed after `cutoff` or its `.jsonl.zst` after `compressedSince`
+    /// (nil: `cutoff`), and read once, from the plain file when there is one. Each file's header
+    /// comes from its own first line in the same read, and the summary lists every file's read
+    /// (`JSONLBackfillReader.FileRead`) for the one-time repairs.
     public nonisolated func backfillEvents(
         since cutoff: Date,
+        compressedSince: Date? = nil,
         write: @escaping @Sendable ([TokenEvent]) async -> JSONLBackfillReader.WriteCounts?
     ) async -> JSONLBackfillReader.Summary {
-        let reader = JSONLBackfillReader(roots: jsonlRoots)
+        let reader = JSONLBackfillReader(
+            roots: jsonlRoots, includesCompressed: true,
+            lineLimit: JSONLBackfillReader.lineLimit(for: .codex, cap: backfillLineLimit),
+            checksSlicesAreText: true,
+            header: { line in CodexJSONLParser().sessionHeader(line) }, read: fileRead)
         return await reader.run(
             cutoff: cutoff,
-            parse: { [weak self] data, path, isFirstChunk in
-                await self?.backfillParse(data, path: path, isFirstChunk: isFirstChunk) ?? []
-            },
+            compressedCutoff: compressedSince,
+            parse: { [weak self] chunk in await self?.backfillParse(chunk) ?? [] },
             write: write
         )
     }
@@ -180,7 +205,9 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// The account of every session file under the roots, for the one-time pass that gives past
     /// sessions their owner (`SessionOwnerPass`, shared with Claude). Only each file's first line
     /// (`session_meta`) is read; owners are keyed by session id (`sessionId(forFilePath:)`). A file
-    /// with no tag yields nothing: its session stays unassigned.
+    /// with no tag yields nothing: its session stays unassigned. Compressed sessions are read
+    /// too; one whose bytes are damaged before its first line ends has no header, like a plain
+    /// file whose first line carries no tag.
     public nonisolated func sessionOwners(
         batchSize: Int = 500,
         write: @Sendable ([String: AccountKey]) async -> Bool
@@ -195,60 +222,61 @@ public actor CodexLocalAdapter: LocalAdapter {
         write: @Sendable ([String: AccountKey]) async -> Bool
     ) async -> SessionOwnerSummary {
         let parser = CodexJSONLParser()
+        let fileRead = fileRead
         return await SessionOwnerPass.run(
-            roots: jsonlRoots, batchSize: batchSize, refindsByName: true, beforeRead: beforeRead,
+            roots: jsonlRoots, batchSize: batchSize, refindsByName: true, compressed: true,
+            beforeRead: beforeRead,
             read: { path in
-                switch CodexJSONLParser.readFirstLine(ofFileAtPath: path, roots: jsonlRoots) {
+                switch CodexJSONLParser.readLocalFirstLine(ofSessionAt: path, roots: jsonlRoots,
+                                                           read: fileRead) {
                 case .line(let line):
                     guard let account = parser.parseSessionMeta(line)?.account else {
                         return .owners([:])
                     }
                     return .owners([Self.sessionId(forFilePath: path): account])
                 case .noLine: return .nothing
-                case .notOpened: return .notOpened
-                case .readFailed: return .readFailed
+                case .malformed: return .owners([:])
+                case .gone: return .notOpened
+                case .failed: return .readFailed
                 }
             },
             write: write)
     }
 
-    /// Session ids (rollout-file basenames) of every file whose `session_meta` carries a fork
-    /// marker with a usable timestamp (STEP_103). Read by the one-shot forked-history cleanup
-    /// **after** a `backfillEvents` run has visited every file (each visit runs
-    /// `captureOriginator`, populating the cache): the sweep must be seeded with these ids
-    /// rather than deriving them from parsed events, because a 100%-phantom fork yields *zero*
-    /// events under the drop rule — an event-driven collection would never even name it, and
-    /// its stored rows would survive.
-    public func forkMarkedSessionIds() -> [String] {
-        fileOriginators.compactMap { path, resolved in
-            resolved.forkMarkerAt != nil ? Self.sessionId(forFilePath: path) : nil
+    /// Token events only — no 429 detection, no delta bookkeeping. The header (owner, surface,
+    /// fork marker) is the one the reader took from this same read's first line, never a second
+    /// open of the path, which may by now be another file or none. Metadata resolution degrades
+    /// to a null model exactly as live parsing does when `state_5.sqlite` no longer holds the
+    /// thread row. A compressed file is the same session as its plain file: same id, same
+    /// source name, so the same dedup keys.
+    private func backfillParse(_ chunk: JSONLBackfillReader.Chunk) -> [TokenEvent] {
+        let path = chunk.path
+        if chunk.isFirstChunk {
+            backfillCumulativeTotal[path] = nil
+            backfillTurnContextModel[path] = nil
         }
-    }
-
-    /// Token events only — no 429 detection, no delta bookkeeping. `captureOriginator` runs
-    /// per file (idempotent, cached) because a backfilled file can predate the live watcher's
-    /// discovery pass; metadata resolution degrades to a null model exactly as live parsing does
-    /// when `state_5.sqlite` no longer holds the thread row.
-    private func backfillParse(_ data: Data, path: String, isFirstChunk: Bool) -> [TokenEvent] {
-        captureOriginator(path)
-        if isFirstChunk { backfillCumulativeTotal[path] = nil }
-        let resolved = fileOriginators[path]
+        let header = chunk.header
         let metadata = resolveMetadata(filePath: path)
         let batch = parser.parseTokenEvents(
-            data,
+            chunk.data,
             sessionId: Self.sessionId(forFilePath: path),
-            surfaceBucket: resolved?.surfaceBucket ?? CodexJSONLParser.surfaceUnknown,
-            originator: Self.known(resolved?.originator),
+            surfaceBucket: header?.surfaceBucket ?? CodexJSONLParser.surfaceUnknown,
+            originator: Self.known(header?.originator),
             sessionModel: metadata?.model,
-            carriedModel: fileTurnContextModel[path],
+            carriedModel: backfillTurnContextModel[path],
             carriedCumulativeTotal: backfillCumulativeTotal[path],
-            forkMarkerAt: resolved?.forkMarkerAt,
+            forkMarkerAt: header?.forkMarkerAt,
             project: metadata?.cwd,
-            sourceFile: (path as NSString).lastPathComponent
+            sourceFile: (SessionFile.plainPath(path) as NSString).lastPathComponent
         )
-        if let model = batch.lastTurnContextModel { fileTurnContextModel[path] = model }
+        if let model = batch.lastTurnContextModel {
+            backfillTurnContextModel[path] = model
+            // The live watcher reads plain files only; it continues from the model the file
+            // ended on.
+            if !SessionFile.isCompressedName(path) { fileTurnContextModel[path] = model }
+        }
         backfillCumulativeTotal[path] = batch.lastCumulativeTotal
-        return Self.stamped(batch.events, account: resolved?.account)
+        return Self.stamped(batch.events, account: header?.account)
     }
 
     // MARK: - Parsing + emission (Codex-specific)
@@ -401,6 +429,7 @@ public actor CodexLocalAdapter: LocalAdapter {
         fileTurnContextModel[path] = nil
         fileCumulativeTotal[path] = nil
         backfillCumulativeTotal[path] = nil
+        backfillTurnContextModel[path] = nil
         fileHeaderThreadIds[path] = nil
     }
 
@@ -420,8 +449,13 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// watcher's flush).* It sits at `~/.codex/state_5.sqlite`, outside both narrowed roots. Nothing
     /// is lost: the lookup is re-run on every flush, and flushes are driven by writes to the rollout
     /// files themselves plus the REV-20 45-second rescan.
+    ///
+    /// A compressed file is looked up by its plain path first, the name Codex recorded while the
+    /// session ran, then by the path as given.
     private func resolveMetadata(filePath: String) -> CodexSQLiteMetadataReader.ThreadMetadata? {
-        if let metadata = metadataReader.threadMetadata(rolloutPath: filePath) {
+        let plain = SessionFile.plainPath(filePath)
+        if let metadata = metadataReader.threadMetadata(rolloutPath: plain)
+            ?? (plain == filePath ? nil : metadataReader.threadMetadata(rolloutPath: filePath)) {
             fileMetadata[filePath] = metadata
             return metadata
         }
@@ -455,8 +489,13 @@ public actor CodexLocalAdapter: LocalAdapter {
     /// Session identity: file basename without extension (§17.1: "file basename for Codex" — not
     /// `session_meta.payload.id`, which is the `state_5.sqlite.threads.id` FK target for Step 12's
     /// SQLite join, out of scope here).
-    static func sessionId(forFilePath path: String) -> String {
-        (path as NSString).lastPathComponent.replacingOccurrences(of: ".jsonl", with: "")
+    ///
+    /// A compressed file (`x.jsonl.zst`) has the id of its plain file: one trailing `.zst` is
+    /// removed and the rule above applied unchanged, so every id and dedup key already stored
+    /// stays the same.
+    public static func sessionId(forFilePath path: String) -> String {
+        (SessionFile.plainPath(path) as NSString).lastPathComponent
+            .replacingOccurrences(of: ".jsonl", with: "")
     }
 
     deinit {

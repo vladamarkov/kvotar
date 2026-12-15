@@ -29,6 +29,8 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     /// The watched root, kept for the STEP_95 backfill sweep (the watcher holds its copy
     /// privately). Immutable and Sendable, so the nonisolated sweep can read it.
     private let jsonlRoot: URL
+    /// The cap handed to the backfill's line-limit rule (`JSONLBackfillReader.lineLimit`).
+    private let backfillLineLimit: Int
 
     /// The owner of each session id seen so far (decision record 0006), from its `session-owner`
     /// lines; the first account named for a session is kept, a later line naming another changes
@@ -67,9 +69,13 @@ public actor ClaudeLocalAdapter: LocalAdapter {
     public nonisolated let localWrites: AsyncStream<LocalWrite>
     private let writeContinuation: AsyncStream<LocalWrite>.Continuation
 
+    /// `backfillLineLimit` is the cap the tool rule is given (`JSONLBackfillReader.lineLimit`),
+    /// lowered only by tests; for Claude the rule applies no limit at any cap.
     public init(root: URL? = nil, debounceInterval: DispatchTimeInterval = .seconds(5),
                 diagnostics: DiagnosticsSink? = nil,
-                worktreeRoots: WorktreeRootCache = WorktreeRootCache()) {
+                worktreeRoots: WorktreeRootCache = WorktreeRootCache(),
+                backfillLineLimit: Int = JSONLBackfillReader.codexLineLimit) {
+        self.backfillLineLimit = backfillLineLimit
         self.worktreeRoots = worktreeRoots
         // Nil sink ⇒ the parser behaves exactly as it did before STEP_72 (every existing test).
         self.parser = ClaudeJSONLParser(
@@ -123,7 +129,9 @@ public actor ClaudeLocalAdapter: LocalAdapter {
         since cutoff: Date,
         write: @escaping @Sendable ([TokenEvent]) async -> JSONLBackfillReader.WriteCounts?
     ) async -> JSONLBackfillReader.Summary {
-        let reader = JSONLBackfillReader(root: jsonlRoot)
+        let reader = JSONLBackfillReader(
+            roots: [jsonlRoot],
+            lineLimit: JSONLBackfillReader.lineLimit(for: .claude, cap: backfillLineLimit))
         return await reader.run(
             cutoff: cutoff,
             // The first-chunk flag serves per-file carry state; Claude parsing has none.

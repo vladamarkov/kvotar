@@ -7,7 +7,7 @@ The current state of the code, in one read. Why the sensitive parts are the way 
 
 ```
 App (composition root) ──► KvotarUI ──┐
-        │                             ├──► KvotarCore ──► GRDB
+        │                             ├──► KvotarCore ──► GRDB, zstd
         ├──► ClaudeAdapter ───────────┤
         └──► CodexAdapter ────────────┘
 KvotarCLI ──► KvotarCore (+ swift-argument-parser)
@@ -36,6 +36,10 @@ tests inject mocks.
 
 In the app, only the storage layer imports GRDB: `SQLiteStore` and `LegacyDataMigrator`. The CLI's
 bundle importer also uses GRDB directly, for a separate analysis database the app never opens.
+
+The zstd library (Meta's, pinned to an exact release in `Packages/KvotarCore/Package.swift`) reads
+the session logs Codex compresses. Only `ZstdStreamReader` imports it, and only its decoder is
+called; a unit test holds both ([local usage](docs/spec/local-usage.md)).
 
 ## Data flow
 

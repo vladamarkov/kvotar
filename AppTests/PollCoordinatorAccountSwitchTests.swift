@@ -899,7 +899,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(ownerOfPersonal, personal.rawValue)
         XCTAssertEqual(ownerOfBusiness, business.rawValue)
         XCTAssertNil(ownerOfUntagged)
-        let stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        let stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex_v2")
         XCTAssertNotNil(stamp)
         XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(switches, 0, "no account changed: History keeps what it shows meanwhile")
@@ -918,7 +918,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
             }
         }
         await coordinator.runSessionOwnerPass(tool: .codex)
-        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex_v2")
         XCTAssertNil(stamp)
         var ownerOfPersonal = try await owner("rollout-personal")
         XCTAssertNil(ownerOfPersonal)
@@ -927,7 +927,7 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
             try pool.write { db in try db.execute(sql: "DROP TRIGGER refuse_owner") }
         }
         await coordinator.runSessionOwnerPass(tool: .codex)
-        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex_v2")
         XCTAssertNotNil(stamp)
         ownerOfPersonal = try await owner("rollout-personal")
         XCTAssertEqual(ownerOfPersonal, personal.rawValue)
@@ -940,12 +940,12 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         let file = directory.appendingPathComponent("sessions/rollout-personal.jsonl")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
         await coordinator.runSessionOwnerPass(tool: .codex)
-        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        var stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex_v2")
         XCTAssertNil(stamp)
 
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         await coordinator.runSessionOwnerPass(tool: .codex)
-        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex")
+        stamp = try await store.readSetting(key: "jsonl_account_tag_done_codex_v2")
         XCTAssertNotNil(stamp)
         let ownerOfPersonal = try await owner("rollout-personal")
         XCTAssertEqual(ownerOfPersonal, personal.rawValue)

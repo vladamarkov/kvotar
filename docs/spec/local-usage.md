@@ -1,6 +1,6 @@
 ---
-summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are, the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, which repository a request in a git worktree belongs to, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, which account a session belongs to and the one-time pass that gives past sessions their account, the Elsewhere estimate and the data behind today's local report.
-read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, LocalAdapter, WorktreePointer or WorktreeRootCache, ProjectGrouping, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy, LocalReportPeriod, LocalReportRetention), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
+summary: How Kvotar reads Claude Code's and Codex's own session logs on this Mac — where they are (Codex's compressed logs included), the live watcher and its debounce, the launch backfill and its watermark, what one parsed request is, which repository a request in a git worktree belongs to, token counting and deduplication, surfaces and helper threads, Codex's two local databases, the one-time repairs, which account a session belongs to and the one-time pass that gives past sessions their account, the Elsewhere estimate and the data behind today's local report.
+read_when: Changing JSONLDirectoryWatcher, JSONLBackfillReader, SessionFile, ZstdStreamReader, LocalAdapter, WorktreePointer or WorktreeRootCache, ProjectGrouping, ClaudeJSONLParser, ClaudeLocalAdapter, CodexJSONLParser, CodexLocalAdapter, CodexSQLiteMetadataReader, anything under Attribution/ (AttributionEngine, SurfaceWorkSplit, CodexSurface, CacheHit, DisplayedTokens, DailyLocalReport, LocalDayPolicy, LocalReportPeriod, LocalReportRetention), OffMachineEstimator, SQLiteStore+TokenEvents, +Attribution or +DailyLocal, the backfill, the one-time repairs and the session-owner pass in PollCoordinator, a local reader's owner parameter (LocalOwnerFilter, AccountKey.localOwner), or what the local activity figures mean (DisplayFormatter+LocalActivity, LocalActivitySection); adding a Codex originator; touching what is read from a session log line.
 ---
 
 # Local usage
@@ -46,7 +46,7 @@ What this page does **not** own:
 | Term | Meaning |
 |---|---|
 | **Quota window** | The five-hour or weekly refill period ([quota readings](quota-readings.md#the-vocabulary)) |
-| **Session log** | One `.jsonl` file a tool writes. For Claude Code one file holds lines of one or more sessions; for Codex one file is one thread |
+| **Session log** | One `.jsonl` file a tool writes. For Claude Code one file holds lines of one or more sessions; for Codex one file is one thread. For Codex it can also be the compressed form of that file, `.jsonl.zst`; `x.jsonl` and `x.jsonl.zst` are one session |
 | **Request** (token event) | One parsed log line that carries token counts: a `TokenEvent`, stored as one `local_usage_events` row |
 | **Bucket** | The label stored with each request: a surface name, or `Subagent · <name>` for a helper thread |
 | **Helper** | A subagent thread. It runs inside a surface and is never a surface itself |
@@ -59,7 +59,7 @@ What this page does **not** own:
 | Tool | Folders read | Files |
 |---|---|---|
 | Claude | `~/.claude/projects` | Every `.jsonl` below it, any depth |
-| Codex | `~/.codex/sessions` and `~/.codex/archived_sessions` | Every `.jsonl` below them, any depth |
+| Codex | `~/.codex/sessions` and `~/.codex/archived_sessions` | Every `.jsonl` below them, any depth; and every `.jsonl.zst`, read by the backfill, the one-time repairs and the owner pass only |
 
 Hidden files are skipped. (`ClaudeLocalAdapter.defaultRoot`, `CodexLocalAdapter.defaultRoots`,
 `JSONLDirectoryWatcher.discover`)
@@ -73,6 +73,21 @@ Hidden files are skipped. (`ClaudeLocalAdapter.defaultRoot`, `CodexLocalAdapter.
   it is picked up when it appears. A folder that exists but cannot be read is logged once as an
   ERROR, because that tree is then not watched. (`noteRootUnusable`; test
   `testMissingRootDoesNotDisableTheOtherRoot`)
+- **Codex compresses old session logs.** A session file that has not changed for 7 days becomes
+  `x.jsonl.zst` in the same folder (one zstd frame, no dictionary, its size in the header) and the
+  plain file is deleted; the archive keeps the plain file's modification time. Resuming the session
+  writes `x.jsonl` back, with the archive's time, and deletes the archive. Both can exist for a
+  moment, and Codex itself then prefers the plain file. So does Kvotar: of the two names of one
+  session, the plain file is read when it is a session file; the archive otherwise, and when the
+  one chosen is gone by the time it is opened, the other is tried before the session counts as
+  gone. A directory, a FIFO or a link leaving the roots named like the plain file is neither read
+  nor hides the archive. An archive is decoded in memory, a chunk at a time, by the zstd library's
+  decoder (`ZstdStreamReader`, the only file that imports it; a unit test keeps every other zstd
+  call out); nothing decoded is written anywhere. Codex's temporary names during compression and
+  restore never match (wrong ending, or hidden). Claude does not compress its logs, and a
+  `.jsonl.zst` under Claude's folder is never read. (`SessionFile.openSession`,
+  `SessionFile.Reader`; tests `CompressedSessionReadingTests`, `CodexCompressedSessionTests`,
+  `ClaudeLocalAdapterBackfillTests.testCompressedFileUnderTheClaudeRootIsNotRead`)
 - **The backfill sweeps exactly the watcher's folders.** A narrower sweep would leave a tree whose
   older bytes are never recovered; a wider one would ingest files the app chose not to watch.
 - **No database, no watching.** The attribution engine that starts both watchers exists only when
@@ -106,6 +121,10 @@ its change rule. (`JSONLDirectoryWatcher.swift`)
   (`readAppended`; test `testPartialLineIsCarriedAcrossFlushes`)
 - **A file that shrank is read again from its start**, and a deleted or renamed file loses its
   offset and the adapter's per-file memory. (test `testRotatedFileIsReReadFromStart`)
+- **Compressed files are not watched.** The watcher lists `.jsonl` only. Reason: an archive is made
+  from a file unchanged for a week and is never appended to; reading it live would report old work
+  as live (a local write, a burn tier, a limit line stamped now). Its contents reach the store
+  through the backfill instead. (test `CodexCompressedSessionTests.testLiveWatcherIgnoresArchives`)
 
 Each read that found any new line (a *flush*) produces, in this order:
 
@@ -141,9 +160,64 @@ The watcher skips everything written before launch. The backfill reads it, once 
   the last sweep's start), or 90 days ago when there is none. Reason for re-reading a whole file:
   it is the only way to fill gaps in the middle of a session the app was also watching. (test
   `ClaudeLocalAdapterBackfillTests.testMidStreamGapIsFilledExactly`)
-- **How:** from byte 0 in 1 MiB chunks split at newlines; at most 2,000 requests per write; an
-  unfinished last line is left to the live watcher; a file deleted between listing and reading is
-  skipped. (tests `JSONLBackfillReaderTests`)
+- **Codex archives.** A Codex session is a candidate when its `.jsonl` changed after the cutoff or
+  its `.jsonl.zst` changed after the compressed cutoff, and it is read once, from the plain file
+  when there is one (see [Where the session logs are](#where-the-session-logs-are)). The compressed
+  cutoff is the routine one, except during the catch-up below.
+- **The catch-up of compressed Codex sessions, once.** Because an archive keeps the plain file's
+  modification time, an install with a watermark never sees an old archive as changed: sessions
+  compressed before the app read them were missing from every long-period figure. Until
+  `jsonl_zst_catchup_done_codex` is set, the Codex sweep also reads every archive newer than a
+  lower bound stored on the first attempt, `jsonl_zst_catchup_cutoff_codex` (the earlier of the
+  routine cutoff and 90 days ago), and uses that stored bound on every retry, however far the
+  watermark and the clock have moved since. The bound is computed from the routine watermark, so
+  until it is stored the watermark does not move: a launch that could not store it, or could not
+  read the watermark (an absent watermark is a first install; one that failed to read is not, and
+  starts no catch-up), leaves the watermark where it was. The done key is written only when the
+  sweep met nothing transient: every root listed, every candidate of either name ended clean, with
+  an unfinished last line, damaged or gone, every write succeeded, and the task was not cancelled,
+  checked again after the last write. Otherwise the next launch tries again; rows already stored
+  are skipped. On a first install the bound is the usual 90 days. Long-period figures can rise
+  once after the update. No new task: it is the routine Codex sweep with a wider range.
+  (`PollCoordinator.runBackfill`, `zstCatchUp`; tests `PollCoordinatorCompressedSessionsTests`,
+  `testCatchUpRetryKeepsItsFirstRange`, `testWatermarkThatCannotBeReadStartsNoCatchUp`,
+  `testCancelledSweepDoesNotFinishTheCatchUp`,
+  `CompressedSessionReadingTests.testCancellationDuringTheLastWriteIsNotComplete`)
+- **How:** from byte 0 in 1 MiB chunks split at newlines (an archive decoded in chunks of the same
+  size); at most 2,000 requests per write; an unfinished last line is left to the live watcher; a
+  file deleted between listing and reading is skipped (after trying its other name, for Codex).
+  (tests `JSONLBackfillReaderTests`, `CompressedSessionReadingTests`)
+- **A damaged archive** (a decode error, a frame cut short, bytes after the frame, an empty or
+  non-zstd file) gives the whole lines the decoder produced before it detected the damage, and is
+  counted; the rest is lost for good. Valid data in the same input read as the damage (up to
+  128 KiB of compressed bytes) can be lost with it: the decoder can refuse that whole call, so a
+  small archive damaged in its second block can give nothing, header included (Known gaps). It is
+  permanent, so it does not hold the catch-up open. A file that could not be opened or read
+  (permission, an I/O error, the decoder unable to get memory), a root or a path to it that could
+  not be looked up for a reason other than its absence, a root that could not be listed and a
+  modification time that could not be read are transient: they do. A link in a loop names no file:
+  under either name it is not a session file, in the listing and when opened, and does not hold
+  anything open. (tests `CompressedSessionReadingTests.testTruncatedFrameKeepsTheLinesBeforeTheCut`,
+  `testCorruptFrameKeepsWhatCameBefore`, `testReadErrorPartWayIsTransient`,
+  `testUnreadableArchiveIsTransient`, `testDecoderOutOfMemoryIsAFailedReadNotDamage`,
+  `testRootLookupFailureIsNotGone`, `testLinkLoopIsNotASessionFileEitherWay`,
+  `PollCoordinatorCompressedSessionsTests.testTransientReadFailureKeepsTheCatchUpAndTheOwnerPassOpen`,
+  `testLinkLoopDoesNotKeepTheOwnerPassOpen`)
+- **A frame that ends exactly where a read slice ends is a clean end**, alone or with another frame
+  after it. (test `CompressedSessionReadingTests.testFrameEndingOnTheOutputBoundaryIsClean`)
+- **A Codex line waits for its newline in at most 64 MiB.** A longer line is skipped up to its
+  newline and counted (`linesOverLimit`); the next line is read. It is an accepted guard against a
+  decoded stream with no newline, not a claim about the format: a token line is normally a few
+  hundred bytes, but no field has a declared length bound, so a token line over 64 MiB would be
+  skipped. It applies to both Codex forms and not to Claude, whose countable line is a whole
+  assistant message. Both adapters take their limit from one rule by tool.
+  (`JSONLBackfillReader.codexLineLimit`, `lineLimit(for:cap:)`; tests
+  `CompressedSessionReadingTests.testGiantLineIsSkippedWithBoundedMemory`,
+  `ClaudeLocalAdapterBackfillTests.testLongAssistantRecordIsCounted`, `testProductionLineLimits`)
+- **One result per file read.** Each file read returns its header (Codex: taken from its first
+  line in that same read, never a second open), how the read ended (clean, an unfinished last
+  line, damaged, gone, could not be read) and the lines it skipped. The catch-up and the one-time
+  repairs decide from these. (`JSONLBackfillReader.FileRead`)
 - **Requests only.** No quota-limit detection: a past limit line would be paired with today's
   reading. No change signal, no local write time, no turn-end hook: a past burst must not trigger
   polls or move the burn tier. (test
@@ -153,8 +227,10 @@ The watcher skips everything written before launch. The backfill reads it, once 
 - **Codex keeps a second cumulative-total memory for the backfill**, cleared at each file's first
   chunk. Reason: judging a file read from byte 0 against the live memory, already at the file's
   end, would drop every turn as already counted. (`CodexLocalAdapter.backfillParse`)
-- Each sweep logs files scanned, vanished, parsed, inserted and the inserted token count, so the
-  one-off jump in long-period figures can be explained.
+- Each sweep logs files scanned, vanished, unreadable and undecodable, lines over the limit, slices
+  that were not text, failed writes, a failed listing, whether it was complete, parsed, inserted and the inserted token count
+  (and, during the Codex catch-up, its bound), so the one-off jump in long-period figures can be
+  explained.
 
 ## What one request is
 
@@ -186,8 +262,12 @@ backfill) must land at the moment they happened, or they look like a burst now.
 
 ### Codex
 
-Each file is one thread. Its session id is the file name without `.jsonl`.
-(`CodexLocalAdapter.sessionId`)
+Each file is one thread. Its session id is the file name without `.jsonl`; for `x.jsonl.zst`, one
+trailing `.zst` is removed first and the same rule applied, so both names give one id and every id
+and key already stored stays the same. A request's source name is the plain file name. The thread
+row in `state_5.sqlite` is looked up by the plain path first, then by the path as read.
+(`CodexLocalAdapter.sessionId`, `resolveMetadata`; test
+`CodexCompressedSessionTests.testArchiveReplacingThePlainFileInsertsNothing`)
 
 - **Line 1, `session_meta`,** gives the originator, `source`, `thread_source`, the helper's
   nickname, `parent_thread_id`, `forked_from_id`, and the session's owner: `creator_user_id` and
@@ -342,6 +422,9 @@ reasoning output is part of its output. Every count follows from that.
   `testBackfillSkipsKnownDedupKeyAcrossSessionIdConventions`, `testBackfillRerunInsertsNothing`)
 - Codex re-records and fork copies carry new timestamps, so no key can catch them; the parser drops
   them ([above](#codex)).
+- **A compressed Codex session is the same session as its plain file**: same id, same keys, so a
+  session stored from `x.jsonl` and read again from `x.jsonl.zst` inserts nothing. (test
+  `CodexCompressedSessionTests.testArchiveReplacingThePlainFileInsertsNothing`)
 
 ## Surfaces and helpers
 
@@ -600,7 +683,16 @@ are skipped before the session row is touched). So at launch, before the backfil
 one pass, Codex's then Claude's, sharing the listing, re-find, batching and completion logic
 (`SessionOwnerPass`). It walks every session file of the tool under its roots, whatever its
 modification time and the backfill watermark, and sets `account_key` by session id where it is
-NULL. Codex reads only each file's first line. Claude scans each whole file for owner lines,
+NULL. Codex reads only each file's first line, and lists its compressed files too, one entry per
+session (the plain file when it is a session file); a session found again after a move is matched
+under either name. The header is the physical first line only when it ends within 1 MiB of
+(decoded) bytes, the same rule the backfill applies to the same line, so a session's owner does not
+depend on which reader saw it; a longer first line is no header, and a later `session_meta` line
+is never taken instead. An archive damaged before its first line ends has no header, like a plain
+file whose first line carries no tag: its session stays unassigned and the pass can still finish.
+Only a transient failure (open or read) keeps the pass open. (`CodexJSONLParser.readLocalFirstLine`,
+`SessionFile.readFirstLine`; tests `CodexCompressedSessionTests.testOwnerPassReadsArchives`,
+`testHeaderPastTheLimitGivesNoOwner`) Claude scans each whole file for owner lines,
 decoding only the lines that hold the marker and skipping a line over 1 MiB; where two files name
 the same session, the first read wins. On a large Claude folder this first pass delays the launch
 backfill once. It touches no token count, needs no live account and
@@ -612,8 +704,12 @@ another project is a different file, so a Claude file that is gone counts as gon
 could not be opened and still exists is unreadable. A root counts as absent only when the lookup says it
 does not exist; any other answer (a parent folder that cannot be entered, a root that is not a
 folder or cannot be listed in full) is a failed listing. The setting
-`jsonl_account_tag_done_codex` is written only when every file was read or is gone, every root was
-listed and every owner stored (for Claude, `jsonl_account_tag_done_claude` the same way). A
+`jsonl_account_tag_done_codex_v2` is written only when every file was read or is gone, every root
+was listed and every owner stored (for Claude, `jsonl_account_tag_done_claude` the same way). Its
+first version, `jsonl_account_tag_done_codex`, was written by passes that read plain files only; the
+new key makes an existing install run the Codex pass once more on upgrade, in its usual place
+before the backfill and with its usual hold, now reading archives. The old key stays, unused. (test
+`PollCoordinatorCompressedSessionsTests.testOwnerPassRunsAgainOnUpgradeAndReadsArchives`) A
 listed path that could not be looked up, or a file gone from its place that may have come back
 under a name the pass did not read, also leaves the pass incomplete (`SessionFile.kind`). A file
 moved while the pass is listing files can still be missed; its session then shows under the
@@ -1002,6 +1098,22 @@ disagrees with. Why these are allowed to change permanent rows:
   their first lines, so a file whose clean parse yields nothing is still named. (tests
   `testReconcileCodexReEmissionsSkipsSessionOnMassDeletion`,
   `testReconcileForkedThreadHistoryDeletesInheritedRowsAndEmptiedSessions`)
+- **The two deletions need a whole read.** Repairs 2 and 4 delete from a session only when its
+  file was read in that repair's own sweep, once, from its first byte to a clean end (plain end of
+  file, or a complete zstd frame with nothing after it) with no line skipped over the limit and
+  every slice valid UTF-8 text (the Codex parser drops a whole slice that is not, so its other
+  lines were not seen). A damaged archive, a file gone or unreadable mid-sweep, an unfinished last
+  line, a skipped long line, a slice that is not text and a session id two files share give no such
+  evidence, so the session and its rows stay. When a root could not be listed in full, or the
+  sweep was cancelled, neither deletion runs and neither key is written that launch: a session id
+  that looks unique may have another file in the unlisted folder. The
+  fork marker and the kept keys come from the same read of the same file; nothing remembered from
+  an earlier sweep counts. A fork read whole whose clean parse yields nothing is still emptied.
+  Repairs 1 and 3 only fill or relabel. They read archives too. (`PollCoordinator.sessionsReadWhole`;
+  tests `PollCoordinatorCompressedSessionsTests.testReEmissionCleanupDeletesOnlyFromSessionsReadWhole`,
+  `testForkCleanupDeletesOnlyFromForksReadWhole`,
+  `testForkCleanupKeepsAGenuineTurnBesideALineThatIsNotText`,
+  `testDeletingRepairsWaitWhenARootCannotBeListed`)
 - A crash before the key is written runs the repair again; every repair is safe to repeat.
 - A file deleted since it was stored cannot be re-read, so its rows keep their old answer.
 
@@ -1051,7 +1163,11 @@ From the private records; reopening any needs the maintainer's approval.
 | A link to a session file counts twice | A link inside the sessions folder, under another name, that points at another session file passes the session-file rule and is read as a second session, so its tokens count twice. This predates accounts | Read each resolved file once, keyed by its resolved path or file identity |
 | A file moved during the pass's listing can be missed | A session file moved while the one-time owner pass is listing files can be missed without the pass noticing; its session then has no owner and shows under the first account | Accept (rare, once), or list again until two listings agree |
 | Comments and records still say "zero backfill" | `OffMachineEstimator` (type and `unattributedPct` docs, leading-slice comment) says logs written while the app was quit are never read; the launch backfill reads them | Correct the comments only (the coverage rule stays) with the next change to that file |
-| A failed backfill write is not retried | `JSONLBackfillReader` says a failed write is retried free next launch, but `runBackfill` moves the watermark after every sweep, so an unchanged file is not read again. The repairs write their key the same way | Count failed writes in the sweep summary and keep the old watermark (or skip the key) when any failed; a test |
+| A failed backfill write is not retried | `JSONLBackfillReader` says a failed write is retried free next launch, but `runBackfill` moves the watermark after every sweep, so an unchanged file is not read again. The repairs write their key the same way. The summary now counts failed writes, but only the compressed catch-up uses it | Keep the old watermark (or skip the key) when the summary is not complete; a test |
+| One invalid byte hides its slice's other lines | The Codex parser reads each slice it is handed (the whole lines one read completes: about 1 MiB, more when a line carried over from earlier reads ends in it) as UTF-8 text and drops the whole slice when it is not, so one line with an invalid byte hides every other line of that slice, token lines included, from the backfill and the repairs. This is the same for plain files and predates compressed-file reading. The two deleting repairs do not act on such a read | Decode each line on its own, so one bad line costs only itself |
+| A damaged archive can lose valid data beside the damage | The decoder can refuse a whole call when it meets the damage, so valid bytes in the same input read (up to 128 KiB compressed) are lost with it; a small archive damaged in its second block gives nothing, header included, and its session stays unassigned | Decode at block boundaries that keep verified earlier output, or accept: Codex writes archives whole, so damage is rare |
+| A catch-up whose first attempt stored nothing can lose an archive near 90 days | If the database refuses both the catch-up bound and the inserts on the first attempt, nothing fixes the range; when the retry comes days later, its recomputed range (the earlier of the kept watermark and 90 days before the retry) can leave out an archive that was just inside 90 days at the first attempt, and it stays unread | Accept: the 90-day range is fixed only at the first stored bound |
+| Resuming a compressed Codex session can replay it live | Resuming writes the plain file back with the archive's contents. The watcher reads a file it discovers after launch from byte 0, so when an append promotes it, its old tokens can cross a burn tier and a past limit line is stamped with the read time, which can wake a poll early or store a false limit observation against today's reading. Dedup keeps the tokens from counting twice, not the signals. This predates compressed-file reading | A watcher change: suppress the restored prefix and deliver the new suffix, including token-less activity; seeding every new file to its end would lose new work. A regression test that restores old history and appends a real turn before the first rescan |
 | Directory change sources are unbounded | One file handle per directory under the roots, forever; Codex's `sessions` gains a folder per day | One file-system event stream per root, or bound directory sources the way file sources are |
 | The quota-limit marker is broad | Any error line containing `429` or `529` anywhere (an id, a count) matches | Tighten to the real shape when a capture exists |
 | Codex quota-limit lines use the read time | Claude uses the line's timestamp; Codex always the read time | Use the line's `timestamp` when it parses, as for requests; a test |
@@ -1064,7 +1180,7 @@ From the private records; reopening any needs the maintainer's approval.
 | Unassigned sessions have no owner of their own | Sessions with no tag, or whose file was gone before the one-time pass, are shown under the first identified account as its own, also when another account did the work | Proposal: a line or view for local activity that has no account |
 | Activity on another account goes unsaid | Work under an account other than the live one (terminal sessions after a switch in the desktop app) counts under that account and nothing on screen mentions it | Proposal, with the account picker and "last seen": a line when recent activity belongs to an account other than the one shown |
 | A new Codex field is dropped unseen | `cache_write_input_tokens` appears on some lines (zero so far) and is not decoded; nothing would notice if it became non-zero | Record a parse anomaly when it is non-zero |
-| No app-level test for the watermark and repair order | `runBackfill`, the repair order and their keys in `PollCoordinator` are untested; the parts below them are tested | A test with an injected store and adapters |
+| No app-level test for the watermark and repair order | The repair order and the routine watermark in `PollCoordinator` are untested; the compressed catch-up and the whole-read rule of the two deletions are (`PollCoordinatorCompressedSessionsTests`) | A test with an injected store and adapters |
 | `session_summaries` has no reader | Written by the retention job, read nowhere in the app | Keep (permanent, small); give it a reader or retire the writer in an agreed issue |
 | A live session can be read once more after a restart | The stored root is not consulted before the first read after a restart, so a live worktree session's pointer can be read once more per app run; the store keeps the earlier answer. Moving the decision to the live write, with a store lookup, was weighed and left out: it puts disk and database work on the ingest path to save one read of a small file in `/private/tmp` | Accept |
 | A request just before git rewrites the pointer stays unassigned | A worktree move or repair rewrites `.git`; a request made just before it is older than the pointer and gets no root | Accept |
@@ -1078,8 +1194,8 @@ Code:
 
 - Watching and backfill: `Packages/KvotarCore/Sources/KvotarCore/Adapters/` (`LocalAdapter.swift`,
   `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`, `SessionOwnerPass.swift`,
-  `WorktreePointer.swift`); `App/PollCoordinator.swift`
-  (`startJSONLBackfill`, `runBackfill`, `runSessionOwnerPass`, `holdsLocalRead`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
+  `SessionFile.swift`, `ZstdStreamReader.swift`, `WorktreePointer.swift`); `App/PollCoordinator.swift`
+  (`startJSONLBackfill`, `runBackfill`, `zstCatchUp`, `sessionsReadWhole`, `repairMayDelete`, `runSessionOwnerPass`, `holdsLocalRead`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
   `localDayGrain`, the daily report refresh).
 - Parsing: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/` (`ClaudeJSONLParser.swift`,
   `ClaudeLocalAdapter.swift`); `Packages/CodexAdapter/Sources/CodexAdapter/`
@@ -1105,15 +1221,19 @@ Tests:
   `LocalDayPolicyTests`, `LocalPeriodReportTests`, `LocalReportPeriodTests`,
   `LocalReportRetentionTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
   `ProjectGroupingTests`, `WorktreePointerTests`, `SQLiteStoreProjectRootTests`,
-  `HistoryReportReaderAccountTests`.
+  `HistoryReportReaderAccountTests`, `CompressedSessionReadingTests` (the zstd decoder, the choice
+  between the two names, damage, the line limit, the decoder-only rule).
 - `AppTests/PollCoordinatorAccountSwitchTests.swift`: the pass, late daily reports, local signals
   across a switch. `AppTests/PollCoordinatorClaudeAccountTests.swift`: the same for Claude, and the
-  loading state while a pass runs.
+  loading state while a pass runs. `AppTests/PollCoordinatorCompressedSessionsTests.swift`: the
+  compressed catch-up, the whole-read rule of the two deletions, the Codex owner pass on upgrade.
 - `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/`: `ClaudeJSONLParserTests`,
   `ClaudeLocalAdapterWatcherTests`, `ClaudeLocalAdapterBackfillTests`, `ClaudeParseAnomalyTests`,
   `ClaudeSessionOwnerTests`, `ClaudeLocalAdapterWorktreeTests`,
   `NoContentStoredTests`.
 - `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexJSONLParserTests`,
   `CodexLocalAdapterWatcherTests`, `CodexLocalAdapterBackfillTests`, `CodexParseAnomalyTests`,
-  `CodexSQLiteMetadataReaderTests`, `CodexLocalAdapterWorktreeTests`, `NoContentStoredTests`.
+  `CodexSQLiteMetadataReaderTests`, `CodexLocalAdapterWorktreeTests`, `NoContentStoredTests`,
+  `CodexCompressedSessionTests` (with the `codex_local_compressed.jsonl.zst` fixture made by the
+  stock `zstd` tool at level 3).
 - `Packages/KvotarUI/Tests/KvotarUITests/`: `DisplayFormatterLocalActivityTests`.
