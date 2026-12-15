@@ -334,6 +334,27 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
 
     /// The first poll was a block and no hourly summary exists yet: the date comes from the
     /// record, never `nothing yet` beside a row.
+    /// A new installation: the first poll started the first run at 8:17 and, once rolled up, the
+    /// first hourly summary at 8:00. The same poll, so no older watching; an older hour is, and
+    /// so is an older unmarked row.
+    func testANewInstallationHasNoOlderWatching() {
+        let first = HXFix.at(daysBack: 3, hour: 8, minute: 17)
+        let sameHour = HXFix.at(daysBack: 3, hour: 8)
+        let start = HXFix.now.addingTimeInterval(-30 * 86_400)
+        func note(_ watching: Date?, _ blocks: [HistoryReport.LimitBlock] = []) -> String {
+            HistoryDisplay.coverageNote([claude(blocks, watching: watching, firstRun: first)],
+                                        periodStart: start)
+        }
+        let plain = "Recorded since \(Fmt.monthDay(sameHour)), when Kvotar began watching. "
+            + "An unknown length does not mean zero."
+        XCTAssertEqual(note(nil), plain, "before the first cleanup")
+        XCTAssertEqual(note(sameHour), plain, "after it: the same poll's hour")
+        XCTAssertTrue(note(sameHour.addingTimeInterval(-3_600)).contains("Before "),
+                      "an hour before the first run's is older watching")
+        let oldRow = HXFix.block(at: HXFix.at(daysBack: 4, hour: 9))
+        XCTAssertTrue(note(nil, [oldRow]).contains("Before "), "an older unmarked row")
+    }
+
     func testAFirstPollBlockDatesTheCoverageNote() {
         let first = HXFix.now.addingTimeInterval(-600)
         let stop = HXFix.recorded([HXFix.closing(at: first, length: .stillClosed, underWay: true)])

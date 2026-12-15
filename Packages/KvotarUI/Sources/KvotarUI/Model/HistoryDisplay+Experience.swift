@@ -735,12 +735,16 @@ extension HistoryDisplay {
             return horizon + " " + blocksNeedNotificationsSentence
                 + " An unknown reset means an unknown lockout, not zero."
         }
-        // The latest first run inside the period with something older than it.
+        // The latest first run inside the period with something older than it. The hourly
+        // summaries start at the top of a UTC hour, so a summary from the first run's own hour is
+        // the same first poll, not older watching.
         let olderWatching = scope.compactMap { t -> Date? in
             guard let first = t.firstRunAt, first >= (periodStart ?? .distantPast) else {
                 return nil
             }
-            let older = (t.watchingSince.map { $0 < first } ?? false)
+            let firstHour = Date(timeIntervalSince1970:
+                (first.timeIntervalSince1970 / 3_600).rounded(.down) * 3_600)
+            let older = (t.watchingSince.map { $0 < firstHour } ?? false)
                 || t.limitBlocks.contains { !$0.isRecorded && $0.firedAt < first }
             return older ? first : nil
         }.max()

@@ -258,6 +258,40 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(codex.days.filter(\.hitLimit).map(\.start), [utc.startOfDay(for: now)])
     }
 
+    // MARK: A new installation
+
+    /// The first poll ever, 17 minutes into a UTC hour: it starts the first run, and once
+    /// retention rolls it up, the first hourly summary begins at the top of that hour. Both
+    /// dates come from the same poll (History must not read the 17 minutes as older watching).
+    /// Dates are relative to the cleanup, which runs on the wall clock.
+    func testANewInstallationsFirstPollGivesTheRunAndItsHour() async throws {
+        let now = Date()
+        let hour = (now.timeIntervalSince1970 / 3_600).rounded(.down) * 3_600 - 3 * 3_600
+        let first = Date(timeIntervalSince1970: hour + 17 * minute)
+        let reading = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 20, primaryResetsAt: now.addingTimeInterval(3_600),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 10,
+            secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, accountKey: codexKey)
+        try await poll(reading, from: first, to: first.addingTimeInterval(120))
+        try await poll(reading, from: now.addingTimeInterval(-60))
+
+        let before = try await report(.codex, now: now)
+        XCTAssertNil(before.watchingSince)
+        XCTAssertEqual(before.firstRunAt, first)
+
+        try await store.runRetentionCleanup()
+        let rolled = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: "SELECT SUM(snapshot_count) FROM history_rollups") ?? 0
+            }
+        }
+        XCTAssertEqual(rolled, 2, "both early polls were rolled up")
+        let after = try await report(.codex, now: now)
+        XCTAssertEqual(after.watchingSince, Date(timeIntervalSince1970: hour))
+        XCTAssertEqual(after.firstRunAt, first)
+    }
+
     // MARK: Known only from a signal
 
     /// Spend control with the primary at 40 % and the monthly at 40 of 100: the row names the
