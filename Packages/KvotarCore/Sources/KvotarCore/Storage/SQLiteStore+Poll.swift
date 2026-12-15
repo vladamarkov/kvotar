@@ -141,6 +141,7 @@ extension SQLiteStore {
                 // before — so the weekly is recorded beside its primary, never on its own. Its
                 // width is nil on Claude, whose `seven_day` object states none; nothing supplies
                 // a constant in its place (REV-93 §4).
+                var leftQuotaSeriesRow = false
                 if let usedPct = snapshot.primaryUsedPct,
                    let resetsAt = snapshot.primaryResetsAt {
                     try db.execute(sql: """
@@ -168,7 +169,8 @@ extension SQLiteStore {
                             snapshot.secondaryWindowSeconds,
                             accountKey,
                         ])
-                    if db.changesCount == 0 {
+                    leftQuotaSeriesRow = db.changesCount > 0
+                    if !leftQuotaSeriesRow {
                         Logger.info("quota_series sample left out — another account holds this second",
                                     component: .sqliteStore, metadata: ["tool": tool])
                     }
@@ -219,6 +221,13 @@ extension SQLiteStore {
                 // ordinary writes, which it does not change. It skips odd data instead of
                 // throwing, so only a database error can fail the poll here.
                 try Self.writeWeeklyWindow(db, snapshot: snapshot, pollID: pollID, now: now)
+
+                // The weekly readings `quota_series` has no row for, and the record of runs, with
+                // the poll's own instant (docs/spec/stops-and-plan-check.md). Each in a savepoint
+                // of its own: a failure there is logged and rolls back only its own part.
+                Self.writeWeeklySeries(db, snapshot: snapshot, now: now,
+                                       leftQuotaSeriesRow: leftQuotaSeriesRow)
+                Self.writeReadingRun(db, snapshot: snapshot, now: nowDate)
                 return outcome
             }
             }

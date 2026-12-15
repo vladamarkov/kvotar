@@ -16,12 +16,15 @@ read_when: Building or changing the stop record, the list of stops in the Plan c
 ## Decided
 
 The maintainer ruled on items 1 to 5 on 2026-12-04 and on item 8 on 2026-12-06. Items 2, 3, 6 and 7
-were replaced and items 9 to 11 added between 2026-12-12 and 2026-12-15. **None of it is built.** The code changes are the
-rows of *Known gaps*; they land together, on one branch and in one pull request
-([How it lands](#how-it-lands)).
+were replaced and items 9 to 11 added between 2026-12-12 and 2026-12-15. **Part A1 is built:** the
+record of runs, the weekly readings, the plan fields and credits kept with them, and the reader that
+works out the stops ([How it lands](#how-it-lands)). History reading it (A2) and Part B are not. The
+remaining code changes are the rows of *Known gaps*; they land together, on one branch and in one
+pull request.
 
-1. **Kvotar keeps its own record of stops.** A stop is recorded whenever a tool enters Over quota
-   or Spend control, whatever the notification switches say. This answers the History window's
+1. **Kvotar keeps its own record of stops.** Every fresh reading is kept in the record of runs, and a
+   stop is worked out from it whenever a reading was in Over quota or Spend control, whatever the
+   notification switches say. This answers the History window's
    open question on what counts as a recorded block
    ([History window](history.md#questions-for-owner)): both states count, and the record does
    not depend on a notification. Reason: with **Notify me ▸ Over quota** off, History said there
@@ -98,50 +101,96 @@ What this page does **not** own:
 
 ## The stop record
 
-### What one stop is
+### Runs are stored, stops are worked out
 
-- **A stop starts when a tool enters Over quota or Spend control** and the reading is fresh. The
-  state engine writes it, beside the state change it already records. Nothing about notifications
-  is consulted: not the group switches, not the caps, not macOS permission.
-- **One stop per block episode.** The episode is the spent limit whose reset is latest
-  ([state](state.md#blocks-are-episodes)). While that episode lasts, the five-hour window rolling
-  underneath it, a stale reading, a poll gap or a restart of Kvotar do not start a second stop.
-  A block with no episode (a spent limit with no reset) is one stop from entry until the tool
-  leaves the state.
-- **A stop ends at the first fresh reading that is no longer in either state.** That instant is
-  stored as observed. If no such reading arrives, the end stays unknown; the limit's reset is not
-  written in its place.
-- **A stop already under way when Kvotar starts watching is recorded and marked as such.** Its
-  start is the first reading, not the true start, and every surface says so. An open stop of the
-  same episode from before a restart is continued, not marked.
-- **A stop belongs to the account its reading came with,** for both tools
-  ([storage](storage.md#accounts)). A switch to another account does not end it: its end stays
-  unknown until a fresh reading of the same account is out of both states. The other account's
-  readings start, continue and end only that account's stops.
+**Built (Part A1).** Kvotar keeps its readings for good, compacted into **runs**, and stores no stop.
+A run is a stretch of consecutive fresh polls of one account whose meaning did not change. Stops,
+closings, their lengths and causes are worked out from the runs by one pure reader
+([The reader](#the-reader)), so a wrong rule is a code fix and not wrong data
+([storage](storage.md#store-observations-not-conclusions)).
 
-### What a row holds
+- **The writer is the poll.** `writePoll` writes the run inside the poll's own transaction, with the
+  poll's own instant, after the reading's other rows. The state engine writes nothing here, and
+  nothing about notifications is consulted: not the group switches, not the caps, not macOS
+  permission. So a Spend control stop, and a stop with notifications off, are in the record.
+- **Each fresh poll extends its account's latest run or starts one,** by the rules below. Launch
+  restores, failed polls and local changes write nothing. Nothing is seeded at launch or on a
+  switch. A reading with no account key writes no run; the unidentified account's key is an
+  account like any other.
+- **A failure keeps the poll.** The run has a savepoint of its own: if reading the latest run or
+  writing the new one fails, only that part rolls back, one line is logged without contents, and
+  the reading, the account switch and the rest of the poll stay. A latest run that cannot be
+  decoded is left as it is and a new run starts, so one bad row cannot block the rest.
+- **Blocked is the one derived column,** from the same test as the state
+  ([state](state.md#the-states): one blocked test, shared with the runs), with its evidence beside
+  it. It reads the reading, not the displayed state, which holds Over quota for up to three calm
+  polls. A model's own limit never decides it.
+- **At 100 % always means after `degradingExpiredWindows(now:)`** at the poll's instant: a limit
+  whose reset has passed is not spent, also when the provider still sends 100. The stored percents
+  stay as sent.
 
-Every field is something read or decided at that moment
-([storage](storage.md#store-observations-not-conclusions)). No field holds a duration.
+### When a new run starts
+
+A model's limit is treated like any other limit here. A new run starts when any of these is true:
+
+1. The last reading is more than 10 minutes old (`cachedStateTTL`), or the clock went back.
+2. Blocked or clear changed, or a signal did (the provider's flag, the spend-control flag, the goal
+   database).
+3. The set of limits that came with the reading changed, or a width, or which of them are at 100 %.
+4. A limit's reset appeared, went, or moved more than 60 s from the run's **first** reading of it.
+5. A used percent fell, or a used amount did (credits or monthly). A percent that went missing or
+   came back counts here too: a fall across the missing reading could not be seen otherwise.
+6. Credits changed between paying, not paying and not reported. The monthly cap or its unit changed.
+   The credits cap, its unit or who manages the credits changed, compared between live readings only.
+   The balance changed between not reported, zero and above zero.
+7. A plan reading's source or fields changed. Its time is not compared.
+8. A new UTC hour began, as in `history_rollups`. So each hour keeps its last live credits figure.
+
+**What never starts a run:** a percent or a spend that rises, a positive balance that falls to
+another positive one, a placeholder reset (the adapters remove those before the store sees them).
+Limits are compared by slot, with models by key and then window, so a change of order is no change.
+An account that starts more than 300 runs in a UTC day logs one line, with no values.
+
+(`History/ReadingRun.swift`: `ReadingRun.newRunReason(for:)`, `RunObservation`;
+`Storage/SQLiteStore+ReadingRuns.swift`: `writeReadingRun`)
+
+### What a run holds
+
+One row of `reading_runs` ([storage](storage.md#tables-by-purpose)). Every field is something read,
+or the blocked test of it; no field holds a duration.
 
 | Field | Content |
 |---|---|
-| Tool, and the account the reading came with | The reading's own account key ([storage](storage.md#accounts)), the unidentified account's key included |
-| Kind | Over quota or Spend control |
-| The limit that caused it | Which window (by its width) or the monthly limit, and that limit's reset as read when the stop began |
-| Started | The instant of the first blocked reading; a mark when the stop was already under way |
-| Ended | The instant of the first reading out of both states, or unknown |
-| Plan | The plan on the account when the stop began, as the provider's fields gave it ([The plan on record](#the-plan-on-record)) |
-| Usage credits (Claude) | Whether credits were paying for work at the start ([credits and monthly limits](credits-and-monthly-limits.md#money-states-claude)), and each instant during the stop at which they were seen to stop or start paying |
-| Evidence of the block | Which signal said so (a spent limit, the provider's flag, the goal database), and the credits or monthly room in the same reading |
+| Tool, account, first and last reading | The reading's own account key, and the instants of the run's first and last poll. The row id orders runs, also within one second |
+| Blocked, signals | The shared blocked test, and the signals beside it: `provider`, `spend_control`, `goal` |
+| Limits | Each limit that came with the reading (`primary`, `secondary`, `monthly`, and each model's window under its id, else its name), its width as reported, and its percent and reset at both ends of the run, either of which may be missing. The weekly's reset is the one the provider reported, where the adapter steadied it |
+| Plans | Each plan reading of the run, by source, with the fields as sent and when the first and the last of them were read ([The plan on record](#the-plan-on-record)) |
+| Credits (Claude) | Paying, not paying, or not reported (no credits object; always on Codex). The first and last live figure in the run, each with its own time, as exact decimal text in major units; the cap, the currency and its exponent, and whether the organization manages them, from live readings only |
+| Balance (Codex) | The credit balance at both ends, as the provider sent it, with no unit |
+| Monthly limit | The amount used at both ends, the cap, its currency and exponent |
 
-- **The table is permanent.** It is not in the retention job. Reason: later questions (how often,
-  on which plan, what came of it) need months of it, and a row holds no content.
-- **No old rows are copied in.** The record starts the day the build with it first runs. That
-  instant is kept as a setting. History reads `over_quota` notification rows for blocks before
-  it, as today, and the stop record from then on; the old rows leave on their own after 90 days.
-  Reason: [no backfill](storage.md#store-observations-not-conclusions) — a notification row is
-  not a stop row, and it says nothing of Spend control or of the end.
+- **A cached credits figure is not a reading.** A cached reading still makes credits `not paying`
+  and leaves the figures, the cap and the manager as they were.
+- **The table is permanent,** not in the retention job. A row holds no content.
+
+### The weekly readings
+
+`quota_series` holds a weekly reading only beside a running primary window. So when a poll leaves
+no `quota_series` row of its own (no primary percent or reset, or another account holds that
+second), it writes one row per weekly slot to `weekly_series`: a primary of seven days, and a
+secondary of seven days or with no width (Claude states none). The reset is `secondaryResetsAt`, as
+in `quota_series`. Same account, second and slot: the later one replaces. Every poll keeps its own
+reading and time, so a week's sum, peak and last reading before the reset can be read back. The
+weekly row has a savepoint of its own, apart from the run's. (`SQLiteStore.writeWeeklySeries`)
+
+### Old rows and an older build
+
+- **An account's record starts with its first run; blocks before it come from notification rows.**
+  No old row is copied in and there is no cutover setting. Every `notification_events` row a build
+  with runs writes carries `beside_runs` = 1; History is to show an `over_quota` row only when the
+  mark is empty ([notifications](notifications.md)). So rows from before the update, and from an
+  older build used later, still show, and a block is never counted twice.
+- **Going back to an older build** leaves the runs alone. It adds none, so the time is a gap.
 
 ### Credits paying is not the same stop
 
@@ -169,6 +218,8 @@ known. A stop that continued on usage credits is listed and marked as such. A ro
 
 ### What changes in History
 
+**Not built yet (Part A2).** History still reads `over_quota` notification rows.
+
 - **Hard blocks reads the stop record,** so it lists Spend control stops, no longer depends on a
   notification switch, and its coverage note loses the sentence about **Notify me ▸ Over
   quota**. A Spend control row reads `Monthly` where the account has a
@@ -180,7 +231,8 @@ known. A stop that continued on usage credits is listed and marked as such. A ro
   ([What it feeds](#what-it-feeds)). It asks nothing, and it gets no new
   mode. Reason (maintainer, 2026-12-12): the plan check is a place for a decision, not a look
   back, and it is kept apart from the History window.
-- **Blocks from before the record began** are still read from notification rows.
+- **Blocks from before the record began** are still read from notification rows: those without the
+  `beside_runs` mark ([Old rows and an older build](#old-rows-and-an-older-build)).
 - **History shows the stops of the account it shows,** by the owner rule its other quota rows
   follow ([storage](storage.md#accounts)). Another account's stops are never listed or counted.
 
@@ -196,14 +248,17 @@ Kvotar sends them nowhere by itself. They leave the Mac in two ways, both by the
 
 ## Usage credits spent are kept
 
-- **The last usage-credits figure of each account's hour is kept permanently,** with its currency, beside
-  the hourly quota summary ([storage](storage.md#the-retention-job)). It is the provider's own
-  running figure for the month, not a sum Kvotar makes.
-- **A month's spend is the last figure recorded in that calendar month** as the provider counts
-  it. A month Kvotar did not watch to its end is partial and is labelled so. A month before the
-  keeping began is unknown and shown as `—`, never as zero.
-- **A cached figure is not kept as a reading.** Where the adapter filled the figure from its
-  cache ([Claude account](claude-account.md)), the hour keeps nothing new.
+**Built (Part A1), in the runs.** A new UTC hour starts a run, and each run keeps its first and last
+live credits figure with its time, so the last figure of each account's hour is kept permanently,
+with its currency and cap ([What a run holds](#what-a-run-holds)). It is the provider's own running
+figure for the month, not a sum Kvotar makes.
+
+- **A month's spend is the last `credits_last` before the month ends.** The month as a UTC month is
+  unverified for self-serve credits; Part B must not use it as a confirmed provider month. A month
+  Kvotar did not watch to its end is partial and is labelled so. A month before the keeping began is
+  unknown and shown as `—`, never as zero.
+- **A cached figure is not kept as a reading.** Where the adapter filled the figure from its cache
+  ([Claude account](claude-account.md)), the run keeps nothing new.
 
 ## Past limit readings
 
@@ -323,11 +378,14 @@ stopping you`.
 
 ### The plan on record
 
-- **The provider's plan fields are kept as read, with every reading.** The hourly quota summary
-  and the stop row keep the plan word, the tier and seat fields where the provider sends them,
-  which of Kvotar's sources gave them, and which limits came with that reading
-  ([storage](storage.md#tables-by-purpose)). Today only a reduced plan word is kept, so two tiers
-  the provider tells apart are stored as one.
+- **The provider's plan fields are kept as read, with every reading (built, Part A1).** Each run
+  keeps every plan reading of its polls, one per source (`claude_profile`, `claude_credential`,
+  `codex_account`, `codex_rate_limits`, `codex_web`): the plan word, the tier and seat fields
+  where the provider sends them, and when the provider's answer was read, first and last
+  ([Claude account](claude-account.md), [Codex account](codex-account.md)). A Claude profile reused
+  from memory keeps its old time. Never an organization's name or id, never the token. A value over
+  1,000 characters is left out and named; nothing is cut. The limits that came with the same reading
+  are beside it in the run. The hourly quota summary still keeps one reduced plan word.
 - **The plan is identified from all its fields together.** A tier string alone is not enough: an
   individual plan and a company seat can carry the same one.
 - **The tier is unknown whenever the kept fields fit more than one row of the plan table,** or
@@ -667,7 +725,7 @@ follows the merge. The main branch is merged into the branch while the work runs
 
 | Part | Contains | Pages it rewrites |
 |---|---|---|
-| **A. The stop record** | The stop table, the kept usage credits and the plan fields kept as read (one migration), the state engine's write, Hard blocks, the block count and the blocked days reading the record, the consent window's copy | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
+| **A. The stop record** | A1 (built): the record of runs and the weekly readings, with the kept usage credits and the plan fields kept as read (one migration, `v32`), written by the poll; the reader that works out the stops; the consent window's copy. A2: Hard blocks, the block count and the blocked days reading the record | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
 | **B. Past readings and the plan check** | The two imports and their table (one migration), the fold reading past readings, the plan table and its tests, the Plan check window with its conclusion, suggestion, question, comparison and request, the popover line, the count of saved resets | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
 
 A is built first, because B's conclusion reads the stop record and the kept usage credits. The
@@ -725,28 +783,40 @@ record itself only grows from the day the release ships.
 
 ## Known gaps
 
-Everything on this page is a gap until the branch merges.
+Everything on this page that is not marked built is a gap until the branch merges.
 
 | Gap | Today | Proposed |
 |---|---|---|
-| No independent record of stops | A block is an `over_quota` notification row; none is written with the group off, and Spend control never is | Part A (Decided 1) |
-| Usage credits spent are not kept | The figure is in rows deleted after two hours | Part A (Decided 5) |
+| History does not read the record yet | The runs are written (Part A1), but Hard blocks still reads `over_quota` notification rows; none is written with the group off, and Spend control never is | Part A2 (Decided 1) |
 | Codex's past limit readings are not read | The parser takes token counts from those lines and ignores the limits beside them | Part B (Decided 4) |
 | The Claude desktop app's past readings are not read | The file is not opened | Part B (Decided 4) |
 | Placing a reading that has no reset time | No rule has been tried on real data | Before Part B is built, replay the placement over the maintainer's own file against the windows Kvotar recorded for the same days; if it cannot be placed reliably, the readings show as points and enter no window |
 | No plan check, no plan table | History makes no claim about plans | Part B (Decided 3, 6, 7, 9) |
-| The plan is kept as a reduced word | The Claude adapter stores `max` for every tier whose name contains it and keeps no seat kind; an hour keeps one plan word | Part A keeps the provider's fields as read, with their source (Decided 8) |
-| Two sources can name different plans | One of them is stored, and a run of such hours is recorded as plan changes | Part A keeps both names; the plan check treats those hours as unknown (Decided 8) |
+| Two sources can name different plans | The runs keep both, by source (Part A1); the hourly summary still stores one, and a run of such hours is recorded there as plan changes | The plan check reads the runs and treats those hours as unknown (Decided 8) |
 | The thresholds are untested | Starting values | Part B carries synthetic fixtures: one for each conclusion, and one for each collision this page settles (a short stop against `No recurring pattern yet`, 100 % and a rescue in one week, two partly watched weeks, credits stopping and resuming in one stop, a raised monthly limit, a model at 40 % against room to spare, imported readings in the week of installation). The maintainer settles the values in Questions for owner, item 1, before the branch merges |
 | The saved-reset count around a reset is not reliable | The web source's count is stored with each reading and kept hourly; the app-server source sends it and Kvotar does not decode it ([Codex account](codex-account.md#known-gaps)) | Part B decodes it, and keeps the count read on each side of a reset (Decided 10) |
 | A reset that keeps its deadline is not recorded | An early reset is recorded only when the deadline moves | Part B records a fall of the used percent under the same deadline as well |
-| A weekly limit without a 5-hour limit has gaps in its series | A reading with no primary window writes no row to the quota series | Part A keeps the weekly reading on its own |
 | Nothing recognises a settled change in an account's limits | Plan names trading places are recognised; limits appearing or going are only logged | Part B adds the 24-hour rule ([The plan on record](#the-plan-on-record)) |
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
 | OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); whether that total is the week's final percent used is unchecked | Before Part B, check it on fixtures. If it is, a saved week may mark a Codex weekly window seen to the end; if not, it stays out of the plan check |
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
 | The published prices are unverified | The table does not exist | Part B fills it from the providers' pages on the day, with each address and date in the row; a row that cannot be tied to the provider's field values stays empty |
+| A block across a switch of builds | A block running exactly while builds are switched can show two rows, once: the notification row of one build and the runs of the other | Accepted |
+| Access that came back unseen | Access that came back inside a gap, or in an older build, without a passed reset to prove it, is not seen: two blocks read as one | Accepted: a reopening needs proof ([The reader](#the-reader)) |
+| Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
+| A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
+| An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
 
 ## Code and tests
 
-None yet. Each part adds its symbols and tests here.
+Part A1:
+
+- `Adapters/AccountAdapter.swift`: `ReadingProvenance`, `PlanReading` (what a reading came with,
+  kept through every rebuild); `State/StopObservation.swift`: the one blocked test.
+- `History/ReadingRun.swift`: `ReadingRun`, `RunObservation`, the eight rules
+  (`newRunReason(for:)`); `Storage/SQLiteStore+ReadingRuns.swift`: `writeReadingRun`,
+  `writeWeeklySeries`, `readReadingRuns`; migration `v32_reading_runs`.
+- Tests: `ReadingRunsTests` (each rule, credits, the stored text, failures),
+  `SQLiteStoreWeeklySeriesTests`, `SQLiteStoreReadingRunsMigrationTests`, `StopObservationTests`,
+  `ReadingProvenanceTests`, `ClaudeReadingProvenanceTests`, `CodexReadingProvenanceTests`,
+  `PollCoordinatorAccountSwitchTests.testArrivalEvaluatesAtTheInstantItWasWritten`.

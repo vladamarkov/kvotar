@@ -623,6 +623,54 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(StateEngine.classify(try XCTUnwrap(inputs), isStale: false), .overQuota)
     }
 
+    /// The record of runs and the weekly readings fail on their own: the reading, the account
+    /// switch and the evaluation stay, on an arrival and on an ordinary poll, and the next poll
+    /// after the failure ends writes its run.
+    func testARunOrWeeklyFailureKeepsThePollAndTheSwitch() async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                for table in ["reading_runs", "weekly_series"] {
+                    for event in ["INSERT", "UPDATE"] {
+                        try db.execute(sql: """
+                            CREATE TRIGGER fail_\(table)_\(event) BEFORE \(event) ON \(table)
+                            BEGIN SELECT RAISE(ABORT, 'forced'); END
+                            """)
+                    }
+                }
+            }
+        }
+        var inputs = 0
+        coordinator.onStateInputsForTesting = { _ in inputs += 1 }
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(business, used: 20, plan: "team", email: "name@example.com"))
+        await poll(reading(business, used: 21, plan: "team", email: "name@example.com"))
+        coordinator.onStateInputsForTesting = nil
+        XCTAssertEqual(inputs, 3, "every poll was evaluated")
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, business)
+        let switches = try await count(
+            "SELECT COUNT(*) FROM discontinuity_events WHERE event_type = 'account_switched'")
+        XCTAssertEqual(switches, 1)
+        let polls = try await count("SELECT COUNT(*) FROM poll_snapshots WHERE tool = 'codex'")
+        XCTAssertEqual(polls, 3)
+        var runs = try await count("SELECT COUNT(*) FROM reading_runs")
+        XCTAssertEqual(runs, 0)
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                for table in ["reading_runs", "weekly_series"] {
+                    for event in ["INSERT", "UPDATE"] {
+                        try db.execute(sql: "DROP TRIGGER fail_\(table)_\(event)")
+                    }
+                }
+            }
+        }
+        await poll(reading(business, used: 22, plan: "team", email: "name@example.com"))
+        runs = try await count(
+            "SELECT COUNT(*) FROM reading_runs WHERE account_key = '\(business.rawValue)'")
+        XCTAssertEqual(runs, 1)
+    }
+
     /// Every row a poll writes for an identified account names it.
     func testNewRowsCarryTheirAccount() async throws {
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))

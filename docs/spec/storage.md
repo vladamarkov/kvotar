@@ -111,7 +111,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 
 ## Tables by purpose
 
-26 tables. "Kept" is what the code deletes, not a promise about disk size.
+28 tables. "Kept" is what the code deletes, not a promise about disk size.
 
 | Purpose | Table | One row is | Kept | Meaning owned by |
 |---|---|---|---|---|
@@ -121,6 +121,8 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | | `history_rollups` | One tool-account-hour of `poll_snapshots`: min, max and last values, and the plan of the hour's last poll | Permanent | Read by the [History window](history.md) and [capacity learning](capacity-learning.md) |
 | | `accounts` | One tool's live account: its key, email (plain text) and plan | Permanent, overwritten in place | [Accounts](#accounts) |
 | | `known_accounts` | One account ever proven for a tool: key, kind, email, plan, first and last seen, the adoption mark, the owed-baseline mark | Permanent | [Accounts](#accounts) |
+| | `reading_runs` | One run of an account's readings: consecutive fresh polls whose meaning did not change, with each limit's percent and reset at both ends, the plan readings, the credits, balance and monthly figures, and whether the reading was blocked. Stops are worked out from it, never stored | Permanent | [Stops and plan check](stops-and-plan-check.md#the-stop-record) |
+| | `weekly_series` | One weekly reading of one account, from a poll that left no `quota_series` row of its own: used %, reset and width, keyed by `(tool, account_key, polled_at, slot)` | Permanent | [Stops and plan check](stops-and-plan-check.md#the-weekly-readings) |
 | | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover, an account switch | Permanent | [Quota readings](quota-readings.md#resets) |
 | Usage breakdown | `weekly_windows` | One weekly window of one account, for either tool: the latest and the earliest reset reported for it, the provider's start when a valid split supplied one, the width when reported, when it was first and last seen, the last weekly meter reading with its time, and the observed end when it was cut short. Every time is a whole second; the start and the latest reset are also kept with their fraction (`provider_started_at_exact`, `scheduled_reset_at_exact`, real, nullable), read only for a week's period bound | Permanent | [Usage breakdown](usage-breakdown.md#weeks-and-their-two-ends) |
 | | `weekly_window_polls` | One `poll_snapshots` row that resolved to a weekly window, and that window, so the window of the poll the launch restore picks is found again | Goes with its `poll_snapshots` row | [Usage breakdown](usage-breakdown.md#code-and-tests) |
@@ -135,7 +137,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | Polling | `poll_health_events` | One refused or failed poll of Kvotar's own | 90 days | [Polling](polling.md#a-refused-poll-is-not-an-exhausted-quota) |
 | | `quota_limit_events` | One quota 429 seen in a session log | Permanent | [Polling](polling.md#a-refused-poll-is-not-an-exhausted-quota); [capacity learning](capacity-learning.md) |
 | State and alerts | `state_transitions` | One change of state | 90 days | [State](state.md) |
-| | `notification_events` | One notification sent | 90 days | [notifications](notifications.md) |
+| | `notification_events` | One notification sent; `beside_runs` = 1 when a build with runs wrote it | 90 days | [notifications](notifications.md) |
 | | `forecast_log` | One forecast, with what was on screen then | Permanent | [Forecast](forecast.md) |
 | | `popover_opens` | One open of the popover or the app window: tab and the states shown | Permanent | [popover](popover.md#the-glance-row) |
 | Settings | `settings` | One key and its text value | Permanent | [The settings table](#the-settings-table) |
@@ -152,7 +154,12 @@ Who writes:
   carried a valid split, replaces that window's rows in `claude_weekly_split_rows`
   ([usage breakdown](usage-breakdown.md#weeks-and-their-two-ends)). That part checks everything
   before it changes a row and skips odd data with a log line instead of failing. A failure rolls
-  back all of them. (`SQLiteStore+Poll.swift`, `SQLiteStore+WeeklyWindows.swift`)
+  back all of them. Last, with the poll's own instant, it writes the weekly reading to
+  `weekly_series` (only when no `quota_series` row of its own was written) and extends or starts
+  the account's run in `reading_runs`. **Each of these two has a savepoint of its own:** a failure
+  there rolls back only that part, is logged without contents, and keeps the poll. A reading with
+  no account key writes neither. (`SQLiteStore+Poll.swift`, `SQLiteStore+WeeklyWindows.swift`,
+  `SQLiteStore+ReadingRuns.swift`)
 - **The account email is stored in plain text** in `accounts.email`, for both tools (maintainer's
   ruling, 2026-10-04). Reason: the launch restore shows it in the popover header before the first
   poll, and [credentials and privacy](../credentials-and-privacy.md#what-kvotar-keeps) tells users
@@ -406,18 +413,18 @@ unapplied migration at launch, before the first read or write. GRDB records each
 identifier in its own `grdb_migrations` table; the newest one is what logs, `kvotar doctor` and
 diagnostics bundles report (`latestSchemaMigration`).
 
-**Today the schema is at `v31_local_session_project_root`, and `schema_version` is
-`"31"`.** The three newest:
+**Today the schema is at `v32_reading_runs`, and `schema_version` is
+`"32"`.** The three newest:
 
 | Migration | What it does |
 |---|---|
-| `v29_weekly_windows_and_claude_split` | Adds `weekly_windows` (with the nullable exact twins `provider_started_at_exact` and `scheduled_reset_at_exact`), with an index on `(tool, account_key, scheduled_reset_at)`, `weekly_window_polls`, keyed by `poll_id`, and `claude_weekly_split_rows`, primary key `(window_id, position)`. All empty at first; nothing existing changes |
 | `v30_codex_week_reports` | Adds `codex_week_reports`, primary key `(account_key, period_id)`, `codex_week_report_rows`, primary key `(account_key, period_id, position)` with a cascading foreign key to its week, and `codex_history_accounts`, keyed by `account_key`. All empty at first; nothing existing changes |
 | `v31_local_session_project_root` | Adds a nullable `project_root` on `local_sessions`: the repository of a session that worked in a linked git worktree, filled only by the live path ([local usage](local-usage.md#worktrees)); the raw `project` is never changed. No backfill: past rows stay NULL. The usage reports group by `COALESCE(project_root, project)`; `session_summaries` does not change and keeps the raw folder |
+| `v32_reading_runs` | Adds `reading_runs`, with indexes on `(tool, account_key)` and `(tool, account_key, last_at)`, and `weekly_series`, primary key `(tool, account_key, polled_at, slot)`, without rowid; both permanent and empty at first, no backfill. Adds a nullable `beside_runs` on `notification_events`, the only existing table changed: an older build inserts there by column name and only deletes old rows, so its rows stay unmarked and the runs are left alone ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)) |
 
-(Tests `SQLiteStoreWeeklyWindowsTests.testV29MigrationIsAdditive`,
-`SQLiteStoreCodexWeeksTests.testV30MigrationIsAdditive`,
-`SQLiteStoreProjectRootTests.testV31KeepsRawFoldersAndStartsEmpty`)
+(Tests `SQLiteStoreCodexWeeksTests.testV30MigrationIsAdditive`,
+`SQLiteStoreProjectRootTests.testV31KeepsRawFoldersAndStartsEmpty`,
+`SQLiteStoreReadingRunsMigrationTests`)
 
 ### Rules for a new migration
 
@@ -425,7 +432,7 @@ diagnostics bundles report (`latestSchemaMigration`).
    rename or remove one that has shipped. Reason: GRDB keys on the identifier string, so a database
    that already ran a migration never runs it again, and a renamed one runs twice.
 2. **Name it `v<N>_<what_it_does>`,** with N one more than the highest in the file (the next is
-   `v32_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
+   `v33_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
    and `v3_codex_desktop_surface_bucket` from work whose migrations were never registered here, so `v4` was named past
    them. Do not reuse those names.
 3. **End it by writing `schema_version`** = N, with `INSERT OR REPLACE INTO settings` (as every
@@ -456,17 +463,17 @@ commit:
 
 | Test file (`Packages/KvotarCore/Tests/KvotarCoreTests/`) | Pins |
 |---|---|
-| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"31"`, and the list of every table (add a new table here) |
-| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"31"` |
-| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"31"` |
-| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"31"` |
-| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"31"` |
-| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"31"` |
-| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"31"` |
-| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"31"` |
-| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"31"` |
-| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"31"` |
-| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v31_local_session_project_root"` |
+| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"32"`, and the list of every table (add a new table here) |
+| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"32"` |
+| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"32"` |
+| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"32"` |
+| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"32"` |
+| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"32"` |
+| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"32"` |
+| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"32"` |
+| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"32"` |
+| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"32"` |
+| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v32_reading_runs"` |
 
 ## The AgentPilot import
 

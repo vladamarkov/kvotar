@@ -1,0 +1,545 @@
+import XCTest
+import GRDB
+@testable import KvotarCore
+
+/// The record of runs (docs/spec/stops-and-plan-check.md, "The stop record"): each fresh poll
+/// extends its account's latest run or starts one by the eight rules, written by `writePoll` in a
+/// savepoint of its own. Synthetic readings only.
+final class ReadingRunsTests: XCTestCase {
+
+    /// The start of a UTC hour.
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private let account = AccountKey(rawValue: "codex:synthetic-a")
+    private let other = AccountKey(rawValue: "codex:synthetic-b")
+
+    private var dbPath: String!
+    private var store: SQLiteStore!
+
+    override func setUpWithError() throws {
+        dbPath = NSTemporaryDirectory().appending("kvotar-runs-\(UUID().uuidString).db")
+        store = try SQLiteStore(path: dbPath)
+    }
+
+    override func tearDown() {
+        store = nil
+        for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
+    }
+
+    // MARK: Helpers
+
+    /// A reading; resets are seconds after `base`, so they stay put as polls go by.
+    private func reading(
+        tool: Tool = .codex, account: AccountKey? = nil,
+        primary: Double? = 10, primaryReset: TimeInterval? = 9_000,
+        primaryWidth: Int? = 18_000,
+        secondary: Double? = nil, secondaryReset: TimeInterval? = 400_000,
+        secondaryWidth: Int? = 604_800,
+        flag: Bool? = false, spend: Bool? = nil,
+        extra: ExtraUsage? = nil, monthly: MonthlyLimit? = nil,
+        models: [AdditionalRateLimit] = [],
+        provenance: ReadingProvenance = ReadingProvenance()
+    ) -> QuotaSnapshot {
+        QuotaSnapshot(
+            tool: tool, primaryUsedPct: primary,
+            primaryResetsAt: primaryReset.map { base + $0 }, primaryWindowSeconds: primaryWidth,
+            secondaryUsedPct: secondary,
+            secondaryResetsAt: secondary == nil ? nil : secondaryReset.map { base + $0 },
+            secondaryWindowSeconds: secondary == nil ? nil : secondaryWidth,
+            rateLimitReached: flag, extraUsage: extra, spendControlReached: spend,
+            additionalRateLimits: models, monthlyLimit: monthly,
+            accountKey: account ?? self.account, provenance: provenance)
+    }
+
+    private func write(_ snapshot: QuotaSnapshot, at offset: TimeInterval) async throws {
+        try await store.writePoll(snapshot: snapshot, now: base + offset)
+    }
+
+    private func runs(_ key: AccountKey? = nil, tool: Tool = .codex) async throws -> [ReadingRun] {
+        try await store.readReadingRuns(tool: tool, account: key ?? account)
+    }
+
+    private func count(_ sql: String) async throws -> Int {
+        try await store.withPool { pool in
+            try pool.read { db in try Int.fetchOne(db, sql: sql) ?? 0 }
+        }
+    }
+
+    private func execute(_ sql: String) async throws {
+        try await store.withPool { pool in try pool.write { db in try db.execute(sql: sql) } }
+    }
+
+    private func credits(_ amount: String?, cap: Int? = 5_000, enabled: Bool = true,
+                         cached: Bool = false, org: Bool = false,
+                         currency: String? = "USD") -> ExtraUsage {
+        ExtraUsage(isEnabled: enabled, monthlyLimit: cap,
+                   usedCredits: amount.flatMap { Decimal(string: $0) }, currency: currency,
+                   usedCreditsIsCached: cached, managedByOrganization: org,
+                   currencyExponent: 2)
+    }
+
+    private func claude(primary: Double? = 10, extra: ExtraUsage?) -> QuotaSnapshot {
+        reading(tool: .claude, account: AccountKey(rawValue: "claude:synthetic"),
+                primary: primary, extra: extra)
+    }
+
+    private func claudeRuns() async throws -> [ReadingRun] {
+        try await runs(AccountKey(rawValue: "claude:synthetic"), tool: .claude)
+    }
+
+    // MARK: What starts no run
+
+    func testARiseBelowTheLimitAddsNoRun() async throws {
+        for (i, used) in [10.0, 20, 35, 99].enumerated() {
+            try await write(reading(primary: used), at: TimeInterval(i * 120))
+        }
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].firstAt, Int(base.timeIntervalSince1970))
+        XCTAssertEqual(stored[0].lastAt, Int(base.timeIntervalSince1970) + 360)
+        XCTAssertEqual(stored[0].limits.first?.first, .init(percent: 10, reset: Int(base.timeIntervalSince1970) + 9_000))
+        XCTAssertEqual(stored[0].limits.first?.last.percent, 99)
+        XCTAssertFalse(stored[0].blocked)
+    }
+
+    func testAPositiveBalanceFallingToAnotherAddsNoRun() async throws {
+        for (i, balance) in [12.5, 9.0, 3.25].enumerated() {
+            try await write(reading(provenance: .init(balance: balance)), at: TimeInterval(i * 120))
+        }
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].balanceFirst, 12.5)
+        XCTAssertEqual(stored[0].balanceLast, 3.25)
+    }
+
+    /// The adapter removes a sliding placeholder reset, so what reaches the store is a 0 % with no
+    /// reset each time: one run.
+    func testAPlaceholderWindowAddsNoRun() async throws {
+        for i in 0..<4 {
+            try await write(reading(primary: 0, primaryReset: nil), at: TimeInterval(i * 120))
+        }
+        let awaited1 = try await runs().count
+        XCTAssertEqual(awaited1, 1)
+    }
+
+    func testModelOrderChangedAddsNoRun() async throws {
+        let a = AdditionalRateLimit(id: "a", name: "A", usedPercent: 5, resetsAt: base + 9_000,
+                                    primaryWindowSeconds: 18_000)
+        let b = AdditionalRateLimit(id: "b", name: "B", usedPercent: 7, resetsAt: base + 9_000,
+                                    primaryWindowSeconds: 18_000)
+        try await write(reading(models: [a, b]), at: 0)
+        try await write(reading(models: [b, a]), at: 120)
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].limits.map(\.identity), ["primary", "model:a|primary", "model:b|primary"])
+    }
+
+    // MARK: The eight rules, each on its own
+
+    func testRuleOneAGapOrAClockGoingBack() async throws {
+        try await write(reading(), at: 0)
+        try await write(reading(), at: 600)        // exactly ten minutes: same run
+        try await write(reading(), at: 1_201)      // more than ten: new run
+        try await write(reading(), at: 1_100)      // the clock went back: new run
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored.map { $0.firstAt - Int(base.timeIntervalSince1970) }, [0, 1_201, 1_100])
+        XCTAssertEqual(stored.map(\.id), stored.map(\.id).sorted(by: { ($0 ?? 0) < ($1 ?? 0) }))
+    }
+
+    func testRuleTwoBlockedOrASignal() async throws {
+        try await write(reading(primary: 90), at: 0)
+        try await write(reading(primary: 100, flag: true), at: 120)
+        // Still blocked, and the goal database now agrees with the provider: a signal changed.
+        try await write(reading(primary: 100, flag: true,
+                                provenance: .init(reachedSignals: [.provider])), at: 240)
+        try await write(reading(primary: 100, flag: true,
+                                provenance: .init(reachedSignals: [.provider, .goalDatabase])),
+                        at: 360)
+        let stored = try await runs()
+        XCTAssertEqual(stored.map(\.blocked), [false, true, true, true])
+        XCTAssertEqual(stored.map(\.signals), [[], [], [.provider], [.goal, .provider]])
+        let text = try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchOne(db, sql: "SELECT signals FROM reading_runs ORDER BY id DESC LIMIT 1")
+            }
+        }
+        XCTAssertEqual(text, #"["goal","provider"]"#)
+    }
+
+    func testRuleThreeTheSetOfLimitsAWidthOrWhichAreAt100() async throws {
+        try await write(reading(), at: 0)
+        try await write(reading(secondary: 20), at: 120)                       // a limit came
+        try await write(reading(secondary: 20, secondaryWidth: 2_592_000), at: 240) // a width
+        let model = AdditionalRateLimit(id: "m", name: "M", usedPercent: 100,
+                                        resetsAt: base + 9_000, primaryWindowSeconds: 18_000)
+        try await write(reading(secondary: 20, secondaryWidth: 2_592_000, models: [model]),
+                        at: 360)                                                // a model came
+        let full = AdditionalRateLimit(id: "m", name: "M", usedPercent: 100,
+                                       resetsAt: base + 9_000, primaryWindowSeconds: 18_000)
+        try await write(reading(secondary: 20, secondaryWidth: 2_592_000, models: [full]),
+                        at: 480)                                                // same: no run
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 4)
+        XCTAssertFalse(stored[3].blocked, "a model's limit never decides blocked")
+    }
+
+    func testAModelReachingItsLimitStartsARun() async throws {
+        let filling = AdditionalRateLimit(id: "m", name: "M", usedPercent: 95,
+                                          resetsAt: base + 9_000, primaryWindowSeconds: 18_000)
+        let full = AdditionalRateLimit(id: "m", name: "M", usedPercent: 100,
+                                       resetsAt: base + 9_000, primaryWindowSeconds: 18_000)
+        try await write(reading(models: [filling]), at: 0)
+        try await write(reading(models: [full]), at: 120)
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored.map(\.blocked), [false, false])
+    }
+
+    func testRuleFourAResetAppearsGoesOrMovesFromTheRunsFirstReading() async throws {
+        // Drift of 30 s at a time: the third step is 90 s from the run's first reading.
+        try await write(reading(primaryReset: 9_000), at: 0)
+        try await write(reading(primaryReset: 9_030), at: 120)
+        try await write(reading(primaryReset: 9_060), at: 240)
+        try await write(reading(primaryReset: 9_090), at: 360)
+        try await write(reading(primaryReset: nil), at: 480)                     // went
+        try await write(reading(primaryReset: 9_090), at: 600)                   // came back
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 4)
+        XCTAssertEqual(stored[0].limits[0].last.reset, Int(base.timeIntervalSince1970) + 9_060)
+    }
+
+    func testRuleFiveAFall() async throws {
+        try await write(reading(primary: 30), at: 0)
+        try await write(reading(primary: 20), at: 120)                           // percent fell
+        let monthly = { (used: Double) in
+            MonthlyLimit(limitAmount: 100, usedAmount: used, remainingPercent: Int(100 - used),
+                         resetsAt: self.base + 900_000)
+        }
+        try await write(reading(primary: 20, monthly: monthly(40)), at: 240)     // a limit came
+        try await write(reading(primary: 20, monthly: monthly(41)), at: 360)     // rise: same
+        try await write(reading(primary: 20, monthly: monthly(10)), at: 480)     // amount fell
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 4)
+        XCTAssertEqual(stored[2].monthlyUsedFirst, 40)
+        XCTAssertEqual(stored[2].monthlyUsedLast, 41)
+    }
+
+    /// A percent that went missing and came back hides any fall between the two readings, so it
+    /// starts a run on each side.
+    func testAPercentGoingMissingOrComingBackStartsARun() async throws {
+        try await write(reading(primary: 30), at: 0)
+        try await write(reading(primary: nil), at: 120)
+        try await write(reading(primary: 10), at: 240)
+        let awaited2 = try await runs().count
+        XCTAssertEqual(awaited2, 3)
+    }
+
+    func testCreditsFallStartsARun() async throws {
+        try await write(claude(extra: credits("7.50")), at: 0)
+        try await write(claude(extra: credits("2.00")), at: 120)
+        let awaited3 = try await claudeRuns().count
+        XCTAssertEqual(awaited3, 2)
+    }
+
+    func testRuleSixMoney() async throws {
+        // Paying ↔ not paying: Claude charges once a window is spent.
+        try await write(claude(primary: 50, extra: credits("1")), at: 0)
+        try await write(claude(primary: 100, extra: credits("1")), at: 120)
+        // The cap changed.
+        try await write(claude(primary: 100, extra: credits("1", cap: 9_000)), at: 240)
+        // The same amounts under another manager.
+        try await write(claude(primary: 100, extra: credits("1", cap: 9_000, org: true)), at: 360)
+        // Unchanged.
+        try await write(claude(primary: 100, extra: credits("1", cap: 9_000, org: true)), at: 480)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 4)
+        XCTAssertEqual(stored.map(\.creditsPaying), [false, true, true, true])
+        XCTAssertEqual(stored.map(\.creditsManagedByOrganization), [false, false, false, true])
+    }
+
+    /// Credits stop paying while the limit stays spent: the block holds and nothing else of the
+    /// reading changes but the figure rising to its cap.
+    func testCreditsStoppingInsideABlockStartsARun() async throws {
+        try await write(claude(primary: 100, extra: credits("49", cap: 5_000)), at: 0)
+        try await write(claude(primary: 100, extra: credits("50", cap: 5_000)), at: 120)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.map(\.blocked), [true, true])
+        XCTAssertEqual(stored.map(\.creditsPaying), [true, false])
+    }
+
+    func testRuleSixTheBalanceClass() async throws {
+        try await write(reading(), at: 0)                                        // not reported
+        try await write(reading(provenance: .init(balance: 0)), at: 120)         // zero
+        try await write(reading(provenance: .init(balance: 5)), at: 240)         // above zero
+        try await write(reading(provenance: .init(balance: 3)), at: 360)         // still above
+        try await write(reading(provenance: .init(balance: 0)), at: 480)         // zero again
+        let awaited4 = try await runs().map(\.balanceLast)
+        XCTAssertEqual(awaited4, [nil, 0, 3, 0])
+    }
+
+    func testRuleSixTheMonthlyCapOrUnit() async throws {
+        let cap = { (limit: Double, unit: QuotaUnit) in
+            MonthlyLimit(limitAmount: limit, usedAmount: 10, remainingPercent: 90,
+                         resetsAt: self.base + 900_000, unit: unit)
+        }
+        try await write(reading(monthly: cap(100, .credits)), at: 0)
+        try await write(reading(monthly: cap(200, .credits)), at: 120)
+        try await write(reading(monthly: cap(200, .money(currency: "USD", exponent: 2))), at: 240)
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored[2].monthlyCurrency, "USD")
+        XCTAssertEqual(stored[2].monthlyExponent, 2)
+    }
+
+    func testRuleSevenAPlanReadingsFieldsButNotItsTime() async throws {
+        let plan = { (word: String, at: TimeInterval) in
+            ReadingProvenance(plans: [PlanReading(source: .codexAccount, readAt: self.base + at,
+                                                  word: word)])
+        }
+        try await write(reading(provenance: plan("plus", 0)), at: 0)
+        try await write(reading(provenance: plan("plus", 120)), at: 120)
+        try await write(reading(provenance: plan("pro", 240)), at: 240)
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 2)
+        let t = Int(base.timeIntervalSince1970)
+        XCTAssertEqual(stored[0].plans.map { [$0.firstReadAt, $0.lastReadAt] }, [[t, t + 120]])
+        XCTAssertEqual(stored[1].plans.first?.fields.word, "pro")
+    }
+
+    /// A profile reused from memory keeps the time it was read; a fresh identical one moves `last`.
+    func testAProfileReusedAcrossAnHourAgainstAFreshOne() async throws {
+        let profile = { (at: TimeInterval) in
+            ReadingProvenance(plans: [PlanReading(source: .claudeProfile, readAt: self.base + at,
+                                                  max: true, tier: "synthetic_tier")])
+        }
+        let key = AccountKey(rawValue: "claude:synthetic")
+        try await write(reading(tool: .claude, account: key, provenance: profile(-7_200)), at: 0)
+        try await write(reading(tool: .claude, account: key, provenance: profile(-7_200)), at: 120)
+        try await write(reading(tool: .claude, account: key, provenance: profile(240)), at: 240)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 1)
+        let t = Int(base.timeIntervalSince1970)
+        XCTAssertEqual(stored[0].plans.map { [$0.firstReadAt, $0.lastReadAt] }, [[t - 7_200, t + 240]])
+    }
+
+    func testRuleEightANewUTCHour() async throws {
+        try await write(claude(extra: credits("1.00")), at: 3_300)
+        try await write(claude(extra: credits("1.50")), at: 3_540)
+        try await write(claude(extra: credits("2.25")), at: 3_660)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored.map(\.creditsLast), ["1.5", "2.25"],
+                       "each hour keeps its last live credits figure")
+    }
+
+    func testTwoChangesInOneSecond() async throws {
+        try await write(reading(primary: 99), at: 0)
+        try await write(reading(primary: 100, flag: true), at: 0)
+        let stored = try await runs()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored.map(\.blocked), [false, true])
+        XCTAssertLessThan(stored[0].id ?? 0, stored[1].id ?? 0)
+    }
+
+    func testProviderAndGoalTogether() async throws {
+        try await write(reading(primary: 40, flag: true,
+                                provenance: .init(reachedSignals: [.goalDatabase, .provider])),
+                        at: 0)
+        let stored = try await runs()
+        XCTAssertEqual(stored.first?.signals, [.goal, .provider])
+        XCTAssertEqual(stored.first?.blocked, true)
+    }
+
+    func testALimitPastItsResetIsNotSpent() async throws {
+        // The provider still says 100 a minute and a half after its reset.
+        try await write(reading(primary: 100, primaryReset: -90, flag: true), at: 0)
+        let stored = try await runs()
+        XCTAssertEqual(stored.first?.blocked, false)
+        XCTAssertEqual(stored.first?.limits.first?.first.percent, 100, "the percent stays as sent")
+        XCTAssertTrue(stored.first?.accountLimitsAt100(first: true).isEmpty ?? false)
+    }
+
+    // MARK: Credits
+
+    func testLiveZeroAndExactDecimals() async throws {
+        try await write(claude(extra: credits("0")), at: 0)
+        try await write(claude(extra: credits("12.345")), at: 120)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].creditsFirst, "0")
+        XCTAssertEqual(stored[0].creditsLast, "12.345")
+        XCTAssertEqual(stored[0].creditsCap, "50")
+        XCTAssertEqual(stored[0].creditsCurrency, "USD")
+        XCTAssertEqual(stored[0].creditsExponent, 2)
+    }
+
+    func testACachedFigureLeavesTheLiveOnesAlone() async throws {
+        // Cached first in the run: nothing of the amounts is set, and credits are not paying.
+        try await write(claude(primary: 100, extra: credits("3", enabled: false, cached: true)), at: 0)
+        var stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertNil(stored[0].creditsFirst)
+        XCTAssertNil(stored[0].creditsCap)
+        XCTAssertEqual(stored[0].creditsPaying, false)
+
+        // Cached later in a run: the live figure and its time stay.
+        try await write(claude(extra: credits("4", enabled: false)), at: 600)
+        try await write(claude(extra: credits("4", enabled: false, cached: true)), at: 720)
+        stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored[1].creditsLast, "4")
+        XCTAssertEqual(stored[1].creditsLastAt, Int(base.timeIntervalSince1970) + 600)
+        XCTAssertEqual(stored[1].lastAt, Int(base.timeIntervalSince1970) + 720)
+    }
+
+    func testFirstAndLastFiguresEachWithTheirTime() async throws {
+        try await write(claude(extra: credits("2")), at: 0)
+        try await write(claude(extra: credits("7")), at: 120)
+        let key = AccountKey(rawValue: "claude:synthetic-2")
+        try await write(reading(tool: .claude, account: key, extra: credits("5")), at: 0)
+        try await write(reading(tool: .claude, account: key, extra: credits("7")), at: 120)
+        let one = try await claudeRuns()
+        let two = try await runs(key, tool: .claude)
+        XCTAssertEqual(one.map(\.creditsFirst), ["2"])
+        XCTAssertEqual(two.map(\.creditsFirst), ["5"])
+        XCTAssertEqual(one.map(\.creditsLast), ["7"])
+        XCTAssertEqual(two.map(\.creditsLast), ["7"])
+        XCTAssertEqual(one[0].creditsFirstAt, Int(base.timeIntervalSince1970))
+        XCTAssertEqual(one[0].creditsLastAt, Int(base.timeIntervalSince1970) + 120)
+    }
+
+    func testCodexCreditsAreNotReported() async throws {
+        try await write(reading(extra: .disabled), at: 0)
+        let awaited5 = try await runs().first?.creditsPaying
+        XCTAssertNil(awaited5)
+        try await write(claude(extra: nil), at: 0)
+        let awaited6 = try await claudeRuns().first?.creditsPaying
+        XCTAssertNil(awaited6)
+    }
+
+    // MARK: The stored text
+
+    func testTheLimitsAndPlansText() async throws {
+        let long = String(repeating: "x", count: 1_001)
+        try await write(reading(
+            primary: 41, secondary: 7, secondaryWidth: nil,
+            models: [AdditionalRateLimit(id: nil, name: "Model N", usedPercent: 3,
+                                         resetsAt: base + 9_000, primaryWindowSeconds: 18_000)],
+            provenance: .init(plans: [
+                PlanReading(source: .codexWeb, readAt: base, word: "pro"),
+                PlanReading(source: .codexAccount, readAt: base, word: long),
+            ])), at: 0)
+        let row = try await store.withPool { pool in
+            try pool.read { db -> [String: String] in
+                let row = try Row.fetchOne(db, sql: "SELECT limits, plans FROM reading_runs")
+                return ["limits": row?["limits"] ?? "", "plans": row?["plans"] ?? ""]
+            }
+        }
+        let t = Int(base.timeIntervalSince1970)
+        XCTAssertEqual(row["limits"], """
+            [{"first":[41,\(t + 9_000)],"last":[41,\(t + 9_000)],"seconds":18000,"slot":"primary"},\
+            {"first":[7,\(t + 400_000)],"last":[7,\(t + 400_000)],"slot":"secondary"},\
+            {"first":[3,\(t + 9_000)],"last":[3,\(t + 9_000)],"model":"Model N","seconds":18000,"slot":"primary"}]
+            """)
+        XCTAssertEqual(row["plans"], """
+            [{"at":[\(t),\(t)],"omitted":["word"],"source":"codex_account"},\
+            {"at":[\(t),\(t)],"source":"codex_web","word":"pro"}]
+            """)
+    }
+
+    func testNoPlanReadIsRecordedAsNone() async throws {
+        try await write(reading(), at: 0)
+        let plans = try await store.withPool { pool in
+            try pool.read { db in try String.fetchOne(db, sql: "SELECT plans FROM reading_runs") }
+        }
+        XCTAssertEqual(plans, "[]")
+    }
+
+    // MARK: Accounts
+
+    func testAReadingWithNoAccountWritesNeitherTable() async throws {
+        let snapshot = QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                                     secondaryUsedPct: 20, secondaryResetsAt: base + 400_000,
+                                     rateLimitReached: false)
+        try await store.writePoll(snapshot: snapshot, now: base)
+        let awaited7 = try await count("SELECT COUNT(*) FROM reading_runs")
+        XCTAssertEqual(awaited7, 0)
+        let awaited8 = try await count("SELECT COUNT(*) FROM weekly_series")
+        XCTAssertEqual(awaited8, 0)
+        let awaited9 = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(awaited9, 1)
+    }
+
+    func testEachAccountHasItsOwnRuns() async throws {
+        try await write(reading(), at: 0)
+        try await write(reading(account: other, primary: 100, flag: true), at: 60)
+        try await write(reading(), at: 120)
+        let awaited10 = try await runs().count
+        XCTAssertEqual(awaited10, 1)
+        let awaited11 = try await runs(other).count
+        XCTAssertEqual(awaited11, 1)
+    }
+
+    // MARK: Writing
+
+    func testARunFailureKeepsThePollAndTheWeeklyRowAndTheNextPollRecovers() async throws {
+        try await execute("""
+            CREATE TRIGGER fail_runs BEFORE INSERT ON reading_runs
+            BEGIN SELECT RAISE(ABORT, 'forced'); END
+            """)
+        try await write(reading(primary: nil, primaryReset: nil, secondary: 20), at: 0)
+        let awaited12 = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(awaited12, 1)
+        let awaited13 = try await count("SELECT COUNT(*) FROM weekly_series")
+        XCTAssertEqual(awaited13, 1)
+        let awaited14 = try await count("SELECT COUNT(*) FROM reading_runs")
+        XCTAssertEqual(awaited14, 0)
+
+        try await execute("DROP TRIGGER fail_runs")
+        try await write(reading(primary: nil, primaryReset: nil, secondary: 20), at: 120)
+        let awaited15 = try await runs().count
+        XCTAssertEqual(awaited15, 1)
+    }
+
+    func testAWeeklyFailureKeepsThePollAndTheRun() async throws {
+        try await execute("""
+            CREATE TRIGGER fail_weekly BEFORE INSERT ON weekly_series
+            BEGIN SELECT RAISE(ABORT, 'forced'); END
+            """)
+        try await write(reading(primary: nil, primaryReset: nil, secondary: 20), at: 0)
+        let awaited16 = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(awaited16, 1)
+        let awaited17 = try await count("SELECT COUNT(*) FROM weekly_series")
+        XCTAssertEqual(awaited17, 0)
+        let awaited18 = try await runs().count
+        XCTAssertEqual(awaited18, 1)
+    }
+
+    func testAnUpdateFailureKeepsThePollAndTheRunAsItWas() async throws {
+        try await write(reading(primary: 10), at: 0)
+        try await execute("""
+            CREATE TRIGGER fail_update BEFORE UPDATE ON reading_runs
+            BEGIN SELECT RAISE(ABORT, 'forced'); END
+            """)
+        try await write(reading(primary: 20), at: 120)
+        let awaited19 = try await count("SELECT COUNT(*) FROM poll_snapshots")
+        XCTAssertEqual(awaited19, 2)
+        let awaited20 = try await runs().first?.limits.first?.last.percent
+        XCTAssertEqual(awaited20, 10)
+    }
+
+    func testAnUndecodableLatestRunIsLeftAndANewOneStarts() async throws {
+        try await write(reading(), at: 0)
+        try await execute("UPDATE reading_runs SET limits = 'not json'")
+        try await write(reading(), at: 120)
+        let awaited21 = try await count("SELECT COUNT(*) FROM reading_runs")
+        XCTAssertEqual(awaited21, 2)
+        let awaited22 = try await count("SELECT COUNT(*) FROM reading_runs WHERE limits = 'not json'")
+        XCTAssertEqual(awaited22, 1)
+        let awaited23 = try await runs().count
+        XCTAssertEqual(awaited23, 1, "the reader skips the row it cannot decode")
+        try await write(reading(), at: 240)
+        let awaited24 = try await count("SELECT COUNT(*) FROM reading_runs")
+        XCTAssertEqual(awaited24, 2)
+    }
+}

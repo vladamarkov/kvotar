@@ -224,7 +224,7 @@ final class SQLiteStoreProjectRootTests: XCTestCase {
         defer { try? pool.close() }
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "31")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "32")
             XCTAssertEqual(try String.fetchAll(
                 db, sql: "SELECT project FROM local_sessions ORDER BY session_id"),
                 ["/private/tmp/x", "/u/repo/.claude/worktrees/w"])
