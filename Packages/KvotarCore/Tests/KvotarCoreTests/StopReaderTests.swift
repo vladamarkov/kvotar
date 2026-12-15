@@ -38,7 +38,7 @@ final class StopReaderTests: XCTestCase {
         weekly: Double? = nil, weeklyReset: TimeInterval? = 6 * 86_400, weeklyWidth: Int? = 604_800,
         flag: Bool? = nil, spend: Bool? = nil, extra: ExtraUsage? = nil,
         monthly: MonthlyLimit? = nil, signals: Set<ReadingProvenance.Signal> = [],
-        balance: Double? = nil
+        balance: Double? = nil, plans: [PlanReading] = []
     ) -> QuotaSnapshot {
         let spent = (five ?? 0) >= 100
         return QuotaSnapshot(
@@ -48,14 +48,15 @@ final class StopReaderTests: XCTestCase {
             secondaryWindowSeconds: weekly == nil ? nil : weeklyWidth,
             rateLimitReached: flag ?? spent, extraUsage: extra, spendControlReached: spend,
             monthlyLimit: monthly, accountKey: account ?? (tool == .claude ? claudeKey : codex),
-            provenance: ReadingProvenance(reachedSignals: signals, balance: balance))
+            provenance: ReadingProvenance(plans: plans, reachedSignals: signals, balance: balance))
     }
 
     /// A Claude reading with usage credits: enabled with room (paying once a window is spent),
     /// switched off (not paying), or absent (not reported).
     private enum Credits { case on, off, capReached, absent }
 
-    private func claude(five: Double = 100, fiveReset: TimeInterval = 5 * 3_600,
+    private func claude(_ account: AccountKey? = nil,
+                        five: Double = 100, fiveReset: TimeInterval = 5 * 3_600,
                         weekly: Double? = nil, weeklyReset: TimeInterval? = 6 * 86_400,
                         credits: Credits) -> QuotaSnapshot {
         let extra: ExtraUsage?
@@ -68,7 +69,7 @@ final class StopReaderTests: XCTestCase {
         case .off: extra = ExtraUsage(isEnabled: false, currency: "USD", currencyExponent: 2)
         case .absent: extra = nil
         }
-        return reading(tool: .claude, five: five, fiveReset: fiveReset, weekly: weekly,
+        return reading(account, tool: .claude, five: five, fiveReset: fiveReset, weekly: weekly,
                        weeklyReset: weeklyReset, weeklyWidth: nil, flag: five >= 100,
                        extra: extra)
     }
@@ -345,6 +346,30 @@ final class StopReaderTests: XCTestCase {
         XCTAssertFalse(found[0].closings[0].isFiveHourClosing)
     }
 
+    /// Credits stop at midnight (the second reading). The 5-hour reads 100,100,0,100 in one
+    /// sequence and 100,0,0,100 in the other: the first has a 5-hour closing at midnight and
+    /// another later, the second only the later one.
+    func testTheMidnightCreditPairDiffers() async throws {
+        let sequences: [(AccountKey, [(Double, TimeInterval, Credits)])] = [
+            (AccountKey(rawValue: "claude:midnight-a"),
+             [(100, 180, .on), (100, 180, .off), (0, 18_240, .off), (100, 18_240, .off)]),
+            (AccountKey(rawValue: "claude:midnight-b"),
+             [(100, 60, .on), (0, 18_120, .off), (0, 18_120, .off), (100, 18_120, .off)]),
+        ]
+        var starts: [[Int]] = []
+        for (key, readings) in sequences {
+            for (index, r) in readings.enumerated() {
+                try await write(claude(key, five: r.0, fiveReset: r.1, credits: r.2),
+                                at: TimeInterval(index) * 120)
+            }
+            let found = try await stops(key, tool: .claude, now: 400)
+            let closings = found.flatMap(\.closings)
+            XCTAssertTrue(closings.allSatisfy(\.isFiveHourClosing), key.rawValue)
+            starts.append(closings.map { $0.startAt - t0 })
+        }
+        XCTAssertEqual(starts, [[120, 360], [360]])
+    }
+
     func testAFlagBesideAFullWeeklyNamesTheWeeklyOnly() async throws {
         try await poll(reading(five: 0, weekly: 100, flag: true, signals: [.provider]), from: 0)
         let found = try await stops(now: 60)
@@ -538,6 +563,84 @@ final class StopReaderTests: XCTestCase {
     }
 
     // MARK: What Part B reads from the runs
+
+    /// The monthly limit reached in two months in a row, spent across the month's end: a later
+    /// reset after the old one passed is a new window, so two Spend control stops.
+    func testTwoMonthsInARow() async throws {
+        let firstEnd: TimeInterval = 600
+        let month = { (reset: TimeInterval) in
+            MonthlyLimit(limitAmount: 100, usedAmount: 100, remainingPercent: 0,
+                         resetsAt: self.base + reset)
+        }
+        try await poll(reading(five: 10, monthly: month(firstEnd)), from: 0, to: 540)
+        try await poll(reading(five: 10, monthly: month(firstEnd + 30 * 86_400)), from: 720,
+                       to: 840)
+        let found = try await stops(now: 900)
+        XCTAssertEqual(found.map(\.kind), [.spendControl, .spendControl])
+        XCTAssertEqual(found.map(\.closings.count), [1, 1])
+    }
+
+    /// A weekly at 100 % with no reset is kept as sent, spent, with and without a primary beside it.
+    func testAWeeklyWithNoReset() async throws {
+        let withPrimary = AccountKey(rawValue: "codex:weekly-primary")
+        try await poll(reading(withPrimary, five: 10, weekly: 100, weeklyReset: nil), from: 0)
+        let alone = AccountKey(rawValue: "codex:weekly-alone")
+        try await poll(reading(alone, five: nil, fiveReset: nil, fiveWidth: nil, weekly: 100,
+                               weeklyReset: nil), from: 0)
+        for key in [withPrimary, alone] {
+            let runs = try await store.readReadingRuns(tool: .codex, account: key)
+            let weekly = try XCTUnwrap(runs.first?.limits.first { $0.slot == "secondary" },
+                                       key.rawValue)
+            XCTAssertEqual(weekly.first, ReadingRun.Point(percent: 100, reset: nil), key.rawValue)
+            XCTAssertTrue(weekly.spent, key.rawValue)
+            let found = try await stops(key, now: 60)
+            XCTAssertEqual(found.first?.closings.first?.cause.map(\.slot), ["secondary"],
+                           key.rawValue)
+        }
+        let aloneRuns = try await store.readReadingRuns(tool: .codex, account: alone)
+        XCTAssertEqual(aloneRuns.first?.limits.map(\.slot), ["secondary"], "no primary invented")
+    }
+
+    /// A weekly absent from :30, or from :45, read back the next day at :35: each run says when
+    /// the limit was there, to the poll, so the two are told apart.
+    func testALimitAbsentFromHalfPastOrQuarterTo() async throws {
+        var lastSeen: [Int] = []
+        var goneFrom: [Int] = []
+        for minuteGone in [30, 45] {
+            let key = AccountKey(rawValue: "codex:absent-\(minuteGone)")
+            let gone = TimeInterval(minuteGone) * minute
+            try await poll(reading(key, five: 10, weekly: 40), from: 0, to: gone - 120)
+            try await poll(reading(key, five: 10), from: gone, to: 3_480)
+            let nextDay = base + 86_400 + 35 * minute
+            let runs = try await store.readReadingRuns(tool: .codex, account: key)
+            XCTAssertTrue(runs.allSatisfy { $0.lastAt < Int(nextDay.timeIntervalSince1970) })
+            XCTAssertEqual(runs.map { $0.limits.map(\.slot) }, [["primary", "secondary"], ["primary"]])
+            lastSeen.append(runs[0].lastAt - t0)
+            goneFrom.append(runs[1].firstAt - t0)
+        }
+        XCTAssertEqual(lastSeen, [1_680, 2_520])
+        XCTAssertEqual(goneFrom, [1_800, 2_700])
+    }
+
+    /// Plan A with a weekly, then plan B without one, and the reverse: each run keeps its plan
+    /// reading beside the limits it came with.
+    func testAPlanWithAWeeklyAndOneWithout() async throws {
+        let at = base
+        let a = [PlanReading(source: .codexAccount, readAt: at, word: "plan-a")]
+        let b = [PlanReading(source: .codexAccount, readAt: at, word: "plan-b")]
+        for (name, order) in [("ab", [(a, true), (b, false)]), ("ba", [(b, false), (a, true)])] {
+            let key = AccountKey(rawValue: "codex:plans-\(name)")
+            try await poll(reading(key, five: 10, weekly: order[0].1 ? 40 : nil, plans: order[0].0),
+                           from: 0, to: 240)
+            try await poll(reading(key, five: 10, weekly: order[1].1 ? 40 : nil, plans: order[1].0),
+                           from: 360, to: 600)
+            let runs = try await store.readReadingRuns(tool: .codex, account: key)
+            XCTAssertEqual(runs.map { $0.plans.map(\.fields.word) },
+                           order.map { [$0.0[0].word] }, name)
+            XCTAssertEqual(runs.map { $0.limits.contains { $0.slot == "secondary" } },
+                           order.map(\.1), name)
+        }
+    }
 
     func testTheFactsPartBReads() async throws {
         // A flag below the cap is not a reach; the monthly limit at 100 % is.

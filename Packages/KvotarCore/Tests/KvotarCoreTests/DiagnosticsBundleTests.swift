@@ -271,6 +271,58 @@ final class DiagnosticsBundleTests: XCTestCase {
             "Kvotar-diagnostics-\(stamp)-0.2.0-5-release")
     }
 
+    /// The run and weekly writers failing log a line each, and the log that travels in the
+    /// ordinary archive names neither the account nor anything else of the reading.
+    func testAForcedWriterErrorLogsNoIdentifier() async throws {
+        let basename = "reading-runs-\(UUID().uuidString.prefix(8))"
+        Logger.useLogFile(basename: basename)
+        defer {
+            Logger.useLogFile(basename: ProductIdentity.logBasename)
+            try? FileManager.default.removeItem(at: Logger.logFileURL(basename: basename))
+        }
+        let user = "sentinel-user-7d1e", workspace = "sentinel-ws-4b9a"
+        let key = AccountKey.identified(tool: .codex, userId: user, workspaceId: workspace)
+        let store = try SQLiteStore(path: dbPath)
+        try await store.withPool { pool in
+            try pool.write { db in
+                for table in ["reading_runs", "weekly_series"] {
+                    try db.execute(sql: """
+                        CREATE TRIGGER fail_\(table) BEFORE INSERT ON \(table)
+                        BEGIN SELECT RAISE(ABORT, 'forced'); END
+                        """)
+                }
+            }
+        }
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 0, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: 30, secondaryResetsAt: now.addingTimeInterval(4 * 86_400),
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, email: "sentinel@example.invalid",
+            planType: "sentinel-plan",
+            accountKey: key),
+                                  now: now)
+        let logURL = Logger.logFileURL(basename: basename)
+        let marker = "forced-writer-probe-\(UUID().uuidString)"
+        Logger.info(marker, component: .sqliteStore)
+        for _ in 0..<100 where !(((try? String(contentsOf: logURL, encoding: .utf8)) ?? "")
+            .contains(marker)) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try FileManager.default.copyItem(
+            at: logURL, to: logDirectory.appendingPathComponent("kvotar.log"))
+
+        let root = try await unzip(try await buildBundle(capture: false))
+        let logs = relativePaths(under: root).filter { $0.hasSuffix(".log") }
+        XCTAssertFalse(logs.isEmpty)
+        let text = try logs.map {
+            try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8)
+        }.joined()
+        XCTAssertTrue(text.contains("Reading run not written"))
+        XCTAssertTrue(text.contains("Weekly"), "the weekly writer's line is there too")
+        for sentinel in [key.rawValue, user, workspace, "sentinel@example.invalid", "sentinel-plan"] {
+            XCTAssertFalse(text.contains(sentinel), sentinel)
+        }
+    }
+
     /// A save that began ordinary stays ordinary, also when capture is on by the time it is built.
     func testAnOrdinarySaveStaysOrdinaryWhenCaptureTurnsOnMeanwhile() async throws {
         DiagnosticsCapture.setEnabled(true)

@@ -671,6 +671,40 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(runs, 1)
     }
 
+    /// A weekly-only arrival (no anchored primary, so `quota_series` has no row and the weekly
+    /// writer runs) with that writer forced to fail: the poll is evaluated and keeps its usage rows.
+    func testAWeeklyOnlyArrivalKeepsItsRowsWhenTheWeeklyWriterFails() async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_weekly_series BEFORE INSERT ON weekly_series
+                    BEGIN SELECT RAISE(ABORT, 'forced'); END
+                    """)
+            }
+        }
+        var inputs = 0
+        coordinator.onStateInputsForTesting = { _ in inputs += 1 }
+        await poll(QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 0, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: 30, secondaryResetsAt: Date().addingTimeInterval(4 * 86_400),
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, source: .appServerRPC,
+            email: "name@example.com", planType: "prolite", accountKey: personal))
+        coordinator.onStateInputsForTesting = nil
+        XCTAssertEqual(inputs, 1, "the poll was evaluated")
+        let polls = try await count("SELECT COUNT(*) FROM poll_snapshots WHERE tool = 'codex'")
+        XCTAssertEqual(polls, 1)
+        let series = try await count("SELECT COUNT(*) FROM quota_series WHERE tool = 'codex'")
+        XCTAssertEqual(series, 0, "no anchored primary: the weekly writer was the one to run")
+        let weeks = try await count(
+            "SELECT COUNT(*) FROM weekly_windows WHERE account_key = '\(personal.rawValue)'")
+        XCTAssertEqual(weeks, 1, "the record of weekly windows is kept")
+        let weekly = try await count("SELECT COUNT(*) FROM weekly_series")
+        XCTAssertEqual(weekly, 0)
+        let runs = try await count(
+            "SELECT COUNT(*) FROM reading_runs WHERE account_key = '\(personal.rawValue)'")
+        XCTAssertEqual(runs, 1, "the run is written in a savepoint of its own")
+    }
+
     /// Every row a poll writes for an identified account names it.
     func testNewRowsCarryTheirAccount() async throws {
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
