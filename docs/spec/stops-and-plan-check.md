@@ -1,26 +1,22 @@
 ---
-summary: The agreed rules for three things that are not built yet — Kvotar's own record of each time a limit stopped a tool, with the developer's one-tap answer about what happened next; the one-time import of the past limit readings that Codex keeps in its session logs and the Claude desktop app keeps in its own file; and the plan check, which answers from the developer's own record whether limits got in the way and what the plan cost, and compares with another plan only where the evidence supports it.
-read_when: Building or changing the stop record, the answer card in the popover or the answer on a Hard blocks row, the keeping of usage credits spent, the import of past limit readings from Codex's logs or the Claude desktop app's file, the plan fields kept with each reading, the bundled plan table, the Plan check mode of the History window, the held-back question, or any copy that compares one plan with another.
+summary: The agreed rules for three things that are not built yet — Kvotar's own record of each time a limit stopped a tool; the one-time import of the past limit readings that Codex keeps in its session logs and the Claude desktop app keeps in its own file; and the plan check, which gives one conclusion per tool from the developer's own record, shows the rule behind it, and suggests one next step without promising an outcome.
+read_when: Building or changing the stop record, the list of stops in the Plan check window, the keeping of usage credits spent, the import of past limit readings from Codex's logs or the Claude desktop app's file, the plan fields kept with each reading, the bundled plan table, the Plan check window, its conclusion rules, its question, its request to an administrator or its popover line, how a saved or early reset is counted, or any copy that compares one plan with another.
 ---
 
 # Stops, past readings and the plan check
 
 ## Questions for owner
 
-1. **The plan check's thresholds are starting values.** Four comparable weekly windows before a
-   line about a pattern, 90 % used as *10 % or less left*, three such weeks in four for the
-   highlight ([Did limits get in the way](#did-limits-get-in-the-way)). Also open: whether a
-   pattern counts weekly windows or the last 28 days, because a provider that ends a weekly
-   window early makes some windows only a few days long. Confirm or change them after the replay
-   named in *Known gaps*, before the branch merges.
-2. **Does a diagnostics bundle carry the stop record and its answers?** This page says no until
-   ruled ([What stays on the Mac](#what-stays-on-the-mac)). A bundle with them would help a tester
-   report a wrong stop; the answer is the developer's own statement about their work.
+1. **The plan check's thresholds are starting values.** Two weeks in four, three days in 30,
+   eight weeks under 25 %, and 90 % used for a tight week or a counted saved reset
+   ([The conclusion](#the-conclusion), [Resets before the deadline](#resets-before-the-deadline)).
+   The 90 % cut-off and the separate conclusion for one model's limit are proposals. Confirm or
+   change them after the fixtures named in *Known gaps* pass, before the branch merges.
 
 ## Decided
 
-The maintainer ruled on items 1 to 5 on 2026-12-04 and on items 6 to 8 on 2026-12-06. **None of
-it is built.** The code changes are the
+The maintainer ruled on items 1 to 5 on 2026-12-04 and on item 8 on 2026-12-06. Items 2, 3, 6 and 7
+were replaced and items 9 to 11 added between 2026-12-12 and 2026-12-15. **None of it is built.** The code changes are the
 rows of *Known gaps*; they land together, on one branch and in one pull request
 ([How it lands](#how-it-lands)).
 
@@ -30,40 +26,48 @@ rows of *Known gaps*; they land together, on one branch and in one pull request
    ([History window](history.md#questions-for-owner)): both states count, and the record does
    not depend on a notification. Reason: with **Notify me ▸ Over quota** off, History said there
    were no blocks, and a Spend control stop never appeared at all.
-2. **The developer says what happened next, with one tap, inside the app.** Three answers:
-   `Waited`, `Switched tools`, `Was blocked`. The question is asked on a card in the popover and
-   can be answered or changed on the stop's row in History. The notification keeps its one
-   action; no answer buttons are added to a banner. Reason: at the moment of the banner the
-   developer does not yet know what they will do.
+2. **Nobody is asked about a single stop.** There is no card in the popover, no question on a
+   stop's row and no answer button on a banner. The plan check asks
+   [one question about the last 30 days](#the-question-about-work) instead. Replaces a card with
+   three answers after every stop (2026-12-04; dropped 2026-12-15). Reason: it interrupted after
+   each stop, asked much the same thing, and no conclusion used its answers.
 3. **A plan check is in scope.** It reopens *plan-right-sizing claims from utilization outcomes*,
-   which the History window rejected. It may say two kinds of thing: **money facts** from the
-   developer's own record, and a **scaled reading** of their own percentages against another plan,
-   only where the provider publishes how the two plans compare. Item 7 narrows the scaled
-   reading to a stated figure with its caveats; it is no longer a claim that a plan would fit.
+   which the History window rejected, for a window of its own.
 4. **Codex's past limit readings are imported once from its own session logs.** Claude Code's
    logs hold no limit readings, and the page says so rather than showing an empty chart.
    Added 2026-12-06: where the Claude desktop app has kept its own file of past readings, those
    are imported the same way.
 5. **Usage credits spent are kept.** Today the figure lives only in rows deleted after two hours
    ([storage](storage.md#tables-by-purpose)). The plan check needs it by calendar month.
-6. **The plan check gives two answers side by side, not one verdict.** *Did limits get in the
-   way?* and *What did this plan cost?* The facts show from the first day; only a line about a
-   pattern waits for four weeks. Reason: one developer can be stopped twice and also pay more in
-   usage credits than a larger plan costs, and a single verdict hides one of the two.
-7. **Not running out is never read as room to spare.** A developer who paces their work may never
-   be stopped. The plan check shows how close the windows came, and asks one optional question:
-   whether the developer put work off to save their allowance. No smaller plan is ever said to
-   have been enough.
+6. **The plan check gives one conclusion per tool, and at most one suggestion.** It replaces two answers
+   side by side (2026-12-06). Reason: the facts alone read like a report without a conclusion, and
+   most developers will not work out the next step themselves. The rule and the readings are one
+   click away ([The conclusion](#the-conclusion)).
+7. **A conclusion is about the past; an outcome is never promised.** Eight quiet weeks with every
+   limit under a quarter may name a smaller plan and its price. It never says the smaller plan
+   would be enough, because a developer who paces their work also shows low readings.
 8. **The plan fields are kept as the provider reports them,** with every reading. Where they fit
-   more than one paid tier, the tier is unknown and no price or comparison is shown.
+   more than one paid tier, the tier is unknown and that plan gets no list price.
+9. **A company seat leads straight to a request the developer sends by hand.** A monthly limit is
+   assumed to be theirs alone, with the assumption shown. An amount is offered and added only by
+   the developer.
+10. **A week rescued by the developer's own saved reset counts like one that ran out**
+    ([Resets before the deadline](#resets-before-the-deadline)).
+11. **The stop record and the answer about work go into the extended diagnostics file only**
+    (2026-12-15), never the default one. Reason: the extended file is a whole copy of the database,
+    already holds more than these, and is made only behind its consent window.
 
 ## About this page
 
-This page is the specification for one piece of work, agreed as one issue and built on one branch,
+This page is the specification for one piece of work, agreed with the maintainer and built on one branch,
 in two parts. It is written before the code and travels on that branch with it. Until the code
 lands, the current behavior is what the other pages describe: a block is an `over_quota` notification row
-([History window](history.md#hard-blocks)), nobody is asked what happened, History has four modes
+([History window](history.md#hard-blocks)), nobody is asked about their work, History has four modes
 and makes no claim about plans.
+
+The page was checked against the main branch on 2026-12-12, after Claude accounts, the usage
+breakdown and the compact popover merged. What changed here: stops, past readings and the plan
+check are per account for both tools, and three rows were added to *Known gaps*.
 
 Each part rewrites its share of this page from "decided" to "what the code does", adds the
 symbol and test names, and moves the rules that belong elsewhere to the pages that own them
@@ -74,10 +78,10 @@ Words used here:
 | Term | Meaning |
 |---|---|
 | **Stop** | One stretch during which a tool was in Over quota or Spend control ([state](state.md#the-states)). Other pages say *block*; this page uses *stop* for the recorded thing |
-| **Answer** | What the developer said happened after a stop: one of three fixed values |
 | **Run-out** | A quota window that reached 100 % used, by the provider's readings ([History window](history.md#the-quota-window-outcome-fold)) |
 | **Plan** | The subscription a tool's account is on, as the provider names it ([product scope](product-scope.md#account-kinds)) |
 | **Usage credits** | As on [credits and monthly limits](credits-and-monthly-limits.md#terms-used-here) |
+| **Saved reset** | A reset the provider gave the account, which the developer can use when they choose |
 | **Past reading** | A limit reading that Codex wrote into its session log, or the Claude desktop app into its own file, before Kvotar was watching |
 
 What this page does **not** own:
@@ -110,6 +114,10 @@ What this page does **not** own:
 - **A stop already under way when Kvotar starts watching is recorded and marked as such.** Its
   start is the first reading, not the true start, and every surface says so. An open stop of the
   same episode from before a restart is continued, not marked.
+- **A stop belongs to the account its reading came with,** for both tools
+  ([storage](storage.md#accounts)). A switch to another account does not end it: its end stays
+  unknown until a fresh reading of the same account is out of both states. The other account's
+  readings start, continue and end only that account's stops.
 
 ### What a row holds
 
@@ -118,14 +126,14 @@ Every field is something read or decided at that moment
 
 | Field | Content |
 |---|---|
-| Tool, and the account the reading came with | The reading's own account key ([storage](storage.md)); empty where the reading has none |
+| Tool, and the account the reading came with | The reading's own account key ([storage](storage.md#accounts)), the unidentified account's key included |
 | Kind | Over quota or Spend control |
 | The limit that caused it | Which window (by its width) or the monthly limit, and that limit's reset as read when the stop began |
 | Started | The instant of the first blocked reading; a mark when the stop was already under way |
 | Ended | The instant of the first reading out of both states, or unknown |
 | Plan | The plan on the account when the stop began, as the provider's fields gave it ([The plan on record](#the-plan-on-record)) |
-| Usage credits at the start (Claude) | Whether credits were paying for work ([credits and monthly limits](credits-and-monthly-limits.md#money-states-claude)), and the instant they stopped paying, if that was seen during the stop |
-| Answer | The value, when it was given, or that the card was dismissed |
+| Usage credits (Claude) | Whether credits were paying for work at the start ([credits and monthly limits](credits-and-monthly-limits.md#money-states-claude)), and each instant during the stop at which they were seen to stop or start paying |
+| Evidence of the block | Which signal said so (a spent limit, the provider's flag, the goal database), and the credits or monthly room in the same reading |
 
 - **The table is permanent.** It is not in the retention job. Reason: later questions (how often,
   on which plan, what came of it) need months of it, and a row holds no content.
@@ -140,63 +148,55 @@ Every field is something read or decided at that moment
 On Claude, Over quota with usage credits paying means the limit is spent and work goes on, paid
 for. The stop row is still written, because the limit was spent. It is shown as
 `limit spent · continued on usage credits`, it is not counted as a time the developer was
-stopped, and no answer is asked. If the credits stop paying during the same stop (their own
-monthly limit is reached, or they are switched off), the row keeps that instant, and from then on
-it is an ordinary stop: counted, and asked about.
+stopped.
 
-## The answer
+Credits can stop paying, and start again, while the tool stays in Over quota the whole time, so the
+state alone does not show it. Every fresh reading during a stop is checked for it. From the instant
+credits stop paying (their own monthly limit is reached, or they are switched off) the row is an
+ordinary stop and is counted, on the day access closed. If they pay again, access is open again.
 
-### The three answers
+### How long work was held up is not known
 
-| Answer (stored value) | Means |
-|---|---|
-| `Waited` (`waited`) | Stopped using this tool until the reset. Nothing that had to be done was held up |
-| `Switched tools` (`switched_tools`) | Carried on with another tool or another model |
-| `Was blocked` (`was_blocked`) | Could not do work that needed doing |
+**It is never derived from the time to reset.** A stop at 11 pm with a reset at 4 am held nobody up
+for five hours. Kvotar does not guess it from local activity either.
 
-- **Exactly one answer per stop, and it can be changed.** The row keeps the latest value and when
-  it was given. An answer is the developer's statement; Kvotar never fills one in, guesses one
-  from activity, or turns one into a duration.
-- **How long someone was blocked is never derived from the time to reset.** A stop at 11 pm with
-  a reset at 4 am held nobody up for five hours. Only the answer says whether work was held up.
+### The list of stops in the Plan check window
 
-### The card in the popover
+The window lists the account's stops under `Why this conclusion?`, newest first: the date, the limit
+(`Monthly` only where the account has a monthly limit; a Spend control stop without one names the
+window it was counted against, [state](state.md#blocks-are-episodes)), the time, and how long the tool was closed, where that is
+known. A stop that continued on usage credits is listed and marked as such. A row asks nothing.
 
-- **Where.** On the stopped tool's tab, directly under the header and above the recommendation
-  ([popover](popover.md#section-order)).
-- **When.** From the first open after a stop starts, for the tool's newest stop without an
-  answer, until it is answered, dismissed, or seven days have passed since the stop ended. An
-  older unanswered stop gets no card; it stays answerable in History. No card for a stop that
-  was already under way at first sight of it and has since ended, and none while credits are
-  paying.
-- **Copy.** Title `What happened when <Tool> stopped?`. Under it the stop's own line,
-  `<date> · <width or Monthly> limit · <time>`. Three buttons in the order of the table above,
-  and a close mark. One tap records the answer and replaces the card with `Recorded: <answer>.`
-  and `Change` until the popover closes.
-- **Dismissing** records that the card was dismissed and asks no more for that stop. The row in
-  History still offers the answer.
-- **It never interrupts.** No notification, no badge, no menu-bar change, no window of its own.
+### What changes in History
 
-### The answer in History
-
-- **Each Hard blocks row shows its answer** after the lockout: `· Waited`. A row without one
-  shows `What happened?`, which offers the three answers. A row with one offers the other two.
-- **The consequence card counts answers by name** and names the unanswered:
-  `Of 5 stops: 2 waited, 1 switched tools, 1 was blocked, 1 not answered.` A stop that continued
-  on usage credits is counted apart: `1 more continued on usage credits.`
-- **Blocks from before the record began cannot be answered.** They are notification rows.
-- **Hard blocks now reads the stop record,** so it lists Spend control stops, no longer depends
-  on a notification switch, and its coverage note loses the sentence about **Notify me ▸ Over
-  quota**. A Spend control row reads `Monthly` where a window row gives a width.
+- **Hard blocks reads the stop record,** so it lists Spend control stops, no longer depends on a
+  notification switch, and its coverage note loses the sentence about **Notify me ▸ Over
+  quota**. A Spend control row reads `Monthly` where the account has a
+  monthly limit, and the window's width otherwise.
+- **The block rows, the count of blocks and the blocked days change source together.** One read
+  feeds all three today. A stop that continued on credits is a row marked as such, and is in
+  neither the count nor the blocked days until credits stop paying.
+- **Nothing else in History changes** but the past readings in Explore quota
+  ([What it feeds](#what-it-feeds)). It asks nothing, and it gets no new
+  mode. Reason (maintainer, 2026-12-12): the plan check is a place for a decision, not a look
+  back, and it is kept apart from the History window.
+- **Blocks from before the record began** are still read from notification rows.
+- **History shows the stops of the account it shows,** by the owner rule its other quota rows
+  follow ([storage](storage.md#accounts)). Another account's stops are never listed or counted.
 
 ### What stays on the Mac
 
-The stop record and the answers are stored only in the local database. Nothing sends them
-anywhere. Until Questions for owner, item 2 is ruled, a diagnostics bundle does not include them.
+The stop record and the answer to the question about work are stored only in the local database, and
+Kvotar sends them nowhere by itself. They leave the Mac in two ways, both by the developer's own hand:
+
+- **A request they copy** holds the readings shown in it, and their answer only where they ticked it.
+- **The extended diagnostics file** is an unredacted copy of the whole database, so it holds both.
+  Its consent window says so in plain words ([diagnostics](diagnostics.md)). The default file holds
+  neither.
 
 ## Usage credits spent are kept
 
-- **The last usage-credits figure of each hour is kept permanently,** with its currency, beside
+- **The last usage-credits figure of each account's hour is kept permanently,** with its currency, beside
   the hourly quota summary ([storage](storage.md#the-retention-job)). It is the provider's own
   running figure for the month, not a sum Kvotar makes.
 - **A month's spend is the last figure recorded in that calendar month** as the provider counts
@@ -215,42 +215,46 @@ anywhere. Until Questions for owner, item 2 is ruled, a diagnostics bundle does 
   ([local usage](local-usage.md#codex)); the import reads these fields too.
 - **Once, at most 90 days back, and only for the time before Kvotar was watching.** The import
   runs once per install, after the launch backfill, behind a setting. It keeps readings older
-  than the tool's first poll-side record and newer than 90 days before the import. Where Kvotar
-  was watching, its own readings stand and nothing is imported.
+  than their account's first poll-side record and newer than 90 days before the import. Where
+  Kvotar was watching that account, its own readings stand and nothing is imported. Readings
+  with no account are measured against the tool's first poll-side record.
 - **An existing install runs it too,** at the first launch of the build that has it. An install
-  that has watched a tool for 90 days or more imports nothing for it. A stretch inside the
+  that has watched an account for 90 days or more imports nothing for it. A stretch inside the
   watched time when Kvotar was not running is not filled.
 - **Stored apart.** Past readings go to their own permanent table and never into the tables that
   hold what Kvotar polled. Each row keeps the time on the line, the two windows as read, the
-  plan, and the account where the file names one. Reason: History keeps two kinds of evidence
+  plan, and the account its session belongs to
+  ([local usage](local-usage.md#sessions-by-account)). Reason: History keeps two kinds of evidence
   with different reach apart ([History window](history.md#why-it-exists)); a third kind gets
   the same treatment.
 - **No content is read.** The fields are numbers, a plan name and an account identifier. The
   rules on what is never decoded or stored are unchanged
   ([local usage](local-usage.md#what-is-never-decoded-or-stored)).
-- **A reading whose reset keeps moving is dropped,** by the same test live Codex readings pass
-  ([Codex account](codex-account.md)).
+- **A window that has not started keeps no reset,** by the rule live Codex readings follow
+  ([Codex account](codex-account.md#the-placeholder-reset)), measured from the line's own time:
+  its used percent and width are kept, and it enters no window.
 - **A percent above 100 is kept as read.** It counts as a run-out; only the drawing stops at
   100.
 - **A model's own limit is kept apart from the account's,** by the limit's name on the line,
   also when both have the same width.
-- **A window missing from a line is missing, not zero,** and a line with no account is kept with
-  an empty account and enters no plan check.
+- **A window missing from a line is missing, not zero,** and a line whose session has no owner
+  is kept with no account and enters no plan check.
 - **Compressed logs are read like plain ones.** A log and its compressed copy are one file, and
   a line replayed into a forked session is one reading.
 
 ### What it feeds
 
 - **The window fold reads past readings for the time before watching began,** so a new install
-  shows earlier windows in Explore quota and counts them in the plan check. A window from Codex's
+  shows earlier windows in Explore quota and gives the plan check its
+  [early sign](#the-first-weeks-and-thin-records). A window from Codex's
   logs is marked `From Codex's own records` wherever its detail shows.
 - **Past readings come only from hours the developer was working,** or had the desktop app open.
   An idle stretch has none. A
   window is drawn from what was read and is marked partly seen by the fold's existing rule; no
   reading is invented between two sessions.
 - **A past run-out is shown, not recorded as a stop.** A past window that reached 100 % is a
-  run-out in Explore quota and in the plan check. It gets no row in the stop record and no
-  answer, because Kvotar was not there.
+  run-out in Explore quota and in the plan check's early sign. It gets no row in the stop record,
+  because Kvotar was not there.
 
 ### What is imported from the Claude desktop app
 
@@ -262,12 +266,19 @@ anywhere. Until Questions for owner, item 2 is ruled, a diagnostics bundle does 
 - **The same rules as for Codex:** once per install, also on an existing one, at most 90 days
   back, only for the time before Kvotar was watching, into the past-readings table with the
   source named, and nothing but numbers and the organization identifier read.
-- **Only readings of the account Kvotar has proven are kept.** A reading whose organization is
-  not the one of a known Claude account ([storage](storage.md#accounts)) is dropped.
+- **Only readings of the live, proven Claude account are kept.** The import waits for a launch
+  in which a Claude reading proved its owner
+  ([Claude account](claude-account.md#whose-reading-it-is)). A reading is kept when its
+  organization is that account's, compared in memory, and is stored under that account's key;
+  any other reading is dropped. No raw identifier is stored
+  ([storage](storage.md#accounts)). Reason: an account's key is a digest of the login and the
+  organization together, so a stored key cannot be matched to the file's organization alone.
+- **That the readings are this login's is an assumption.** The file names the organization only, and
+  another login of the same organization may have made them. They feed the chart and the early
+  sign and nothing else.
 - **The file gives no reset time and no plan.** A reading is placed in a window only where the
   window's bounds follow from resets Kvotar read itself; otherwise it is kept and placed in
-  none. Every window drawn from these readings is partly seen. Such a window enters the plan
-  check only where the plan of that time is known from Kvotar's own record.
+  none. Every window drawn from these readings is partly seen.
 - **Marked wherever its detail shows:** `From the Claude desktop app's records`.
 - **Without the file,** wherever Claude's limit history starts later than its token history, the
   surface says: `Claude limit history starts <date>, when Kvotar began watching. Claude Code
@@ -277,15 +288,38 @@ anywhere. Until Questions for owner, item 2 is ruled, a diagnostics bundle does 
 
 ### Where it lives
 
-A fifth mode of the History window, after Hard blocks: **`Plan check`**, subtitle `Check your
-plan against your recorded limits`. One panel per tool; the provider control works as on the
-other evidence modes. There is no notification, no popover line and no menu-bar sign for it.
+A window of its own, titled **`Plan check`**. One panel per tool, for the account the popover
+shows. It follows the History window's rules for a window that opens and lives
+([History window](history.md#opening-and-living)) and shares none of its modes or layout.
 
-Each panel answers two questions, side by side, from the developer's own record:
-[Did limits get in the way?](#did-limits-get-in-the-way) and
-[What did this plan cost?](#what-did-this-plan-cost) Neither waits for the other, and neither is
-ranked above the other. A [comparison with another plan](#a-comparison-with-another-plan) is a
-third, conditional part.
+It opens from a `Plan check ›` link beside the popover's History footer, and from the
+[popover line](#the-popover-line). It never opens by itself, sends no notification and puts no
+sign in the menu bar.
+
+### What the window shows
+
+In this order:
+
+1. The tool, the plan, the account, and [who pays](#who-pays-and-who-can-act).
+2. While new requests are blocked, the block and its scheduled reset.
+3. **One conclusion** as the heading, with one or two sentences of evidence under it.
+4. A small chart, only where it makes the evidence easier to see.
+5. **One suggestion** with one button and `Not now`, where the rules below give one.
+6. `Why this conclusion?`, closed: the rule that was applied, the dated readings, the resets and
+   the coverage.
+7. [The question about work](#the-question-about-work), closed.
+
+### Four kinds of sentence
+
+| Kind | Example | Used |
+|---|---|---|
+| Fact | `The 5-hour limit ran out on four days.` | Always from a reading |
+| Conclusion | `Your 5-hour limit keeps running out.` | About the limit and the past, by a rule the window shows |
+| Suggestion | `Consider usage credits instead of upgrading.` | The next step for the limit that caused the conclusion |
+| Promise | `You would save $100.` `The larger plan would have been enough.` | **Never** |
+
+A conclusion is about the limit, never about the person's work: `keeps running out`, not `keeps
+stopping you`.
 
 ### The plan on record
 
@@ -294,190 +328,348 @@ third, conditional part.
   which of Kvotar's sources gave them, and which limits came with that reading
   ([storage](storage.md#tables-by-purpose)). Today only a reduced plan word is kept, so two tiers
   the provider tells apart are stored as one.
-- **The tier is unknown whenever the kept fields fit more than one row of the plan table.** A
-  seat whose kind the fields do not state, a tier string with no multiplier, and a string the
-  table has never seen are all unknown. So is an hour in which two sources named different
-  plans: both names are kept, and neither is chosen.
-- **An unknown tier shows the plan as the provider named it, and nothing priced.** No listed
-  price, no break-even line and no comparison. The windows, the stops and the usage credits
-  still show.
+- **The plan is identified from all its fields together.** A tier string alone is not enough: an
+  individual plan and a company seat can carry the same one.
+- **The tier is unknown whenever the kept fields fit more than one row of the plan table,** or
+  hold a value the table has never seen. So is an hour in which two sources named different plans:
+  both names are kept, and neither is chosen.
+- **An unknown tier shows the plan as the provider named it,** with no list price and no price
+  difference for it. The conclusion does not depend on the tier and still shows. A price the
+  developer enters does not settle the tier.
 - **A plan observation dates what was read, not a contract.** The date a plan word first
   appeared is not shown as the day a subscription began.
 - **A limit missing from one reading is not a change of plan.** The set of limits an account has
-  changes only when the change holds, by the rule the plan change already follows
-  ([History window](history.md#the-30-day-report)).
+  changes only when a limit is gone from, or new in, every reading for 24 hours (a starting
+  value). The existing plan-change rule only recognises two names trading places
+  ([History window](history.md#the-30-day-report)), so this one is new.
+- **What ends the evidence:** a plan name that changed and held for the same 24 hours, or a settled
+  change in which limits the account has. Counting then starts again.
+- **What does not end it:** a new amount on the same monthly limit, an unknown price tier under an
+  unchanged plan name, or two sources trading names. Hours in which the sources disagree are left
+  out, and the time around them still counts.
 
-### The span
+### What is counted
 
-- **Up to 90 days, on the current plan and its current limits only.** The span starts at the
-  latest of: 90 days ago, the first limit reading for the tool (polled or past), the last
-  settled plan change ([History window](history.md#the-30-day-report)), and the last settled
-  change in which limits the account has. The header names it:
-  `Since <date> · <N> days on <Plan>`. Reason: the same plan word has come with different
-  limits at different times, and windows from before such a change are not comparable.
-- **Hours where the plan is unknown or disputed belong to no span.** Their windows are counted
-  in the coverage line as not comparable and enter no line about a pattern.
-- **This is not a period picker.** The other modes keep their 30 days. The plan check reads only
-  permanent poll-side records, the stop record and past readings, so one header covers one
-  reach.
+- **The last 30 days for stops and the 5-hour limit, the last four weeks for weekly limits, two
+  calendar months in a row for a monthly limit, and eight weeks for room to spare.** Only time on
+  the current plan, with its current limits, counts ([The plan on record](#the-plan-on-record)).
+- **One account only,** the one the panel shows.
+- **Evidence is counted in weeks or days, never in events.** Two full meters in one week are one
+  week.
+- **Claude weeks are the provider's fixed weeks. Codex weeks are plain 7-day stretches counted
+  back from the moment shown,** because a Codex week can start or end early. A Claude week still
+  open takes a place among the four only once it has itself run out, been rescued or got tight.
+- **Each limit and week has one mark, the first that fits:**
+  1. *Ran out*: one reading at 100 %.
+  2. *Rescued*: a saved reset that qualifies ([below](#resets-before-the-deadline)).
+  3. *Tight*: 90 % used with more than a day to go, a reset at 90 % or more with more than a day
+     to go, or a sum above 100 %.
+  4. None of these.
+- **Weekly use is summed across resets.** The sum adds the rises between consecutive readings
+  inside the week, and after a reset the first reading from zero. Use from before the week began
+  is not carried in, and a rise across a gap that crosses the boundary is left out, so the sum is
+  a floor. The sum alone proves a tight week, never a run-out.
+- **Reaching a limit and losing access are two things.** A stop that continued on usage credits is
+  a run-out of its limit and not a stop ([above](#credits-paying-is-not-the-same-stop)).
+- **What a reading proves is one-sided.** One reading at 100 % proves the limit ran out. A low
+  reading before a gap proves nothing about how high it went.
+- **Imported past readings enter no calculation:** no peak, sum, mark, rescue, coverage or
+  eligibility, also in a week that spans the day Kvotar was installed. They give only the
+  [early sign](#the-first-weeks-and-thin-records).
+- **Kvotar's own notifications are not evidence.** Whether one fired depends on switches, caps
+  and pace rules ([notifications](notifications.md)).
 
-### Coverage
+### What counts as watched
 
-- **One line says how much of the span was seen,** above both answers:
-  `6 weekly windows: 4 seen to the end, 1 partly seen, 1 not seen.` It uses the window fold's
-  own marks ([History window](history.md#the-quota-window-outcome-fold)).
-- **Windows that were not seen stay in the count.** Leaving them out would make a thin record
-  look complete.
-- **What a reading proves is one-sided.** One reading at 100 % proves that window ran out. One
-  reading at 90 % proves it reached at least 90 %. A low reading before a gap proves nothing
-  about how high the window went, so a partly seen window counts toward a run-out or a
-  near-limit figure it reached and toward no figure for staying low.
-- **A past run-out from an imported reading counts as a run-out.** It never counts as a stop,
-  and it says nothing about whether work was held up.
+- **A week is watched for a weekly limit,** the account's or a model's, when the last reading
+  before each of its resets, and before the end of the week, is inside the window fold's tolerance
+  ([History window](history.md#the-quota-window-outcome-fold)). A gap in the middle does no harm,
+  because the percent only rises until a reset.
+- **A week is watched for the 5-hour limit** when, across every gap long enough to hide a window,
+  the weekly percent did not rise and the weekly limit was not reset. With no weekly limit to
+  check against, such a gap leaves the week unwatched.
+- **The fold's own mark is not enough.** It calls one window complete; it does not say that every
+  limit was seen through seven days.
+- **A watched week is seven full days** after Kvotar's first own reading of the account.
+- **A week not watched still counts for what it reached,** and never for staying low.
+- **The coverage is named** under `Why this conclusion?`: the weeks watched, partly watched and
+  not watched.
 
-### Did limits get in the way
+### Resets before the deadline
 
-Facts, shown from the first day of the span. Each limit is reported on its own.
+A limit can go back to 0 % early: the provider resets everybody, or the developer uses a *saved
+reset*, one the provider gave them to spend when they choose.
 
-| Row | Content |
+- **A fall of the used percent is a reset also when the deadline stays the same.** Some resets move
+  the deadline and some do not.
+- **`A saved reset was used` needs four things:** the count of saved resets read in the last
+  reading before the reset and the first one after it, no gap between the two, a drop of the
+  count, and no saved reset expiring in between. Where several limits went back together, it also
+  needs the provider to state that one saved reset renews all of them. Otherwise the sentence is
+  `the weekly limit was reset`, and nobody is named.
+- **A week rescued by a saved reset counts like a week that ran out,** when the reset was used at
+  90 % or more, or when the use before it plus the use from it to the original deadline passes
+  100 %. Reason (maintainer, 2026-12-14): the allowance was spent; only the saved reset kept it
+  open. Several in one week are still one week.
+- **Any other reset** is a plain fact. It can still leave a tight week.
+- **The saved-reset count is read from bodies Kvotar already receives.** No new call is made.
+- **Saved resets of the 5-hour limit are not counted** in this work.
+
+### The conclusion
+
+The first rule that matches gives the conclusion. Each rule counts only its own limit.
+
+| # | When | Conclusion |
+|---|---|---|
+| 1 | The tool is blocked, or was in the last 7 days, and the [evidence below](#stopped-with-credits-left) shows credits left | `<Tool> stopped with credits left.` No cause is named |
+| 2 | A monthly limit was reached in two calendar months in a row, the later one this month or last, and does not rise on a schedule | `Your monthly limit keeps running out.` Where the developer said it is shared: `The monthly limit keeps running out.` |
+| 3 | The weekly limit ran out or was rescued in 2 or more of the last 4 weeks | `Your weekly limit keeps running out.` With fewer than two real run-outs: `Your weekly limit keeps getting tight.` |
+| 4 | The 5-hour limit closed access on 3 or more different days in 30 | `Your 5-hour limit keeps running out.` |
+| 5 | One model's own weekly limit ran out in 2 or more of the last 4 weeks | `Your <Model> weekly limit keeps running out.` |
+| 6 | Blocked now, and the next scheduled reset is more than a day away or not known | `<The limit> is blocking new requests.` |
+| 7 | The developer answered `A few times` or `Often` | `This plan is tight for you.` |
+| 8 | Fewer than two watched weeks | `It’s too early to judge your plan.` Where Kvotar has run for two weeks or more: `There are too few readings to judge your plan.` |
+| 9 | A monthly limit was reached in two months in a row but rises on a schedule | `Your monthly limit rises on a schedule.` |
+| 10 | Exactly one stop, finished, an hour or longer or of unknown length | `One long interruption this month.` or `One interruption of unknown length.` |
+| 11 | [Room to spare](#room-to-spare) | `You have room to spare on this plan.` On a company seat: `You have a lot of room on this seat.` With no smaller plan: `This plan fits.` |
+| 12 | One model's limit ran out in one week; no stop, no block now, no weekly run-out or rescue | `<Model> reached its weekly limit once.` For several times in that week: `<Model> reached its weekly limit in one week.` |
+| 13 | Tight weeks only; no stop, block, run-out or rescue | `This plan fits, although one week got tight.` or `… two weeks got tight.` |
+| 14 | One weekly run-out or rescued week; no stop and no block now | `Your weekly limit ran out once.`, `Your weekly limit nearly ran out once.` or, for a reset used below 90 %, `A saved reset gave you extra room one week.` |
+| 15 | At most one stop, finished and shorter than an hour; no block now, no limit of any kind reached without a stop, no rescue, no tight week | `This plan fits.` |
+| 16 | Everything else | `No recurring pattern yet.`, with what was seen named under it |
+
+- **Rules 1 to 6 report what was recorded, and no answer changes them.** Rule 7 can take the place
+  of the headings below it, `This plan fits` included. The recorded facts then stay as the
+  evidence under it.
+- **Rule 14 needs a proven run-out, not a reset.** A weekly limit seen at 100 % with work going on
+  by credits gives `ran out once`. A weekly run-out that closed access is a stop, and rule 10 or
+  16 names it.
+- **A limit that went on by credits and a monthly limit reached once** have no rule of their own
+  and fall to rule 16, which names them.
+- **`Your weekly allowance held` needs the four weeks watched, with no weekly run-out or rescue.**
+  Otherwise the sentence is left out.
+- **`Your other limits still had room` needs a reading of each, below 100 %, at each of the
+  times counted.** A missing reading is not room. The evidence and the suggestion use the same
+  check.
+
+#### Stopped with credits left
+
+All of these, in one fresh reading: the provider reports the tool as blocked, no limit in it is at
+100 %, and a monthly meter below its limit or a credit balance above zero is present. A block known
+only from Codex's goal database does not qualify: that row carries no time. Room on one limit
+is not enough either, because another may be spent. Where the evidence is incomplete the stop is
+recorded as today, its cause is `unknown`, and the later rules apply.
+
+#### Room to spare
+
+Eight weeks in a row, each watched for **every** limit the account reports: 5-hour, weekly and each
+model's own. The highest reading of each, and the weekly sum, stay under 25 %. No stop, run-out,
+rescue, tight week or usage credits spent. A limit that appears in some readings and has no
+watched peak blocks the rule.
+
+With the answer `Once`, on a plan the developer pays, the heading is `You had room to spare, but
+limits affected your work once.`, with no suggestion. A company seat keeps its own heading.
+
+#### A limit that rises on a schedule
+
+Two or more rises seen, by the same amount and the same number of days apart, give or take a day.
+One rise is an adjustment, not a schedule.
+
+#### How long a tool was closed
+
+It runs from the first reading in which access was closed to the next fresh reading with access,
+as an approximate duration (`about 4 h in total`). Time paid for by credits is not in it, and a
+stop that starts after credits stop paying belongs to the day access closed. The word is `closed`
+or `unavailable`, never `lost`. A stop still running has no length. A stop whose end falls in a
+stretch without fresh readings has an unknown length. A limit with no reset says so.
+
+### The first weeks, and thin records
+
+- **Rules 1 to 7 can match from the first day,** because each rests on something Kvotar saw itself
+  or the developer said. Two partly watched weeks can each prove a run-out, so rule 3 is among
+  them.
+- **Rules 9 to 16 wait for two watched weeks.** Until then rule 8 applies, also to a long-running
+  install with too few readings.
+- **Past readings may give one early sign** under rule 8: `Two earlier Codex weeks reached 100%.
+  Past readings can’t tell us whether you were blocked.` No suggestion and no popover line come
+  from them.
+
+### The question about work
+
+- **One optional question,** in the window only: `In the last 30 days, how often did limits make
+  you change or delay work?` with `Never`, `Once`, `A few times`, `Often` and `Not sure`. It can
+  be changed and cleared. Where the conclusion is room to spare, its closed title is `Have you
+  been holding back to stay within your limits?`
+- **`A few times` and `Often`** give rule 7, and change the wording of a suggestion that stands
+  (`A larger plan could help.` becomes `Consider a larger plan.`). They change no order.
+- **`Never` removes the suggestion and the popover line.** It never removes a conclusion or a
+  running block. It agrees with room to spare, so that suggestion stays.
+- **`Once` and `Not sure`** change nothing, except `Once` under [room to spare](#room-to-spare).
+- **An answer holds for 30 days from the instant it was given, or until a settled plan change.**
+  After that it is kept and no longer used, and the question is open again. So `Never` cannot
+  silence new advice for good.
+- **It is kept with the instant, the tool and the account.** Where it goes is under
+  [What stays on the Mac](#what-stays-on-the-mac).
+
+### Not now
+
+`Not now` sets one suggestion aside, for that tool, account and conclusion, and hides its popover
+line. It can be undone. It ends with a new stop, another conclusion, or after 30 days. It changes
+no answer, and a request stays reachable as a plain link.
+
+### Who pays, and who can act
+
+- **Who pays is a guess from the plan:** an individual plan is paid by the developer, a company
+  seat by the company. The guess is shown as one (`Company pays (assumed)`) and is changed in one
+  click.
+- **A limit an administrator sets always leads to a request,** whoever pays. That covers a monthly
+  limit on a company seat and a credit limit on one.
+- **Every other limit follows who pays.**
+
+### The suggestion when the developer pays
+
+| Conclusion | Suggestion, in order |
 |---|---|
-| Weekly windows | How many ran out, how many reached 90 % used (`10 % or less left`) without running out, and the highest percent used among those seen to the end |
-| Short windows | The days on which the five-hour (or other short) limit stopped the tool, out of the days with any reading: `Five-hour limit: stopped on 3 of 21 days.` |
-| Stops | The count of distinct stops and the answers by name, in the developer's own words: `You marked 2 stops Was blocked, 1 Waited; 1 not answered.` |
-| Other limits | A model's own limit, a stop that continued on usage credits, and a Spend control stop are each counted apart and never added to the rows above |
+| 1. Stopped with credits left | None. The facts stand alone |
+| 2. Monthly limit | The request below, where an administrator sets the limit; none where the developer set it |
+| 3. Weekly limit | The larger plan first, credits second |
+| 4. 5-hour limit | Usage credits first, the larger plan second |
+| 5. One model's limit | `Use another model when <Model> fills up.` only where the other limits had room; otherwise `Compare your options for <Model>.` |
+| 6. Blocked now | `Compare your options.` Credits, the larger plan, waiting for the reset |
+| 7. Tight for you | `Check which limit fills up next time.` The options are not ranked |
+| 11. Room to spare | `<Smaller plan> costs <difference> less per month than <Plan>.` |
+| 8 to 10, 12 to 16 | None. A plain `Compare plans` link may stand where there is something to compare |
 
-- **A stop is counted once.** When the weekly and the short limit were spent together it is one
-  stop, under the limit whose reset was latest ([state](state.md#blocks-are-episodes)).
-- **An answer says what it says and no more.** `Waited` means nothing that had to be done was
-  held up; `Switched tools` means work went on elsewhere; `Was blocked` means needed work was
-  held up; no answer means only that the limit was spent.
-- **Near the limit is shown as a count, never as a conclusion.** A week that ended at 95 % used
-  may be a plan with room that was used well, or a developer who held back. The row says how
-  many weeks came that close and, where the fold knows it, how long before the reset.
-- **A line about a pattern waits for four comparable weekly windows:** windows of the span seen
-  to the end. The one highlight is `10 % or less left in 3 of the last 4 weeks`, given when
-  three of the last four comparable weekly windows reached 90 % used. Before the gate the rows
-  above still show, and the highlight's place reads `A pattern needs 4 weeks seen to the end;
-  <N> so far.`
-- **Kvotar's own notifications are not evidence here.** Whether one fired depends on the
-  switches, the caps and the pace rules ([notifications](notifications.md)), so the same use can
-  produce different counts.
-- **A larger plan is named only where the plan table shows it raises the limit that caused the
-  stops.** It is named as a fact about that plan (`<Plan> has no five-hour limit.`), with its
-  source, and never as an instruction.
+- **The button opens a comparison** that always includes `Keep <Plan>`. Kvotar changes no plan; the
+  window says where that is done.
+- **An option that is not known is left out.** With an unknown tier or no known next plan, the
+  larger plan has no name or price, or is missing. `Keep <Plan>` always stands.
+- **Credits are described by what they do:** `Credits let you pay for extra usage when your 5-hour
+  limit runs out, without raising your monthly subscription.` Nothing is said about how many busy
+  days there are or what credits will cost.
+- **A smaller plan is named with its price and its risk,** never as enough: `Smaller limits. Your
+  current percentages cannot predict whether these will be enough.`
+- **A larger plan `includes more usage`.** That one limit is larger is said only where the plan
+  table holds the provider's own dated statement for exactly those two plans and that limit. No
+  multiplier is shown and no percentage is scaled to another plan.
+- **The developer can enter their own price.** Calculated differences are then dropped, other plans
+  show list prices, and credit spend stays visible. Where the smaller plan's list price is not
+  below the entered price, nothing is suggested.
 
-### The held-back question
+#### Credit spend changes the advice, it does not create it
 
-- **One optional question on the panel,** under the first answer, at any level of use:
-  `In this period, did you put off work, or switch tools or models, to save your allowance?`
-  with `Yes`, `No` and `Not sure`. It can be skipped and changed.
-- **It is asked about the span on screen, when the developer is looking at it.** No
-  notification, no card in the popover, no weekly prompt.
-- **The answer is kept with the span it was given for,** the tool and account, and the instant.
-  It is the developer's recollection and is shown as such: `You said you held back in this
-  period.` With no answer, nothing is shown and nothing is assumed.
-- **`Yes` withholds every comparison with a smaller plan** for that span.
-- **It stays on the Mac,** under the same rule as the stop answers
-  ([What stays on the Mac](#what-stays-on-the-mac)).
+- **It applies to conclusions 3 and 4 only.** With no recurring pattern, spend gives no suggestion.
+- **This month's spend above the price difference** to the next plan makes the suggestion `Compare
+  your credit spend with <Larger plan>.`, with both figures and `Extra usage may still cost more.`
+  The order of the options stays.
+- **Last month's above it too** puts the larger plan first.
+- **The provider's figure is a running total,** so a fresh reading is enough for this month. Last
+  month needs a reading from its last day; without one it is unknown and changes nothing.
+- **Only money charged to this account counts.** A pool the organization pays, a promotional
+  balance and metered use that is not a charge are shown as what they are and never compared with
+  a plan's price ([credits and monthly limits](credits-and-monthly-limits.md)).
+- **Both prices must be known and in one currency.** No currency is converted. With the developer's
+  own price, the spend is shown beside the list price, without a difference and without changing
+  the order.
 
-### What did this plan cost
+### The suggestion when a company pays
 
-| Row | Content |
+The suggestion is to ask. The button, `Preview request`, opens a message the developer copies and
+sends; Kvotar sends nothing.
+
+| Conclusion | What is asked |
 |---|---|
-| The plan | Its name and listed monthly price, with `Listed monthly price, before tax.`; for an unknown tier the provider's own name and `—` |
-| Usage credits | Spent per calendar month, in the account's currency; `—` where unknown; a partial month labelled so |
-| The next plan | Its listed price, the difference, and the break-even line below |
+| 1. Stopped with credits left | What stopped access. No cause and no amount |
+| 2. Monthly limit | A higher monthly limit |
+| 3. Weekly limit, the seat has a larger seat type | The larger seat, `if I’m on <Seat>`; and, as a separate ask, the credit limit that blocks now, if one does |
+| 3. Weekly limit, no larger seat type known | To compare a larger plan with credits |
+| 4. 5-hour limit | Usage credits for busy hours |
+| 5. One model's limit | Which options would give more usage of that model |
+| 6. Blocked now by a credit limit | Which limit applies, and whether it can be raised |
+| 6. Blocked now by another limit | Which options are available until the reset |
+| 7. Tight for you | Which limits apply to the account and what is available |
+| 11. Room to spare | Nothing. A fact for the developer, with no popover line |
+| 8 to 10, 12 to 16 | Nothing |
 
-- **The break-even line states arithmetic, not an outcome.** With a plan at $20, usage credits
-  of $95 in a month and the next plan at $100:
-  `<Next plan> is listed at $80 more a month. It would have cost less only if it avoided more
-  than $80 of the $95 in usage credits.` Kvotar never says the next plan would have covered the
-  work.
-- **Every figure names what it is.** The month, the currency, that the price is a listed price,
-  and whether the credits figure is a charge, metered use or a promotional balance
-  ([credits and monthly limits](credits-and-monthly-limits.md)).
-- **A figure for the whole organization is never added to one seat's price.** Where usage
-  credits are a pool the organization pays, the figure is shown apart with who pays it, and no
-  break-even line is given.
-- **No currency is converted.** Where the plan's price and the credits are in different
-  currencies, both are shown and no break-even line is given.
-- **A partial month, or a month with no kept figure, gets no break-even line.** Its parts are
-  shown separately.
+- **The message is in the developer's voice:** their ask, then dated readings, which they can
+  leave out. It never says what Kvotar suggests, and holds no project name, no prompt and no
+  content. Their answer to the question and how they managed (`put work off`, `switched tools`)
+  are added only when they tick them.
+- **A monthly limit is assumed to be the developer's alone.** The assumption stands under the
+  message, whether or not an amount is open: `Assuming this limit is yours alone.` with `It’s
+  shared`. The draft itself says `the monthly limit was reached`.
+- **After `It’s shared`** the message asks which limit applies, an amount already added is removed,
+  and `Why this conclusion?` says `You told us this limit is shared.` `It’s only mine` reverses it
+  without bringing the amount back. Keyboard focus stays on the replaced link.
+- **`Never` and `Not now` keep the request reachable** while a pattern or a block stands.
 
-Unknown is `—`, known empty is `None` or `0`; the rules of
-[display semantics](display-semantics.md#unknown-missing-and-stale) apply.
+#### The amount
+
+- **Offered, never added by itself.** It enters the message only by `Use <amount>`. Without one the
+  message is complete.
+- **The pace of a month** is the use on the meter divided by the days since the month began, up to
+  the reading where the limit was reached or else the latest one, times the days in that month. The
+  higher of the two months is used, and its basis is shown.
+- **Rounded up** to the next 50 below 300, and to the next 100 from there, in the meter's currency.
+- **No amount** for a shared limit, for one that rises on a schedule, where the use was not seen
+  building up on at least two days, or where the rounded figure is not above the current limit. The
+  developer may type another amount above the current limit.
+
+### The popover line
+
+- **Where.** Directly under the recommendation's place and above `Usage breakdown`
+  ([popover](popover.md#section-order)), also when there is no recommendation.
+- **When.** Whenever the window shows a suggestion, starting 24 hours after Kvotar's first own
+  reading of the account. The window's conclusion decides it; nothing else does.
+- **Copy.** The conclusion: `Your 5-hour limit keeps running out ›`. During a block it reads
+  `Review access options ›`, because the block is already described above it.
+- **It opens the window on the tool it stood under,** and the window checks the account again, so a
+  switch in between never shows the other account's conclusion.
+- **The close mark hides the line only.** The suggestion stays in the window. The line returns with
+  a new stop, or with a new window of the limit the conclusion is about, if there is still a
+  suggestion. It stays hidden across launches until then.
+- **The existing block advice is separate** and nothing here hides it.
 
 ### The plan table
 
 - **One bundled file is the only source of plans,** loaded at start like the price table
   ([estimated value](estimated-value.md#the-price-table)). No remote fetch. This page does not
   copy its figures.
-- **A plan row** holds the provider fields that identify the plan (the plan word and, where the
-  provider sends them, the tier and seat), the display name, the listed monthly price and
-  currency, the dates between which that price and those limits applied, whether the developer
-  or an administrator chooses it, the kinds of limit it has, and the models it includes without
-  usage credits.
-- **A comparison row** holds two plans of one provider, the window kind (short or weekly), the
-  published ratio between their allowances, the address of the provider's page that states it,
-  and the date it was checked.
-- **A ratio is entered only where the provider publishes it for that window kind and both plans
-  have that kind of limit.** Where the provider publishes nothing there is no row.
-- **A price or a ratio that cannot be tied to the provider's own field values stays empty.** A
-  plan whose price is empty is shown as an unknown tier is: named, not priced.
-- **The table carries a version and a checked date,** shown in the History footer beside the
-  price table's. A test fails when the date is more than 90 days old, as for prices.
-- **A ratio is never turned into a size.** Copy may say that one plan allows a published multiple
-  of another and name the source. It never states how much work an allowance is; that rule of
-  the History window is unchanged.
-
-### A comparison with another plan
-
-- **The plan check never says a smaller plan would have been enough.** It may show a scaled
-  line, one per window kind, and only when all of these hold: a comparison row for that window
-  kind; four comparable windows of that kind in the span; no usage credits spent in the span;
-  and the held-back question not answered `Yes`.
-- **The scaled line** gives the highest percent used among windows seen to the end, and that
-  figure multiplied by the published ratio:
-  `Highest weekly use: 12 % on <Plan>. By <provider>'s published ratio that is about 60 % of
-  <Smaller plan>'s weekly allowance.` followed by
-  `Scaled from your own readings by <provider>'s published ratio (<date>).`
-- **Where the smaller plan pays for a model from usage credits that this plan includes,** the
-  line adds `<Model> is paid from usage credits on <Smaller plan>.` Local logs cannot show that
-  the account never used that model elsewhere, so the caveat is always given.
-- **Where the two plans do not have the same kinds of limit,** only the kinds both have get a
-  line, and the panel says which limit the other plan adds or lacks.
-- **A plan an administrator chooses** (a Team, Business or Enterprise seat) gets the same facts
-  and lines, with one added line: `This seat is managed by your organization.`
-
-### Voice
-
-- **Data voice only.** The plan check states what was recorded. It gives no imperative, names no
-  saving in a headline, and never says a provider changed an allowance.
-- **Elsewhere counts.** The percentages are the provider's, so they include use Kvotar did not
-  see locally. The plan check does not split them.
+- **A plan row** holds the provider fields that identify the plan, the display name, the listed
+  monthly price and currency, the dates between which that price applied, whether the developer
+  or an administrator chooses it, and the next smaller and next larger plan.
+- **Which limits a plan has is never read from the table.** Limits are named only from the
+  account's own readings. Providers change them without notice.
+- **A larger-limit statement** is held for an exact pair of plans and one limit, with the address of
+  the provider's page and the date it was read. Without one, the general wording is used.
+- **A price that cannot be tied to the provider's own field values stays empty.** That plan is
+  named, not priced.
+- **The table carries a version and a checked date,** shown under `Why this conclusion?`. A test
+  fails when the date is more than 90 days old, as for prices.
 
 ### What the plan check never does
 
-- Give one overall verdict, or rank the two answers.
-- Say that a plan fits, or that a smaller one would have.
-- Advise across tools (close to the limit on one, idle on the other).
-- Compare with a plan of another provider, or with paying by the token.
-- Use the estimated token value as a cost. It may appear as the existing labelled figure and is
-  never set against a plan's price.
-- Fill a gap in the record with an assumption.
+- Promise an outcome: that a plan would be enough, or that money would be saved.
+- Say how much work an allowance is, or how much work was lost.
+- Name who reset a limit, or what stopped access, without a reading that shows it.
+- Advise across tools, or compare with a plan of another provider or with paying by the token.
+- Use the estimated token value as a cost.
+- Send a request, change a plan, or put Kvotar's own opinion in the developer's message.
+- Fill a gap in the record with an assumption. The one assumption it makes, that a monthly limit
+  is personal, is shown and can be corrected.
 
 ## How it lands
 
-One issue, one branch, one pull request. The branch carries this page and the code, and merges
+One branch, one pull request, and no issue: it is the maintainer's own work. The branch carries this page and the code, and merges
 when both parts below are built, so the main branch never holds half of this work. A release
 follows the merge. The main branch is merged into the branch while the work runs.
 
 | Part | Contains | Pages it rewrites |
 |---|---|---|
-| **A. The stop record and the answer** | The stop table, the kept usage credits and the plan fields kept as read (one migration), the state engine's write, the popover card, Hard blocks reading the record, the answer on its rows and in the consequence card | This page (the first three parts); [state](state.md), [storage](storage.md), [popover](popover.md), [History window](history.md), [notifications](notifications.md) (the Known-gaps row on the switch) |
-| **B. Past readings and the plan check** | The two imports and their table (one migration), the fold reading past readings, the plan table and its tests, the Plan check mode with its two answers, the coverage line and the held-back question | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [estimated value](estimated-value.md) (the footer) |
+| **A. The stop record** | The stop table, the kept usage credits and the plan fields kept as read (one migration), the state engine's write, Hard blocks, the block count and the blocked days reading the record, the consent window's copy | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
+| **B. Past readings and the plan check** | The two imports and their table (one migration), the fold reading past readings, the plan table and its tests, the Plan check window with its conclusion, suggestion, question, comparison and request, the popover line, the count of saved resets | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
 
-A is built first, because B's facts table reads the stop record and the kept usage credits. The
+A is built first, because B's conclusion reads the stop record and the kept usage credits. The
 record itself only grows from the day the release ships.
 
 ## Left out, on purpose
@@ -488,36 +680,44 @@ record itself only grows from the day the release ships.
 - **A notification from the plan check,** or a plan check that runs in the background and speaks
   up.
 - **Importing Claude Code's refusal lines as past stops.** They exist only where a request was
-  refused, a few days in several months, and carry no reading.
-- **A period picker** for the other History modes.
-- **Asking the developer for their real price or tier.** A developer could confirm both from
-  their bill and unlock the priced rows for an unknown tier. Not in this work.
+  refused, and carry no reading.
+- **A period picker** for History.
+- **Asking the developer for their tier.** They can enter the price they pay, which does not
+  settle the tier.
+- **Counting saved resets of the 5-hour limit.**
 
 ## Rejected alternatives
 
-- **Keeping notification rows as the record of blocks,** with the answer attached to them. No
-  migration for the record, but a stop is still lost while the switch is off, a Spend control
-  stop is never recorded, and the rows are deleted after 90 days.
-- **Answer buttons on the Over quota banner.** More answers collected, but the question arrives
-  before the developer knows the answer, and it would end the one-action rule for notifications.
+- **Keeping notification rows as the record of blocks.** No migration for the record, but a stop is
+  still lost while the switch is off, a Spend control stop is never recorded, and the rows are
+  deleted after 90 days.
+- **A card after every stop,** asking whether the developer waited, switched tools or was blocked
+  (agreed 2026-12-04, dropped 2026-12-15). See Decided 2. What is given up: a record of what
+  happened after each stop.
+- **Answer buttons on the Over quota banner.** The question arrives before the developer knows the
+  answer, and it would end the one-action rule for notifications.
 - **Deriving blocked time from the time to reset,** or guessing an answer from local activity.
   The first overstates it; the second claims to know what the developer did.
 - **Writing past readings into the polled series.** One table would then hold two kinds of
   evidence, and every reader would have to tell them apart.
 - **A plan check from money facts only.** It would say nothing about the limits, which are the
   reason most developers look.
-- **A plan check that scales by an assumed ratio** where the provider publishes none.
-- **One verdict per tool, the first rule that matches.** Simple to read, but a developer who was
-  stopped and also overpaid in usage credits would see only one of the two, and the catch-all
-  `This plan fits what was recorded` turned a thin record into a claim.
-- **A verdict that a smaller plan would likely have fit.** Low readings do not show room to
-  spare: the developer may have paced their work, a partly seen window can hide its peak, and
-  the smaller plan may charge for a model this one includes.
-- **A verdict `You use nearly all of this plan` at a fixed percent.** The count of weeks that
-  came close says the same without drawing a conclusion from it.
+- **Two answers side by side and no overall verdict** (agreed 2026-12-06, replaced). Every line
+  was safe, and the developer still had to work out what it meant. What it protected is kept: a
+  conclusion counts only its own limit, and credit spend shows beside it as figures.
+- **A catch-all verdict for a thin record.** The first two weeks say it is too early, and a
+  missing reading never counts as room.
+- **Saying that a smaller plan would have fit,** or scaling percentages to another plan by a
+  published ratio. Low readings may be paced work, and a partly seen week can hide its peak. The
+  price and the risk are shown instead.
+- **A strength label on each suggestion** (`Worth a look`, `Kvotar suggests`). It added words and
+  no information the developer could act on.
+- **Asking first whether a monthly limit is personal.** It put a question before every request.
+  The assumption is shown, and corrected in one click.
+- **Naming the provider or the developer behind every early reset.** The readings do not show it.
 - **Counting Kvotar's own low-quota notifications as evidence of holding back.** They depend on
   settings and pace rules, and a notification says nothing about work not done.
-- **Asking the held-back question every week,** by a card or a notification. It interrupts, and
+- **Asking the question about work every week,** by a card or a notification. It interrupts, and
   it misses the developer who budgets by other means.
 - **Stating that the next plan up would have cost less.** The price difference is known; whether
   the larger plan would have covered the work is not.
@@ -529,16 +729,23 @@ Everything on this page is a gap until the branch merges.
 | Gap | Today | Proposed |
 |---|---|---|
 | No independent record of stops | A block is an `over_quota` notification row; none is written with the group off, and Spend control never is | Part A (Decided 1) |
-| Nobody is asked what happened | No answer exists | Part A (Decided 2) |
 | Usage credits spent are not kept | The figure is in rows deleted after two hours | Part A (Decided 5) |
 | Codex's past limit readings are not read | The parser takes token counts from those lines and ignores the limits beside them | Part B (Decided 4) |
 | The Claude desktop app's past readings are not read | The file is not opened | Part B (Decided 4) |
 | Placing a reading that has no reset time | No rule has been tried on real data | Before Part B is built, replay the placement over the maintainer's own file against the windows Kvotar recorded for the same days; if it cannot be placed reliably, the readings show as points and enter no window |
-| No plan check, no plan table | History makes no claim about plans | Part B (Decided 3, 6, 7) |
+| No plan check, no plan table | History makes no claim about plans | Part B (Decided 3, 6, 7, 9) |
 | The plan is kept as a reduced word | The Claude adapter stores `max` for every tier whose name contains it and keeps no seat kind; an hour keeps one plan word | Part A keeps the provider's fields as read, with their source (Decided 8) |
 | Two sources can name different plans | One of them is stored, and a run of such hours is recorded as plan changes | Part A keeps both names; the plan check treats those hours as unknown (Decided 8) |
-| The thresholds are untested | Starting values | Before the branch merges, replay the pattern rules over the maintainer's own database and one fixture per line; report how often each line would have shown, and settle windows against 28 days (Questions for owner, item 1) |
-| The published prices and ratios are unverified | The table does not exist | Part B fills it from the providers' pages on the day, with each address and date in the row; a row that cannot be tied to the provider's field values stays empty |
+| The thresholds are untested | Starting values | Part B carries synthetic fixtures: one for each conclusion, and one for each collision this page settles (a short stop against `No recurring pattern yet`, 100 % and a rescue in one week, two partly watched weeks, credits stopping and resuming in one stop, a raised monthly limit, a model at 40 % against room to spare, imported readings in the week of installation). The maintainer settles the values in Questions for owner, item 1, before the branch merges |
+| The saved-reset count around a reset is not reliable | The web source's count is stored with each reading and kept hourly; the app-server source sends it and Kvotar does not decode it ([Codex account](codex-account.md#known-gaps)) | Part B decodes it, and keeps the count read on each side of a reset (Decided 10) |
+| A reset that keeps its deadline is not recorded | An early reset is recorded only when the deadline moves | Part B records a fall of the used percent under the same deadline as well |
+| A weekly limit without a 5-hour limit has gaps in its series | A reading with no primary window writes no row to the quota series | Part A keeps the weekly reading on its own |
+| Nothing recognises a settled change in an account's limits | Plan names trading places are recognised; limits appearing or going are only logged | Part B adds the 24-hour rule ([The plan on record](#the-plan-on-record)) |
+| Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
+| Compressed Codex logs | Read on the main branch since 2026-12-12 (#43); this branch does not have that merge yet | Merge the main branch before Part B's Codex import is built |
+| OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); whether that total is the week's final percent used is unchecked | Before Part B, check it on fixtures. If it is, a saved week may mark a Codex weekly window seen to the end; if not, it stays out of the plan check |
+| Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
+| The published prices are unverified | The table does not exist | Part B fills it from the providers' pages on the day, with each address and date in the row; a row that cannot be tied to the provider's field values stays empty |
 
 ## Code and tests
 

@@ -34,9 +34,10 @@ gaps* below name the change.
 
 2. **Kvotar keeps its own record of stops, and a plan check is in scope.** A block is recorded
    whenever a tool enters Over quota **or** Spend control, in a record no notification switch
-   touches; *Hard blocks* will read it, and the developer can say what happened next. A fifth
-   mode, *Plan check*, answers from the developer's own record whether limits got in the way and
-   what the plan cost; it reopens the plan-right-sizing entry under *Rejected alternatives*. The
+   touches; *Hard blocks* will read it. A separate
+   *Plan check* window (not a mode of this one; ruled 2026-12-12) gives one conclusion per tool from
+   the developer's own record and suggests at most one next step; it reopens the plan-right-sizing entry
+   under *Rejected alternatives*. The
    rules are on [stops, past readings and the plan check](stops-and-plan-check.md). Until that
    work lands, everything below describes today's behavior.
 
@@ -905,7 +906,7 @@ recorded account changes. It is context near an event, never a claimed cause.
 - **A Summary dashboard as the default mode.** Its best conclusions sat below raw rows; the
   recap answers one question instead.
 - **Current-week content, recap notifications, plan-right-sizing or provider-shrink claims** from
-  utilization outcomes. (Plan-right-sizing was reopened on 2026-12-04 for the *Plan check* mode
+  utilization outcomes. (Plan-right-sizing was reopened on 2026-12-04 for the separate *Plan check* window
   only, inside the limits on [stops, past readings and the plan check](stops-and-plan-check.md#the-plan-check);
   the recap and the other modes still make no such claim.)
 - **Quota outcomes as a grain of Explore usage**, a row ledger as the main quota view, side-by-side
@@ -935,7 +936,6 @@ recorded account changes. It is context near an event, never a claimed cause.
 | Gap | Today | Proposed fix |
 |---|---|---|
 | Hard blocks depend on a notification switch | With Over quota notifications off, no block is recorded and History says there were none; the coverage note says so, but nothing records the blocks | Read the stop record instead (Decided 2; [stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)) |
-| No Plan check mode | History has four modes and makes no claim about plans | Add the fifth mode (Decided 2; [the plan check](stops-and-plan-check.md#the-plan-check)) |
 | A weekly block may show the wrong reset (until verified) | `limitBlock` reads `primaryResetsAtLast` only, and the row's window key is built from the primary window, so a block driven by a spent weekly probably shows the five-hour reset as its lockout end. Unverified | Build a fixture of a block driven by a spent weekly; if confirmed, take the reset of the limit that caused the block |
 | Stale "Summary · All" comments | `HistoryWindowController.show`, the History block in `AppDelegate`, `AppViewModel.onOpenHistory` and the `HistoryViewModelSelectionTests` header still say an ordinary open lands on Summary · All; it lands on Weekly recap. `HistoryExperience.AllowancePanel` still names a Summary title | Fix with the next change to each file |
 | Dead `HistoryDisplay` helpers | `footer` (the old `evidence from <date>` footer), `changeFootnote` with `providerCutSentence`, `projectRows` and the private `work` have no caller; `ToolReport.evidenceFrom` is read only by the dead `footer`, tests and previews | Delete the helpers; then keep or drop `evidenceFrom` |
