@@ -555,17 +555,21 @@ public actor StateEngine {
         //    is what gives the Claude Team/Enterprise spend limit a state at all — that adapter
         //    never sets `spendControlReached`, so the card read "Spend limit reached" while the
         //    engine sat on rank 12 Null-window and nothing fired.
-        if snapshot.spendControlReached == true || snapshot.monthlyReached { return .spendControl }
-
+        //
         // 3. Over quota — utilization ≥ 100% or an observed hard block. The Claude usage endpoint
         //    caps `utilization` at exactly 100.0 (never above — real-data finding 2026-07-05), so a
         //    fully-spent window reports 100, not >100; a strict `>` never fired here in production.
         //    **The secondary counts too since STEP_193** (REV-96 §3.1): a spent weekly stops the
         //    account, and before this it rendered amber Weekly-elevated unless the provider
         //    happened to raise a flag.
-        if let util, util >= Self.overQuotaUtil { return .overQuota }
-        if let weekly = snapshot.secondaryUsedPct, weekly >= Self.overQuotaUtil { return .overQuota }
-        if snapshot.rateLimitReached == true { return .overQuota }
+        //
+        //    Both ranks are one test, `StopObservation.hardBlock`, which the record of runs reads
+        //    for every fresh reading too, so the state and the record cannot disagree on a block.
+        switch StopObservation.hardBlock(degraded: snapshot) {
+        case .spendControl: return .spendControl
+        case .overQuota: return .overQuota
+        case nil: break
+        }
 
         // 3a. The low-allowance rule (§11.3/§13 REV-59 amendment, UI Spec D-60/D-64): with no burn
         //     and no runway, state comes from the used percentage alone. Sits *below* the two

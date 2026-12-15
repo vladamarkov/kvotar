@@ -2302,7 +2302,10 @@ final class PollCoordinator {
             // newer activity exists (any would have created an active window), so the open-ended
             // `since:` is uncontaminated. `offMachine.record` below deliberately keeps the original
             // (nil) `windowStart` — its null-window path already returns the last window's share.
-            let now = clock()
+            // One instant for the poll: an arrival already wrote the reading with its own clock
+            // reading, and the evaluation judges the reading by that same instant, so a reset passing
+            // between two clocks cannot make the state and the stored record disagree.
+            let now = arrivalWrittenAt ?? clock()
             // Rank 6's input (STEP_189): the rise between the last two polls, valid only while
             // they are close together and recent. Computed here rather than beside `shortDelta`
             // above because its recency half is measured against this evaluation's own clock.

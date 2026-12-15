@@ -600,6 +600,29 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertTrue(presenter.presented.contains(.overQuota), "\(presenter.presented)")
     }
 
+    /// An arrival writes the reading with its own clock reading; the evaluation judges the reading
+    /// by that same instant. Here the primary's reset passes between the write and the later clock
+    /// reading: with two instants the state would read the window as expired while the stored
+    /// reading was written at a moment it was spent.
+    func testArrivalEvaluatesAtTheInstantItWasWritten() async throws {
+        let written = Date().addingTimeInterval(-600)
+        let later = written.addingTimeInterval(180)
+        var reads = 0
+        coordinator.clock = {
+            reads += 1
+            return reads == 1 ? written : later
+        }
+        var inputs: StateInputs?
+        coordinator.onStateInputsForTesting = { inputs = $0 }
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true, resetsAt: written.addingTimeInterval(30)))
+        coordinator.onStateInputsForTesting = nil
+        XCTAssertEqual(inputs?.now, written)
+        let polledAt = try await count("SELECT MAX(polled_at) FROM poll_snapshots")
+        XCTAssertEqual(polledAt, Int(written.timeIntervalSince1970))
+        XCTAssertEqual(StateEngine.classify(try XCTUnwrap(inputs), isStale: false), .overQuota)
+    }
+
     /// Every row a poll writes for an identified account names it.
     func testNewRowsCarryTheirAccount() async throws {
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
