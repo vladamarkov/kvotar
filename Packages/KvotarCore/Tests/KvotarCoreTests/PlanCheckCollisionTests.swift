@@ -288,6 +288,35 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         let found = try await check()
         XCTAssertNotEqual(found.conclusion.rule, 5)
         XCTAssertNotEqual(found.conclusion.rule, 12)
+        // Its run-outs still stand against room to spare and a smaller plan.
+        XCTAssertNotEqual(found.conclusion.rule, 11)
+        if case .compare(let comparison) = found.action {
+            XCTAssertFalse(comparison.options.contains { if case .smaller = $0 { return true }; return false })
+        }
+    }
+
+    /// A ran out twice; B, never read before, was full at the second hit. B's change is open, but
+    /// it was full: no room, and no other model to switch to.
+    func testAModelFirstReadFullAtAHitIsNoRoom() async throws {
+        let second = end - 2 * hour
+        try await history(to: end, models: { t in
+            [M(key: "m1", used: 10, reset: self.weeklyReset(t))]
+                + (t >= second ? [M(key: "m2", used: 100, reset: self.weeklyReset(t))] : [])
+        })
+        for at in [deadline(week: 1) - hour, second] {
+            let d = weeklyReset(at)
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(10, d),
+                                  models: [M(key: "m1", used: 100, reset: d)]
+                                      + (at == second ? [M(key: "m2", used: 100, reset: d)] : []),
+                                  at: at), at: at)
+        }
+        let found = try await check()
+        XCTAssertNotNil(found.plan.modelPending[PlanCheckLimit(slot: "secondary", model: "m2", seconds: 604_800)])
+        XCTAssertEqual(found.conclusion, .modelKeepsRunningOut(model: "m1", weeks: 2))
+        XCTAssertEqual(found.evidence.otherLimitsHadRoom, false)
+        if case .compare(let comparison) = found.action {
+            XCTAssertFalse(comparison.options.contains(.otherModel("m1")))
+        }
     }
 
     /// A model's limit gone for six hours: its run-outs still make rule 5, with nothing

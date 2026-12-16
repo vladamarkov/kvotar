@@ -353,6 +353,14 @@ final class LimitWeeksTests: PlanCheckTestCase {
         XCTAssertEqual(early.map(\.rescue), [nil])
     }
 
+    /// A model that fell with the weekly limit rules out proof, also once the model is gone
+    /// for good and starts again.
+    func testAModelFallStillCountsAfterTheModelIsGone() async throws {
+        let found = try await pair("model-gone", after: [(8 * day, 5), (9 * day + hour, 6)], model: true)
+        XCTAssertEqual(found.map(\.savedReset), [.unknown])
+        XCTAssertEqual(found.first?.fellWith.count, 2)
+    }
+
     func testTheRescueTest() async throws {
         var found = try await pair("at-90", before: 90)
         XCTAssertEqual(found.map(\.rescue), [.proven])

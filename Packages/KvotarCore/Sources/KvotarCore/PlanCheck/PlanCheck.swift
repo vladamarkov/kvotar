@@ -419,7 +419,7 @@ public enum PlanCheck {
 
         /// The model weekly limits, each with its last four weeks.
         var modelRecent: [(PlanCheckLimit, [LimitWeeks.LimitWeek])] {
-            weeks.limits.filter { !$0.id.isAccount && $0.id.isWeekly }
+            weeks.counting.filter { $0.id.isWeekly }
                 .map { ($0.id, Self.recentFour($0.weeks)) }
         }
 
@@ -439,7 +439,7 @@ public enum PlanCheck {
         /// weeks, two or more, the first by key on a tie; with the run-outs those weeks count.
         var modelWinner: (limit: PlanCheckLimit, weeks: Int, hits: [LimitWeeks.Point])? {
             var best: (limit: PlanCheckLimit, weeks: Int, hits: [LimitWeeks.Point])?
-            for limit in weeks.limits where !limit.id.isAccount && limit.id.isWeekly {
+            for limit in weeks.counting where limit.id.isWeekly {
                 let ran = Self.recentFour(limit.weeks).filter { $0.mark == .ranOut }
                 guard ran.count >= PlanCheckRules.recurringWeeks,
                       ran.count > (best?.weeks ?? 0) else { continue }

@@ -13,8 +13,9 @@ import Foundation
 ///   time and has a usable point: the high bound, for a peak and for a sum.
 ///
 /// Only runs that count on the plan on record are read: after counting starts, before a pending
-/// change, and not in a disputed hour; a model's limit also only after its own start and before
-/// its own open change.
+/// change, and not in a disputed hour. That one record is what every rule reads; a model's own
+/// restart (after its limit settled new or gone, or while that change is open) applies only to
+/// counting that model's own weeks and hits, in `counting`.
 public struct LimitWeeks: Sendable, Equatable {
 
     /// One end of one run, for one limit.
@@ -159,7 +160,11 @@ public struct LimitWeeks: Sendable, Equatable {
         public let rescue: Rescue?
     }
 
+    /// Every limit read on the counted plan: falls, coverage and the other limits' room.
     public let limits: [Limit]
+    /// The model limits for counting their own weeks and hits: from their own start, before
+    /// their own open change. Equal to the entry in `limits` where nothing restarted.
+    public let counting: [Limit]
     public let earlyResets: [EarlyReset]
     /// The account's weeks: Claude's provider weeks of the weekly limit, else 7-day stretches back
     /// from the time of asking. Newest first.
@@ -205,7 +210,7 @@ public struct LimitWeeks: Sendable, Equatable {
             var here = Set<PlanCheckLimit>()
             for limit in run.limits {
                 let id = PlanCheckLimit(limit)
-                guard record.counts(run.firstAt, limit: id), here.insert(id).inserted else { continue }
+                guard here.insert(id).inserted else { continue }
                 if pointsOf[id] == nil { order.append(id) }
                 pointsOf[id, default: []].append(Point(
                     at: run.firstAt, percent: limit.first.percent, reset: limit.first.reset,
@@ -226,8 +231,7 @@ public struct LimitWeeks: Sendable, Equatable {
 
         let early = earlyResets(series: series, order: order, runs: runs, record: record,
                                 table: table)
-        let limits = order.sorted().map { id -> Limit in
-            let s = series[id]!
+        let build = { (id: PlanCheckLimit, s: Series) -> Limit in
             let own = id.isWeekly && tool == .claude ? grid(series: s, tool: tool, now: now)
                 : accountWeeks
             let ownEarly = early.filter { $0.limit == id }
@@ -243,7 +247,15 @@ public struct LimitWeeks: Sendable, Equatable {
                          onAccountWeeks: own == accountWeeks ? weeks : cut(accountWeeks),
                          runOutPoints: s.runOuts, points: s.points)
         }
-        return LimitWeeks(limits: limits, earlyResets: early, accountWeeks: accountWeeks)
+        let limits = order.sorted().map { build($0, series[$0]!) }
+        let counting = limits.compactMap { limit -> Limit? in
+            guard !limit.id.isAccount else { return nil }
+            let own = limit.points.filter { record.counts(runs[$0.run].firstAt, limit: limit.id) }
+            if own.count == limit.points.count { return limit }
+            return own.isEmpty ? nil : build(limit.id, Series(id: limit.id, points: own))
+        }
+        return LimitWeeks(limits: limits, counting: counting, earlyResets: early,
+                          accountWeeks: accountWeeks)
     }
 
     /// Claude's provider weeks for a weekly limit: its last known reset, moved on by 7 days past
