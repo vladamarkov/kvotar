@@ -528,8 +528,10 @@ synthetic states through the `KVOTAR_PLAN_CHECK_FIXTURE` diagnostics switch
 ### Where it lives
 
 A window of its own, titled **`Plan check`**, 640 × 660 points, at least 460 × 420. One tool at a
-time, for the account the popover shows: with two tools a `Claude | Codex` switch (spoken `Tool`)
-picks the panel; with one there is no switch. There is no menu item for it. It follows the History window's rules for a window that opens and lives
+time, for the account the popover shows: it offers the same tools as the popover's tabs, and with
+two a `Claude | Codex` switch (spoken `Tool`) picks the panel; with one there is no switch. A tool
+offered before its first reading says `No readings of Codex yet.`, and the window stays on it when
+the reading comes. There is no menu item for it. It follows the History window's rules for a window that opens and lives
 ([History window](history.md#opening-and-living)) and shares none of its modes or layout.
 
 It opens from a `Plan check ›` link beside the popover's History footer, and from the
@@ -1045,7 +1047,9 @@ Built (step 4), as ruled on 2026-12-16 (ruling 5 replaced the return with a new 
   the line is not closed. Nothing else decides. So there is no line under an early look, for room to
   spare on a company seat, or with only the plain `Compare plans` link. Where the developer pays,
   room to spare has a comparison, and so a line.
-- **Not drawn** while the popover shows another account than the one the line was read for, after
+- **Not drawn** while the popover shows another account than the one the line was read for, or
+  while the quota on screen is still the previous account's after a switch (as for the day
+  report), after
   a failed read past the result's own `recheckAt`, or under a forced menu-bar fixture.
 - **Copy.** The heading without its full stop and ` ›`: `Your 5-hour limit keeps running out ›`.
   While new requests are blocked it reads `Review access options ›`, because the block is already
@@ -1058,7 +1062,8 @@ Built (step 4), as ruled on 2026-12-16 (ruling 5 replaced the return with a new 
   switch in between never shows the other account's conclusion.
 - **The close mark hides the line only.** The suggestion and `Not now` stay as they were. It is
   saved at once, with the latest stop's first run id, in the same `plan_check.…` value
-  ([storage](storage.md)); if the save fails the line comes back. It stays hidden across launches.
+  ([storage](storage.md)); if the save fails the line comes back. Nothing about it is said in the
+  window, not even when the read after it fails. It stays hidden across launches.
 - **It returns** with a stop recorded after the one it knew (the first stop ever, if it knew none),
   or seven days after it was closed. Nothing else brings it back: not opening the window, not a
   deadline, not another conclusion and back. Run ids give the order, so two stops in one second or
@@ -1202,6 +1207,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Gap | Today | Proposed |
 |---|---|---|
 | Placing a reading that has no reset time | The Claude desktop app's readings have no reset, so no window follows from them | Accepted: shown as points, placed in no window |
+| A background read holds the store | One read runs on the store's actor and reads and decodes every run at once. With 6,650 synthetic runs in a release build, a poll write that arrived during it waited about 0.1 s (0.4–1.8 ms alone), and a quit-event write the same, within its two-second allowance. Nothing on the main thread waits | Accepted for now. Measure overlapping store calls if histories grow; then move the long read to a pool read that releases the actor |
 | Readings of an account not identified | Codex did not say whose readings these are, so they may cover more than one sign-in | Accepted: the window says so, and a request leaves the readings unticked |
 | The thresholds are starting values | Synthetic fixtures are built: one for each conclusion, matching and just missing, and one for each collision this page settles (`PlanCheckTests`, `PlanCheckCollisionTests`) | The maintainer settles the values in Questions for owner, item 1, before the branch merges |
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
@@ -1246,6 +1252,7 @@ Part B, step 3, the window:
   never a hand-made result) and `PlanCheckPreviews.swift`.
 - The reader, in `PlanCheckViewModel`: one for each tool. Every reason to read asks through one
   door: a committed run write, open and focus, an account change, a past-readings import, a wake,
+  the clock or time zone being changed,
   a saved choice, opening a request, a deadline. At most one read runs, with one mark to read once
   more; it reads with the window closed too, for the popover line. One timer, set only when reading ends: the panel's
   `recheckAt` (a second past each edge, and the live monthly balance's ten minutes), used once (a
@@ -1253,7 +1260,8 @@ Part B, step 3, the window:
   read is read once more at once); after
   a failed read, again after a minute, then every ten, or sooner where a kept panel expires. One
   full read of about 6,700 runs took 0.23 s in a release build, so reads after run writes are
-  limited to one a minute for each tool, the last one always made, except while a request preview
+  limited to one a minute for each tool, the last one always made (a clock set back counts the
+  last read as a minute old, so a correction never stretches the wait), except while a request preview
   is open; opening one reads at once. Time comes from `PlanCheckClock`, a manual one in tests.
 - App: `PlanCheckWindowController.swift`, `PlanCheckKeyRule.swift`, `PlanCheckRefresher.swift` (the
   app's events, passed to the reader). In a Debug build only, `KVOTAR_PLAN_CHECK_FIXTURE=<name>`

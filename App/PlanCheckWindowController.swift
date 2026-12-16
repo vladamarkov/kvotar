@@ -29,6 +29,11 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
 
     var windowForTesting: NSWindow? { window }
 
+    /// The tools the window offers: the popover's tabs, and any tool with a live account.
+    static func tools(live: [Tool: AccountKey], detected: [Tool]) -> [Tool] {
+        Tool.allCases.filter { live[$0] != nil || detected.contains($0) }
+    }
+
     func show(tool: Tool? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window

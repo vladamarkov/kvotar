@@ -49,14 +49,22 @@ final class PlanCheckLineTests: PlanCheckRuleTestCase {
         XCTAssertTrue(PlanCheckLine.visible(found, now: date(edge + minute)), "a minute past")
     }
 
-    /// The reader looks again when the 24 hours are up, so the line needs no other clock.
+    /// The reader looks again when the 24 hours are up, so the line needs no other clock. Nothing
+    /// is blocked, so that deadline is the first-day one and no other.
     func testTheReadLooksAgainAtTwentyFourHours() async throws {
         let seat = account("again")
         let first = end - 22 * hour
         try await history(from: first, to: end, plan: "team", account: seat)
-        try await blocked(seat, from: end + hour, to: end + hour + 5 * minute)
-        let found = try await check(seat, asOf: end + hour + 5 * minute)
-        XCTAssertLessThanOrEqual(found.recheckAt, date(first + 24 * hour))
+        // Ten minutes short, so the hourly look comes after the edge.
+        let asked = first + 24 * hour - 10 * minute
+        var found = try await check(seat, asOf: asked, answer: .often)
+        XCTAssertEqual(found.conclusion, .tightForYou)
+        guard case .request = found.action else { return XCTFail("\(found.action)") }
+        XCTAssertNil(found.block)
+        XCTAssertFalse(PlanCheckLine.visible(found, now: date(asked)))
+        XCTAssertEqual(found.recheckAt, date(first + 24 * hour))
+        found = try await check(seat, asOf: first + 24 * hour, answer: .often)
+        XCTAssertTrue(PlanCheckLine.visible(found, now: date(first + 24 * hour)))
     }
 
     /// No suggestion, no line: a company seat with room, `Never`, `Not now`, a plain link.

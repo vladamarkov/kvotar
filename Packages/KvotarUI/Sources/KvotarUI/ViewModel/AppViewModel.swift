@@ -646,7 +646,9 @@ public final class AppViewModel: ObservableObject {
     /// The line drawn under `tool`'s tab: only for the account the display belongs to, and never
     /// while a forced menu-bar fixture stands in for the readings.
     public func planCheckLine(_ tool: Tool) -> PlanCheckPopoverLine? {
-        guard forcedFixtures[tool] == nil, let line = planCheckLines[tool],
+        // Like the day report: while the quota on screen is still the previous account's, the
+        // new account's advice waits for its own quota.
+        guard forcedFixtures[tool] == nil, renderIsCurrentAccount(tool), let line = planCheckLines[tool],
               let account = accountKeys[tool], line.account == account else { return nil }
         return line
     }

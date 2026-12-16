@@ -336,13 +336,15 @@ public enum PlanCheckFixtures {
                         at: a + 2 * minute)
             codex.weeklyRunOut(before: deadline(week: 0))
             return make(codex)
-        case "model", "model-once":
-            let fullBefore = name == "model" ? [deadline(week: 0), deadline(week: 1)] : [deadline(week: 2)]
-            codex.history(models: { t in [("Fable", L(10, codex.weeklyReset(t)))] })
+        case "model", "model-once", "model-long-name":
+            // `model-long-name`: the popover line's longest picture; not in `names`.
+            let fullBefore = name == "model-once" ? [deadline(week: 2)] : [deadline(week: 0), deadline(week: 1)]
+            let model = name == "model-long-name" ? "GPT-5.3-Codex-Spark" : "Fable"
+            codex.history(models: { t in [(model, L(10, codex.weeklyReset(t)))] })
             for d in fullBefore {
                 let t = d - hour
                 codex.write(codex.codex(five: L(5, t + 5 * hour), weekly: L(10, d),
-                                        models: [("Fable", L(100, d))], at: t), at: t)
+                                        models: [(model, L(100, d))], at: t), at: t)
             }
             return make(codex)
         case "blocked-now":

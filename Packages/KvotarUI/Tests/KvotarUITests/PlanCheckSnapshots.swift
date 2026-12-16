@@ -177,9 +177,9 @@ final class PlanCheckSnapshots: XCTestCase {
         case "line-long-model-name":
             vm.activeTab = .codex
             vm.codexState = sparkState()
-            vm.setPlanCheckLines([.codex: .init(
-                tool: .codex, account: codex, text: "Your GPT-5.3-Codex-Spark weekly limit keeps running out ›",
-                spoken: "Your GPT-5.3-Codex-Spark weekly limit keeps running out")])
+            let long = try line("model-long-name", .codex, codex)
+            XCTAssertEqual(long.text, "Your GPT-5.3-Codex-Spark weekly limit keeps running out ›", "the rules' words")
+            vm.setPlanCheckLines([.codex: long])
             if let header = vm.codexState.header { vm.togglePinnedCard(ExplanationTarget(header.heroExplanation)) }
             maxHeight = 420
         case "no-line-footer":
@@ -193,28 +193,42 @@ final class PlanCheckSnapshots: XCTestCase {
     static let popoverPictures = ["line-claude", "line-under-advice", "line-block", "line-long-model-name",
                                   "no-line-footer"]
 
+    /// Each picture with a line differs from the same popover without it, so the line is drawn;
+    /// `no-line-footer` has none to take away.
     func testThePopoverLineDraws() throws {
+        func draw(_ vm: AppViewModel, maxHeight: CGFloat?, dark: Bool) throws -> NSBitmapImageRep {
+            vm.popoverMaxHeight = maxHeight
+            let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
+            hosting.frame = NSRect(x: 0, y: 0, width: 340, height: 900)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered,
+                                  defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = hosting
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            hosting.frame.size.height = max(hosting.fittingSize.height, 200)
+            window.setContentSize(hosting.frame.size)
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            defer { window.contentView = nil }
+            let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            return rep
+        }
+        func bytes(_ rep: NSBitmapImageRep) -> Data { Data(bytes: rep.bitmapData!, count: rep.bytesPerPlane) }
         for name in Self.popoverPictures {
             for dark in [false, true] {
                 let (vm, maxHeight) = try popover(name)
-                vm.popoverMaxHeight = maxHeight
-                let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
-                hosting.frame = NSRect(x: 0, y: 0, width: 340, height: 900)
-                let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered,
-                                      defer: false)
-                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                window.contentView = hosting
-                window.layoutIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.35))
-                hosting.frame.size.height = max(hosting.fittingSize.height, 200)
-                window.setContentSize(hosting.frame.size)
-                window.layoutIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-                defer { window.contentView = nil }
-                let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds), name)
-                hosting.cacheDisplay(in: hosting.bounds, to: rep)
+                let rep = try draw(vm, maxHeight: maxHeight, dark: dark)
+                let (bare, _) = try popover(name)
+                bare.setPlanCheckLines([:])
+                let without = try draw(bare, maxHeight: maxHeight, dark: dark)
+                if name == "no-line-footer" {
+                    XCTAssertEqual(bytes(rep), bytes(without), name)
+                } else {
+                    XCTAssertNotEqual(bytes(rep), bytes(without), "\(name): the line is drawn")
+                }
                 let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]), name)
-                XCTAssertGreaterThan(png.count, 1_000, name)
                 if let outDir {
                     try png.write(to: URL(fileURLWithPath: outDir)
                         .appendingPathComponent("popover-\(name)-\(dark ? "dark" : "light").png"))

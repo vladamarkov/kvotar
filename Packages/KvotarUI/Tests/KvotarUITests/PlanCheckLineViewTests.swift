@@ -218,6 +218,38 @@ final class PlanCheckLineViewTests: XCTestCase {
         XCTAssertNil(model.planCheckLine(.claude), "a forced menu-bar fixture")
     }
 
+    /// After a switch to B, B's line waits for B's quota, like the day report: A's quota, live or
+    /// kept from before, never has B's advice under it.
+    func testTheLineWaitsForItsQuota() {
+        let a = AccountKey(rawValue: "claude:synthetic-a")
+        let b = AccountKey(rawValue: "claude:synthetic-b")
+        func keyed(_ key: AccountKey) -> QuotaSnapshot {
+            QuotaSnapshot(tool: .claude, primaryUsedPct: 11, primaryResetsAt: now.addingTimeInterval(2 * 3600),
+                          primaryWindowSeconds: 18_000, secondaryUsedPct: 40,
+                          secondaryResetsAt: now.addingTimeInterval(5 * 86_400), rateLimitReached: false,
+                          extraUsage: .disabled, source: .oauth, planType: "max", accountKey: key)
+        }
+        let forecast = Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: 400, burnRatePerMin: 0.04,
+                                isEstimate: false, pollCount: 10)
+        let bLine = PlanCheckPopoverLine(tool: .claude, account: b, text: line.text, spoken: line.spoken)
+        for cached in [false, true] {
+            let vm = AppViewModel()
+            vm.forcedFixtures = [:]
+            vm.setAccount(tool: .claude, account: a)
+            if cached {
+                vm.applyCached(tool: .claude, state: .healthy, snapshot: keyed(a), asOf: now.addingTimeInterval(-600),
+                               now: now)
+            } else {
+                vm.apply(tool: .claude, snapshot: keyed(a), forecast: forecast, state: .healthy, now: now)
+            }
+            vm.resetAccountDisplay(tool: .claude, account: b)
+            vm.setPlanCheckLines([.claude: bLine])
+            XCTAssertNil(vm.planCheckLine(.claude), "A's quota is on screen (cached: \(cached))")
+            vm.apply(tool: .claude, snapshot: keyed(b), forecast: forecast, state: .healthy, now: now)
+            XCTAssertEqual(vm.planCheckLine(.claude), bLine, "under B's own quota (cached: \(cached))")
+        }
+    }
+
     /// The line is not tagged for explanations: what the popover explains is the same with it,
     /// and after an answer takes it away.
     func testExplanationsAreUnchanged() throws {
@@ -229,7 +261,7 @@ final class PlanCheckLineViewTests: XCTestCase {
                 tool: .claude, primaryUsedPct: 40, primaryResetsAt: now.addingTimeInterval(2 * 3600),
                 primaryWindowSeconds: 18_000, secondaryUsedPct: 14,
                 secondaryResetsAt: now.addingTimeInterval(4 * 86_400), rateLimitReached: false,
-                extraUsage: .disabled, planType: "Pro")
+                extraUsage: .disabled, planType: "Pro", accountKey: claudeKey)
             vm.apply(tool: .claude, snapshot: snapshot,
                      forecast: Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: 150, burnRatePerMin: 0.4,
                                         isEstimate: false, pollCount: 5),
@@ -272,5 +304,85 @@ final class PlanCheckLineViewTests: XCTestCase {
         let welcome = model()
         for tool in Tool.allCases { welcome.applyUndetected(tool: tool, now: now) }
         XCTAssertFalse(try endsWithFooter(welcome), "welcome")
+    }
+
+    /// Each half of the footer is its own button: a click on the left opens History, on the right
+    /// the Plan check on the tab shown. In a popover too short for its content, both are still
+    /// there after scrolling to the end.
+    func testTheFooterHasBothActions() throws {
+        func clicks(_ x: CGFloat, maxHeight: CGFloat? = nil) throws -> (history: Int, plan: [Tool]) {
+            let vm = model()
+            vm.activeTab = .codex
+            vm.codexState = CodexDisplayState(dot: .grey, phase: .idle)
+            var history = 0
+            var plan: [Tool] = []
+            vm.onOpenHistory = { _ in history += 1 }
+            vm.onOpenPlanCheck = { plan.append($0) }
+            let hosting = NSHostingView(rootView: PopoverFooterView().environmentObject(vm)
+                .frame(width: PopoverView.width))
+            hosting.frame = NSRect(x: 0, y: 0, width: PopoverView.width, height: 40)
+            // Ordered in, so it takes clicks, but far off every screen.
+            let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = hosting
+            _ = NSApplication.shared
+            window.orderFrontRegardless()
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            defer { window.orderOut(nil) }
+            let point = NSPoint(x: x, y: 20)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            window.contentView = nil
+            return (history, plan)
+        }
+        let left = try clicks(40)
+        XCTAssertEqual(left.history, 1, "History")
+        XCTAssertEqual(left.plan, [])
+        let right = try clicks(PopoverView.width - 40)
+        XCTAssertEqual(right.history, 0)
+        XCTAssertEqual(right.plan, [.codex], "Plan check, on the tab shown")
+    }
+
+    /// In a popover too short for its content, the footer is at the end of the scroll: scrolled
+    /// there, `Plan check ›` is drawn and takes the click.
+    func testTheFooterAfterScrolling() throws {
+        let vm = model()
+        vm.popoverMaxHeight = 300
+        var plan: [Tool] = []
+        vm.onOpenPlanCheck = { plan.append($0) }
+        let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
+        hosting.frame = NSRect(x: -20_000, y: -20_000, width: PopoverView.width, height: 300)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        _ = NSApplication.shared
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        let scroll = try XCTUnwrap(scrollViews(hosting).first, "one scroll body")
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertGreaterThan(document.frame.height, scroll.contentView.bounds.height, "too short for it")
+        let end = document.isFlipped ? document.frame.height - scroll.contentView.bounds.height : 0
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: PopoverView.width - 40, y: 12), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(plan, [.claude], "the last rows are the footer, and its right half is Plan check")
     }
 }

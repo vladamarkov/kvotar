@@ -118,6 +118,16 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
     }
 
+    /// A tool offered before its account is known says so at once, without waiting for one.
+    func testAToolOfferedWithoutAnAccount() async {
+        let vm = PlanCheckViewModel(tools: [.claude], load: { _, _ in .noReadings }, save: { _, _, _ in },
+                                    copy: { _ in true })
+        vm.setTools([.claude, .codex])
+        vm.select(.codex)
+        await vm.idle(.codex)
+        XCTAssertEqual(vm.content, .noReadings("No readings of Codex yet."))
+    }
+
     // MARK: The popover line
 
     /// The line comes from the panel read for the account, with that account, and goes at once
@@ -170,7 +180,7 @@ final class PlanCheckViewModelTests: XCTestCase {
     }
 
     /// Saved, but the read after it failed: the kept panel still has the line, which stays hidden
-    /// until a later read lands.
+    /// until a later read lands, and the window says nothing about a save it didn't make.
     func testAClosedLineWaitsForARead() async throws {
         loads.current = "five-hour-you-pay"
         let vm = model()
@@ -179,6 +189,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.closeLine(.claude)
         guard case .kept = vm.content else { return XCTFail("kept: \(vm.content)") }
         XCTAssertNil(vm.lines[.claude], "the kept panel still has it; it stays hidden")
+        XCTAssertNil(vm.notice, "no Saved, but… for the close mark")
         loads.fails = false
         loads.current = "fits"
         await read(vm)
@@ -774,6 +785,22 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
         XCTAssertEqual(loads.calls, 3, "one read a minute on, for both")
         XCTAssertTrue(vm.isConfirmed)
+    }
+
+    /// A clock set back half an hour after a read doesn't hold the next run write's read for half
+    /// an hour: that read counts as a minute old.
+    func testAClockSetBackDoesNotStretchTheWait() async {
+        let vm = model()
+        vm.throttleRunWrites = true
+        await vm.idle(.claude)
+        vm.ask(.claude, .runWritten)
+        await vm.idle(.claude)
+        XCTAssertEqual(loads.calls, 2)
+        clock.jump(-1_800)
+        vm.ask(.claude, .runWritten)
+        await settle()
+        await vm.idle(.claude)
+        XCTAssertEqual(loads.calls, 3, "read at once")
     }
 
     /// Opening a request reads at once rather than after a held-back write.

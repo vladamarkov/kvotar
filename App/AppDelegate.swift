@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import ServiceManagement
 import UserNotifications
@@ -25,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The Plan check window and the one owner of its reads.
     private var planCheckWindow: PlanCheckWindowController?
     private var planCheckRefresher: PlanCheckRefresher?
+    private var planCheckToolsWatch: AnyCancellable?
     /// The quota window (REV-99 §2.1, STEP_204) — the popover's content in an `NSWindow`, so the
     /// app is findable when macOS hides the status item. One instance, created on first open.
     private var quotaWindow: QuotaWindowController?
@@ -652,7 +654,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for name in [Notification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
             calendarObservers.append(NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.coordinator?.calendarChanged() }
+                Task { @MainActor in
+                    self?.coordinator?.calendarChanged()
+                    self?.planCheckRefresher?.clockChanged()
+                }
             })
         }
         // §10.7 debug mode (STEP_17): the CLI's `debug --enable/--disable` writes the settings row
@@ -1208,7 +1213,8 @@ extension AppDelegate {
         // measured 0.23 s in a release build, over the 100 ms line: reads after poll writes wait
         // for one a minute for each tool, the last one always made.
         let viewModel = PlanCheckViewModel(
-            tools: Tool.allCases.filter { coordinator.liveAccount[$0] != nil },
+            tools: PlanCheckWindowController.tools(live: coordinator.liveAccount,
+                                                   detected: self.viewModel.detectedTools),
             load: { tool, account in
                 guard let reader, let store else { throw PlanCheckUnavailable() }
                 return try await Task.detached(priority: .utility) {
@@ -1233,13 +1239,20 @@ extension AppDelegate {
         self.viewModel.onClosePlanCheckLine = { [weak viewModel] tool in
             Task { await viewModel?.closeLine(tool) }
         }
-        for tool in Tool.allCases {
-            if let account = coordinator.liveAccount[tool] { viewModel.accountChanged(tool, to: account) }
-        }
-        coordinator.onPlanCheckAccountChanged = { [weak refresher, weak viewModel, weak coordinator] tool, account in
-            viewModel?.setTools(Tool.allCases.filter { coordinator?.liveAccount[$0] != nil || $0 == tool })
+        for tool in viewModel.tools { viewModel.accountChanged(tool, to: coordinator.liveAccount[tool]) }
+        coordinator.onPlanCheckAccountChanged = { [weak self, weak refresher, weak viewModel, weak coordinator] tool, account in
+            guard let self, let coordinator else { return }
+            viewModel?.setTools(PlanCheckWindowController.tools(
+                live: coordinator.liveAccount.merging(account.map { [tool: $0] } ?? [:]) { $1 },
+                detected: self.viewModel.detectedTools))
             refresher?.accountChanged(tool, to: account)
         }
+        // A tab that appears or goes in the popover does the same in the window.
+        planCheckToolsWatch = self.viewModel.$detectedTools.dropFirst()
+            .sink { [weak viewModel, weak coordinator] detected in
+                guard let coordinator else { return }
+                viewModel?.setTools(PlanCheckWindowController.tools(live: coordinator.liveAccount, detected: detected))
+            }
         coordinator.onPlanCheckRunWritten = { [weak refresher] tool in refresher?.runWritten(tool) }
         coordinator.onPlanCheckPastReadings = { [weak refresher] tool in refresher?.choicesChanged(tool) }
         planCheckRefresher = refresher

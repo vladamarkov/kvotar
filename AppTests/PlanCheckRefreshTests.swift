@@ -3,7 +3,7 @@ import KvotarCore
 import KvotarUI
 
 /// The app's events reach the Plan check's one reader for each tool: a committed run write, a
-/// wake, an account change, a past-readings import and the window opening. When and how often it
+/// wake, a clock change, an account change, a past-readings import and the window opening. When and how often it
 /// reads is the view model's, tested on a manual clock in `PlanCheckViewModelTests`.
 @MainActor
 final class PlanCheckRefreshTests: XCTestCase {
@@ -27,6 +27,7 @@ final class PlanCheckRefreshTests: XCTestCase {
         let events: [(String, () -> Void)] = [
             ("run write", { refresher.runWritten(.codex) }),
             ("wake", { refresher.wake() }),
+            ("clock set", { refresher.clockChanged() }),
             ("past readings", { refresher.choicesChanged(.codex) }),
             ("open", { refresher.windowOpened() }),
             ("account", { refresher.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-other")) }),

@@ -59,6 +59,37 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         controller.windowForTesting?.close()
     }
 
+    /// Codex is a tab in the popover before its first reading: `Plan check ›` on that tab opens
+    /// Codex, which says it has no readings yet, and stays on Codex when the reading comes.
+    func testATabWithoutAReadingOpensItsTool() async throws {
+        let claude = AccountKey(rawValue: "claude:synthetic-window")
+        let tools = PlanCheckWindowController.tools(live: [.claude: claude], detected: [.claude, .codex])
+        XCTAssertEqual(tools, [.claude, .codex], "the popover's tabs")
+        XCTAssertEqual(PlanCheckWindowController.tools(live: [.claude: claude], detected: [.claude]), [.claude])
+        XCTAssertEqual(PlanCheckWindowController.tools(live: [.claude: claude], detected: []), [.claude])
+
+        let script = LoadScript(.noReadings)
+        let vm = PlanCheckViewModel(tools: [.claude], load: { _, _ in try await script.load() },
+                                    save: { _, _, _ in }, copy: { _ in true })
+        vm.accountChanged(.claude, to: claude)
+        vm.setTools(tools)
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        let controller = PlanCheckWindowController(viewModel: vm, refresher: refresher, present: { _ in })
+        controller.show(tool: .codex)
+        await settle()
+        XCTAssertEqual(vm.selected, .codex)
+        XCTAssertEqual(vm.content, .noReadings("No readings of Codex yet."))
+        let before = await script.count
+
+        vm.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-window"))
+        await settle()
+        let after = await script.count
+        XCTAssertEqual(after, before + 1, "its first reading is read")
+        XCTAssertEqual(vm.selected, .codex, "and the window stays on it")
+        controller.windowForTesting?.close()
+    }
+
     func testKeysActOnlyInThisWindow() {
         typealias Rule = PlanCheckKeyRule
         XCTAssertEqual(Rule.action(key: "w", commandOnly: true, place: .window, sheetAttached: false), .close)

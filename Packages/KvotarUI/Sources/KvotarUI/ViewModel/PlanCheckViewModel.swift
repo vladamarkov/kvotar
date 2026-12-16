@@ -243,9 +243,13 @@ public final class PlanCheckViewModel: ObservableObject {
 
     // MARK: Tools and accounts
 
+    /// The tools offered, the same as the popover's tabs. One offered before its account is known
+    /// is read at once, so it says it has no readings yet rather than loading until then.
     public func setTools(_ tools: [Tool]) {
+        let added = tools.filter { !self.tools.contains($0) }
         self.tools = tools
         if !tools.contains(selected), let first = tools.first { select(first) }
+        for tool in added where accounts[tool] == nil && contents[tool] == nil { accountChanged(tool, to: nil) }
         updateLines()
     }
 
@@ -290,10 +294,13 @@ public final class PlanCheckViewModel: ObservableObject {
     /// The one door for every read.
     public func ask(_ tool: Tool, _ reason: Reason) {
         if reason != .opened { readers[tool, default: Reader()].changes += 1 }
+        // A clock set back makes the time since the last read negative: that read counts as a
+        // minute old, so a correction never stretches the wait.
         if reason == .runWritten, throttleRunWrites, !(tool == selected && sheet == .request),
-           let last = readers[tool]?.lastRunWriteRead, now().timeIntervalSince(last) < 60 {
+           let last = readers[tool]?.lastRunWriteRead, case let since = now().timeIntervalSince(last),
+           since >= 0, since < 60 {
             guard readers[tool]?.waiting == nil else { return }
-            let delay = 60 - now().timeIntervalSince(last)
+            let delay = 60 - since
             let sleep = clock.sleep
             readers[tool]?.waiting = Task { [weak self] in
                 await sleep(delay)
@@ -556,7 +563,8 @@ public final class PlanCheckViewModel: ObservableObject {
                 return false
             }
             self.readers[tool]?.changes += 1
-            self.readers[tool]?.saveToConfirm = self.readers[tool]?.changes
+            // A quiet save waits for no read in the window: a failed read after it says nothing.
+            if !quiet { self.readers[tool]?.saveToConfirm = self.readers[tool]?.changes }
             if case .closeLine = choice, self.lineClosing[tool] != nil {
                 self.lineClosing[tool] = self.readers[tool]?.changes
             }
