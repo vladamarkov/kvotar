@@ -1040,4 +1040,67 @@ final class HistoryReportReaderTests: XCTestCase {
         XCTAssertEqual(day.projects.first?.project, repo)
         XCTAssertEqual(day.projects.first?.tokens, 4_300)
     }
+
+    // MARK: - Past limit readings
+
+    /// Past readings change `pastLimits` and nothing else: the own windows, the weekly limits,
+    /// the blocks, the recap's inputs and every other field are the same with and without them,
+    /// also when a past reading joins an own window and when one ran out.
+    func testPastReadingsChangeOnlyPastLimits() async throws {
+        let account = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                            workspaceId: "workspace-synthetic-a")
+        let at = Int(now.timeIntervalSince1970) - 3 * 86_400
+        let weeklyReset = at + 4 * 86_400
+        let (reader, store) = try await makeReader([
+            event(tool: .codex, key: "past-1", model: "gpt-5.5", daysAgo: 2),
+        ])
+        for minute in stride(from: 0, to: 300, by: 20) {
+            try await store.writePoll(snapshot: QuotaSnapshot(
+                tool: .codex, primaryUsedPct: Double(minute) / 5,
+                primaryResetsAt: Date(timeIntervalSince1970: TimeInterval(at + 18_000)),
+                primaryWindowSeconds: 18_000, secondaryUsedPct: 20 + Double(minute) / 60,
+                secondaryResetsAt: Date(timeIntervalSince1970: TimeInterval(weeklyReset)),
+                secondaryWindowSeconds: 604_800, rateLimitReached: false,
+                accountKey: account),
+                now: Date(timeIntervalSince1970: TimeInterval(at + minute * 60)))
+        }
+        let without = await reader.report(now: now)
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                // One joins the own five-hour window, one the own week, one is a week of its own,
+                // one is the account's limit at 100 %.
+                for (readAt, pct, reset, width, slot) in [
+                    (at - 600, 100.0, at + 18_000, 18_000, "primary"),
+                    (at - 86_400, 12.0, weeklyReset, 604_800, "secondary"),
+                    (at - 9 * 86_400, 55.0, at - 5 * 86_400, 604_800, "secondary"),
+                    (at - 2 * 86_400, 100.0, at - 2 * 86_400 + 3_000, 18_000, "primary"),
+                ] {
+                    try db.execute(sql: """
+                        INSERT INTO past_limit_readings
+                            (tool, source, account_key, read_at, limit_key, slot, used_pct,
+                             resets_at, window_seconds)
+                        VALUES ('codex', 'codex_log', ?, ?, '', ?, ?, ?, ?)
+                        """, arguments: [account.rawValue, readAt, slot, pct, reset, width])
+                }
+            }
+        }
+        let with = await reader.report(now: now)
+
+        let before = try XCTUnwrap(without.tools.first { $0.tool == .codex })
+        let after = try XCTUnwrap(with.tools.first { $0.tool == .codex })
+        XCTAssertTrue(before.pastLimits.isEmpty)
+        XCTAssertEqual(after.pastLimits.earlier.count, 2)
+        XCTAssertEqual(after.pastLimits.windows.count, 2)
+        var compared = 0
+        for (old, new) in zip(Mirror(reflecting: before).children, Mirror(reflecting: after).children)
+        where old.label != "pastLimits" {
+            XCTAssertEqual(String(describing: old.value), String(describing: new.value),
+                           "\(old.label ?? "?") changed")
+            compared += 1
+        }
+        XCTAssertGreaterThan(compared, 20)
+        XCTAssertEqual(without.tools.first { $0.tool == .claude },
+                       with.tools.first { $0.tool == .claude })
+    }
 }

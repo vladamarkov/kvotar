@@ -451,6 +451,12 @@ public struct HistoryReport: Sendable, Equatable {
         /// False in the "account not identified" mode (Codex answers but there is no sign-in
         /// file); that history is its own.
         public let accountIdentified: Bool
+        /// What the tool recorded of this account's limits before Kvotar watched it: past
+        /// windows, earlier readings of own windows, the Claude app's readings as dots, and where
+        /// Claude's limit history starts (docs/spec/stops-and-plan-check.md, "What it feeds").
+        /// Read by Explore quota only: `quotaWindows`, `weeklyLimits` and everything built on
+        /// them stay Kvotar's own.
+        public let pastLimits: PastLimitHistory
 
         public init(tool: Tool, sessions: Int, totalTokens: Int,
                     modelTotals: [SQLiteStore.ModelTokenTotals], cacheHitRatio: Double?,
@@ -465,7 +471,8 @@ public struct HistoryReport: Sendable, Equatable {
                     quotaWindows: [QuotaWindowOutcome] = [],
                     weeklyLimits: [WeeklyLimitOutcome] = [],
                     accountIdentified: Bool = true,
-                    firstRunAt: Date? = nil) {
+                    firstRunAt: Date? = nil,
+                    pastLimits: PastLimitHistory = .empty) {
             self.tool = tool
             self.sessions = sessions
             self.totalTokens = totalTokens
@@ -488,6 +495,7 @@ public struct HistoryReport: Sendable, Equatable {
             self.weeklyLimits = weeklyLimits
             self.accountIdentified = accountIdentified
             self.firstRunAt = firstRunAt
+            self.pastLimits = pastLimits
         }
 
         /// The blocks that count: every old row, and every recorded stop with a closing in the

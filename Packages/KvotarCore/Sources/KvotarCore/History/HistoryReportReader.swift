@@ -175,6 +175,11 @@ public struct HistoryReportReader: Sendable {
             tool: tool, secondary: secondarySeries, mainWindows: quotaWindows,
             modelRows: modelLimitRows, discontinuities: quotaBreaks, now: end)
 
+        let pastLimits = await pastLimitHistory(
+            tool: tool, owner: owner, mainPoints: quotaSeries, mainWindows: quotaWindows,
+            secondaryPoints: secondarySeries, weeklyLimits: weeklyLimits,
+            tokenHistoryFrom: evidenceFrom, from: start, until: end, calendar: calendar)
+
         return HistoryReport.ToolReport(
             tool: tool, sessions: sessions,
             totalTokens: DisplayedTokens.total(modelTotals, tool: tool),
@@ -188,7 +193,42 @@ public struct HistoryReportReader: Sendable {
             workPerPercent: workPerPercent, days: days, workByHour: workByHour,
             criticalObservations: criticalObservations, modelValues: modelValues,
             quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
-            accountIdentified: owner.accountIdentified, firstRunAt: firstRunAt)
+            accountIdentified: owner.accountIdentified, firstRunAt: firstRunAt,
+            pastLimits: pastLimits)
+    }
+
+    // MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "What it feeds")
+
+    /// The past side of Explore quota for the account History shows, and nothing for another
+    /// account or for readings with no account. The import's cut is applied again with today's
+    /// cutoff, so an account first polled after the import is right by itself. A failed read
+    /// shows nothing past, and no sentence.
+    func pastLimitHistory(tool: Tool, owner: SQLiteStore.HistoryOwner,
+                          mainPoints: [QuotaSeriesPoint], mainWindows: [QuotaWindowOutcome],
+                          secondaryPoints: [QuotaSeriesPoint],
+                          weeklyLimits: [WeeklyLimitOutcome], tokenHistoryFrom: Date?,
+                          from start: Date, until end: Date,
+                          calendar: Calendar) async -> PastLimitHistory {
+        guard !owner.readsNothing, let live = owner.live,
+              let cutoffs = try? await store.pastLimitCutoffs(tool: tool),
+              let readings = try? await store.readPastLimitReadings(tool: tool, account: live)
+        else { return .empty }
+        let firstOwnRecord = cutoffs.cutoff(for: live)
+        var historyStart: Date?
+        if tool == .claude {
+            let done = try? await store.readSetting(
+                key: SQLiteStore.pastLimitsDoneKey(.claudeApp))
+            historyStart = PastLimitHistory.claudeHistoryStart(
+                importDone: done.map { $0 != nil }, hasPastRows: !readings.isEmpty,
+                tokenHistoryFrom: tokenHistoryFrom, firstOwnRecord: firstOwnRecord,
+                periodStart: start)
+        }
+        let own = PastLimitHistory.ownWindows(
+            mainPoints: mainPoints, mainWindows: mainWindows,
+            secondaryPoints: secondaryPoints, weeklyLimits: weeklyLimits)
+        return PastLimitHistory.build(
+            tool: tool, readings: readings, firstOwnRecord: firstOwnRecord, own: own,
+            from: start, until: end, calendar: calendar, historyStartsAt: historyStart)
     }
 
     // MARK: - The stop record (docs/spec/stops-and-plan-check.md, "What changes in History")
