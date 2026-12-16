@@ -572,11 +572,12 @@ Answers: *how did the provider-reported quota windows end?* Provider readings, n
   % used`, or `Main account window · % used` when widths differ or are unknown, 130 pt) where it
   has main windows shorter than a week. Either chart is absent when there is nothing for it; a
   Codex plan with only a weekly has curves and no strip. The two share the date axis and one
-  hover cursor. A provider that reported no window has no section. With none at all: `Quota
-  history starts as Kvotar observes provider windows on this Mac. Earlier windows cannot be
-  recovered.` (tests `testAllStacksOneSectionPerProvider`, `testAWeeklyOnlyPlanHasCurvesAndNoStrip`,
-  `testAFreshInstallSaysEarlierWindowsCannotBeRecovered`)
-- **One factual sentence per section**, counting ended windows only, with the windows seen to
+  hover cursor. A provider with no window, no past reading's dot and no history sentence (see
+  *Past limit readings*) has no section. With none at all: `Quota history starts as Kvotar
+  observes provider windows on this Mac.` (tests `testAllStacksOneSectionPerProvider`,
+  `testAWeeklyOnlyPlanHasCurvesAndNoStrip`, `testAFreshInstallSaysWhereQuotaHistoryStarts`)
+- **One factual sentence per section**, counting Kvotar's own ended windows only (a past window
+  from a tool's records is never counted; a section with no window of Kvotar's has no sentence), with the windows seen to
   the end as the denominator: `2 of 7 windows seen to the end hit the limit.` or `None of the 7
   windows seen to the end hit the limit.`, plus `One more ended at or above 80% used.` when it
   applies; `No window seen to the end yet.` when none. A partly seen window's figure is a floor,
@@ -675,7 +676,8 @@ Answers: *how did the provider-reported quota windows end?* Provider readings, n
   `Local work is shown for context. It does not prove what moved the window.` A fact with no
   value is omitted. A block recorded inside the window adds a `Recorded block · <date>, <time>`
   link to Hard blocks; the block's row there links back (see *Hard blocks*), and arriving on
-  that link pins the window. Before a selection: `Select a window to see how it ended.` (`quotaDetail`,
+  that link pins the window. Before a selection, when the page has a window to select: `Select a
+  window to see how it ended.` (`quotaDetail`,
   `quotaBlockLink`; tests `testTheDetailCarriesWidthUsedCoverageAndReset`,
   `testLocalWorkIsLabelledAsContextNotCause`, `testARecordedBlockInsideTheWindowBecomesATypedLink`,
   `HistoryDayHoverTests.testAClickSelectsTheWindowNearestThePointer`,
@@ -707,6 +709,67 @@ Answers: *how did the provider-reported quota windows end?* Provider readings, n
   `HistoryDayHoverTests.testAClickOnTheAxisBandOpensTheDayOnItsFirstWindow`)
 - **Spoken values** name provider, width, span, outcome, a hit limit and an early ending, as plain
   text. (`quotaAccessibility`)
+
+### Past limit readings
+
+The readings a tool kept before Kvotar watched ([stops and plan check](stops-and-plan-check.md#past-limit-readings))
+add to Explore quota for the account History shows (`ToolReport.pastLimits`, built by
+`PastLimitHistory`; `HistoryReportReader.pastLimitHistory`). The weekly limits, Kvotar's own
+windows, the recap, the links and Hard blocks are what they were without them.
+(`Model/HistoryDisplay+Quota.swift`; Core `History/PastLimitHistory.swift`)
+
+- **Kvotar's own windows never change.** Only readings from before Kvotar's first record of the
+  account, inside the period, with a reset time and a width, for the account limit, are placed. A
+  reading joins an own window of its width when it falls within 60 s of one of that window's
+  recorded resets and the group stays within 120 s, as the fold joins readings; one that fits two
+  own windows is left out. A reading recorded after its own reset, or with no reset or no width,
+  is not placed. (tests `PastLimitHistoryTests.testJoiningFollowsTheFold`,
+  `testOwnWindowsNeverChange`, `testOnlyPlaceableReadingsMakeWindows`, `testALaterFirstReadingCuts`,
+  `testOnlyTheShownAccount`, `HistoryReportReaderTests.testPastReadingsChangeOnlyPastLimits`)
+- **Past windows.** Codex's readings that join no own window are folded the same way
+  (`QuotaWindowOutcomes.compute`), split by width: a week goes on the weekly chart as a curve of
+  its own, a primary of another width on the strip, sorted with Kvotar's windows by reset and
+  joined into the same runs. A past window's hover, detail and spoken value end with its source,
+  `From Codex's own records`; its detail has `Width`, `Used`, `Coverage` and `Source` only, never
+  a reset row, local work or a block link, and no block ever links to it. A past window that was
+  still open when Kvotar began, with no window of Kvotar's for it, is partly seen: it stands at
+  its last reading, reads `Reached at least N% used`, keeps a limit mark if it reached one, is
+  never on a line and is never `So far` or `Ended at`. A past week's reset is a date tick like
+  Kvotar's. (tests `HistoryExperiencePastLimitsTests.testPastWindowsNameTheirSource`,
+  `testAnOpenPastWindowStandsAtItsLastReading`, `testAPastWeekIsACurveAndItsResetATick`,
+  `HistoryExperienceQuotaTests.testLinksUseOwnWindowsOnly`,
+  `PastLimitHistoryTests.testAnOpenPastWindowIsPartlySeen`)
+- **Earlier readings of an own window.** Readings that join an own window extend its weekly
+  curve to the left; the week's mark and figure are still worked out from Kvotar's readings only.
+  The window's detail gains `Earlier readings` (`12 · From Codex's own records`) and, where an
+  earlier reading was at 100 % or more, a last row `Hit the limit` (`Dec 2, 1:20 pm, before
+  Kvotar began watching · From Codex's own records`). That earlier run-out is also a small red
+  diamond at its own time on the window's chart; its card reads `**Wed Dec 2, 1:20 pm**` over
+  `Hit the limit · From Codex's own records`, and a click on it selects its window. (tests
+  `HistoryExperiencePastLimitsTests.testAnEarlierHitIsItsOwnFact`,
+  `testEarlierReadingsExtendTheWeekButNotItsMark`,
+  `PastLimitHistoryTests.testAnEarlierHitIsItsOwnFact`)
+- **The Claude desktop app's readings are dots.** They carry no reset time, so they are in no
+  window and no week: the highest reading of each clock hour, on each chart, is a small faint dot
+  in the provider's colour at its own time. The pointer rests on a dot like on a window and the
+  card reads `**Fri Sep 18, 2:10 pm**` over `44% used · From the Claude desktop app's records`; a
+  click on a dot selects nothing. VoiceOver hears one line per chart, `Claude · 40 earlier
+  readings · From the Claude desktop app's records`. A chart with dots and no window still shows,
+  under its usual title. (tests `PastLimitHistoryTests.testDotsAreTheHighestOfEachHour`,
+  `HistoryExperiencePastLimitsTests.testDotsShowACardAndSelectNothing`,
+  `HistoryViewModelSelectionTests.testADotSelectsNothing`)
+- **Where Claude's limit history starts.** Under the `Claude` title, while the 30 days shown reach
+  back before it: `Claude limit history starts Dec 2, when Kvotar began watching. Claude Code
+  keeps no past limit readings.` It shows only when the desktop app's import is done and found
+  nothing for the account, and Claude Code's token history starts before Kvotar's first record;
+  when the app's file could not be read, there is no sentence. (tests
+  `PastLimitHistoryTests.testTheClaudeStartSentence`,
+  `HistoryExperiencePastLimitsTests.testTheClaudeSentenceStandsUnderItsTitle`)
+- **Each part stands alone.** A section exists when it has a window, a dot or the sentence; its
+  factual sentence and each chart appear only when they have something in them. A percent above
+  100 is drawn at the 100 line and written as read; a huge one is written short (`1e+30%`). (tests
+  `HistoryExperiencePastLimitsTests.testEachSectionStandsAlone`, `testDrawingStopsAtOneHundred`,
+  `DisplayFormatterTests.testHugePercentsAreWrittenSafely`)
 
 ## Explore usage
 

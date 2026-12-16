@@ -358,8 +358,8 @@ figure for the month, not a sum Kvotar makes.
 
 ## Past limit readings
 
-**Built (Part B1), both imports and their table; nothing reads the table yet.** What it feeds below
-is built with the History part of B1. The rules each import follows are under
+**Built (Part B1): both imports, their table, and what History shows of them.** The plan check's
+early sign under What it feeds is Part B's. The rules each import follows are under
 [How an import runs](#how-an-import-runs).
 
 ### What is imported from Codex
@@ -399,10 +399,12 @@ is built with the History part of B1. The rules each import follows are under
 
 ### What it feeds
 
-- **The window fold reads past readings for the time before watching began,** so a new install
-  shows earlier windows in Explore quota and gives the plan check its
-  [early sign](#the-first-weeks-and-thin-records). A window from Codex's
-  logs is marked `From Codex's own records` wherever its detail shows.
+- **Explore quota shows past readings for the time before watching began** (built;
+  [History](history.md#past-limit-readings)), so a new install shows earlier windows, and they
+  will give the plan check its [early sign](#the-first-weeks-and-thin-records). Kvotar's own
+  windows never change: a past reading joins one only where the fold would have joined it, and
+  the rest are folded into past windows of their own. A window from Codex's logs is marked
+  `From Codex's own records` wherever its detail shows.
 - **Past readings come only from hours the developer was working,** or had the desktop app open.
   An idle stretch has none. A
   window is drawn from what was read and is marked partly seen by the fold's existing rule; no
@@ -1019,10 +1021,19 @@ Part B1, the imports:
   `PastLimitSource`, the organization compared as a UUID; `ClaudeAppDetector.readBoundedFile`
   tells a missing file or folder apart, and a file replaced or removed during the read.
 - `App/PollCoordinator.swift`: `runCodexPastLimitImport` after the launch backfill,
-  `startClaudePastLimitImport` after a written Claude reading with a proven owner.
+  `startClaudePastLimitImport` after a written Claude reading with a proven owner;
+  `cancelPastLimitImports`, which `App/QuitEventWrite.swift` calls before the quit event is queued.
+- History: Core `History/PastLimitHistory.swift` (past windows, earlier readings of own windows,
+  the hourly dots, where Claude's limit history starts), `HistoryReportReader.pastLimitHistory`,
+  `ToolReport.pastLimits`; UI `HistoryDisplay+Quota.swift` and `HistoryQuotaChart.swift`;
+  `Previews/PastLimitFixtures.swift` for the previews and the `fixture-past-*` snapshots.
 - Tests: `PastLimitImportTests`, `SQLiteStorePastLimitReadingsMigrationTests`,
   `CodexPastLimitsTests`, `CodexPastLimitsSweepTests`, `ClaudePastLimitsTests`,
   `ClaudePastLimitsAdapterTests`, `ClaudeAppPresenceTests.testABoundedReadTellsAbsentApart`,
   `PastLimitImportCoordinatorTests`, `ClaudePastLimitImportCoordinatorTests`, both
   `NoContentStoredTests`' past-limit tests,
-  `DiagnosticsBundleTests.testThePastReadingsTravelInTheExtendedCopyOnly`.
+  `DiagnosticsBundleTests.testThePastReadingsTravelInTheExtendedCopyOnly`,
+  `PastLimitHistoryTests`, `HistoryReportReaderTests.testPastReadingsChangeOnlyPastLimits`,
+  `HistoryExperiencePastLimitsTests`, `HistoryExperienceQuotaTests.testLinksUseOwnWindowsOnly`,
+  `HistoryViewModelSelectionTests.testADotSelectsNothing`,
+  `DisplayFormatterTests.testHugePercentsAreWrittenSafely`.

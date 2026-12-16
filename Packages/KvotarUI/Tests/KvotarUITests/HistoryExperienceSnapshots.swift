@@ -353,5 +353,16 @@ final class HistoryExperienceSnapshots: XCTestCase {
              name: "fixture-quota-every-shape-860-light", dir: dir)
         snap(shapes, mode: .exploreQuota, provider: .tool(.claude), height: 900, dark: true,
              name: "fixture-quota-every-shape-860-dark", dir: dir)
+
+        // Past limit readings: the shared fixtures the previews also show.
+        for fixture in PastLimitFixtures.all {
+            for dark in [false, true] {
+                snap(fixture.experience, mode: .exploreQuota, provider: .tool(fixture.provider),
+                     height: fixture.selectedID == nil ? 1_000 : 1_500, dark: dark,
+                     name: "fixture-\(fixture.name)-860-\(dark ? "dark" : "light")", dir: dir) { vm in
+                    if let id = fixture.selectedID { vm.selectQuotaPoint(id) }
+                }
+            }
+        }
     }
 }

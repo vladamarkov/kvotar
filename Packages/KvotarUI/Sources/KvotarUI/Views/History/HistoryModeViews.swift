@@ -502,7 +502,8 @@ struct ExploreQuotaModeView: View {
                         QuotaDetailView(point: point, vm: vm)
                     }
                 }
-                if selected == nil {
+                // Dots and a sentence alone give nothing to select.
+                if selected == nil, page.sections.contains(where: { !$0.points.isEmpty }) {
                     HistoryNote(text: HistoryDisplay.quotaSelectHint)
                 }
             }

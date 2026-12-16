@@ -14,6 +14,9 @@ the line of their change.
   notifications off and for Spend control, and says how long access was closed where Kvotar saw
   it (`closed about 2h`, `still closed`, `length unknown`). A spent limit that work went on past,
   paid for by usage credits, is listed but not counted.
+- History's Explore quota now shows the limit windows from before Kvotar was installed, read once
+  from Codex's own records and the Claude desktop app's, each marked with where it came from.
+  Where Claude has no such records, it says when its limit history starts.
 
 ## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
 

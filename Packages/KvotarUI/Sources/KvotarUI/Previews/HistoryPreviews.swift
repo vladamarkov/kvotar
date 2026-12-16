@@ -374,3 +374,71 @@ private enum HistoryStub {
     }
     return HistoryView(viewModel: vm).frame(width: 860, height: 640)
 }
+
+// Past limit readings (docs/spec/stops-and-plan-check.md, "What it feeds"): the fixtures the
+// `fixture-past-*` snapshots render, built through the real rules (`PastLimitFixtures`). Hover
+// shows each card here; the snapshots cannot.
+
+@MainActor
+private func pastLimitModel(_ fixture: PastLimitFixtures.Fixture) -> HistoryViewModel {
+    let vm = HistoryViewModel(experience: fixture.experience)
+    vm.mode = .exploreQuota
+    vm.provider = .tool(fixture.provider)
+    if let id = fixture.selectedID { vm.selectQuotaPoint(id) }
+    return vm
+}
+
+#Preview("Explore quota · past Codex windows") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastCodex))
+        .frame(width: 860, height: 900)
+}
+
+#Preview("Explore quota · past Codex windows (dark)") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastCodex))
+        .frame(width: 860, height: 900)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Explore quota · an earlier run-out, pinned") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastCodexEarlierHit))
+        .frame(width: 860, height: 900)
+}
+
+#Preview("Explore quota · an earlier run-out, pinned (dark)") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastCodexEarlierHit))
+        .frame(width: 860, height: 900)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Explore quota · the Claude app's readings") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastClaudeDots))
+        .frame(width: 860, height: 900)
+}
+
+#Preview("Explore quota · the Claude app's readings (dark)") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastClaudeDots))
+        .frame(width: 860, height: 900)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Explore quota · Claude without past readings") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastClaudeNone))
+        .frame(width: 860, height: 900)
+}
+
+#Preview("Explore quota · Claude without past readings (dark)") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastClaudeNone))
+        .frame(width: 860, height: 900)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Explore quota · dots only") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastDotsOnly))
+        .frame(width: 860, height: 900)
+}
+
+#Preview("Explore quota · dots only (dark)") {
+    HistoryView(viewModel: pastLimitModel(PastLimitFixtures.pastDotsOnly))
+        .frame(width: 860, height: 900)
+        .preferredColorScheme(.dark)
+}
