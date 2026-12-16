@@ -88,6 +88,8 @@ targets:
       # The poll coordinator, for the account-switch tests: it runs with a recording presenter,
       # scripted adapters and local adapters rooted in a temporary folder.
       - path: App/PollCoordinator.swift
+      # The order of the quit write, run against a real store by the past-limit import tests.
+      - path: App/QuitEventWrite.swift
       - path: AppTests
     dependencies:
       - package: KvotarCore

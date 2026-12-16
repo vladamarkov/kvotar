@@ -51,9 +51,16 @@ final class PollCoordinator {
     private var claudePastLimitsTried = false
     /// The Claude import in flight, for tests to wait on.
     private var claudePastLimitTask: Task<Void, Never>?
-    /// The summary of this launch's last Codex past-limit sweep, for tests to count the files it
-    /// opened and skipped; nil when no sweep ran.
-    private(set) var lastCodexPastLimitSweepForTesting: JSONLBackfillReader.Summary?
+    /// Given each Codex past-limit sweep's summary, for tests that count the files it opened and
+    /// skipped. Nil outside such a test, so the list of opened files is not kept.
+    var onCodexPastLimitSweepForTesting: ((JSONLBackfillReader.Summary) -> Void)?
+    /// Set when Kvotar quits, before the quit event is queued for the store: an import that is
+    /// waiting for the store, or inside its write, then commits nothing. Read by the store from
+    /// its own thread, so it is a lock-guarded flag, not this actor's state.
+    private let pastLimitQuitFlag = CancelFlag()
+    /// Run inside the import's write each time it checks for a cancel, before the check, on the
+    /// store's thread: lets a test hold the write there.
+    var onPastLimitCancelCheckForTesting: (@Sendable () -> Void)?
     /// Derives the popover's local-session / surface / est-value / tok-min data from the local JSONL
     /// streams (Step 22). Nil only when there is no store to persist/query against.
     private let attribution: AttributionEngine?
@@ -2748,14 +2755,26 @@ final class PollCoordinator {
         String(format: "%.3f", Date().timeIntervalSince(since))
     }
 
-    /// Writes one import through the store with this task's cancellation passed in, so a cancel
-    /// that arrives while the write waits for the database, or during it, still commits nothing.
+    /// Stops both past-limit imports from committing. Called as Kvotar quits, before the quit
+    /// event is queued for the store, because that event waits for the same store the import may
+    /// hold; the tasks themselves are cancelled later, by `stop()`.
+    func cancelPastLimitImports() {
+        pastLimitQuitFlag.set()
+    }
+
+    /// Writes one import through the store with this task's cancellation and the quit flag passed
+    /// in, so a cancel or a quit that arrives while the write waits for the database, or during
+    /// it, still commits nothing.
     private static func importCancellably(
-        _ batch: SQLiteStore.PastLimitImport, store: SQLiteStore
+        _ batch: SQLiteStore.PastLimitImport, store: SQLiteStore, quit: CancelFlag,
+        beforeCheck: (@Sendable () -> Void)?
     ) async throws -> SQLiteStore.PastLimitImportResult {
         let flag = CancelFlag()
         return try await withTaskCancellationHandler {
-            try await store.importPastLimitReadings(batch, isCancelled: { flag.isSet })
+            try await store.importPastLimitReadings(batch, isCancelled: {
+                beforeCheck?()
+                return flag.isSet || quit.isSet
+            })
         } onCancel: {
             flag.set()
         }
@@ -2804,7 +2823,7 @@ final class PollCoordinator {
         let sweep = await codexLocal.pastLimitReadings(
             after: Date(timeIntervalSince1970: TimeInterval(lower)),
             skip: { skipped.contains($0) })
-        lastCodexPastLimitSweepForTesting = sweep.summary
+        onCodexPastLimitSweepForTesting?(sweep.summary)
         let summary = sweep.summary
         var metadata = [
             "files": "\(summary.filesScanned)", "skipped": "\(summary.filesSkipped)",
@@ -2829,7 +2848,8 @@ final class PollCoordinator {
         do {
             let result = try await Self.importCancellably(.init(
                 source: source, start: start, candidates: sweep.candidates,
-                unreadableSessions: unreadable), store: store)
+                unreadableSessions: unreadable), store: store, quit: pastLimitQuitFlag,
+                beforeCheck: onPastLimitCancelCheckForTesting)
             metadata["write_s"] = Self.seconds(since: writeStart)
             metadata["duration_s"] = Self.seconds(since: begun)
             switch result {
@@ -2912,7 +2932,8 @@ final class PollCoordinator {
                 candidates: readings.map {
                     .init(sessionId: nil, headerAccount: expected, reading: $0)
                 },
-                expectedLiveAccount: expected), store: store)
+                expectedLiveAccount: expected), store: store, quit: pastLimitQuitFlag,
+                beforeCheck: onPastLimitCancelCheckForTesting)
             metadata["write_s"] = Self.seconds(since: writeStart)
             switch result {
             case .written(let rows):

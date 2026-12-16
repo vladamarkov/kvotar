@@ -145,12 +145,14 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
     func testNoStoredStartNoRun() async throws {
         try session("rollout-a", [limitLine(at: start - 86_400)])
         try await refuseSetting(startKey, true)
+        var sweeps = 0
+        coordinator.onCodexPastLimitSweepForTesting = { _ in sweeps += 1 }
         await coordinator.runCodexPastLimitImport()
         let none = try await rows()
         XCTAssertTrue(none.isEmpty)
         let done = try await setting(doneKey)
         XCTAssertNil(done)
-        XCTAssertNil(coordinator.lastCodexPastLimitSweepForTesting, "no file was opened")
+        XCTAssertEqual(sweeps, 0, "no file was opened")
     }
 
     func testRetriesKeepTheFirstRange() async throws {
@@ -294,12 +296,14 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
                     """, arguments: [newer.rawValue, watched.rawValue])
             }
         }
+        var lastSweep: JSONLBackfillReader.Summary?
+        coordinator.onCodexPastLimitSweepForTesting = { lastSweep = $0 }
         await coordinator.runCodexPastLimitImport()
         let newers = try await store.readPastLimitReadings(tool: .codex, account: newer)
         XCTAssertEqual(newers.map(\.usedPct), [30])
         let watchedRows = try await rows()
         XCTAssertTrue(watchedRows.isEmpty, "watched time imports nothing")
-        let sweep = try XCTUnwrap(coordinator.lastCodexPastLimitSweepForTesting)
+        let sweep = try XCTUnwrap(lastSweep)
         XCTAssertEqual(sweep.filesSkipped, 1)
         let opened = Set(sweep.files.map { URL(fileURLWithPath: $0.path).lastPathComponent })
         XCTAssertEqual(opened, ["rollout-stored-newer.jsonl", "rollout-header-only.jsonl"],
@@ -330,6 +334,76 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
         await coordinator.runCodexPastLimitImport()
         let done = try await setting(doneKey)
         XCTAssertNotNil(done)
+    }
+
+    /// Kvotar quits while the third import that meets a file unreadable is inside its write, held
+    /// at its first cancel check. The quit stops the import before the quit event is queued for
+    /// the store, so the import commits nothing and the count stays at two; the quit event is
+    /// still written, and the next launch, with the file readable, imports both files.
+    func testAQuitDuringTheThirdWriteCommitsNothing() async throws {
+        try session("rollout-good", [limitLine(at: start - 86_400)])
+        let bad = try session("rollout-bad", [limitLine(at: start - 2 * 86_400)])
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: bad.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: bad.path)
+        }
+        await coordinator.runCodexPastLimitImport()
+        await coordinator.runCodexPastLimitImport()
+
+        let reached = expectation(description: "the write reached its first cancel check")
+        let release = DispatchSemaphore(value: 0)
+        let held = HeldOnce()
+        coordinator.onPastLimitCancelCheckForTesting = {
+            guard held.take() else { return }
+            reached.fulfill()
+            release.wait()
+        }
+        let coordinator = coordinator!
+        let third = Task { await coordinator.runCodexPastLimitImport() }
+        await fulfillment(of: [reached], timeout: 10)
+        let store = store!
+        QuitEventWrite.run(cancelImports: { coordinator.cancelPastLimitImports() },
+                           write: {
+                               release.signal()
+                               try? await store.writeLifecycleEvent(.quit, appVersion: "test")
+                           },
+                           timeout: 10)
+        await third.value
+        coordinator.stop()
+
+        let none = try await rows()
+        XCTAssertTrue(none.isEmpty)
+        let done = try await setting(doneKey)
+        XCTAssertNil(done)
+        let count = try await setting(unreadableKey)
+        XCTAssertEqual(count, #"{"rollout-bad":2}"#)
+        let events = try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchAll(db, sql: "SELECT event FROM app_lifecycle_events")
+            }
+        }
+        XCTAssertEqual(events, ["quit"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bad.path)
+        self.coordinator = makeCoordinator()
+        await self.coordinator.runCodexPastLimitImport()
+        let both = try await rows()
+        XCTAssertEqual(both.map(\.readAt), [start - 2 * 86_400, start - 86_400])
+        let finished = try await setting(doneKey)
+        XCTAssertNotNil(finished)
+    }
+
+    /// True the first time only, from any thread.
+    private final class HeldOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var used = false
+        func take() -> Bool {
+            lock.withLock {
+                defer { used = true }
+                return !used
+            }
+        }
     }
 
     /// A start, a retry count and a final write that the database refuses with a marked message:

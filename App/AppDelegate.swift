@@ -722,18 +722,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // The row must land before the process goes away, so this blocks — but the write must run
-        // **off** the main actor. `Task { }` here inherits `AppDelegate`'s `@MainActor` isolation
-        // and would need the very thread `semaphore.wait` is blocking: a deadlock that resolves
-        // itself by timing out, silently losing every `quit` row (observed live, STEP_72).
+        // The row must land before the process goes away, so this blocks, with the write off the
+        // main actor; the past-limit imports are stopped from committing first (`QuitEventWrite`).
         if let store {
             let version = appVersion
-            let semaphore = DispatchSemaphore(value: 0)
-            Task.detached {
-                try? await store.writeLifecycleEvent(.quit, appVersion: version)
-                semaphore.signal()
-            }
-            _ = semaphore.wait(timeout: .now() + 2)
+            QuitEventWrite.run(cancelImports: { coordinator?.cancelPastLimitImports() },
+                               write: { try? await store.writeLifecycleEvent(.quit,
+                                                                             appVersion: version) })
         }
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
