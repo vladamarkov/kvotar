@@ -50,12 +50,14 @@ class PlanCheckTestCase: XCTestCase {
         }
     }
 
-    /// A model's own limit, weekly unless `seconds` says otherwise.
+    /// A model's own limit, weekly unless `seconds` says otherwise; `five` adds a 5-hour window
+    /// to the same entry.
     struct M {
         var key: String
         var used: Double?
         var reset: TimeInterval?
         var seconds: Int? = 604_800
+        var five: L? = nil
     }
 
     /// A Codex reading. `five` is the 5-hour window, `weekly` the 7-day one; `weeklyInPrimary`
@@ -120,6 +122,13 @@ class PlanCheckTestCase: XCTestCase {
     }
 
     private func additional(_ m: M) -> AdditionalRateLimit {
+        if let five = m.five {
+            return AdditionalRateLimit(
+                id: m.key, name: m.key, usedPercent: five.used,
+                resetsAt: five.reset.map { base + $0 }, primaryWindowSeconds: 18_000,
+                secondary: .init(usedPercent: m.used, resetsAt: m.reset.map { base + $0 },
+                                 windowSeconds: m.seconds))
+        }
         if m.seconds == 18_000 {
             return AdditionalRateLimit(id: m.key, name: m.key, usedPercent: m.used,
                                        resetsAt: m.reset.map { base + $0 }, primaryWindowSeconds: 18_000)

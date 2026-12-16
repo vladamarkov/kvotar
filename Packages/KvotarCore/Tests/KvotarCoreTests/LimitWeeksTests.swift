@@ -1,0 +1,444 @@
+import XCTest
+@testable import KvotarCore
+
+/// Points, weeks, marks, sums, early and saved resets, and coverage
+/// (docs/spec/stops-and-plan-check.md, "What is counted", "What counts as watched", "Resets before
+/// the deadline"). Every history goes through the real run writer.
+final class LimitWeeksTests: PlanCheckTestCase {
+
+    private let weekly = PlanCheckLimit(slot: "secondary", seconds: 604_800)
+    private let fiveHour = PlanCheckLimit(slot: "primary", seconds: 18_000)
+    private let minute: TimeInterval = 60
+
+    private func read(_ tool: Tool = .codex, _ account: AccountKey? = nil,
+                      asOf: TimeInterval) async throws -> (PlanOnRecord, LimitWeeks) {
+        let r = try await runs(tool, account)
+        let record = PlanOnRecord.read(runs: r, tool: tool, table: table, asOf: date(asOf))
+        return (record, LimitWeeks.read(runs: r, record: record, table: table, tool: tool,
+                                        asOf: date(asOf)))
+    }
+
+    private func key(_ name: String) -> AccountKey { AccountKey(rawValue: "codex:synthetic-\(name)") }
+
+    // MARK: Bounds
+
+    /// The four histories from the review: a middle reading the runs keep no trace of changes
+    /// nothing. 90 % with over a day to go in the middle is not proven, only possible.
+    func testBothHistoriesComeOutTheSame() async throws {
+        let reset = day + 30 * minute
+        for (name, middle) in [("a", 90.0), ("b", 89.0)] {
+            for (at, used) in [(24.0, 89.0), (28.0, middle), (32.0, 91.0)] {
+                try await write(codex(weekly: L(used, reset), account: key(name), at: at * minute),
+                                at: at * minute)
+                try await write(codex(weekly: L(10, 6 * day),
+                                      models: [M(key: "m", used: used, reset: reset)],
+                                      account: key("model-" + name), at: at * minute),
+                                at: at * minute)
+            }
+        }
+        for prefix in ["", "model-"] {
+            let id = prefix.isEmpty ? weekly : PlanCheckLimit(slot: "secondary", model: "m",
+                                                              seconds: 604_800)
+            let (_, a) = try await read(.codex, key(prefix + "a"), asOf: 2 * hour)
+            let (_, b) = try await read(.codex, key(prefix + "b"), asOf: 2 * hour)
+            XCTAssertEqual(a.limit(id)?.weeks, b.limit(id)?.weeks)
+            let week = try XCTUnwrap(a.limit(id)?.weeks.first)
+            XCTAssertNil(week.mark, "not proven tight")
+            XCTAssertTrue(week.possiblyTight, "but possible")
+            XCTAssertEqual(week.highestUsable, 91)
+        }
+
+        // Reset at 10:30: 10 % at 10:26, 24 % or 10 % at 10:29, 24 % at 10:34.
+        for (name, middle) in [("c", 24.0), ("d", 10.0)] {
+            for (at, used) in [(26.0, 10.0), (29.0, middle), (34.0, 24.0)] {
+                try await write(codex(weekly: L(used, 30 * minute), account: key(name),
+                                      at: at * minute), at: at * minute)
+            }
+        }
+        let (_, c) = try await read(.codex, key("c"), asOf: 2 * hour)
+        let (_, d) = try await read(.codex, key("d"), asOf: 2 * hour)
+        XCTAssertEqual(c.limit(weekly)?.weeks, d.limit(weekly)?.weeks)
+        let week = try XCTUnwrap(c.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.highestUsable, 10, "counted as 10 % for got high")
+        XCTAssertEqual(week.highPeak, 24, "and as 24 % for stayed low")
+    }
+
+    // MARK: Marks and sums
+
+    func testTheFourMarksInOrder() async throws {
+        let full = SavedResets(count: 3, complete: true)
+        // Week 3: tight, then run out: run out is the first mark that fits.
+        try await write(codex(weekly: L(50, 7 * day), at: day), at: day)
+        try await write(codex(weekly: L(95, 7 * day), at: 2 * day), at: 2 * day)
+        try await write(codex(weekly: L(100, 7 * day), at: 3 * day), at: 3 * day)
+        // Week 2: a saved reset used at 60 %, then 45 % before the old deadline.
+        try await write(codex(weekly: L(10, 14 * day), at: 7 * day + hour), at: 7 * day + hour)
+        try await write(codex(weekly: L(60, 14 * day), saved: full, at: 8 * day), at: 8 * day)
+        try await write(codex(weekly: L(0, 15 * day + 2 * minute),
+                              saved: SavedResets(count: 2, complete: true),
+                              at: 8 * day + 2 * minute), at: 8 * day + 2 * minute)
+        try await write(codex(weekly: L(45, 15 * day + 2 * minute), at: 13 * day), at: 13 * day)
+        // Week 1: 95 % with six days to go.
+        try await write(codex(weekly: L(5, 22 * day), at: 15 * day + hour), at: 15 * day + hour)
+        try await write(codex(weekly: L(95, 22 * day), at: 16 * day), at: 16 * day)
+        // Week 0: nothing.
+        try await write(codex(weekly: L(10, 29 * day), at: 23 * day), at: 23 * day)
+        try await write(codex(weekly: L(20, 29 * day), at: 27 * day), at: 27 * day)
+
+        let (_, found) = try await read(asOf: 28 * day)
+        let weeks = try XCTUnwrap(found.limit(weekly)?.weeks)
+        XCTAssertEqual(weeks.prefix(4).map(\.mark), [nil, .tight, .rescued, .ranOut])
+        XCTAssertEqual(weeks[3].hits, 1)
+        XCTAssertEqual(weeks[2].rescueUsedAt, 60)
+        XCTAssertEqual(found.earlyResets.map(\.savedReset), [.proven])
+        XCTAssertEqual(found.earlyResets.first?.afterLow, 45)
+    }
+
+    func testSumsOverResetsEdgesAndCorrections() async throws {
+        // A correction: 10, 50, 48, 55 in one window. The low sum waits until 50 is passed.
+        let a = key("correction")
+        for (n, used) in [10.0, 50, 48, 55].enumerated() {
+            let at = 22 * day + TimeInterval(n) * day
+            try await write(codex(weekly: L(used, 28 * day + hour), account: a, at: at), at: at)
+        }
+        var (_, found) = try await read(.codex, a, asOf: 28 * day)
+        var week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.lowSum, 45)
+        XCTAssertEqual(week.highSum, 57)
+
+        // Over a reset: 30, 80, then a new window from 20 to 35.
+        let b = key("reset")
+        for (at, used, reset) in [(15 * day, 30.0, 16 * day), (15 * day + 12 * hour, 80, 16 * day),
+                                  (16 * day + hour, 20, 23 * day), (17 * day, 35, 23 * day)] {
+            try await write(codex(weekly: L(used, reset), account: b, at: at), at: at)
+        }
+        (_, found) = try await read(.codex, b, asOf: 21 * day)
+        week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.lowSum, 85)
+        XCTAssertEqual(week.highSum, 115)
+        XCTAssertNil(week.mark, "the low sum proves nothing above 100")
+        XCTAssertTrue(week.possiblyTight, "the high sum is above 100")
+
+        // 0 → 14 % over the week's start, then a new window to 14 %: low 14, high 28, no room.
+        let c = key("edge")
+        let asOf = 28 * day + 30 * minute
+        let edge = asOf - 7 * day
+        try await write(codex(weekly: L(0, edge + hour), account: c, at: edge - 2 * minute),
+                        at: edge - 2 * minute)
+        try await write(codex(weekly: L(14, edge + hour), account: c, at: edge + 10 * minute),
+                        at: edge + 10 * minute)
+        try await write(codex(weekly: L(14, edge + hour + 7 * day), account: c, at: edge + 2 * hour),
+                        at: edge + 2 * hour)
+        (_, found) = try await read(.codex, c, asOf: asOf)
+        week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.lowSum, 14)
+        XCTAssertEqual(week.highSum, 28)
+        XCTAssertFalse(week.isLow(below: PlanCheckRules.roomPercent))
+    }
+
+    func testOneRunOutAcrossAnEdgeMarksOneWeek() async throws {
+        // 100, 99, 100: the 99 is a correction, so the run-out is one event, in the week it began.
+        try await write(codex(weekly: L(100, 25 * day), at: 20 * day), at: 20 * day)
+        try await write(codex(weekly: L(99, 25 * day), at: 22 * day), at: 22 * day)
+        try await write(codex(weekly: L(100, 25 * day), at: 23 * day), at: 23 * day)
+        var (_, found) = try await read(asOf: 28 * day)
+        var weeks = try XCTUnwrap(found.limit(weekly)?.weeks)
+        XCTAssertEqual(weeks[1].mark, .ranOut)
+        XCTAssertEqual(weeks[0].runOuts, 0)
+        XCTAssertNil(weeks[0].mark)
+
+        // Over an edge, with a slot move and no reset time: still one.
+        let a = key("undated")
+        try await write(codex(weekly: L(100, nil), account: a, at: 20 * day), at: 20 * day)
+        try await write(codex(weekly: L(100, nil), weeklyInPrimary: true, account: a, at: 22 * day),
+                        at: 22 * day)
+        (_, found) = try await read(.codex, a, asOf: 28 * day)
+        weeks = try XCTUnwrap(found.limit(weekly)?.weeks)
+        XCTAssertEqual(weeks.prefix(2).map(\.runOuts), [0, 1])
+        XCTAssertEqual(found.limit(weekly)?.runOuts, [time(20 * day)])
+    }
+
+    func testASmallFallIntoANewWindowIsAReset() async throws {
+        try await write(codex(weekly: L(100, 2 * day), at: day), at: day)
+        // 98 % in a new window: a reset, so a second run-out after it is a second event.
+        try await write(codex(weekly: L(98, 9 * day + hour), at: 2 * day + hour), at: 2 * day + hour)
+        try await write(codex(weekly: L(100, 9 * day + hour), at: 3 * day), at: 3 * day)
+        let (_, found) = try await read(asOf: 7 * day)
+        XCTAssertEqual(found.limit(weekly)?.runOuts.count, 2)
+        XCTAssertEqual(found.limit(weekly)?.weeks.first?.hits, 2)
+    }
+
+    func testARunOutFifteenMinutesAgo() async throws {
+        try await write(codex(weekly: L(80, 3 * day), at: day), at: day)
+        try await write(codex(weekly: L(100, 3 * day), at: 2 * day - 15 * minute),
+                        at: 2 * day - 15 * minute)
+        let (_, found) = try await read(asOf: 2 * day)
+        XCTAssertEqual(found.limit(weekly)?.weeks.first?.mark, .ranOut)
+    }
+
+    func testMissedClaudeWeeks() async throws {
+        try await write(claude(weekly: L(30, 7 * day), at: day), at: day)
+        try await write(claude(weekly: L(40, 7 * day), at: 2 * day), at: 2 * day)
+        let (_, found) = try await read(.claude, asOf: 30 * day)
+        XCTAssertEqual(found.accountWeeks.first,
+                       LimitWeeks.Week(start: time(28 * day), end: time(35 * day), isOpen: true))
+        XCTAssertEqual(found.accountWeeks[1],
+                       LimitWeeks.Week(start: time(21 * day), end: time(28 * day), isOpen: false))
+        let claudeWeekly = PlanCheckLimit(slot: "secondary", seconds: nil)
+        XCTAssertEqual(found.limit(claudeWeekly)?.weeks[4].highestUsable, 40)
+    }
+
+    func testATightModelBesideAnAccountRunOut() async throws {
+        let model = PlanCheckLimit(slot: "secondary", model: "m", seconds: 604_800)
+        try await write(codex(weekly: L(100, 27 * day), models: [M(key: "m", used: 95, reset: 27 * day)],
+                              at: 22 * day), at: 22 * day)
+        let (_, found) = try await read(asOf: 28 * day)
+        XCTAssertEqual(found.limit(weekly)?.weeks.first?.mark, .ranOut)
+        XCTAssertEqual(found.limit(model)?.weeks.first?.mark, .tight)
+    }
+
+    // MARK: Early and saved resets
+
+    /// A at 5 days, B two minutes later in a new window; the old deadline is day 10, 00:30.
+    private func pair(_ name: String, before: Double = 60, after: [(TimeInterval, Double)] = [],
+                      savedBefore: SavedResets? = SavedResets(count: 2, complete: true),
+                      savedAfter: SavedResets? = SavedResets(count: 1, complete: true),
+                      gap: TimeInterval = 120, bAt: TimeInterval? = nil, plan: String = "plus",
+                      five: Bool = false, model: Bool = false) async throws -> [LimitWeeks.EarlyReset] {
+        let account = key(name)
+        let at = bAt ?? 5 * day + gap
+        try await write(codex(five: five ? L(50, 5 * day + hour) : nil,
+                              weekly: L(before, 10 * day + 30 * minute),
+                              models: model ? [M(key: "m", used: 50, reset: 10 * day)] : [],
+                              plan: plan, account: account, saved: savedBefore, at: 5 * day),
+                        at: 5 * day)
+        try await write(codex(five: five ? L(0, at + 5 * hour) : nil, weekly: L(0, at + 7 * day),
+                              models: model ? [M(key: "m", used: 0, reset: at + 7 * day)] : [],
+                              plan: plan, account: account, saved: savedAfter, at: at), at: at)
+        for (t, used) in after {
+            try await write(codex(weekly: L(used, at + 7 * day), plan: plan, account: account, at: t),
+                            at: t)
+        }
+        return try await read(.codex, account, asOf: 14 * day).1.earlyResets
+            .filter { $0.limit == weekly }
+    }
+
+    func testEachNeedOfASavedResetInTurn() async throws {
+        var found = try await pair("proven")
+        XCTAssertEqual(found.map(\.savedReset), [.proven])
+        found = try await pair("gap", gap: 11 * minute)
+        XCTAssertEqual(found.map(\.savedReset), [.unknown], "more than 10 minutes apart")
+        found = try await pair("same-count", savedAfter: SavedResets(count: 2, complete: true))
+        XCTAssertEqual(found.map(\.savedReset), [.ruledOut])
+        found = try await pair("no-count-after", savedAfter: nil)
+        XCTAssertEqual(found.map(\.savedReset), [.unknown])
+        found = try await pair("incomplete", savedBefore: SavedResets(count: 2))
+        XCTAssertEqual(found.map(\.savedReset), [.unknown], "without a complete list")
+        found = try await pair("expiring", savedBefore: SavedResets(
+            count: 2, complete: true, nextExpiry: time(5 * day + minute)))
+        XCTAssertEqual(found.map(\.savedReset), [.unknown], "one expired between the readings")
+        found = try await pair("expired", savedBefore: SavedResets(
+            count: 2, complete: true, nextExpiry: time(4 * day)))
+        XCTAssertEqual(found.map(\.savedReset), [.unknown], "an entry already expired")
+        found = try await pair("later-expiry", savedBefore: SavedResets(
+            count: 2, complete: true, nextExpiry: time(6 * day)))
+        XCTAssertEqual(found.map(\.savedReset), [.proven])
+    }
+
+    func testEveryLimitThatFellMustBeCovered() async throws {
+        var found = try await pair("model", model: true)
+        XCTAssertEqual(found.map(\.savedReset), [.unknown], "a model fell too")
+        found = try await pair("plus-both", five: true)
+        XCTAssertEqual(found.map(\.savedReset), [.proven], "the table states it for Plus")
+        XCTAssertEqual(found.first?.fellWith.count, 2)
+        found = try await pair("pro-both", plan: "pro", five: true)
+        XCTAssertEqual(found.map(\.savedReset), [.unknown], "no statement for Pro 200")
+    }
+
+    func testTheRescueTest() async throws {
+        var found = try await pair("at-90", before: 90)
+        XCTAssertEqual(found.map(\.rescue), [.proven])
+        found = try await pair("60-41", after: [(7 * day, 41)])
+        XCTAssertEqual(found.map(\.rescue), [.proven])
+        found = try await pair("60-40", after: [(7 * day, 40)])
+        XCTAssertEqual(found.map(\.rescue), [nil], "100 is not above 100")
+        // 40 % at 00:24 before the old deadline, 42 % at 00:32 after it, in one run: possible.
+        let deadline = 10 * day + 30 * minute
+        found = try await pair("60-40-42", after: [(deadline - 6 * minute, 40),
+                                                   (deadline + 2 * minute, 42)])
+        XCTAssertEqual(found.map(\.rescue), [.possible])
+        XCTAssertEqual(found.first?.afterLow, 40)
+        XCTAssertEqual(found.first?.afterHigh, 42)
+        // No count at all: a rescue that passes is possible, never proven.
+        found = try await pair("no-counts", before: 95, savedBefore: nil, savedAfter: nil)
+        XCTAssertEqual(found.map(\.rescue), [.possible])
+        // Across the deadline: a plain renewal.
+        found = try await pair("renewal", before: 95, bAt: 10 * day + hour)
+        XCTAssertEqual(found, [])
+    }
+
+    // MARK: Watched
+
+    func testTwelveHoursAndTwelveHoursOneSecond() async throws {
+        for (name, last) in [("12h", 12 * hour), ("12h1s", 12 * hour + 1)] {
+            try await write(codex(weekly: L(10, 30 * day), account: key(name), at: 21 * day + hour),
+                            at: 21 * day + hour)
+            try await write(codex(weekly: L(20, 30 * day), account: key(name), at: 28 * day - last),
+                            at: 28 * day - last)
+        }
+        var (_, found) = try await read(.codex, key("12h"), asOf: 28 * day)
+        var week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertTrue(week.isWatched)
+        XCTAssertEqual(week.gaps.last, .init(kind: .end, at: time(28 * day), seconds: 43_200,
+                                             isWatched: true))
+        (_, found) = try await read(.codex, key("12h1s"), asOf: 28 * day)
+        week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertFalse(week.isWatched)
+        XCTAssertEqual(week.gaps.last?.seconds, 43_201)
+    }
+
+    func testTwoResetsInAWeek() async throws {
+        for (at, used, reset) in [(21 * day + hour, 10.0, 23 * day), (23 * day - hour, 20, 23 * day),
+                                  (23 * day + hour, 5, 30 * day), (25 * day, 50, 30 * day),
+                                  (25 * day + 2 * minute, 0, 32 * day), (28 * day - hour, 10, 32 * day)] {
+            try await write(codex(weekly: L(used, reset), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: 28 * day)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.gaps.map(\.kind), [.reset, .reset, .end])
+        XCTAssertEqual(week.gaps.map(\.seconds), [3_600, 120, 3_600])
+        XCTAssertTrue(week.isWatched)
+    }
+
+    /// Readings every 4 hours through the last week, each with a fresh 5-hour window; `skip`
+    /// leaves the 5-hour limit out; `gapFrom` and `gap` put readings at both ends of a stretch with
+    /// none; `weeklyAt` sets the weekly percent.
+    private func fourHourly(_ account: AccountKey, skip: ClosedRange<TimeInterval>? = nil,
+                            gapFrom: TimeInterval? = nil, gap: TimeInterval = 0,
+                            weeklyAt: (TimeInterval) -> Double = { _ in 30 }) async throws {
+        var times = Array(stride(from: 21 * day - 2 * hour, through: 28 * day + 2 * hour, by: 4 * hour))
+        if let from = gapFrom {
+            times = (times.filter { $0 <= from || $0 >= from + gap } + [from, from + gap])
+            times = Array(Set(times)).sorted()
+        }
+        for at in times {
+            let five = skip?.contains(at) == true ? nil : L(10, at + 5 * hour)
+            try await write(codex(five: five, weekly: L(weeklyAt(at), 30 * day), account: account,
+                                  at: at), at: at)
+        }
+    }
+
+    func testAFiveHourFieldAbsentForEightHours() async throws {
+        let skip = (24 * day + 2 * hour)...(24 * day + 6 * hour)
+        try await fourHourly(key("idle"), skip: skip)
+        try await fourHourly(key("busy"), skip: skip, weeklyAt: { $0 < 24 * day + 4 * hour ? 30 : 31 })
+        var (_, found) = try await read(.codex, key("idle"), asOf: 28 * day)
+        XCTAssertEqual(found.limit(fiveHour)?.weeks.first?.isWatched, true,
+                       "the weekly percent did not move")
+        (_, found) = try await read(.codex, key("busy"), asOf: 28 * day)
+        let week = try XCTUnwrap(found.limit(fiveHour)?.weeks.first)
+        XCTAssertFalse(week.isWatched)
+        XCTAssertEqual(week.gaps.map(\.kind), [.unprovenIdle])
+    }
+
+    func testExactlyFiveHours() async throws {
+        let rising = { (t: TimeInterval) -> Double in 20 + (t - 21 * self.day) / self.day }
+        try await fourHourly(key("five"), gapFrom: 24 * day, gap: 5 * hour, weeklyAt: rising)
+        try await fourHourly(key("under"), gapFrom: 24 * day, gap: 5 * hour - 1, weeklyAt: rising)
+        var (_, found) = try await read(.codex, key("five"), asOf: 28 * day)
+        XCTAssertEqual(found.limit(fiveHour)?.weeks.first?.isWatched, false)
+        (_, found) = try await read(.codex, key("under"), asOf: 28 * day)
+        XCTAssertEqual(found.limit(fiveHour)?.weeks.first?.isWatched, true)
+    }
+
+    func testAnEqualPercentAcrossAResetProvesNothing() async throws {
+        let a = key("across-reset")
+        try await write(codex(five: L(10, 22 * day), weekly: L(0, 23 * day), account: a,
+                              at: 21 * day + hour), at: 21 * day + hour)
+        try await write(codex(five: L(10, 24 * day), weekly: L(0, 30 * day), account: a,
+                              at: 23 * day + hour), at: 23 * day + hour)
+        let (_, found) = try await read(.codex, a, asOf: 28 * day)
+        XCTAssertEqual(found.limit(fiveHour)?.weeks.first?.gaps.first?.kind, .unprovenIdle)
+    }
+
+    func testTimeOnAnotherAccountIsAGap() async throws {
+        let a = key("a")
+        let b = key("b")
+        try await fourHourly(a, gapFrom: 24 * day, gap: 8 * hour)
+        try await poll(from: 24 * day + hour, to: 24 * day + 7 * hour, every: hour) {
+            self.codex(five: L(50, $0 + 5 * self.hour), weekly: L(60, 30 * self.day), account: b, at: $0)
+        }
+        var (_, found) = try await read(.codex, a, asOf: 28 * day)
+        XCTAssertEqual(found.limit(fiveHour)?.weeks.first?.isWatched, true,
+                       "account A's weekly did not move while B was read")
+        // The same, with A's weekly risen on its return.
+        let c = key("c")
+        try await fourHourly(c, gapFrom: 24 * day, gap: 8 * hour,
+                             weeklyAt: { $0 <= 24 * day ? 30 : 35 })
+        (_, found) = try await read(.codex, c, asOf: 28 * day)
+        XCTAssertEqual(found.limit(fiveHour)?.weeks.first?.isWatched, false)
+    }
+
+    func testAWeeklyOnlyAccountWithAModelThatHasBoth() async throws {
+        let model5 = PlanCheckLimit(slot: "primary", model: "m", seconds: 18_000)
+        let model7 = PlanCheckLimit(slot: "secondary", model: "m", seconds: 604_800)
+        var at = 21 * day - 2 * hour
+        while at <= 28 * day + 2 * hour {
+            // An eight-hour pause on day 24 with the weekly unchanged.
+            if at > 24 * day, at < 24 * day + 8 * hour { at += 4 * hour; continue }
+            try await write(codex(weekly: L(30, 30 * day),
+                                  models: [M(key: "m", used: 20, reset: 30 * day,
+                                             five: L(5, at + 5 * hour))],
+                                  at: at), at: at)
+            at += 4 * hour
+        }
+        let (record, found) = try await read(asOf: 28 * day)
+        XCTAssertEqual(record.accountLimits, [weekly])
+        XCTAssertEqual(found.limit(model5)?.weeks.first?.isWatched, true)
+        XCTAssertEqual(found.limit(model7)?.weeks.first?.isWatched, true)
+        XCTAssertEqual(found.watchedWeeks(record: record, asOf: date(28 * day)).count, 1)
+    }
+
+    func testAMonthlyOnlyAccountCanBeWatched() async throws {
+        let monthly = { (used: Double) in
+            MonthlyLimit(limitAmount: 1_000, usedAmount: used, remainingPercent: 0,
+                         resetsAt: self.base + 40 * self.day)
+        }
+        try await write(codex(plan: "business", monthly: monthly(100), at: 13 * day + hour),
+                        at: 13 * day + hour)
+        try await write(codex(plan: "business", monthly: monthly(150), at: 21 * day - 6 * hour),
+                        at: 21 * day - 6 * hour)
+        try await write(codex(plan: "business", monthly: monthly(200), at: 28 * day - 6 * hour),
+                        at: 28 * day - 6 * hour)
+        let (record, found) = try await read(asOf: 28 * day)
+        XCTAssertEqual(record.accountLimits, [PlanCheckLimit(slot: "monthly", seconds: nil)])
+        XCTAssertEqual(found.watchedWeeks(record: record, asOf: date(28 * day)).count, 2,
+                       "a reading 6 hours before each week's end")
+    }
+
+    func testNoLimitsAtAllIsNeverWatched() async throws {
+        for n in 0..<30 {
+            let at = TimeInterval(n) * day
+            try await write(codex(at: at), at: at)
+        }
+        let (record, found) = try await read(asOf: 28 * day)
+        XCTAssertTrue(found.limits.isEmpty)
+        XCTAssertTrue(found.watchedWeeks(record: record, asOf: date(28 * day)).isEmpty)
+    }
+
+    func testAnUpgradeInMidWeekIsNotAWatchedWeek() async throws {
+        var at = hour
+        while at <= 28 * day {
+            let plan = at >= 24 * day ? "pro" : "plus"
+            try await write(codex(weekly: L(10, 7 * day * (floor(at / (7 * day)) + 1)), plan: plan,
+                                  at: at), at: at)
+            at += 6 * hour
+        }
+        let (record, found) = try await read(asOf: 28 * day)
+        XCTAssertEqual(record.countingStart, time(24 * day + hour), "the first answer naming Pro")
+        XCTAssertEqual(found.watchedWeeks(record: record, asOf: date(28 * day)), [])
+        // The same history without the upgrade has four watched weeks.
+        let (plain, plainWeeks) = try await read(asOf: 24 * day - hour)
+        XCTAssertEqual(plainWeeks.watchedWeeks(record: plain, asOf: date(24 * day - hour)).count, 3)
+    }
+}
