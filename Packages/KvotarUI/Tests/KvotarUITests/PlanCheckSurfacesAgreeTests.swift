@@ -36,6 +36,9 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         let recorder: F.Recorder
         let word: String
         var state = PlanCheckState()
+        let heading: String
+        let line: String?
+        var message: String? = nil
     }
 
     private func accounts() -> [Account] {
@@ -46,13 +49,17 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         codexWeekly.history()
         codexWeekly.weeklyRunOut(before: F.deadline(week: 0))
         codexWeekly.weeklyRunOut(before: F.deadline(week: 2))
-        out.append(Account(name: "codex weekly", recorder: codexWeekly, word: "plus"))
+        out.append(Account(name: "codex weekly", recorder: codexWeekly, word: "plus",
+                           heading: "Your weekly limit keeps running out.",
+                           line: "Your weekly limit keeps running out ›"))
 
         // Codex Plus: the 5-hour limit closed access on four days.
         let codexFive = F.Recorder(tool: .codex, account: F.codexKey)
         codexFive.history()
         for d in [44.0, 50, 53, 56] { codexFive.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
-        out.append(Account(name: "codex 5-hour", recorder: codexFive, word: "plus"))
+        out.append(Account(name: "codex 5-hour", recorder: codexFive, word: "plus",
+                           heading: "Your 5-hour limit keeps running out.",
+                           line: "Your 5-hour limit keeps running out ›"))
 
         // Claude Pro: the weekly limit read 100 % once while work went on with usage credits.
         let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
@@ -66,7 +73,8 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                                                extra: on, at: t), at: t)
             t += 5 * minute
         }
-        out.append(Account(name: "claude once on credits", recorder: claudeOnce, word: "pro"))
+        out.append(Account(name: "claude once on credits", recorder: claudeOnce, word: "pro",
+                           heading: "Your weekly limit ran out once.", line: nil))
 
         // Claude Team, the company pays: the weekly limit closed access in two weeks.
         let team = F.Recorder(tool: .claude, account: F.claudeKey)
@@ -74,7 +82,18 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         team.weeklyRunOut(before: F.deadline(week: 1), plan: "team", organizationType: "claude_team")
         team.weeklyRunOut(before: F.deadline(week: 3), plan: "team", organizationType: "claude_team")
         out.append(Account(name: "claude team", recorder: team, word: "team",
-                           state: .init(payer: .init(.company, at: Int(F.base.timeIntervalSince1970 + end)))))
+                           state: .init(payer: .init(.company, at: Int(F.base.timeIntervalSince1970 + end))),
+                           heading: "Your weekly limit keeps running out.",
+                           line: "Your weekly limit keeps running out ›",
+                           message: """
+                               Hi, could we look at Team Premium for my Claude account, if I’m on Team Standard?
+
+                               Recorded by Kvotar for this account:
+                               Mar 8, 8:30 am: the weekly limit read 100%.
+                               Mar 8, 8:30 am: access was already closed.
+                               Feb 22, 8:30 am: the weekly limit read 100%.
+                               Feb 22, 8:30 am: access was already closed.
+                               """))
 
         // Claude Pro: 98 % two minutes before a weekly reset, then 100 % with that old reset 30
         // seconds after it, as a poll at the boundary can read; then the new week at 2 %.
@@ -85,12 +104,27 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(100, b), at: b + 30), at: b + 30)
         stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(2, b + 7 * day), at: b + 10 * minute),
                     at: b + 10 * minute)
-        out.append(Account(name: "claude past its reset", recorder: stale, word: "pro"))
+        out.append(Account(name: "claude past its reset", recorder: stale, word: "pro",
+                           heading: "This plan fits.", line: nil))
+
+        // Claude Pro, still blocked: the weekly limit at 100 % for the last two hours, no
+        // credits, its reset three days away.
+        let blocked = F.Recorder(tool: .claude, account: F.claudeKey)
+        blocked.history(to: end - 3 * hour, plan: "pro")
+        var u = end - 2 * hour
+        while u <= end {
+            blocked.write(blocked.claude(five: L(5, u + 5 * hour), weekly: L(100, end + 3 * day), at: u), at: u)
+            u += 5 * minute
+        }
+        out.append(Account(name: "claude blocked now", recorder: blocked, word: "pro",
+                           heading: "Your weekly limit is blocking new requests.",
+                           line: "Review access options ›"))
 
         // Claude Pro, quiet: nothing ran out.
         let quiet = F.Recorder(tool: .claude, account: F.claudeKey)
         quiet.history(plan: "pro")
-        out.append(Account(name: "claude quiet", recorder: quiet, word: "pro"))
+        out.append(Account(name: "claude quiet", recorder: quiet, word: "pro",
+                           heading: "This plan fits.", line: nil))
         return out
     }
 
@@ -161,12 +195,20 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                 XCTAssertEqual(panel.identity.title, "\(toolName) · \(badge)", name)
             }
 
-            // The popover line is the heading, word for word.
+            // The popover line is the heading, word for word, except while blocked.
             if let line = panel.line {
                 compared.lines += 1
-                XCTAssertEqual(line.text, String(panel.heading.dropLast()) + " ›", name)
+                if result.block == nil {
+                    XCTAssertEqual(line.text, String(panel.heading.dropLast()) + " ›", name)
+                }
             }
 
+            // The line and the message, written out: what the popover shows and what `Copy
+            // message` copies, before anything is changed in the request.
+            let message = panel.request.map { PlanCheckDisplay.message($0.facts, draft: PlanCheckDraft(facts: $0.facts)) }
+            XCTAssertEqual(panel.heading, account.heading, name)
+            XCTAssertEqual(panel.line?.text, account.line, name)
+            XCTAssertEqual(message, account.message, name)
             // Dates: every date the request prints is a day History has a block or a hit on.
             compared.blocks += report.limitBlocks.count
             compared.hits += historyHits.count
