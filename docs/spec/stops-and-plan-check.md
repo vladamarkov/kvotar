@@ -520,7 +520,7 @@ action and the request as cases and numbers, what the developer said kept with h
 the reader. Built (step 3): the window, every word in it, the question, `Not now`, who pays, the
 comparison, the price, the request and its amount. Not built: the link beside History and the
 popover line (step 4). Until then the window opens only through the `KVOTAR_PLAN_CHECK_FIXTURE`
-diagnostics switch, on synthetic states ([Code and tests](#code-and-tests)).
+diagnostics switch of a Debug build, on synthetic states ([Code and tests](#code-and-tests)).
 
 ### Where it lives
 
@@ -948,9 +948,16 @@ sends; Kvotar sends nothing.
 - **`Never` and `Not now` keep the request reachable** while a pattern or a block stands.
 - **`Copy message` copies exactly the preview,** and only once a read that started after the
   latest change (a run written, a choice saved, a deadline, a wake, an account change) has
-  confirmed the facts; until then it is off with `Checking the latest readings…`. A draft is tied
-  to its facts: when they change from outside, the sheet says `The readings behind this message
-  changed.` with `Start again`.
+  confirmed the facts; until then it is off with `Checking the latest readings…`. It checks the
+  clock again when clicked. `Copied. Nothing was sent.` stands only while the preview is the text
+  copied, and only when the copy took. A draft is tied to its facts: when they change from outside,
+  the sheet says `The readings behind this message changed.` with `Done`, and `Start again` while
+  there is still a request to start. A sheet is never blank: a comparison or a price form whose
+  panel no longer has one closes.
+- **Choices are saved one after another, in the order clicked.** Copy is off from the click until
+  the read made after the save is in. A failed save leaves what was shown and says so where the
+  person is: in the open sheet, else on the panel. A choice belongs to the account shown when it
+  was clicked; after a switch it is still written there, and the window no longer acts on it.
 
 #### The amount
 
@@ -964,7 +971,9 @@ sends; Kvotar sends nothing.
   building up on at least two days up to the reading the pace rests on, or where the rounded figure
   is not above the current limit. On Claude a rise counts only between two readings that both
   carry, as sent, the units the amount is worked out in. The
-  developer may type another amount above the current limit.
+  developer may type another amount above the current limit: digits, with thousands commas where
+  they belong, and for money at most two decimals after a point. Anything else is `Enter more than
+  <limit>.` The field holds the number alone; `Use <amount>` fills it so.
 
 ### The popover line
 
@@ -1124,6 +1133,8 @@ Everything on this page that is not marked built is a gap until the branch merge
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
 | An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
 | Old log lines name two saved-reset counts | Earlier releases, and an older build after a downgrade, logged `Banked reset used with early reset` with the count before and after; a diagnostics bundle copies the logs as they are | Accepted: two small counts, gone with the log's rotation. No filter over old logs |
+| A saved reset used below 90 % | `Why this conclusion?` explains a use across resets only for a saved reset at 90 % or more; below it, the week's figure stands without that sentence | Accepted |
+| Coverage for an account with no weekly rows | The coverage lines in `Why this conclusion?` are counted on the weekly limit's weeks; an account with no weekly limit gets none | Accepted |
 | An older build that extends a run in the same second | Its update leaves the saved resets and the monthly units as they were, and an end whose time still matches the run's last reading keeps the old count | Accepted: it needs a downgrade and a poll in the same second as this build's last |
 
 ## Code and tests
@@ -1139,15 +1150,22 @@ Part B, step 3, the window:
   `Views/PlanCheck/PlanCheckView.swift`, `PlanCheckCharts.swift`, `PlanCheckSheets.swift`;
   `Previews/PlanCheckFixtures.swift` (histories run through `ReadingRun` and `PlanCheck.evaluate`,
   never a hand-made result) and `PlanCheckPreviews.swift`.
-- App: `PlanCheckWindowController.swift`, `PlanCheckKeyRule.swift`, `PlanCheckRefresher.swift` (reads after a committed run
-  write, on open and focus, after an account change, a past-readings import and a wake; one timer at
-  the earliest `recheckAt`, itself a second past each edge; a failed read again after a minute, then every ten). One
-  full read of about 6,700 runs took 0.23 s in a release build, so reads after poll writes are
+- The reader, in `PlanCheckViewModel`: one for each tool. Every reason to read asks through one
+  door: a committed run write, open and focus, an account change, a past-readings import, a wake,
+  a saved choice, opening a request, a deadline. At most one read runs, with one mark to read once
+  more; a hidden window reads nothing. One timer, set only when reading ends: the panel's
+  `recheckAt` (a second past each edge, and the live monthly balance's ten minutes), used once; after
+  a failed read, again after a minute, then every ten, or sooner where a kept panel expires. One
+  full read of about 6,700 runs took 0.23 s in a release build, so reads after run writes are
   limited to one a minute for each tool, the last one always made, except while a request preview
-  is open. `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window on a synthetic state.
+  is open; opening one reads at once. Time comes from `PlanCheckClock`, a manual one in tests.
+- App: `PlanCheckWindowController.swift`, `PlanCheckKeyRule.swift`, `PlanCheckRefresher.swift` (the
+  app's events, passed to the reader). In a Debug build only, `KVOTAR_PLAN_CHECK_FIXTURE=<name>`
+  opens the window on a synthetic state; its choices are kept in memory and each read rebuilds the
+  state over them, with only that state's tool offered.
 - Tests: `PlanCheckWindowNeedsTests`, `PlanCheckChoiceTests`, `DiagnosticsConsentTests` (Core);
-  `PlanCheckDisplayTests`, `PlanCheckRequestTests`, `PlanCheckViewModelTests`,
-  `PlanCheckAmountTests`, `PlanCheckSnapshots` (UI); `PlanCheckRefreshTests`,
+  `PlanCheckDisplayTests`, `PlanCheckEvidenceTests`, `PlanCheckRequestTests`,
+  `PlanCheckViewModelTests` (on a manual clock), `PlanCheckAmountTests`, `PlanCheckSnapshots` (UI); `PlanCheckRefreshTests`,
   `PollCoordinatorPlanCheckTests`, `PlanCheckWindowControllerTests` (App).
 
 Part B, step 2, what is kept:
