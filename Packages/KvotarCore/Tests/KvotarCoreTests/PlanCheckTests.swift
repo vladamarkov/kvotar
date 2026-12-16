@@ -127,6 +127,18 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
         XCTAssertNotEqual(found.conclusion, .stoppedWithCreditsLeft, "the weekly was not read")
         XCTAssertNil(found.evidence.creditsLeft)
 
+        // The weekly back two minutes later: no open change, and the block still lacked it.
+        let back = AccountKey(rawValue: "codex:synthetic-rule1-back")
+        try await history(to: end, account: back)
+        try await write(codex(five: L(80, end + 6 * hour), account: back, flag: true, signals: [.provider],
+                              balance: 5, at: end + hour), at: end + hour)
+        try await write(codex(five: L(80, end + 6 * hour), weekly: L(30, 66 * day), account: back,
+                              at: end + hour + 2 * minute), at: end + hour + 2 * minute)
+        found = try await check(back, asOf: end + hour + 3 * minute)
+        XCTAssertNil(found.plan.pending)
+        XCTAssertTrue(found.plan.counts(time(end + hour)))
+        XCTAssertNotEqual(found.conclusion, .stoppedWithCreditsLeft)
+
         // Blocked with a balance on Plus; Pro 100 from an hour later, confirmed a day after.
         let changed = AccountKey(rawValue: "codex:synthetic-rule1-changed")
         let block = end - 4 * day
@@ -137,6 +149,26 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
         try await history(from: block + hour, to: end, plan: "prolite", account: changed)
         found = try await check(changed)
         XCTAssertEqual(found.plan.countingStart, time(block + hour))
+        XCTAssertNotEqual(found.conclusion, .stoppedWithCreditsLeft)
+    }
+
+    /// One blocked run: monthly room at its first reading, its reset passed at its last. Seven
+    /// days on, only the first end had room, and it is too old.
+    func testRule01EachEndWithinSevenDays() async throws {
+        let monthly = MonthlyLimit(limitAmount: 100, usedAmount: 50, remainingPercent: 50,
+                                   resetsAt: base + end + 4 * minute)
+        try await poll(from: 0, to: end - 4 * hour, every: 4 * hour) { at in
+            self.codex(five: L(5, at + 5 * self.hour), weekly: L(10, self.weeklyReset(at)),
+                       monthly: MonthlyLimit(limitAmount: 100, usedAmount: 50, remainingPercent: 50,
+                                             resetsAt: self.base + self.end + 4 * self.minute), at: at)
+        }
+        for at in [end, end + 5 * minute] {
+            try await write(codex(five: L(20, end + 6 * hour), weekly: L(30, 66 * day), flag: true,
+                                  signals: [.provider], monthly: monthly, at: at), at: at)
+        }
+        var found = try await check(asOf: end + 6 * minute)
+        XCTAssertEqual(found.evidence.creditsLeft, .init(at: time(end), proof: .monthlyRoom))
+        found = try await check(asOf: end + 7 * day + 3 * minute)
         XCTAssertNotEqual(found.conclusion, .stoppedWithCreditsLeft)
     }
 

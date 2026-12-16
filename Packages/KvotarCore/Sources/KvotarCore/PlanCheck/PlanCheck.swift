@@ -496,8 +496,9 @@ public enum PlanCheck {
                     return .oneLongInterruption(seconds: seconds)
                 }
             }
-            // A model's limit changing: no claim that the plan fits until it settles.
-            let settledLimits = record.modelPending.isEmpty
+            // The plan, its limits or a model's limit changing: no claim that the plan fits until
+            // the change settles.
+            let settledLimits = record.modelPending.isEmpty && record.pending == nil
             if settledLimits, let room = roomToSpare() { return .roomToSpare(room) }
 
             let quiet = countedStops.isEmpty && block == nil

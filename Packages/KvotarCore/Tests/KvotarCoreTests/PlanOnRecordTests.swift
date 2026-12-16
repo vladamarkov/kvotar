@@ -397,7 +397,8 @@ final class PlanOnRecordTests: PlanCheckTestCase {
         var found = try await record(.codex, asOf: 2 * day + 6 * hour)
         XCTAssertEqual(found.modelPending, [model: time(2 * day + hour)])
         XCTAssertNil(found.pending, "the account goes on")
-        XCTAssertFalse(found.counts(time(day), limit: model) && found.modelPending.isEmpty)
+        XCTAssertTrue(found.counts(time(day), limit: model), "before it went")
+        XCTAssertFalse(found.counts(time(2 * day + hour), limit: model), "from the first reading without it")
         try await poll(from: 2 * day + 10 * hour, to: 4 * day, every: 4 * hour) {
             self.codex(weekly: L(10, 6 * self.day), at: $0)
         }

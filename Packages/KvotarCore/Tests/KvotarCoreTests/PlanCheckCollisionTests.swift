@@ -344,6 +344,22 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .noPattern(seen: []))
     }
 
+    /// Nine quiet Pro weeks, then a first Max reading at 99 % in the week still open: the change
+    /// is open, so no claim that the plan fits.
+    func testAPlanChangeOpenMakesNoFit() async throws {
+        let shift = 30 * minute
+        try await history(.claude, to: end, plan: "pro", shift: shift)
+        let at = end + hour
+        try await write(claude(five: L(5, at + 5 * hour), weekly: L(99, weeklyReset(at, shift: shift)),
+                               credential: "max", at: at), at: at)
+        let found = try await check(tool: .claude, asOf: at + minute)
+        XCTAssertNotNil(found.plan.pending)
+        XCTAssertNotEqual(found.conclusion.rule, 11)
+        XCTAssertNotEqual(found.conclusion.rule, 13)
+        XCTAssertNotEqual(found.conclusion.rule, 15)
+        XCTAssertEqual(found.action, .none(.pendingChange))
+    }
+
     /// A Claude week still open, possibly tight, takes no place among the four but still
     /// withholds `This plan fits` and `held`.
     func testAPossibleMarkInTheOpenWeek() async throws {
