@@ -91,7 +91,7 @@ final class PastLimitHistoryTests: XCTestCase {
     /// all four would make them, in whatever order they were read.
     func testResetsAreGroupedBeforeReadingsJoin() {
         let window = own([r])
-        for resets in [[r - 100, r - 50, r - 100], [r - 100, r - 50, r - 100].reversed()] {
+        for resets in [[r - 100, r - 50, r - 100], [r - 50, r - 100, r - 100]] {
             let readings = zip([r - 4_000, r - 3_000, r - 2_000], resets).enumerated().map {
                 past($0.element.0, pct: [40, 50, 100][$0.offset], reset: $0.element.1)
             }
@@ -279,6 +279,26 @@ final class PastLimitHistoryTests: XCTestCase {
     private func codexReport(_ store: SQLiteStore) async throws -> HistoryReport.ToolReport {
         let report = try await reader(store).report(now: now, calendar: utc)
         return try XCTUnwrap(report.tools.first { $0.tool == .codex })
+    }
+
+    /// Groups join in reset order and an own window's span grows with each: own R and R+1 take
+    /// a group at R−60, and then one at R+61 would make 121 s, so it stays a past window, as the
+    /// fold of all four makes it; at R+60 the span is 120 s and it joins.
+    func testAWindowsSpanGrowsAsGroupsJoin() {
+        func history(_ late: Int) -> PastLimitHistory {
+            build([past(r - 4_000, pct: 40, reset: r - 60), past(r - 2_000, pct: 100, reset: late)],
+                  own: [own([r, r + 1])])
+        }
+        let apart = history(r + 61)
+        XCTAssertEqual(apart.earlier.first?.readings.map(\.usedPct), [40])
+        XCTAssertNil(apart.earlier.first?.hitLimitAt, "the 100 % is not this window's")
+        XCTAssertEqual(apart.windows.map(\.outcome.resetsAt), [date(r + 61)])
+        XCTAssertEqual(QuotaWindowOutcomes.grouped([r - 60, r, r + 1, r + 61].map(date)).count, 2)
+
+        let inside = history(r + 60)
+        XCTAssertEqual(inside.earlier.first?.readings.map(\.usedPct), [40, 100])
+        XCTAssertTrue(inside.windows.isEmpty)
+        XCTAssertEqual(QuotaWindowOutcomes.grouped([r - 60, r, r + 1, r + 60].map(date)).count, 1)
     }
 
     /// Joining touches nothing of the own window: read before and after an earlier 100 % joins

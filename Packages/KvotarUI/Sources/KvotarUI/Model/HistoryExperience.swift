@@ -963,6 +963,11 @@ public struct HistoryExperience: Sendable {
         public let sections: [QuotaSection]
         /// The fresh-install sentence, or the scoped no-evidence one. Replaces the body.
         public let emptyMessage: String?
+        /// Whether the page has a window to select, on either chart; dots and a sentence alone
+        /// give nothing to select.
+        public var hasSelectableWindow: Bool {
+            sections.contains { !$0.points.isEmpty || !$0.weeklyPoints.isEmpty }
+        }
 
         public init(eyebrow: String, scopeNote: String, sections: [QuotaSection] = [],
                     emptyMessage: String? = nil) {

@@ -198,10 +198,13 @@ final class PastLimitImportTests: XCTestCase {
         final class Calls: @unchecked Sendable {
             private let lock = NSLock(); private var count = 0
             func next() -> Int { lock.withLock { count += 1; return count } }
+            var total: Int { lock.withLock { count } }
         }
+        // One row: on entry, before and after the sort, and the last check before commit.
         let calls = Calls()
-        let beforeCommit = try await importing(batch, isCancelled: { calls.next() > 1 })
+        let beforeCommit = try await importing(batch, isCancelled: { calls.next() > 3 })
         XCTAssertEqual(beforeCommit, .cancelled)
+        XCTAssertEqual(calls.total, 4, "cancelled at the last check, after the rows were written")
         let retryCalls = Calls()
         let beforeRetry = try await importing(batch, unreadable: ["s-locked"],
                                               isCancelled: { retryCalls.next() > 1 })

@@ -448,8 +448,10 @@ early sign under What it feeds is Part B's. The rules each import follows are un
   or a failed write writes nothing and is not an attempt; the next launch tries again. A cancel
   is checked as the write begins, every thousand readings and rows, around the sort and again
   just before it commits, so a quit that arrives while the write waits for the database or works
-  through a large import still writes nothing, and the quit's own event is written inside its
-  two seconds. On quit the cancel is set before that event is queued.
+  through a large import still writes nothing. On quit the cancel is set before the quit's own
+  event is queued, and the quit waits two seconds for it. The sort of the kept readings cannot be
+  interrupted: a quit that lands just before a very large sort (about 200,000 readings in a Debug
+  build) can return before its event is written, and the import still writes nothing.
 - **One range for every try.** Before the first try its start is stored
   (`past_limits_started_<tool>`); every retry imports after *start − 90 days*, up to *start*. If
   it cannot be read or stored, nothing runs.

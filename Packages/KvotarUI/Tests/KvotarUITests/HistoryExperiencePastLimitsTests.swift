@@ -283,6 +283,23 @@ final class HistoryExperiencePastLimitsTests: XCTestCase {
         }
     }
 
+    /// `Select a window to see how it ended.` shows while a window can be selected on either
+    /// chart — a weekly-only plan too — and not for dots or the sentence alone.
+    func testTheSelectHintNeedsAWindowOnEitherChart() {
+        let week = HXFix.quotaWindow(.codex, daysBack: 4, width: 604_800, used: 40)
+        let weeklyOnly = quota([HXFix.tool(.codex, quotaWindows: [week], weeklyLimits: [
+            WeeklyLimitOutcome(limit: .overall, outcome: week)])], .tool(.codex))
+        XCTAssertTrue(weeklyOnly.hasSelectableWindow)
+        let pastWeek = quota([HXFix.tool(.codex, pastLimits: .init(windows: [
+            HXFix.pastWindow(daysBack: 12, width: 604_800, used: 52)]))], .tool(.codex))
+        XCTAssertTrue(pastWeek.hasSelectableWindow)
+        let dotsOnly = quota([HXFix.tool(.claude, pastLimits: .init(dots: [dot(20, pct: 44)]))])
+        XCTAssertFalse(dotsOnly.hasSelectableWindow)
+        let sentenceOnly = quota([HXFix.tool(.claude, pastLimits: .init(
+            historyStartsAt: HXFix.now.addingTimeInterval(-10 * 86_400)))])
+        XCTAssertFalse(sentenceOnly.hasSelectableWindow)
+    }
+
     /// The sentence stands under the Claude title; Codex never has one.
     func testTheClaudeSentenceStandsUnderItsTitle() throws {
         let start = HXFix.now.addingTimeInterval(-10 * 86_400)

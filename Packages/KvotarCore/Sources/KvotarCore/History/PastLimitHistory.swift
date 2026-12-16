@@ -174,8 +174,10 @@ public struct PastLimitHistory: Sendable, Equatable {
         // group is what the fold would make of them; a group then joins an own window of its
         // width when one of its resets is within 60 s of one of the window's recorded resets and
         // the two together stay within 120 s. A group that fits two own windows is left out
-        // whole. Own windows are never regrouped.
+        // whole. Groups join in reset order and a window's span grows with each, so together they
+        // never pass 120 s. Own windows are never regrouped.
         var joined = Array(repeating: [PastLimitReading](), count: own.count)
+        var spans = own.map { ($0.anchors.first, $0.anchors.last) }
         var unjoined: [PastLimitReading] = []
         let jitter = QuotaWindowOutcomes.anchorJitterTolerance
         for (width, readings) in Dictionary(grouping: placeable, by: { $0.windowSeconds ?? 0 }) {
@@ -185,8 +187,9 @@ public struct PastLimitHistory: Sendable, Equatable {
                 guard let low = group.first, let high = group.last else { continue }
                 let fits = own.indices.filter { index in
                     guard own[index].outcome.windowSeconds == width,
-                          let ownLow = own[index].anchors.first,
-                          let ownHigh = own[index].anchors.last else { return false }
+                          let ownLow = spans[index].0, let ownHigh = spans[index].1 else {
+                        return false
+                    }
                     let near = group.contains { reset in
                         own[index].anchors.contains { abs($0.timeIntervalSince(reset)) <= jitter }
                     }
@@ -195,7 +198,10 @@ public struct PastLimitHistory: Sendable, Equatable {
                 let members = group.flatMap { byReset[Int($0.timeIntervalSince1970)] ?? [] }
                 switch fits.count {
                 case 0: unjoined += members
-                case 1: joined[fits[0]] += members
+                case 1:
+                    joined[fits[0]] += members
+                    spans[fits[0]] = (min(low, spans[fits[0]].0 ?? low),
+                                      max(high, spans[fits[0]].1 ?? high))
                 default: continue
                 }
             }
