@@ -82,4 +82,24 @@ final class HistoryViewModelSelectionTests: XCTestCase {
         XCTAssertNotNil(vm.experience, "loading never blanks the window")
         XCTAssertFalse(vm.isLoading)
     }
+
+    /// A click resting on a past reading's dot selects nothing, and leaves a selection as it
+    /// was; a click on a window still selects it.
+    func testADotSelectsNothing() throws {
+        let window = HXFix.quotaWindow(.claude, daysBack: 2)
+        let dot = PastLimitHistory.Dot(at: HXFix.now.addingTimeInterval(-20 * 86_400), usedPct: 40,
+                                       isWeekly: false, source: .claudeApp)
+        let vm = model([HXFix.tool(.claude, quotaWindows: [window],
+                                   pastLimits: .init(dots: [dot]))])
+        let page = vm.experience!.pages(.all).quota
+        let section = try XCTUnwrap(page.sections.first)
+        let dotX = try XCTUnwrap(section.dots.first?.x)
+        vm.selectQuotaPoint(nearestTo: section, atX: dotX)
+        XCTAssertNil(vm.selectedQuotaPoint)
+        vm.selectQuotaPoint(window.id)
+        vm.selectQuotaPoint(nearestTo: section, atX: dotX)
+        XCTAssertEqual(vm.selectedQuotaPoint, window.id)
+        vm.quotaHover(section, atX: dotX)
+        XCTAssertEqual(vm.quotaHover?.body, section.dots.first?.hoverBody)
+    }
 }

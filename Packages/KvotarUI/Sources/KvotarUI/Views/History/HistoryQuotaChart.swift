@@ -31,14 +31,16 @@ struct QuotaChartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            if let title = section.weeklyTitle, !section.curves.isEmpty {
+            if let title = section.weeklyTitle,
+               !section.curves.isEmpty || !section.dots(on: .weekly).isEmpty {
                 HistoryEyebrow(text: title)
                 QuotaPlot(section: section, chart: .weekly, selectedID: selectedID, scope: scope,
                           plotHeight: 190, vm: vm)
             }
-            if let title = section.stripTitle, !section.points.isEmpty {
+            if let title = section.stripTitle,
+               !section.points.isEmpty || !section.dots(on: .strip).isEmpty {
                 HistoryEyebrow(text: title)
-                    .padding(.top, section.curves.isEmpty ? 0 : 8)
+                    .padding(.top, section.weeklyTitle == nil ? 0 : 8)
                 QuotaPlot(section: section, chart: .strip, selectedID: selectedID, scope: scope,
                           plotHeight: 130, vm: vm)
             }
@@ -77,6 +79,9 @@ private struct QuotaPlot: View {
     /// label (`QuotaSection.rightMargin`).
     private var rightPad: CGFloat { HistoryExperience.QuotaSection.rightMargin }
     private let markSize: CGFloat = 9
+    /// A past reading's dot and an earlier run-out's diamond: smaller than a window's mark, so
+    /// the two kinds of evidence stay apart at a glance.
+    private let dotSize: CGFloat = 5
     private var tickLabelWidth: CGFloat { HistoryExperience.QuotaSection.tickLabelWidth }
 
     /// The points this plot steps through with ← and →, and rings when selected.
@@ -110,6 +115,27 @@ private struct QuotaPlot: View {
                             inPlaceLabel(text, for: point, side: side, width: width)
                         }
                     }
+                }
+                // Past readings placed in no window, then earlier run-outs, over the chart's own
+                // marks: the dots are one spoken line for the section, the diamonds one each.
+                ForEach(section.dots(on: chart)) { dot in
+                    Circle()
+                        .fill(HistoryTheme.accent(section.provider).opacity(0.45))
+                        .frame(width: dotSize, height: dotSize)
+                        .position(position(x: dot.x, fraction: dot.fraction, width: width))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                ForEach(section.earlierHits(on: chart)) { hit in
+                    Rectangle().rotation(.degrees(45))
+                        .fill(HistoryTheme.redAccent)
+                        .frame(width: dotSize + 1, height: dotSize + 1)
+                        .position(position(x: hit.x, fraction: hit.fraction, width: width))
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel(hit.accessibilityLabel)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { vm.selectQuotaPoint(hit.pointID) }
                 }
                 if let hover { cursor(hover, width: width) }
             }
@@ -151,6 +177,8 @@ private struct QuotaPlot: View {
             }
         }
         .accessibilityLabel(chart == .weekly ? section.weeklyChartLabel : section.stripChartLabel)
+        .accessibilityValue(section.dots(on: chart).isEmpty ? ""
+                                : (section.dotsAccessibilityLabel ?? ""))
     }
 
     /// The inverse of `gutter + width × x`: where the pointer is across the period, 0…1.

@@ -601,7 +601,8 @@ public struct HistoryExperience: Sendable {
         public let id: String
         public let provider: Tool
         public let chart: QuotaChart
-        /// The window the pointer rests on — what a click selects.
+        /// The window the pointer rests on — what a click selects; a dot's own id where the
+        /// pointer rests on a dot, which selects nothing.
         public let pointID: String
         /// The cursor's x, snapped to the ringed mark or reading. Clamped 0…1.
         public let cursorX: Double
@@ -610,8 +611,9 @@ public struct HistoryExperience: Sendable {
         public let body: String
 
         public init(provider: Tool, chart: QuotaChart, pointID: String, cursorX: Double,
-                    ringFraction: Double, body: String, sampleIndex: Int? = nil) {
-            self.id = sampleIndex.map { "\(pointID)@\($0)" } ?? pointID
+                    ringFraction: Double, body: String, sampleIndex: Int? = nil,
+                    key: String? = nil) {
+            self.id = key ?? sampleIndex.map { "\(pointID)@\($0)" } ?? pointID
             self.provider = provider
             self.chart = chart
             self.pointID = pointID
@@ -705,6 +707,55 @@ public struct HistoryExperience: Sendable {
         }
     }
 
+    /// One past reading placed in no window — the Claude desktop app's file names no reset —
+    /// drawn as a small dot at its own time on its chart: the highest of its clock hour. Hover
+    /// shows its card; a click selects nothing, because there is no window to select.
+    public struct QuotaDot: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let chart: QuotaChart
+        public let x: Double
+        /// `% used` ÷ 100, drawn at the 100 line when the reading is above it.
+        public let fraction: Double
+        /// `**Fri Sep 18, 2:10 pm**` over `44% used · From the Claude desktop app's records`.
+        public let hoverBody: String
+
+        public init(id: String, chart: QuotaChart, x: Double, fraction: Double,
+                    hoverBody: String) {
+            self.id = id
+            self.chart = chart
+            self.x = min(max(x, 0), 1)
+            self.fraction = min(max(fraction, 0), 1)
+            self.hoverBody = hoverBody
+        }
+    }
+
+    /// An earlier 100 % in one of Kvotar's own windows, read before Kvotar was watching: a small
+    /// red diamond at its own time, on the chart that draws the window. The window's own mark
+    /// stays as it is; a click on the diamond selects that window.
+    public struct QuotaEarlierHit: Sendable, Equatable, Identifiable {
+        public let id: String
+        /// The own window it belongs to — what a click selects.
+        public let pointID: String
+        public let chart: QuotaChart
+        public let x: Double
+        public let fraction: Double
+        /// `**Wed Dec 2, 1:20 pm**` over `Hit the limit · From Codex's own records`.
+        public let hoverBody: String
+        /// What VoiceOver reads for it.
+        public let accessibilityLabel: String
+
+        public init(id: String, pointID: String, chart: QuotaChart, x: Double,
+                    fraction: Double = 1, hoverBody: String, accessibilityLabel: String) {
+            self.id = id
+            self.pointID = pointID
+            self.chart = chart
+            self.x = min(max(x, 0), 1)
+            self.fraction = min(max(fraction, 0), 1)
+            self.hoverBody = hoverBody
+            self.accessibilityLabel = accessibilityLabel
+        }
+    }
+
     /// One provider's quota charts, full width: the weekly window's burn-up first where the
     /// provider has one, then the short-window strip, sharing one date axis and one hover
     /// cursor. On `All` the sections stack, Claude then Codex; they never sit side by side and
@@ -720,9 +771,13 @@ public struct HistoryExperience: Sendable {
         /// where widths vary or were never recorded; nil where every main window is a week wide
         /// (a plan with only a weekly) and the strip is absent.
         public let stripTitle: String?
-        /// The one factual sentence above the chart — counts only, no advice and no pattern
-        /// language. Weekly recap owns interpretation.
-        public let summary: String
+        /// The one factual sentence above the chart — counts of Kvotar's own windows only, no
+        /// advice and no pattern language. Weekly recap owns interpretation. Nil where Kvotar has
+        /// no window of its own yet and the section shows only past readings.
+        public let summary: String?
+        /// Where Claude's limit history starts, under the title, while the period shown reaches
+        /// back before it: `Claude limit history starts Dec 2, when Kvotar began watching. …`.
+        public let historyNote: String?
         /// `Not enough completed windows to show a pattern yet.` below the sparse floor. The
         /// points are still drawn.
         public let sparseNote: String?
@@ -735,6 +790,12 @@ public struct HistoryExperience: Sendable {
         public let weeklyPoints: [QuotaPoint]
         /// The weekly chart's curves, oldest first.
         public let curves: [QuotaCurve]
+        /// Past readings placed in no window, oldest first, on either chart.
+        public let dots: [QuotaDot]
+        /// Earlier run-outs in own windows, oldest first, on either chart.
+        public let earlierHits: [QuotaEarlierHit]
+        /// The one line VoiceOver reads for the dots: their count and source. Nil without dots.
+        public let dotsAccessibilityLabel: String?
         /// The date axis, by x. Labelled ticks at the provider's weekly resets (or Mondays),
         /// unlabelled ones at every other local midnight.
         public let ticks: [QuotaAxisTick]
@@ -749,6 +810,13 @@ public struct HistoryExperience: Sendable {
         public let caption: String?
 
         public var id: Tool { provider }
+
+        /// The dots one chart draws.
+        public func dots(on chart: QuotaChart) -> [QuotaDot] { dots.filter { $0.chart == chart } }
+        /// The earlier run-outs one chart draws.
+        public func earlierHits(on chart: QuotaChart) -> [QuotaEarlierHit] {
+            earlierHits.filter { $0.chart == chart }
+        }
 
         /// The lens for the day of the selected window, open on it — nil for a weekly window, a
         /// window of unknown width, or a selection this section does not hold.
@@ -841,14 +909,20 @@ public struct HistoryExperience: Sendable {
         }
 
         public init(provider: Tool, title: String, weeklyTitle: String? = nil,
-                    stripTitle: String? = nil, summary: String, sparseNote: String? = nil,
+                    stripTitle: String? = nil, summary: String?, sparseNote: String? = nil,
                     segments: [QuotaSegment] = [], points: [QuotaPoint] = [],
                     weeklyPoints: [QuotaPoint] = [], curves: [QuotaCurve] = [],
                     ticks: [QuotaAxisTick] = [], valueLabels: [QuotaValueLabel] = [],
                     dayLenses: [QuotaDayLens] = [],
                     weeklyChartLabel: String? = nil, stripChartLabel: String? = nil,
-                    caption: String? = nil) {
+                    caption: String? = nil, historyNote: String? = nil,
+                    dots: [QuotaDot] = [], earlierHits: [QuotaEarlierHit] = [],
+                    dotsAccessibilityLabel: String? = nil) {
             self.provider = provider
+            self.historyNote = historyNote
+            self.dots = dots
+            self.earlierHits = earlierHits
+            self.dotsAccessibilityLabel = dotsAccessibilityLabel
             self.caption = caption
             self.title = title
             self.weeklyChartLabel = weeklyChartLabel ?? "\(title) weekly chart"

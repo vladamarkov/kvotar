@@ -28,10 +28,26 @@ extension HistoryDisplay {
     /// The weekly chart's eyebrow. The provider's seven-day limit, drawn week by week.
     static let quotaWeeklyTitle = "Weekly window · % used"
     static let quotaUsedEyebrow = "% used"
-    /// The fresh-install state. Poll evidence cannot be backfilled, and saying so is the point.
+    /// The fresh-install state. Since the one-time import of past limit readings, earlier
+    /// windows can come from the tools' own records, so the page no longer says they cannot.
     static let quotaFreshInstallMessage =
-        "Quota history starts as Kvotar observes provider windows on this Mac. Earlier windows "
-        + "cannot be recovered."
+        "Quota history starts as Kvotar observes provider windows on this Mac."
+    /// Where a past reading came from, wherever its detail, hover or spoken value shows.
+    static func quotaPastSource(_ source: PastLimitReading.Source) -> String {
+        switch source {
+        case .codexLog: return "From Codex's own records"
+        case .claudeApp: return "From the Claude desktop app's records"
+        }
+    }
+    /// Under the Claude title while the period shown reaches back before Kvotar's first record
+    /// of the account, and the account has no past readings.
+    static func quotaClaudeHistoryNote(_ start: Date) -> String {
+        "Claude limit history starts \(Fmt.monthDay(start)), when Kvotar began watching. "
+            + "Claude Code keeps no past limit readings."
+    }
+    /// The detail row of an own window's past readings, and of a run-out among them.
+    static let quotaEarlierReadingsLabel = "Earlier readings"
+    static let quotaBeforeWatchingNote = "before Kvotar began watching"
     /// Below `quotaPatternFloor` completed windows. The observed points are still drawn.
     static let quotaSparseNote = "Not enough completed windows to show a pattern yet."
     /// What the empty detail slot says before a point is pinned (STEP_183). Selection is by
@@ -103,38 +119,149 @@ extension HistoryDisplay {
     static func quotaSection(_ t: HistoryReport.ToolReport,
                              report: HistoryReport,
                              calendar: Calendar = .current) -> HistoryExperience.QuotaSection? {
-        guard let strip = quotaStripWindows(t) else { return nil }
-        let weekly = quotaWeeklyWindows(t)
-        let points = strip.map {
-            quotaPoint($0, tool: t.tool, report: t, period: report, calendar: calendar)
+        // Kvotar's own windows, exactly as before; nil where it has none of its own yet.
+        let own = quotaStripWindows(t)
+        let ownWeekly = own == nil ? [] : quotaWeeklyWindows(t)
+        // What the tool recorded before Kvotar watched: past windows join the charts beside the
+        // own ones, marked with their source; dots stand alone.
+        let past = t.pastLimits
+        let sources = Dictionary(past.windows.map { ($0.outcome.id, $0.source) },
+                                 uniquingKeysWith: { first, _ in first })
+        let atLastReading = Set(past.windows.filter(\.openWhenWatchingBegan).map(\.outcome.id))
+        let strip = ((own ?? []) + past.windows.filter { !$0.isWeekly }.map(\.outcome))
+            .sorted { $0.resetsAt < $1.resetsAt }
+        let historyNote = t.tool == .claude
+            ? past.historyStartsAt.map(quotaClaudeHistoryNote) : nil
+        let dots = quotaDots(past, period: report, calendar: calendar)
+        guard own != nil || !past.windows.isEmpty || !dots.isEmpty || historyNote != nil else {
+            return nil
         }
+
+        let points = strip.map {
+            quotaPoint($0, tool: t.tool, report: t, period: report, calendar: calendar,
+                       atLastReading: atLastReading, pastSource: sources[$0.id])
+        }
+        let weekly = (ownWeekly + past.windows.filter(\.isWeekly).map(\.outcome))
+            .sorted { $0.resetsAt < $1.resetsAt }
         let drawn = weekly.compactMap { window in
-            quotaCurve(window, period: report, calendar: calendar).map { (window, $0.curve, $0.sample) }
+            quotaCurve(window, period: report, calendar: calendar,
+                       earlier: past.earlier(for: window.id),
+                       source: sources[window.id])
+                .map { (window, $0.curve, $0.sample) }
         }
         let weeklyPoints = drawn.map { window, _, sample in
             quotaPoint(window, tool: t.tool, report: t, period: report, calendar: calendar,
-                       placedAt: sample, labelled: false)
+                       placedAt: sample, labelled: false, pastSource: sources[window.id])
         }
         let curves = drawn.map(\.1)
         let completed = t.quotaWindows.sorted { $0.resetsAt < $1.resetsAt }
             .filter { $0.completion != .current }
+        let hits = quotaEarlierHits(past, strip: own ?? [], weekly: drawn.map(\.0),
+                                    period: report, calendar: calendar)
+        let stripDots = dots.filter { $0.chart == .strip }
+        let stripTitle: String?
+        if !strip.isEmpty {
+            stripTitle = "\(quotaSectionWidth(strip)) · \(quotaUsedEyebrow)"
+        } else if !stripDots.isEmpty,
+                  let grain = DisplayFormatter.windowGrain(
+                    seconds: QuotaWindowOutcomes.primaryContractSeconds) {
+            stripTitle = "\(grain) windows · \(quotaUsedEyebrow)"
+        } else {
+            stripTitle = nil
+        }
+        let hasWeekly = !curves.isEmpty || dots.contains { $0.chart == .weekly }
         return HistoryExperience.QuotaSection(
             provider: t.tool,
             title: t.tool.tabLabel,
-            weeklyTitle: curves.isEmpty ? nil : quotaWeeklyTitle,
-            stripTitle: strip.isEmpty ? nil : "\(quotaSectionWidth(strip)) · \(quotaUsedEyebrow)",
-            summary: quotaSummary(completed),
-            sparseNote: completed.count < quotaPatternFloor ? quotaSparseNote : nil,
-            segments: quotaSegments(strip, tool: t.tool),
+            weeklyTitle: hasWeekly ? quotaWeeklyTitle : nil,
+            stripTitle: stripTitle,
+            summary: own == nil ? nil : quotaSummary(completed),
+            sparseNote: own != nil && completed.count < quotaPatternFloor ? quotaSparseNote : nil,
+            segments: quotaSegments(strip, tool: t.tool, atLastReading: atLastReading),
             points: points,
             weeklyPoints: weeklyPoints,
             curves: curves,
             ticks: quotaTicks(t, period: report, calendar: calendar),
             valueLabels: quotaValueLabels,
-            dayLenses: quotaDayLenses(strip, tool: t.tool, period: report, calendar: calendar),
+            dayLenses: quotaDayLenses(strip, tool: t.tool, period: report, calendar: calendar,
+                                      atLastReading: atLastReading),
             weeklyChartLabel: "\(t.tool.tabLabel) weekly chart",
             stripChartLabel: "\(t.tool.tabLabel) window chart",
-            caption: t.accountIdentified ? nil : accountNotIdentifiedCaption)
+            caption: t.accountIdentified ? nil : accountNotIdentifiedCaption,
+            historyNote: historyNote,
+            dots: dots,
+            earlierHits: hits,
+            dotsAccessibilityLabel: quotaDotsAccessibility(past, tool: t.tool, count: dots.count))
+    }
+
+    // MARK: - Past readings
+
+    /// The past readings placed in no window, one per clock hour on each chart, inside the
+    /// period: on the weekly chart the weekly limit's, on the strip the five-hour one's.
+    static func quotaDots(_ past: PastLimitHistory, period: HistoryReport,
+                          calendar: Calendar) -> [HistoryExperience.QuotaDot] {
+        past.dots
+            .filter { $0.at >= period.periodStart && $0.at <= period.periodEnd }
+            .map { dot in
+                let chart: HistoryExperience.QuotaChart = dot.isWeekly ? .weekly : .strip
+                return HistoryExperience.QuotaDot(
+                    id: "dot-\(dot.isWeekly ? "weekly" : "strip")-\(Int(dot.at.timeIntervalSince1970))",
+                    chart: chart,
+                    x: quotaX(dot.at, period: period),
+                    fraction: dot.usedPct / 100,
+                    hoverBody: "**\(quotaStamp(dot.at, calendar: calendar))**\n"
+                        + "\(Fmt.percentNumber(dot.usedPct))% used · \(quotaPastSource(dot.source))")
+            }
+    }
+
+    /// The one line VoiceOver reads for a section's dots: how many and where they came from.
+    static func quotaDotsAccessibility(_ past: PastLimitHistory, tool: Tool,
+                                       count: Int) -> String? {
+        guard count > 0, let source = past.dots.first?.source else { return nil }
+        let noun = count == 1 ? "earlier reading" : "earlier readings"
+        return "\(tool.tabLabel) · \(count) \(noun) · \(quotaPastSource(source))"
+    }
+
+    /// An earlier 100 % in one of the own windows drawn: a diamond at its own time on that
+    /// window's chart.
+    static func quotaEarlierHits(_ past: PastLimitHistory, strip: [QuotaWindowOutcome],
+                                 weekly: [QuotaWindowOutcome], period: HistoryReport,
+                                 calendar: Calendar) -> [HistoryExperience.QuotaEarlierHit] {
+        let stripIDs = Set(strip.map(\.id)), weeklyIDs = Set(weekly.map(\.id))
+        return past.earlier.compactMap { earlier in
+            guard let at = earlier.hitLimitAt,
+                  at >= period.periodStart, at <= period.periodEnd else { return nil }
+            let chart: HistoryExperience.QuotaChart
+            if weeklyIDs.contains(earlier.windowID) {
+                chart = .weekly
+            } else if stripIDs.contains(earlier.windowID) {
+                chart = .strip
+            } else {
+                return nil
+            }
+            let stamp = quotaStamp(at, calendar: calendar)
+            let fact = "\(limitHitLegendLabel) · \(quotaPastSource(earlier.source))"
+            return HistoryExperience.QuotaEarlierHit(
+                id: "earlier-hit-\(earlier.windowID)", pointID: earlier.windowID, chart: chart,
+                x: quotaX(at, period: period),
+                hoverBody: "**\(stamp)**\n\(fact)",
+                accessibilityLabel: "\(stamp) · \(fact)")
+        }
+    }
+
+    /// The rows an own window's detail gains from its earlier readings: how many and from where,
+    /// and, last, the run-out among them where there was one.
+    static func quotaEarlierRows(_ earlier: PastLimitHistory.EarlierReadings?) -> [LabeledRow] {
+        guard let earlier, !earlier.readings.isEmpty else { return [] }
+        let source = quotaPastSource(earlier.source)
+        var rows = [LabeledRow(label: quotaEarlierReadingsLabel,
+                               value: "\(earlier.readings.count) · \(source)")]
+        if let at = earlier.hitLimitAt {
+            rows.append(LabeledRow(
+                label: limitHitLegendLabel,
+                value: "\(Fmt.monthDay(at)), \(Fmt.clock(at)), \(quotaBeforeWatchingNote) · \(source)"))
+        }
+        return rows
     }
 
     /// The provider's overall weekly limits, oldest first — the windows the section draws as
@@ -239,7 +366,9 @@ extension HistoryDisplay {
                            period: HistoryReport,
                            calendar: Calendar = .current,
                            placedAt: HistoryExperience.QuotaSample? = nil,
-                           labelled: Bool = true) -> HistoryExperience.QuotaPoint {
+                           labelled: Bool = true,
+                           atLastReading: Set<String> = [],
+                           pastSource: PastLimitReading.Source? = nil) -> HistoryExperience.QuotaPoint {
         let kind: HistoryExperience.QuotaPoint.Kind
         switch window.completion {
         case .current: kind = .current
@@ -254,7 +383,7 @@ extension HistoryDisplay {
         case .current: label = "\(quotaSoFarLabel) \(used)% used"
         }
         let hitLimit = window.hitLimitAt != nil
-        let ownPlace = quotaPlace(window)
+        let ownPlace = quotaPlace(window, atLastReading: atLastReading)
         let inPlaceLabel: String? = !labelled ? nil : kind == .current
             ? quotaSoFarLabel
             : (hitLimit ? limitHitLegendLabel : nil)
@@ -267,18 +396,24 @@ extension HistoryDisplay {
             fraction: placedAt?.fraction ?? window.highWaterPct / 100,
             x: placedAt?.x ?? quotaX(ownPlace, period: period),
             label: label,
-            accessibilityValue: quotaAccessibility(window, tool: tool, label: label),
-            detail: quotaDetail(window, tool: tool, report: t, period: period),
-            hoverBody: quotaHoverBody(window, label: label, calendar: calendar),
+            accessibilityValue: quotaAccessibility(window, tool: tool, label: label)
+                + (pastSource.map { " · \(quotaPastSource($0))" } ?? ""),
+            detail: pastSource.map { quotaPastDetail(window, tool: tool, source: $0) }
+                ?? quotaDetail(window, tool: tool, report: t, period: period),
+            hoverBody: quotaHoverBody(window, label: label, calendar: calendar)
+                + (pastSource.map { " · \(quotaPastSource($0))" } ?? ""),
             inPlaceLabel: inPlaceLabel)
     }
 
     /// The instant a window stands at, on the strip and in the day lens alike. The open window
     /// stands at its last recorded reading, never at now or at a reset that has not come: a
     /// reading is the last thing Kvotar knows about it (the fold's rule, applied to geometry).
-    /// An ended window stands at its reset.
-    static func quotaPlace(_ window: QuotaWindowOutcome) -> Date {
-        window.completion == .current ? window.lastObservedAt : window.resetsAt
+    /// An ended window stands at its reset. A past window Kvotar began watching while it was
+    /// open (`atLastReading`) stands at its last reading too: its reset came after the records.
+    static func quotaPlace(_ window: QuotaWindowOutcome,
+                           atLastReading: Set<String> = []) -> Date {
+        window.completion == .current || atLastReading.contains(window.id)
+            ? window.lastObservedAt : window.resetsAt
     }
 
     /// The hover card: the window's weekday, date and span in bold, then its result — `**Fri Sep
@@ -377,12 +512,31 @@ extension HistoryDisplay {
 
         let local = quotaLocalWork(window, report: t)
         if let local { rows.append(local) }
+        rows += quotaEarlierRows(t.pastLimits.earlier(for: window.id))
 
         return HistoryExperience.QuotaDetail(
             title: "\(tool.tabLabel) · \(quotaSpan(window))",
             rows: rows,
             note: local == nil ? nil : quotaLocalContextNote,
             blockLink: quotaBlockLink(window, tool: tool, report: t))
+    }
+
+    /// What a selected past window pins: width, how much was read, coverage and where it came
+    /// from. No reset row, no local work and no block link: Kvotar was not watching, and a link
+    /// names only a window Kvotar recorded.
+    static func quotaPastDetail(_ window: QuotaWindowOutcome, tool: Tool,
+                                source: PastLimitReading.Source) -> HistoryExperience.QuotaDetail {
+        var rows: [LabeledRow] = []
+        if let grain = DisplayFormatter.windowGrain(seconds: window.windowSeconds) {
+            rows.append(LabeledRow(label: "Width", value: grain))
+        }
+        let used = Fmt.percentNumber(window.highWaterPct)
+        rows.append(LabeledRow(label: "Used", value: window.completion == .completedFull
+                                   ? "\(used)% used" : "At least \(used)% used"))
+        rows.append(LabeledRow(label: "Coverage", value: quotaCoverage(window)))
+        rows.append(LabeledRow(label: "Source", value: quotaPastSource(source)))
+        return HistoryExperience.QuotaDetail(title: "\(tool.tabLabel) · \(quotaSpan(window))",
+                                             rows: rows)
     }
 
     /// How much of the window was watched, and off how many readings. `completedFull` earns its
@@ -526,9 +680,10 @@ extension HistoryDisplay {
     /// disagree about where a day begins.
     static func quotaTicks(_ t: HistoryReport.ToolReport, period: HistoryReport,
                            calendar: Calendar) -> [HistoryExperience.QuotaAxisTick] {
-        let resets = t.weeklyLimits
+        let resets = (t.weeklyLimits
             .filter { $0.limit == .overall }
             .map(\.outcome.endedAt)
+            + t.pastLimits.windows.filter(\.isWeekly).map(\.outcome.endedAt))
             .filter { $0 >= period.periodStart && $0 <= period.periodEnd }
             .sorted()
         var labelled: [Date] = []
@@ -626,19 +781,17 @@ extension HistoryDisplay {
     /// samples instead of tens of thousands. The hover rests on the nearest kept reading: a
     /// reading inside a flat run is not drawn, and the run's ends stand for it. The formatters
     /// are built once per curve for the same reason.
+    ///
+    /// **Earlier readings** (`earlier`, an own week's past readings) extend the curve to the left
+    /// and are marked with their source in the hover; the mark and the figure are still worked
+    /// out from Kvotar's own readings only. A past week (`source`) names its source on every
+    /// reading.
     static func quotaCurve(_ window: QuotaWindowOutcome, period: HistoryReport,
-                           calendar: Calendar)
+                           calendar: Calendar,
+                           earlier: PastLimitHistory.EarlierReadings? = nil,
+                           source: PastLimitReading.Source? = nil)
         -> (curve: HistoryExperience.QuotaCurve, sample: HistoryExperience.QuotaSample)? {
-        let inPeriod = window.readings
-            .filter { $0.at >= period.periodStart && $0.at <= period.periodEnd }
-            .sorted { $0.at < $1.at }
-        var readings: [QuotaWindowOutcome.Reading] = []
-        for (index, reading) in inPeriod.enumerated()
-        where index == 0 || index == inPeriod.count - 1
-            || reading.usedPct != inPeriod[index - 1].usedPct
-            || reading.usedPct != inPeriod[index + 1].usedPct {
-            readings.append(reading)
-        }
+        var readings = quotaThinned(window.readings, period: period)
         if readings.isEmpty,
            window.lastObservedAt >= period.periodStart, window.lastObservedAt <= period.periodEnd {
             readings = [.init(at: window.lastObservedAt, usedPct: window.highWaterPct)]
@@ -656,19 +809,25 @@ extension HistoryDisplay {
         case .earlyReset, .withdrawn:
             weekTail = "week ending \(stamp(window.endedAt)) · \(quotaEndingLabel(window.ending))"
         }
-        let samples = readings.map { reading in
+        func sample(_ reading: QuotaWindowOutcome.Reading,
+                    from source: PastLimitReading.Source?) -> HistoryExperience.QuotaSample {
             HistoryExperience.QuotaSample(
                 x: quotaX(reading.at, period: period),
                 fraction: reading.usedPct / 100,
                 hoverBody: "**\(stamp(reading.at))**\n"
-                    + "\(Fmt.percentNumber(reading.usedPct))% used · \(weekTail)")
+                    + "\(Fmt.percentNumber(reading.usedPct))% used · \(weekTail)"
+                    + (source.map { " · \(quotaPastSource($0))" } ?? ""))
         }
+        let before = earlier.map { quotaThinned($0.readings, period: period) } ?? []
+        let samples = before.map { sample($0, from: earlier?.source) }
+            + readings.map { sample($0, from: source) }
         let hit = window.hitLimitAt != nil
-        let markIndex = (hit ? readings.firstIndex { $0.usedPct >= 100 } : nil) ?? readings.count - 1
+        let markIndex = before.count
+            + ((hit ? readings.firstIndex { $0.usedPct >= 100 } : nil) ?? readings.count - 1)
         // The figure alone: the ring, the fading, the diamond and the boundary already say what
         // kind of week it was, and the hover and the detail say it in words. Only the open week
         // adds `So far`, because its figure is still moving.
-        let figure = "\(Fmt.percentNumber(readings[markIndex].usedPct))%"
+        let figure = "\(Fmt.percentNumber(readings[markIndex - before.count].usedPct))%"
         let endLabel = window.completion == .current ? "\(quotaSoFarLabel) · \(figure)" : figure
         let curve = HistoryExperience.QuotaCurve(
             id: window.id, pointID: window.id, samples: samples,
@@ -677,6 +836,22 @@ extension HistoryDisplay {
             boundaryX: window.ending == .reachedReset ? nil : quotaX(window.endedAt, period: period),
             markIndex: markIndex)
         return (curve, samples[markIndex])
+    }
+
+    /// The readings inside the period, oldest first, thinned to the ends of every flat run.
+    static func quotaThinned(_ all: [QuotaWindowOutcome.Reading],
+                             period: HistoryReport) -> [QuotaWindowOutcome.Reading] {
+        let inPeriod = all
+            .filter { $0.at >= period.periodStart && $0.at <= period.periodEnd }
+            .sorted { $0.at < $1.at }
+        var readings: [QuotaWindowOutcome.Reading] = []
+        for (index, reading) in inPeriod.enumerated()
+        where index == 0 || index == inPeriod.count - 1
+            || reading.usedPct != inPeriod[index - 1].usedPct
+            || reading.usedPct != inPeriod[index + 1].usedPct {
+            readings.append(reading)
+        }
+        return readings
     }
 
     // MARK: - Day lens
@@ -698,7 +873,11 @@ extension HistoryDisplay {
     /// at midnight plus so many hours: on the day the clocks change, 6 am is five or seven hours
     /// after midnight, and the label has to say what the clock said.
     static func quotaDayLenses(_ windows: [QuotaWindowOutcome], tool: Tool, period: HistoryReport,
-                               calendar: Calendar) -> [HistoryExperience.QuotaDayLens] {
+                               calendar: Calendar,
+                               atLastReading: Set<String> = []) -> [HistoryExperience.QuotaDayLens] {
+        func quotaPlace(_ window: QuotaWindowOutcome) -> Date {
+            HistoryDisplay.quotaPlace(window, atLastReading: atLastReading)
+        }
         let short = windows.filter { ($0.windowSeconds ?? quotaDayLensMaxWidth) < quotaDayLensMaxWidth }
         var days: [Date: [QuotaWindowOutcome]] = [:]
         for window in short {
@@ -748,60 +927,95 @@ extension HistoryDisplay {
 
     // MARK: - Hover
 
+    /// What the pointer can rest on in one chart: a window's mark on the strip, a recorded
+    /// reading on the weekly chart, a past reading's dot, or an earlier run-out's diamond.
+    enum QuotaTarget {
+        case point(HistoryExperience.QuotaPoint)
+        case sample(HistoryExperience.QuotaCurve, Int)
+        case dot(HistoryExperience.QuotaDot)
+        case hit(HistoryExperience.QuotaEarlierHit)
+
+        var x: Double {
+            switch self {
+            case .point(let point): return point.x
+            case .sample(let curve, let index): return curve.samples[index].x
+            case .dot(let dot): return dot.x
+            case .hit(let hit): return hit.x
+            }
+        }
+    }
+
+    /// Whatever on the chart is nearest on x. A tie goes to the later one.
+    static func quotaNearestTarget(_ section: HistoryExperience.QuotaSection, atX x: Double,
+                                   chart: HistoryExperience.QuotaChart) -> QuotaTarget? {
+        var targets: [QuotaTarget]
+        switch chart {
+        case .strip:
+            targets = section.points.map(QuotaTarget.point)
+        case .weekly:
+            targets = section.curves.flatMap { curve in
+                curve.samples.indices.map { QuotaTarget.sample(curve, $0) }
+            }
+        }
+        targets += section.earlierHits(on: chart).map(QuotaTarget.hit)
+        targets += section.dots(on: chart).map(QuotaTarget.dot)
+        let ordered = targets.enumerated().sorted { ($0.element.x, $0.offset) < ($1.element.x, $1.offset) }
+        var best: QuotaTarget?
+        for (_, target) in ordered where best == nil || abs(target.x - x) <= abs(best!.x - x) {
+            best = target
+        }
+        return best
+    }
+
     /// What the pointer at fraction `x` of one of the section's charts rests on: on the strip the
     /// window nearest on x, ringed at its mark; on the weekly chart the recorded reading nearest
-    /// on x, ringed where it was read, naming its week. The cursor snaps to the ring. Nil for a
+    /// on x, ringed where it was read, naming its week; on either, a past reading's dot or an
+    /// earlier run-out's diamond where that is nearer. The cursor snaps to the ring. Nil for a
     /// chart with nothing on it.
     static func quotaHover(_ section: HistoryExperience.QuotaSection, atX x: Double,
                            chart: HistoryExperience.QuotaChart = .strip)
         -> HistoryExperience.QuotaHover? {
-        switch chart {
-        case .strip:
-            guard let point = quotaNearestPoint(section, atX: x) else { return nil }
+        switch quotaNearestTarget(section, atX: x, chart: chart) {
+        case nil:
+            return nil
+        case .point(let point):
             return HistoryExperience.QuotaHover(
                 provider: section.provider, chart: .strip, pointID: point.id, cursorX: point.x,
                 ringFraction: point.fraction, body: point.hoverBody)
-        case .weekly:
-            guard let (curve, index) = quotaNearestSample(section, atX: x) else { return nil }
+        case .sample(let curve, let index):
             let sample = curve.samples[index]
             return HistoryExperience.QuotaHover(
                 provider: section.provider, chart: .weekly, pointID: curve.pointID,
                 cursorX: sample.x, ringFraction: sample.fraction, body: sample.hoverBody,
                 sampleIndex: index)
+        case .dot(let dot):
+            return HistoryExperience.QuotaHover(
+                provider: section.provider, chart: chart, pointID: dot.id, cursorX: dot.x,
+                ringFraction: dot.fraction, body: dot.hoverBody, key: dot.id)
+        case .hit(let hit):
+            return HistoryExperience.QuotaHover(
+                provider: section.provider, chart: chart, pointID: hit.pointID, cursorX: hit.x,
+                ringFraction: hit.fraction, body: hit.hoverBody, key: hit.id)
         }
     }
 
     /// The window nearest on x — what a hover rings and a click selects. On the strip, the
-    /// nearest point; on the weekly chart, the week of the nearest reading. A tie goes to the
-    /// later one.
+    /// nearest point; on the weekly chart, the week of the nearest reading; an earlier run-out's
+    /// diamond, the window it belongs to. Nil where a dot is nearest: it is in no window, so a
+    /// click on it selects nothing. A tie goes to the later one.
     static func quotaNearestPoint(_ section: HistoryExperience.QuotaSection, atX x: Double,
                                   chart: HistoryExperience.QuotaChart = .strip)
         -> HistoryExperience.QuotaPoint? {
-        switch chart {
-        case .strip:
-            var best: HistoryExperience.QuotaPoint?
-            for point in section.points where best == nil || abs(point.x - x) <= abs(best!.x - x) {
-                best = point
-            }
-            return best
-        case .weekly:
-            guard let (curve, _) = quotaNearestSample(section, atX: x) else { return nil }
+        switch quotaNearestTarget(section, atX: x, chart: chart) {
+        case nil, .dot:
+            return nil
+        case .point(let point):
+            return point
+        case .sample(let curve, _):
             return section.weeklyPoints.first { $0.id == curve.pointID }
+        case .hit(let hit):
+            return (section.points + section.weeklyPoints).first { $0.id == hit.pointID }
         }
-    }
-
-    /// The recorded reading nearest on x across every curve, and its index on that curve. A tie
-    /// goes to the later reading.
-    static func quotaNearestSample(_ section: HistoryExperience.QuotaSection, atX x: Double)
-        -> (curve: HistoryExperience.QuotaCurve, index: Int)? {
-        var best: (curve: HistoryExperience.QuotaCurve, index: Int)?
-        for curve in section.curves {
-            for (index, sample) in curve.samples.enumerated()
-            where best == nil || abs(sample.x - x) <= abs(best!.curve.samples[best!.index].x - x) {
-                best = (curve, index)
-            }
-        }
-        return best
     }
 
     // MARK: - Segments
@@ -824,8 +1038,8 @@ extension HistoryDisplay {
     /// that run is marked `connects: false`, because nothing can establish they abut. Rule 3 is
     /// therefore unreachable for them, and deliberately so: an absent start proves nothing about
     /// a gap either way.
-    static func quotaSegments(_ windows: [QuotaWindowOutcome],
-                              tool: Tool) -> [HistoryExperience.QuotaSegment] {
+    static func quotaSegments(_ windows: [QuotaWindowOutcome], tool: Tool,
+                              atLastReading: Set<String> = []) -> [HistoryExperience.QuotaSegment] {
         var segments: [HistoryExperience.QuotaSegment] = []
         var run: [QuotaWindowOutcome] = []
         var boundary: String?
@@ -852,8 +1066,12 @@ extension HistoryDisplay {
                 widthNote: segments.isEmpty ? evidenceNote : nil,
                 pointIDs: run.map(\.id),
                 // The open window stands at its last reading, not at a reset, so a line to it
-                // would join unlike instants; it is never on the line.
-                joinedIDs: connects ? run.filter { $0.completion != .current }.map(\.id) : []))
+                // would join unlike instants; it is never on the line, and nor is a past window
+                // that stands at its last reading.
+                joinedIDs: connects
+                    ? run.filter { $0.completion != .current && !atLastReading.contains($0.id) }
+                        .map(\.id)
+                    : []))
         }
 
         for window in windows {

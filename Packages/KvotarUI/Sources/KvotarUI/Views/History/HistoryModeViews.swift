@@ -479,11 +479,14 @@ struct ExploreQuotaModeView: View {
                 ForEach(page.sections) { section in
                     HistoryPanel(title: section.title) {
                         VStack(alignment: .leading, spacing: 13) {
-                            Text(section.summary)
-                                .font(Font.system(size: 14))
-                                .foregroundStyle(HistoryTheme.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let note = section.historyNote { HistoryNote(text: note) }
+                            if let summary = section.summary {
+                                Text(summary)
+                                    .font(Font.system(size: 14))
+                                    .foregroundStyle(HistoryTheme.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             if let caption = section.caption { HistoryNote(text: caption) }
                             if let note = section.sparseNote { HistoryNote(text: note) }
                             QuotaChartView(section: section,

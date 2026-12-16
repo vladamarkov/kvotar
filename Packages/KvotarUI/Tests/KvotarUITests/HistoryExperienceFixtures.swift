@@ -202,7 +202,8 @@ enum HXFix {
                      quotaWindows: [QuotaWindowOutcome] = [],
                      weeklyLimits: [WeeklyLimitOutcome] = [],
                      accountIdentified: Bool = true,
-                     firstRunAt: Date? = nil)
+                     firstRunAt: Date? = nil,
+                     pastLimits: PastLimitHistory = .empty)
         -> HistoryReport.ToolReport {
         let defaultModel = tool == .codex ? nil : "claude-sonnet-4-6"
         return HistoryReport.ToolReport(
@@ -215,7 +216,34 @@ enum HXFix {
             workByHour: workByHour, criticalObservations: criticalObservations,
             modelValues: modelValues ?? [mv(defaultModel, value)],
             quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
-            accountIdentified: accountIdentified, firstRunAt: firstRunAt)
+            accountIdentified: accountIdentified, firstRunAt: firstRunAt,
+            pastLimits: pastLimits)
+    }
+
+    // MARK: - Past limit readings
+
+    /// A window folded from past readings alone: `quotaWindow`'s shape under a `past-` id.
+    static func pastWindow(_ tool: Tool = .codex, daysBack: Double, hour: Int = 12,
+                           width: Int = 18_000, used: Double = 64,
+                           lastSeenBefore: TimeInterval = 0, readings: Int = 12,
+                           openWhenWatchingBegan: Bool = false,
+                           hitLimit: Bool = false) -> PastLimitHistory.Window {
+        let base = quotaWindow(tool, daysBack: daysBack, hour: hour, width: width, used: used,
+                               lastSeenBefore: lastSeenBefore, readings: readings,
+                               completion: openWhenWatchingBegan || lastSeenBefore > 0
+                                   ? .completedPartial : .completedFull,
+                               hitLimit: hitLimit)
+        let outcome = QuotaWindowOutcome(
+            id: "past-\(base.id)", tool: tool, resetsAt: base.resetsAt,
+            windowSeconds: base.windowSeconds, widthEvidence: .recorded, start: base.start,
+            firstObservedAt: base.firstObservedAt, lastObservedAt: base.lastObservedAt,
+            observationCount: readings, highWaterPct: used, hitLimitAt: base.hitLimitAt,
+            completion: base.completion, ending: .reachedReset, endedAt: base.endedAt,
+            readings: width == 604_800
+                ? HXFix.readings(endingAt: base.lastObservedAt, pcts: [used / 4, used / 2, used])
+                : [])
+        return PastLimitHistory.Window(outcome: outcome, source: .codexLog,
+                                       openWhenWatchingBegan: openWhenWatchingBegan)
     }
 
     /// One weekly limit instance (STEP_227/228). `endedAt` is when it ended — its scheduled reset
