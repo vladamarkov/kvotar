@@ -54,8 +54,11 @@ extension PlanCheckDisplay {
                 return make("Compare your credit spend with \(name).",
                             "You have spent \(money(spend.amount, currency: spend.currency)) on credits this month; \(name) lists at \(money(difference, currency: spend.currency)) more than \(current).")
             }
-            if let larger, larger.2 != nil, larger.0.price == nil, !isSeat(p) {
-                return make("Compare your options.", "Kvotar can’t tell whether you have \(p.planName ?? "Max or Ultra").")
+            // A larger plan only if the developer is on a given one: the same condition as the
+            // request, for a seat as for Max or Ultra, and never a price.
+            if let larger, let ifOn = larger.2 {
+                let which = "\(p.rowName(ifOn) ?? "Max") or \(p.rowName(larger.0.rowID) ?? "Ultra")"
+                return make("Compare your options.", "Kvotar can’t tell whether you have \(which).")
             }
             if isWeekly {
                 if let larger, let name = p.rowName(larger.0.rowID) {
@@ -168,7 +171,7 @@ extension PlanCheckDisplay {
                 continue
             case .larger(let choice, let stated, let ifOn):
                 let name = p.rowName(choice.rowID) ?? "A larger plan"
-                if ifOn != nil, choice.price == nil, !isSeat(p) {
+                if ifOn != nil {
                     rows.append(.init(title: "A larger plan",
                                       lines: ["If you have \(p.rowName(ifOn) ?? "Max"), \(name) includes more usage."]))
                     continue

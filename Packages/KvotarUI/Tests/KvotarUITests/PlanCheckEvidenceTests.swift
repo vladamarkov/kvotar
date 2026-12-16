@@ -560,3 +560,26 @@ final class PlanCheckEvidenceTests: XCTestCase {
                        Date(timeIntervalSince1970: TimeInterval(meter.at + PlanCheckRules.liveCreditSeconds + 1)))
     }
 }
+
+/// A larger plan offered only if the developer is on a given one keeps that condition, for a
+/// Team seat as for Max or Ultra, and never shows a price.
+final class PlanCheckConditionTests: XCTestCase {
+    func testALargerSeatKeepsItsCondition() throws {
+        FixtureTimeZone.pin(self)
+        let f = try XCTUnwrap(PlanCheckFixtures.fixture("weekly-company-blocked", table: PlanCheckTestTable.load(),
+                                                        choices: [.payer(.developer)]))
+        guard case .shown(let suggestion) = f.panel.advice else { return XCTFail("\(f.panel.advice)") }
+        XCTAssertEqual(suggestion.title, "Compare your options.")
+        // Blocked now, so the suggestion carries no line of its own.
+        XCTAssertTrue(suggestion.line == nil
+                      || suggestion.line == "Kvotar can’t tell whether you have Team Standard or Team Premium.")
+        let rows = try XCTUnwrap(f.panel.comparison?.options)
+        XCTAssertEqual(rows.first?.title, "A larger plan")
+        XCTAssertEqual(rows.first?.lines, ["If you have Team Standard, Team Premium includes more usage."])
+        XCTAssertFalse(rows.contains { $0.title.hasPrefix("Team Premium") })
+
+        let max = try XCTUnwrap(PlanCheckFixtures.fixture("max-or-ultra", table: PlanCheckTestTable.load()))
+        guard case .shown(let same) = max.panel.advice else { return XCTFail("\(max.panel.advice)") }
+        XCTAssertEqual(same.line, "Kvotar can’t tell whether you have Max or Ultra.")
+    }
+}
