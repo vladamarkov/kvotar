@@ -572,7 +572,8 @@ As built:
   says `Saved, but this page couldn’t update.`, until a read confirms the save. A choice is
   written to the account it was clicked for, even after a switch; only a failed write stops it.
   When the last save waiting is refused and an earlier one left the facts unconfirmed, they are
-  read again.
+  read again, and so are the facts of an account switched away from and back to while its save
+  was written.
 
 ### Four kinds of sentence
 
@@ -658,7 +659,9 @@ stopping you`.
   1. *Ran out*: one reading at 100 %.
   2. *Rescued*: a saved reset that qualifies ([below](#resets-before-the-deadline)).
   3. *Tight*: 90 % used with more than a day to go, a reset at 90 % or more with more than a day
-     to go, or a sum above 100 %.
+     to go, or a sum above 100 %. A reset is dated, and said to have had a day to go, only when
+     the readings on both sides of it fall on one day and both show the day; otherwise the earlier
+     reading's sentence is used, and `Why` marks the reset's date `first seen`.
   4. None of these.
 - **Weekly use is summed across resets.** The sum adds the rises between consecutive readings
   inside the week, and after a reset the first reading from zero. Use from before the week began

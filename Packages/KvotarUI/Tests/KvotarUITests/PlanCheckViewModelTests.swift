@@ -337,6 +337,30 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertTrue(vm.isConfirmed)
     }
 
+    /// A → B → A while `It’s shared` is written for A: once it lands, A's facts are read again, so
+    /// a request opened then is built from them and Copy waits for that read.
+    func testASaveAcrossTwoSwitchesIsReadAgain() async {
+        loads.current = "monthly-company"
+        let vm = model()
+        await openRequest(vm)
+        vm.closeAllSheets()
+        loads.saveHolds = true
+        let save = Task { await vm.setShared(true) }
+        while loads.saveGates.isEmpty { await Task.yield() }
+        vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-b"))
+        vm.accountChanged(.claude, to: account)
+        await vm.idle(.claude)
+        loads.current = "request-shared"
+        loads.releaseSave()
+        _ = await save.value
+        await settle()
+        await vm.idle(.claude)
+        vm.open(.request)
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.draftFacts, loads.panels["request-shared"]!.request!.facts)
+        XCTAssertTrue(vm.canCopy)
+    }
+
     /// A choice clicked for account A is written to A after a switch, and the screen doesn't act on
     /// it: no notice, no draft and no read for B because of it.
     func testAChoiceBelongsToTheAccountItWasClickedFor() async {

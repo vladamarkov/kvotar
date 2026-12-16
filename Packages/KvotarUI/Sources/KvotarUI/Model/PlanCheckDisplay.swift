@@ -451,10 +451,12 @@ public enum PlanCheckDisplay {
 
         func tightSentence(_ week: LimitWeeks.LimitWeek) -> String {
             // The reset's own deadline: the readings on both sides of it had more than a day to go,
-            // so the reset itself did. Otherwise the earlier tight reading is what is proven.
+            // so the reset itself did, and on the same day, so that is its date. Otherwise the
+            // earlier tight reading is what is proven.
             if let reset = evidence.weeks.earlyResets.first(where: {
                 $0.limit.isAccount && $0.limit.isWeekly && $0.at >= week.week.start && $0.at < week.week.end
                     && $0.usedAt >= PlanCheckRules.tightPercent && $0.oldDeadline - $0.at > 86_400
+                    && day($0.before) == day($0.at)
             }) {
                 return "The weekly limit was reset at \(floorPercent(reset.usedAt))% on \(day(reset.at)), with more than a day to go."
             }
@@ -738,8 +740,10 @@ public enum PlanCheckDisplay {
             }
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
             for reset in evidence.weeks.earlyResets where reset.limit.isAccount && reset.limit.isWeekly && reset.at >= start {
-                let value = reset.savedReset == .proven
+                var value = reset.savedReset == .proven
                     ? "saved reset used at \(floorPercent(reset.usedAt))%" : "reset at \(floorPercent(reset.usedAt))%"
+                // Seen only after a night without readings: the date is when it was first seen.
+                if day(reset.before) != day(reset.at) { value += ", first seen" }
                 rows.append((reset.at, LabeledRow(label: "\(day(reset.at)) · Weekly", value: value)))
             }
             for month in evidence.monthly.reached.suffix(2) {

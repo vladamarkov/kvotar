@@ -515,7 +515,16 @@ public final class PlanCheckViewModel: ObservableObject {
             await previous?.value
             var failed = false
             do { try await save(tool, account, choice) } catch { failed = true }
-            guard let self, self.token(tool) == token else { return false }
+            guard let self else { return false }
+            guard self.token(tool) == token else {
+                // Switched away and back while it was written: the live account's facts changed,
+                // so they are read again, with no sheet or notice from the older activation.
+                if !failed, self.accounts[tool] == account {
+                    self.readers[tool]?.changes += 1
+                    self.startRead(tool)
+                }
+                return false
+            }
             self.readers[tool]?.savesWaiting -= 1
             if failed {
                 if self.readers[tool]?.changes == clicked, wasConfirmed { self.readers[tool]?.confirmed = clicked }

@@ -476,6 +476,26 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertEqual(readings.filter { $0.hasSuffix(": the 5-hour limit read 100%.") }.count, 3, readings.description)
     }
 
+    /// The weekly limit ran out in two weeks, each time with the 5-hour limit full too and its reset
+    /// the later: the weekly request names the weekly limit on both days.
+    func testTheWeeklyRequestNamesTheWeekly() throws {
+        let r = codex()
+        r.history()
+        for k in [0, 2] {
+            let d = F.deadline(week: k)
+            var t = d - 30 * minute
+            while t < d {
+                r.write(r.codex(five: L(100, d + 2 * hour), weekly: L(100, d), at: t), at: t)
+                t += 5 * minute
+            }
+        }
+        let (result, p) = try panel(r, state: .init(payer: .init(.company, at: at)))
+        guard case .weeklyKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        XCTAssertEqual(readings.filter { $0.hasSuffix(": the weekly limit read 100%.") }.count, 2, readings.description)
+        XCTAssertFalse(readings.contains { $0.contains("5-hour limit read 100%") }, readings.description)
+    }
+
     /// A Team account whose weekly limit ran out in two weeks while work went on with credits.
     private func runOutsOnCredits() -> F.Recorder {
         let r = claude()
@@ -792,6 +812,27 @@ final class PlanCheckBoundTests: XCTestCase {
         let week = try XCTUnwrap(weekly.weeks.first { $0.week.start <= reset.at && reset.at < $0.week.end })
         let sentence = p.tightSentence(week)
         XCTAssertFalse(sentence.hasPrefix("The weekly limit was reset at"), sentence)
+    }
+
+    /// 94 % one evening with 38 hours to go, next read at 0 % the next morning with 25 to go: a day
+    /// was left, but the reset may have come the evening before. The earlier reading's sentence,
+    /// and Why's date is when it was first seen.
+    func testAResetFirstSeenAfterMidnight() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let d = F.deadline(week: 1)
+        r.history(skip: { $0 > d - 50 * F.hour && $0 < d + F.hour })
+        r.write(r.codex(five: L(5, d - 33 * F.hour), weekly: L(94, d), at: d - 38 * F.hour), at: d - 38 * F.hour)
+        r.write(r.codex(five: L(5, d - 20 * F.hour), weekly: L(0, d), at: d - 25 * F.hour), at: d - 25 * F.hour)
+        let p = try parts(r)
+        let reset = try XCTUnwrap(p.evidence.weeks.earlyResets.first { $0.limit.isWeekly && $0.limit.isAccount })
+        XCTAssertNotEqual(p.day(reset.before), p.day(reset.at), "the two readings fall on two days")
+        let weekly = try XCTUnwrap(p.weekly)
+        let week = try XCTUnwrap(weekly.weeks.first { $0.week.start <= reset.at && reset.at < $0.week.end })
+        let sentence = p.tightSentence(week)
+        XCTAssertFalse(sentence.hasPrefix("The weekly limit was reset at"), sentence)
+        let row = try XCTUnwrap(p.datedRows().first { $0.label.hasSuffix("· Weekly") })
+        XCTAssertTrue(row.value.hasSuffix(", first seen"), row.value)
     }
 
     /// The Mac asleep overnight: 94 % with 26 hours to go, next read at 0 % with six hours to go.
