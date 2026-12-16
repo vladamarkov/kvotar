@@ -567,7 +567,9 @@ As built:
   to the top of `Why this conclusion?`. A clause whose input is missing is dropped. Floors round
   down. Codex says `credits` where Claude says `usage credits`.
 - **The block box** (`New requests are blocked.` and the scheduled reset of the limit that holds
-  the block longest, or `The reset is not known.`) shows outside rule 6. While it shows there is one
+  the block longest, or `The reset is not known.`) shows outside rule 6. A limit read after its
+  own reset holds nothing there: it is never named, nor its reset given, in the box or the
+  request, though access stays shown closed until a newer reading. While it shows there is one
   sentence under the heading and no line under the suggestion.
 - **The chart** is drawn for rules 3, 4 and 5 only: rule 4 marks each of 30 local days with a
   counted closing; rules 3 and 5 draw one bar for each of the last four weeks at the highest usable

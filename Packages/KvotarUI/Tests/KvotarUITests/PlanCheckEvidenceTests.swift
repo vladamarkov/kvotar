@@ -750,6 +750,29 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertFalse(later.contains { $0.contains(staleDay) }, later.description)
     }
 
+    /// Five seconds after the stale 100 % at the reset, before any newer poll: access is still
+    /// shown closed, but no limit past its own reset is named as the holder, nor its reset given,
+    /// in the box or in the message the request copies.
+    func testAStillClosedBlockNamesNoLimitPastItsReset() throws {
+        let r = claude()
+        let d = F.deadline(week: 1)
+        r.history(to: d - 5 * minute, plan: "team", organizationType: "claude_team")
+        for w in [F.deadline(week: 2), F.deadline(week: 3)] {
+            r.weeklyRunOut(before: w, plan: "team", organizationType: "claude_team")
+        }
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(98, d), credential: "team",
+                         organizationType: "claude_team", at: d - 2 * minute), at: d - 2 * minute)
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(100, d), credential: "team",
+                         organizationType: "claude_team", at: d + 30), at: d + 30)
+        let (result, p) = try panel(r, asOf: d + 35, state: .init(payer: .init(.company, at: at)))
+        let box = try XCTUnwrap(p.blockBox, "\(result.conclusion)")
+        XCTAssertEqual(box.sentence, "The reset is not known.")
+        XCTAssertFalse(box.title.contains("weekly"), box.title)
+        let request = try XCTUnwrap(p.request, "\(result.conclusion)")
+        let message = PlanCheckDisplay.message(request.facts, draft: PlanCheckDraft(facts: request.facts))
+        XCTAssertFalse(message.contains("scheduled reset"), message)
+    }
+
     /// The same boundary reading with credits paying: a stop on credits that names no limit, so
     /// the panel and its Why row name none either, where the sentence once said `weekly`.
     func testAStopOnCreditsPastItsResetNamesNoLimit() throws {

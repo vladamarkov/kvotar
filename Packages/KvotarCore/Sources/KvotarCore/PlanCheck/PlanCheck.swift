@@ -399,9 +399,11 @@ public enum PlanCheck {
                           now: Int) -> PlanCheckResult.CurrentBlock? {
             guard let closing = stops.last?.closings.last, closing.length == .stillClosed,
                   let last = runs.last else { return nil }
+            // A limit read after its own reset holds nothing: its 100 % is the old window's, so
+            // it is never named as the holder nor its reset given (access stays shown closed).
             let holding = last.spentAccountLimits.filter { limit in
                 guard let reset = limit.last.reset else { return true }
-                return now - reset <= StopReader.tolerance
+                return last.lastAt <= reset && now - reset <= StopReader.tolerance
             }
             let resets = holding.map(\.last.reset)
             let returnsAt = holding.isEmpty || resets.contains(where: { $0 == nil })
