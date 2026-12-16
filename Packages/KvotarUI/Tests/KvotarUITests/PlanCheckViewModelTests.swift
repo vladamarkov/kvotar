@@ -71,7 +71,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         loads = ManualLoads()
         table = try PlanCheckTestTable.load()
         for name in ["weekly-company-blocked", "blocked-credit-limit", "monthly-company", "request-shared",
-                     "five-hour-you-pay", "blocked-now", "room-to-spare", "fits"] {
+                     "five-hour-you-pay", "blocked-now", "room-to-spare", "fits", "max"] {
             let fixture = PlanCheckFixtures.fixture(name, table: table)!
             loads.panels[name] = fixture.panel
             times[name] = fixture.context.now
@@ -117,6 +117,24 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
         vm.open(.request)
         await vm.idle(.claude)
+    }
+
+    // MARK: The price
+
+    /// `Use my price` on a Max account saves the form's settled tier with the price, so the price
+    /// can't follow the account to the other known tier.
+    func testUseMyPriceOnMaxSavesTheTier() async throws {
+        loads.current = "max"
+        let vm = model()
+        await vm.idle(.claude)
+        let form = try XCTUnwrap(vm.panel?.comparison?.priceForm)
+        let tier = try XCTUnwrap(form.tier, "the fixture has a settled tier")
+        vm.open(.comparison)
+        vm.openPriceForm()
+        vm.priceText = "180"
+        await vm.useMyPrice()
+        XCTAssertEqual(saved, [.price(amount: "180", currency: form.currency, rows: form.rows, word: form.word,
+                                      tier: tier)])
     }
 
     // MARK: Copy
