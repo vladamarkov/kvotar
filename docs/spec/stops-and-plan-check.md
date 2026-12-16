@@ -1024,9 +1024,19 @@ names its pages and the day.
   `currency`, `from`, the day it was read, and `until`), `payer`, `chosen_by`, `smaller` and
   `larger` (a plan, `none` or `unknown`; only `none` lets a plan fit), `larger_if_seat_confirmed`,
   `credits` (whether the plan can buy usage credits: `yes`, `no` or `unknown`, with its page), and
-  `sources` (`url`, `read_on`, `supports`).
-- **Two pairs of rows share their fields:** Max and Ultra, and the two Team seats. The tier would
-  tell them apart, and no tier value is confirmed, so such an account has no price of its own.
+  `sources` (`url`, `read_on`, `supports`, and a `note` where a fact was confirmed beside the page).
+- **Two pairs of rows share their fields:** Max and Ultra, and the two Team seats. The tier tells
+  them apart. One value is confirmed: `default_claude_max_5x` is Max, confirmed on a Max account
+  (the page says five times Pro). Where several rows fit and exactly one lists the settled tier,
+  the account is on that row, with its name and list price; the answers' identity stays as they
+  voted. Any other tier, or none, leaves Max or Ultra, and no Ultra value is guessed. The two Team
+  seats have no confirmed tier, so such an account has no price of its own.
+- **A missing tier changes nothing:** an answer without one casts no vote, so the settled tier and
+  the name stay. A first tier after none is not a change. A different tier settles after 24 hours,
+  as any plan field does, and restarts the count; a tier last read before a settled plan change
+  describes nothing, also while a new one is pending. A price the developer entered stays across a
+  first tier and answers without one, and ends for good at a settled change between the confirmed
+  tier and another value, either way.
 - **`larger_limits`** holds exact pairs only: Pro → Max for the 5-hour and weekly limits, Pro →
   Ultra weekly, Pro 100 → Pro 200 and Pro 200 → Pro 500 weekly. OpenAI compares Plus with Pro only
   as a family, so that pair is out.
@@ -1123,7 +1133,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
 | OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); it is not proven equal to the week's final percent used | Kept out of the plan check until a fixture proves it equal |
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
-| Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json`. Named as a larger or smaller plan, each carries its list price. On an account that is one of the two, Ultra is offered only if on Max, unpriced |
+| Max and Ultra can't be told apart | Their fields match both rows; one `rate_limit_tier` value is confirmed, for Max | With that tier the account is Max, at its list price, and Ultra is offered at the difference. Any other tier, or none, stays Max or Ultra: neither is the account's own price, and Ultra is offered only if on Max, unpriced. If the tier stops being sent and the person then moves to Ultra, the name stays Max until a tier is read |
 | A reset in the last minute before the deadline | An early reset needs its first reading more than 60 seconds before the old deadline, the tolerance resets share; a real one with 30 seconds left reads as the window ending on time | Accepted: the margin errs towards no rescue |
 | A profile that contradicts later credentials | A Claude profile votes only in the hour its answer came back, so `neither Pro nor Max` disputes that hour and not the credential's later hours | Accepted: the profile is read again when it is fetched again |
 | Sources that keep disagreeing | After a settled plan, two sources naming two plans of one row (`enterprise` from the app server, `business` from the web) in every hour keep the plan on hold, with no comparison and no fit, though nothing changed | Accepted: the two names are two plans, and the clock alone cannot clear the last disputed answer |

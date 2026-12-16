@@ -50,8 +50,8 @@ final class ShippedPlanTableTests: XCTestCase {
         }
     }
 
-    /// Only Max with Ultra, and the two Team seats, share an identical field set: the tier would
-    /// tell them apart, and no tier value is confirmed. This compares field sets as written; an
+    /// Only Max with Ultra, and the two Team seats, share an identical field set: the tier tells
+    /// them apart, and one value is confirmed, for Max alone. This compares field sets as written; an
     /// answer whose fields contradict each other is resolved by the plan on record, not here.
     func testOnlyTheTwoKnownPairsOverlap() throws {
         let table = try shipped()
@@ -66,8 +66,11 @@ final class ShippedPlanTableTests: XCTestCase {
         for id in ["claude-max", "claude-ultra", "claude-team-standard", "claude-team-premium"] {
             let row = try XCTUnwrap(table.row(id))
             XCTAssertTrue(row.tierDecidesPrice, id)
-            XCTAssertEqual(row.tiers, [], "\(id): no tier value is confirmed today")
+            XCTAssertEqual(row.tiers, id == "claude-max" ? ["default_claude_max_5x"] : [],
+                           "\(id): only Max's one tier is confirmed")
         }
+        let note = try XCTUnwrap(table.row("claude-max")?.sources.first { $0.supports.contains("tiers") })
+        XCTAssertEqual(note.note, "Confirmed on a Max account. The page says five times Pro.")
     }
 
     func testEverySourceHasAnAddressAndADateAndTheTableIsAtMost90DaysOld() throws {

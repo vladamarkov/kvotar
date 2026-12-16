@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "checked": "2026-12-16",
   "plans": [
     {
@@ -564,9 +564,19 @@
             "price",
             "larger"
           ]
+        },
+        {
+          "url": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "tiers"
+          ],
+          "note": "Confirmed on a Max account. The page says five times Pro."
         }
       ],
-      "tiers": []
+      "tiers": [
+        "default_claude_max_5x"
+      ]
     },
     {
       "id": "claude-ultra",

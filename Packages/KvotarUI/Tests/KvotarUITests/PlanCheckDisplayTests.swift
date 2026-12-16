@@ -59,6 +59,24 @@ final class PlanCheckDisplayTests: XCTestCase {
                        ["Your weekly limit keeps running out.", "It ran out in 3 of the last 4 weeks."])
     }
 
+    /// The one confirmed tier names Max, with its list price and Ultra's difference; without it,
+    /// Max or Ultra as before.
+    func testMaxByItsTier() throws {
+        let max = try PlanCheckTestTable.fixture("max").panel
+        XCTAssertEqual(max.identity.title, "Claude · Max")
+        XCTAssertEqual([max.heading] + max.sentences, try words("max-or-ultra"))
+        let comparison = try XCTUnwrap(max.comparison)
+        XCTAssertEqual(comparison.current.title, "Max · Current plan")
+        XCTAssertEqual(comparison.current.lines, ["$100 a month, list price"])
+        XCTAssertEqual(comparison.options.first?.title, "Ultra · $100 more per month")
+        guard case .shown(let suggestion) = max.advice else { return XCTFail("\(max.advice)") }
+        XCTAssertEqual(suggestion.line, "Ultra includes more usage.")
+
+        let either = try PlanCheckTestTable.fixture("max-or-ultra").panel
+        XCTAssertEqual(either.identity.title, "Claude · Max or Ultra")
+        XCTAssertEqual(either.comparison?.current.lines, ["Price not known"])
+    }
+
     func testRule04() throws {
         XCTAssertEqual(try words("five-hour-you-pay"),
                        ["Your 5-hour limit keeps running out.",

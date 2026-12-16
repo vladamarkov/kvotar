@@ -131,6 +131,20 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         return next
     }
 
+    /// Ends, for good, a price entered before a settled change to or from a tier the table
+    /// confirms: the answers' rows can stay the same while the plan changed. A first tier, and
+    /// answers without one, keep it.
+    public func endingPrice(record: PlanOnRecord) -> PlanCheckState {
+        guard let price = enteredPrice else { return self }
+        let switched = record.confirmedTierSwitches.contains {
+            ($0.confirmedAt ?? $0.since) > price.at
+        }
+        guard switched else { return self }
+        var next = self
+        next.enteredPrice = nil
+        return next
+    }
+
     /// Ends a `Not now` on another conclusion, a later stop or after 30 days, and the line's close
     /// mark on a later stop or after 7 days.
     public func endingSetAsides(asOf: Int, conclusion: String,

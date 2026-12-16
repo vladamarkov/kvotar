@@ -70,9 +70,11 @@ public struct PlanTable: Sendable, Equatable, Decodable {
         public let readOn: String
         /// What the page supports: `name`, `match`, `price`, `larger`, `credits`, ...
         public let supports: [String]
+        /// How a fact the page alone does not show was confirmed.
+        public let note: String?
 
         enum CodingKeys: String, CodingKey {
-            case url, supports
+            case url, supports, note
             case readOn = "read_on"
         }
     }

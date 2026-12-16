@@ -18,7 +18,7 @@ public enum PlanCheckPreviews {
         "tight-for-you", "schedule", "one-long", "model-once", "tight-week", "often-tight", "ran-out-once",
         "no-pattern",
         "too-few", "early-sign", "no-table", "failed-read", "kept-and-expired", "not-identified",
-        "max-or-ultra", "one-tool", "no-readings",
+        "max-or-ultra", "max", "one-tool", "no-readings",
         "why-open", "question-open", "set-aside", "compare", "compare-own-price", "price", "request",
         "request-no-readings", "request-amount", "request-shared", "request-changed", "request-gone",
     ]

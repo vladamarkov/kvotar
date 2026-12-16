@@ -158,6 +158,9 @@ public struct PlanOnRecord: Sendable, Equatable {
     /// than the settled one, or rules out every row of it. No plan is compared, and none fits, until a clean answer; the
     /// count does not restart on it.
     public let contested: Int?
+    /// The settled tier changes to or from a tier the table confirms, oldest first. A price the
+    /// developer entered before one ends.
+    public let confirmedTierSwitches: [Change]
 
     /// The one row that fits, if exactly one does.
     public var row: PlanTable.Row? { rows.count == 1 ? rows[0] : nil }
@@ -257,7 +260,8 @@ public struct PlanOnRecord: Sendable, Equatable {
                                   displaces: { new, old in new.isIdentified || !old.isIdentified })
         var tier = Settling<String>(compatible: ==)
         var seat = Settling<String>(compatible: ==)
-        var tierAt: Int?
+        // The last answer that held the settled tier: a pending one says nothing of it.
+        var tierSeenAt: Int?
         var word: String?
         for (answer, v) in zip(answers, votes) where !disputed.contains(hour(answer.at)) {
             if let w = answer.fields.word { word = w }
@@ -268,7 +272,7 @@ public struct PlanOnRecord: Sendable, Equatable {
             }
             if let t = answer.fields.tier {
                 tier.take(t, at: answer.at)
-                tierAt = answer.at
+                if tier.value == t { tierSeenAt = answer.at }
             }
             if let s = answer.fields.seat { seat.take(s, at: answer.at) }
         }
@@ -320,16 +324,30 @@ public struct PlanOnRecord: Sendable, Equatable {
             countingStart = max(start, last)
         }
 
-        // A tier read before the plan last changed no longer describes it.
+        // A tier read before the plan last changed no longer describes it, nor does one only a
+        // pending answer has sent since.
         var settledTier = tier.value
-        if let changed = plan.settled.last?.since, let at = tierAt, at < changed { settledTier = nil }
+        if let changed = plan.settled.last?.since, let at = tierSeenAt, at < changed { settledTier = nil }
 
-        let rows: [PlanTable.Row]
+        var rows: [PlanTable.Row]
         if case .rows(let ids)? = plan.value?.identity, let table {
             rows = table.plans.filter { ids.contains($0.id) }
         } else {
             rows = []
         }
+        // Where several rows fit and exactly one lists the settled tier, the account is on that
+        // one. The identity stays as the answers voted.
+        if rows.count > 1, let t = settledTier {
+            let listing = rows.filter { $0.tiers?.contains(t) == true }
+            if listing.count == 1 { rows = listing }
+        }
+        // Settled tier changes to or from a tier the table confirms: the plan the person is on
+        // changed, though the answers' rows did not.
+        let confirmedTiers = Set((table?.plans ?? []).filter { $0.tool == tool.rawValue }
+            .flatMap { $0.tiers ?? [] })
+        let tierSwitches = tier.settled.filter {
+            confirmedTiers.contains($0.from) || confirmedTiers.contains($0.to)
+        }.map { Change(field: .tier, since: $0.since, confirmedAt: $0.at) }
         var price: PlanTable.Price?
         if rows.count == 1, let only = rows.first {
             if !only.tierDecidesPrice {
@@ -347,7 +365,8 @@ public struct PlanOnRecord: Sendable, Equatable {
             chosenBy: choosers.count == 1 ? choosers.first! : .unknown,
             firstOwnReading: firstOwn, countingStart: countingStart, pending: pending,
             settled: settled, disputedHours: disputed, accountLimits: account.current ?? [],
-            modelStarts: modelStarts, modelPending: models.pending, contested: contested)
+            modelStarts: modelStarts, modelPending: models.pending, contested: contested,
+            confirmedTierSwitches: tierSwitches)
     }
 
     /// One field's settled value and its pending change.
@@ -358,8 +377,8 @@ public struct PlanOnRecord: Sendable, Equatable {
         let displaces: (Value, Value) -> Bool
         private(set) var value: Value?
         private var pending: (value: Value, since: Int)?
-        /// Each settled change: its first answer and the answer that settled it.
-        private(set) var settled: [(since: Int, at: Int)] = []
+        /// Each settled change: its first answer, the answer that settled it, and the values.
+        private(set) var settled: [(since: Int, at: Int, from: Value, to: Value)] = []
 
         init(compatible: @escaping (Value, Value) -> Bool,
              displaces: @escaping (Value, Value) -> Bool = { _, _ in true }) {
@@ -379,8 +398,8 @@ public struct PlanOnRecord: Sendable, Equatable {
             guard displaces(answer, current) else { return }
             if let p = pending, compatible(p.value, answer) {
                 if at - p.since >= PlanCheckRules.settleSeconds {
+                    settled.append((p.since, at, current, p.value))
                     value = p.value
-                    settled.append((p.since, at))
                     pending = nil
                 }
             } else if let p = pending, !displaces(answer, p.value) {

@@ -31,7 +31,7 @@ public enum PlanCheckFixtures {
         "room-to-spare", "fits", "stopped-with-credits", "weekly-saved-reset", "model",
         "blocked-now", "blocked-credit-limit", "tight-for-you", "schedule", "one-long",
         "model-once", "tight-week", "often-tight", "ran-out-once", "no-pattern", "too-few",
-        "early-sign", "no-table", "not-identified", "max-or-ultra",
+        "early-sign", "no-table", "not-identified", "max-or-ultra", "max",
         "set-aside", "compare-own-price", "request-amount", "request-shared",
     ]
 
@@ -106,10 +106,14 @@ public enum PlanCheckFixtures {
         }
 
         func claude(five: L? = L(0), weekly: L? = nil, credential: String? = "pro",
-                    organizationType: String? = nil, extra: ExtraUsage? = nil,
+                    organizationType: String? = nil, tier: String? = nil, extra: ExtraUsage? = nil,
                     monthly: MonthlyLimit? = nil, unitsSent: MonthlyUnitsSent? = nil,
                     at: TimeInterval) -> QuotaSnapshot {
             var plans: [PlanReading] = []
+            if let tier {
+                plans.append(PlanReading(source: .claudeProfile, readAt: base + at, pro: false, max: true,
+                                         tier: tier))
+            }
             if let organizationType {
                 plans.append(PlanReading(source: .claudeProfile, readAt: base + at,
                                          organizationType: organizationType))
@@ -137,7 +141,8 @@ public enum PlanCheckFixtures {
 
         /// A quiet history: a reading every `every` from `from` to `to`.
         func history(from: TimeInterval = 0, to: TimeInterval = end, every: TimeInterval = 4 * hour,
-                     plan: String = "plus", organizationType: String? = nil, extra: ExtraUsage? = nil,
+                     plan: String = "plus", organizationType: String? = nil, tier: String? = nil,
+                     extra: ExtraUsage? = nil,
                      weekly: (TimeInterval) -> Double = { _ in 10 },
                      models: (TimeInterval) -> [(String, L)] = { _ in [] },
                      skip: (TimeInterval) -> Bool = { _ in false }) {
@@ -150,7 +155,7 @@ public enum PlanCheckFixtures {
                 write(tool == .codex
                       ? codex(five: five, weekly: w, models: models(at), plan: plan, at: at)
                       : claude(five: five, weekly: w, credential: plan, organizationType: organizationType,
-                               extra: extra, at: at), at: at)
+                               tier: tier, extra: extra, at: at), at: at)
             }
         }
 
@@ -168,13 +173,13 @@ public enum PlanCheckFixtures {
 
         /// The weekly limit full for the last 30 minutes before `deadline`.
         func weeklyRunOut(before deadline: TimeInterval, plan: String = "plus",
-                          organizationType: String? = nil) {
+                          organizationType: String? = nil, tier: String? = nil) {
             var t = deadline - 30 * minute
             while t < deadline {
                 write(tool == .codex
                       ? codex(five: L(5, t + 5 * hour), weekly: L(100, deadline), plan: plan, at: t)
                       : claude(five: L(5, t + 5 * hour), weekly: L(100, deadline), credential: plan,
-                               organizationType: organizationType, at: t), at: t)
+                               organizationType: organizationType, tier: tier, at: t), at: t)
                 t += 5 * minute
             }
         }
@@ -366,10 +371,12 @@ public enum PlanCheckFixtures {
         case "too-few":
             codex.history(every: 13 * hour)
             return make(codex)
-        case "max-or-ultra":
-            claude.history(plan: "max")
-            claude.weeklyRunOut(before: deadline(week: 0), plan: "max")
-            claude.weeklyRunOut(before: deadline(week: 2), plan: "max")
+        case "max-or-ultra", "max":
+            // Max: the profile sends the one tier the plan table confirms.
+            let tier = name == "max" ? "default_claude_max_5x" : nil
+            claude.history(plan: "max", tier: tier)
+            claude.weeklyRunOut(before: deadline(week: 0), plan: "max", tier: tier)
+            claude.weeklyRunOut(before: deadline(week: 2), plan: "max", tier: tier)
             return make(claude)
         default:
             return nil
