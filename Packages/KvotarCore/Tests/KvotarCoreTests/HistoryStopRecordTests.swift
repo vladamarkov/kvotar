@@ -498,4 +498,30 @@ final class HistoryStopRecordTests: XCTestCase {
             history: .init(live: claudeKey, includesRowsWithNoAccount: false))
         XCTAssertEqual(own.map(\.usedPct), [60], "the live account's own sample, where only its rows are read")
     }
+
+    /// A poll 30 seconds after the weekly reset still carries the old reset at 100 %, as a poll
+    /// at the boundary can. History's weekly window keeps its 98 %, with no hit; the closing it
+    /// made stays a block, and names no limit.
+    func testAReadingPastItsOwnResetIsNoHitAndNamesNoLimit() async throws {
+        let reset = monday
+        try await poll(claudeReading(weekly: 50, weeklyReset: reset, credits: .off),
+                       from: reset.addingTimeInterval(-2 * 86_400))
+        try await poll(claudeReading(weekly: 98, weeklyReset: reset, credits: .off),
+                       from: reset.addingTimeInterval(-2 * minute))
+        try await poll(claudeReading(weekly: 100, weeklyReset: reset, fiveReset: reset.addingTimeInterval(3 * 3_600),
+                                     credits: .off),
+                       from: reset.addingTimeInterval(30))
+        try await poll(claudeReading(weekly: 2, weeklyReset: reset.addingTimeInterval(7 * 86_400), credits: .off),
+                       from: reset.addingTimeInterval(10 * minute))
+        let history = try await report(.claude, now: reset.addingTimeInterval(86_400))
+
+        let week = try XCTUnwrap(history.weeklyLimits.first { $0.outcome.resetsAt == reset })
+        XCTAssertEqual(week.outcome.highWaterPct, 98)
+        XCTAssertNil(week.outcome.hitLimitAt)
+        XCTAssertEqual(history.limitBlocks.count, 1, "access was closed: still a block")
+        let block = try XCTUnwrap(history.limitBlocks.first)
+        XCTAssertEqual(block.firedAt, reset.addingTimeInterval(30))
+        XCTAssertNil(block.limit, "no limit the reading can prove")
+        XCTAssertNil(block.windowSeconds)
+    }
 }

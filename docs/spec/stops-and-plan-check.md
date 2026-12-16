@@ -263,7 +263,11 @@ open to closed, or where the stop starts closed. So a first `not paying` after `
 starts nothing.
 
 - **Its cause** is the account limits at 100 % in its first reading, with their resets, and never
-  changes. The row names the one with the latest reset. With none at 100 % (a flag or a goal alone)
+  changes. The row names the one with the latest reset among those read inside their own window. A
+  closing whose every limit at 100 % was read after its own reset, as a poll at the boundary can
+  still carry the old window's 100 %, stays a closing (access was closed) but names no limit, in
+  History as in the plan check; a stop on credits whose first reading is such names none either,
+  and the plan check says `A limit reached 100%`. With none at 100 % (a flag or a goal alone)
   it names the monthly limit on a Spend control stop that has one, else the primary window by its
   width; that counts as no 5-hour day. A 5-hour day is a closing with the five-hour limit in its
   cause, so one spent while another limit already kept access closed adds none.

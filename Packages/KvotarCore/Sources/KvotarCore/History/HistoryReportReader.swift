@@ -266,17 +266,20 @@ public struct HistoryReportReader: Sendable {
     }
 
     /// The limit a stop that never closed names: the one spent in its first reading with the
-    /// latest reset, by the reader's own rule; with none spent, the monthly limit on a Spend
-    /// control stop that has one, else the primary window, and `fromSignal` says so.
+    /// latest reset, by the reader's own rule, among those read inside their own window (none
+    /// where every spent one was read after its reset); with none spent, the monthly limit on a
+    /// Spend control stop that has one, else the primary window, and `fromSignal` says so.
     static func namedLimit(_ run: ReadingRun, kind: StopReader.Kind)
         -> (limit: StopReader.Limit?, fromSignal: Bool) {
         let account = run.limits.filter { !$0.isModel }
         let limit = { (l: ReadingRun.Limit) in
             StopReader.Limit(slot: l.slot, seconds: l.seconds, reset: l.first.reset)
         }
-        if let spent = StopReader.latestReset(account.filter(\.spent).map(limit)) {
-            return (spent, false)
+        let spent = account.filter(\.spent).map(limit)
+        if let named = StopReader.latestReset(spent.filter { $0.reset.map { run.firstAt <= $0 } ?? true }) {
+            return (named, false)
         }
+        if !spent.isEmpty { return (nil, false) }
         let pick = (kind == .spendControl ? account.first { $0.slot == "monthly" } : nil)
             ?? account.first { $0.slot == "primary" }
         return (pick.map(limit), true)

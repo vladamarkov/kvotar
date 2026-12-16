@@ -393,6 +393,12 @@ same accounts and slot. At a second both hold, the `quota_series` reading is the
 week's last reading before its reset is the one the stop record and the plan check see too.
 (`SQLiteStore.quotaSeriesSecondaryRange`)
 
+- **A reading after its own reset is left out.** A reading polled after the reset it reports
+  proves nothing of that window, however high it reads: a poll at the boundary can still carry
+  the old window's 100 %. So it is neither a window's high-water mark nor its hit, here as in the
+  plan check's weeks ([the weekly readings](stops-and-plan-check.md#the-weekly-readings)), and so
+  for the forecast's shadow tables too. (`groupedByAnchor`; test
+  `HistoryStopRecordTests.testAReadingPastItsOwnResetIsNoHitAndNamesNoLimit`)
 - **A window is its reset anchor.** Readings are grouped by the reset time the provider attributed
   them to, not by runs of polls. Two anchors within 60 s are one window, and a group may span at
   most 120 s from its first anchor. Reason: the endpoint wobbles its reset by a second or so, and

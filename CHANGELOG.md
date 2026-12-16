@@ -23,6 +23,9 @@ the line of their change.
   notifications off and for Spend control, and says how long access was closed where Kvotar saw
   it (`closed about 2h`, `still closed`, `length unknown`). A spent limit that work went on past,
   paid for by usage credits, is listed but not counted.
+- History no longer counts a reading taken just after a weekly or 5-hour reset, which can still
+  show the old window at 100%, so a past week it showed as reaching 100% that way now shows its
+  real peak, and a block it began names no limit.
 - History's Explore quota now shows what was recorded before Kvotar began watching an account,
   read once and marked with where it came from: Codex's earlier limit windows, from its own
   records, and the Claude desktop app's earlier readings, as dots. Where Claude has no such

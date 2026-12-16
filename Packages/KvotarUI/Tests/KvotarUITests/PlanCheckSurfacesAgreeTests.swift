@@ -76,6 +76,17 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         out.append(Account(name: "claude team", recorder: team, word: "team",
                            state: .init(payer: .init(.company, at: Int(F.base.timeIntervalSince1970 + end)))))
 
+        // Claude Pro: 98 % two minutes before a weekly reset, then 100 % with that old reset 30
+        // seconds after it, as a poll at the boundary can read; then the new week at 2 %.
+        let stale = F.Recorder(tool: .claude, account: F.claudeKey)
+        let b = F.deadline(week: 1)
+        stale.history(plan: "pro", skip: { t in t > b - 5 * self.minute && t < b + self.hour })
+        stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(98, b), at: b - 2 * minute), at: b - 2 * minute)
+        stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(100, b), at: b + 30), at: b + 30)
+        stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(2, b + 7 * day), at: b + 10 * minute),
+                    at: b + 10 * minute)
+        out.append(Account(name: "claude past its reset", recorder: stale, word: "pro"))
+
         // Claude Pro, quiet: nothing ran out.
         let quiet = F.Recorder(tool: .claude, account: F.claudeKey)
         quiet.history(plan: "pro")

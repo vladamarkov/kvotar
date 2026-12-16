@@ -210,9 +210,15 @@ public enum QuotaWindowOutcomes {
     /// one-second steps accumulate into a group of unbounded width, and eventually swallow the
     /// next real window. Observed jitter is a second or two, so the cap never fires in practice —
     /// it is there so it cannot.
+    ///
+    /// A reading polled after its own reset is left out first: it proves nothing of the window
+    /// that reset, however high it reads (a poll at the boundary can still carry the old window's
+    /// 100 %). The plan check's weeks follow the same rule (`LimitWeeks.Point.isUsable`).
     private static func groupedByAnchor(_ points: [QuotaSeriesPoint]) -> [[QuotaSeriesPoint]] {
         var byAnchor: [Date: [QuotaSeriesPoint]] = [:]
-        for point in points { byAnchor[point.resetsAt, default: []].append(point) }
+        for point in points where point.polledAt <= point.resetsAt {
+            byAnchor[point.resetsAt, default: []].append(point)
+        }
 
         return grouped(Array(byAnchor.keys)).map { anchors in
             anchors.flatMap { byAnchor[$0] ?? [] }.sorted { $0.polledAt < $1.polledAt }

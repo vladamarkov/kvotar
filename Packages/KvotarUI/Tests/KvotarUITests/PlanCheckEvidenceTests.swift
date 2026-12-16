@@ -749,6 +749,25 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let later = q.request?.facts.readings ?? []
         XCTAssertFalse(later.contains { $0.contains(staleDay) }, later.description)
     }
+
+    /// The same boundary reading with credits paying: a stop on credits that names no limit, so
+    /// the panel and its Why row name none either, where the sentence once said `weekly`.
+    func testAStopOnCreditsPastItsResetNamesNoLimit() throws {
+        let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
+                            currencyExponent: 2)
+        let r = claude()
+        let d = F.deadline(week: 1)
+        r.history(plan: "pro", extra: on, skip: { t in t > d - 5 * self.minute && t < d + self.hour })
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(98, d), extra: on, at: d - 2 * minute), at: d - 2 * minute)
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(100, d), extra: on, at: d + 30), at: d + 30)
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(2, d + 7 * day), extra: on, at: d + 10 * minute),
+                at: d + 10 * minute)
+        let (_, p) = try panel(r, state: .init())
+        let sentence = "A limit reached 100% on \(Fmt.monthDay(F.base + d)), and work went on with usage credits."
+        XCTAssertEqual(p.sentences, [sentence])
+        XCTAssertEqual(p.why.stops.map(\.label), ["\(Fmt.monthDay(F.base + d)) · \(Fmt.clock(F.base + d + 30))"],
+                       "the row names no window")
+    }
 }
 
 /// A larger plan offered only if the developer is on a given one keeps that condition, for a

@@ -318,7 +318,7 @@ extension PlanCheckDisplay {
         func closingLines(_ closings: [StopReader.Closing], about: (StopReader.Limit) -> Bool = { _ in false }) {
             for closing in closings where !closing.cause.isEmpty {
                 let t = p.dateTime(closing.startAt)
-                if let limit = closing.cause.first(where: about) ?? closing.named {
+                if let limit = closing.readCause.first(where: about) ?? closing.named {
                     lines.append((closing.startAt, "\(t): the \(stopLimitName(limit)) limit read 100%."))
                 }
                 if closing.alreadyUnderWay {

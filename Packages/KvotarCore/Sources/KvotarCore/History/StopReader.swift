@@ -64,8 +64,9 @@ public enum StopReader {
         public let alreadyUnderWay: Bool
         /// The account limits at 100 % in its first reading, with their resets. Never changes.
         public let cause: [Limit]
-        /// The limit the row names: the cause's latest reset. With no limit at 100 % (a flag or a
-        /// goal alone), the monthly limit on a Spend control stop that has one, else the primary
+        /// The limit the row names: the latest reset among the cause's limits read inside their
+        /// own window; none where every one was read after its reset. With no limit at 100 % (a
+        /// flag or a goal alone), the monthly limit on a Spend control stop that has one, else the primary
         /// window by its width; `namedFromSignal` is then true, and it counts as no 5-hour day.
         public let named: Limit?
         public let namedFromSignal: Bool
@@ -198,9 +199,12 @@ public enum StopReader {
         let cause = start.limits
             .filter { !$0.isModel && $0.spent }
             .map { Limit(slot: $0.slot, seconds: $0.seconds, reset: $0.first.reset) }
-        var named = latestReset(cause)
+        // The row names only a limit its first reading proves: one read inside its own window. A
+        // closing whose every limit at 100 % was read after its reset stays a closing (access was
+        // closed) and names none.
+        var named = latestReset(cause.filter { $0.reset.map { start.firstAt <= $0 } ?? true })
         var fromSignal = false
-        if named == nil {
+        if named == nil, cause.isEmpty {
             fromSignal = true
             let account = start.limits.filter { !$0.isModel }
             let pick = (spendControl ? account.first { $0.slot == "monthly" } : nil)

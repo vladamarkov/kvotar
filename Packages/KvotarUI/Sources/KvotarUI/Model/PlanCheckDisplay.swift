@@ -547,8 +547,9 @@ public enum PlanCheckDisplay {
                 out.append("The monthly limit was reached in \(monthName(at)).")
             }
             if let block = evidence.blocks.last(where: \.continuedOnCredits) {
-                let name = block.limit.map(stopLimitName) ?? "weekly"
-                out.append("The \(name) limit reached 100% on \(Fmt.monthDay(block.firedAt)), and work went on with \(creditsWord(tool)).")
+                // A stop whose spent limits were all read past their reset names none.
+                let name = block.limit.map { "The \(stopLimitName($0)) limit" } ?? "A limit"
+                out.append("\(name) reached 100% on \(Fmt.monthDay(block.firedAt)), and work went on with \(creditsWord(tool)).")
             }
             let rescued = weeklyRecent.filter { $0.mark == .rescued }.count
             if rescued > 0 { out.append("A saved reset kept the weekly limit open in \(rescued) of the last 4 weeks.") }
