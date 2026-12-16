@@ -316,8 +316,9 @@ public struct LimitWeeks: Sendable, Equatable {
 
     /// `A saved reset was used`: neighbouring runs at most 10 minutes apart, the clock not back; a
     /// lower count after; both ends dated at those readings; and before it a complete list whose
-    /// earliest expiry is after the second reading, or none. Every limit that fell covered: one
-    /// account limit alone, or the set the plan table states for the plan. A model never is.
+    /// earliest expiry is after the second reading, or none. Every limit that fell covered: the
+    /// weekly limit alone, or the set the plan table states for the plan. A model never is, and
+    /// a 5-hour fall without the weekly claims nothing.
     static func savedResetUse(runs: [ReadingRun], a: Int, b: Int, fell: [PlanCheckLimit],
                               record: PlanOnRecord, table: PlanTable?) -> SavedResetUse {
         let before = runs[a]
@@ -331,6 +332,9 @@ public struct LimitWeeks: Sendable, Equatable {
               endA.complete else { return .unknown }
         if let expiry = endA.nextExpiry, expiry <= after.firstAt { return .unknown }
         guard !fell.contains(where: { !$0.isAccount }) else { return .unknown }
+        // Saved resets of the 5-hour limit are not counted: a fall without the weekly limit
+        // claims none.
+        guard fell.contains(where: \.isWeekly) else { return .unknown }
         if fell.count == 1 { return .proven }
         guard let row = record.row,
               let statement = table?.savedResets.first(where: { $0.plan == row.id }) else {

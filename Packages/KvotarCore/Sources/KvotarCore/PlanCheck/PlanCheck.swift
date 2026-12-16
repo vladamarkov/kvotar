@@ -32,6 +32,8 @@ public struct PlanCheckResult: Sendable, Equatable {
         public let holding: [PlanCheckLimit]
         /// The latest of their resets; nil when one is unknown, or none holds it.
         public let returnsAt: Int?
+        /// The earliest of their known resets: the holding set changes then.
+        public let changesAt: Int?
         /// The last reading's credits were at their cap.
         public let creditMeterFull: Bool
         public let closedProvenUntil: Int?
@@ -217,8 +219,8 @@ public struct PlanCheckResult: Sendable, Equatable {
     /// differs from what it read, so an ended part cannot come back.
     public let state: PlanCheckState
     public let lineKey: LineKey
-    /// The first of: the block's proof ending, its reset, the credit figure turning 10 minutes
-    /// old, a change settling, the first own reading + 24 hours, an answer, `Not now` or a closed
+    /// The first of: the block's proof ending, its first and last holding reset, the credit
+    /// figure turning 10 minutes old, a change settling, the first own reading + 24 hours, an answer, `Not now` or a closed
     /// line ending, and an hour on.
     public let recheckAt: Date
     public let table: TableStamp?
@@ -387,7 +389,8 @@ public enum PlanCheck {
                 meterFull = used >= cap
             }
             return .init(since: closing.startAt, holding: holding.map(PlanCheckLimit.init).sorted(),
-                         returnsAt: returnsAt, creditMeterFull: meterFull,
+                         returnsAt: returnsAt, changesAt: resets.compactMap { $0 }.min(),
+                         creditMeterFull: meterFull,
                          closedProvenUntil: closing.closedProvenUntil)
         }
 
@@ -767,7 +770,9 @@ public enum PlanCheck {
             if let ending = state.nextEnding() { times.append(ending) }
             // Each of these holds through its last second: look again one second after.
             if let until = block?.closedProvenUntil { times.append(until + 1) }
-            if let reset = block?.returnsAt { times.append(reset + StopReader.tolerance + 1) }
+            for reset in [block?.changesAt, block?.returnsAt].compactMap({ $0 }) {
+                times.append(reset + StopReader.tolerance + 1)
+            }
             if let figure = monthly.creditsThisMonth {
                 times.append(figure.at + PlanCheckRules.liveCreditSeconds + 1)
             }

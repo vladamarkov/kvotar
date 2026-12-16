@@ -379,6 +379,22 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.block?.closedProvenUntil, time(start + 33 * minute))
     }
 
+    /// The holding set changes at its earliest reset: the 5-hour limit's, three minutes after the
+    /// last reading, is when to look again, not the weekly's days away.
+    func testRule06LooksAgainWhenTheFirstHoldingLimitResets() async throws {
+        try await history(to: end)
+        let start = end + hour
+        var t = start
+        while t <= start + 30 * minute {
+            try await write(codex(five: L(100, start + 33 * minute), weekly: L(100, 66 * day), at: t), at: t)
+            t += 5 * minute
+        }
+        let found = try await check(asOf: start + 31 * minute)
+        XCTAssertEqual(found.block?.holding.count, 2)
+        XCTAssertEqual(found.block?.returnsAt, time(66 * day))
+        XCTAssertEqual(found.recheckAt, date(start + 33 * minute + 61))
+    }
+
     // MARK: 7
 
     func testRule07() async throws {

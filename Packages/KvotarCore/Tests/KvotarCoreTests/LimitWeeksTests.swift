@@ -338,6 +338,21 @@ final class LimitWeeksTests: PlanCheckTestCase {
         XCTAssertEqual(found.map(\.savedReset), [.unknown], "no statement for Pro 200")
     }
 
+    /// Saved resets of the 5-hour limit are not counted: a 5-hour fall alone, with the count
+    /// down by one, claims no saved reset.
+    func testAFiveHourFallAloneClaimsNoSavedReset() async throws {
+        let account = key("five-alone")
+        try await write(codex(five: L(50, 5 * day + 3 * hour), weekly: L(30, 10 * day), account: account,
+                              saved: SavedResets(count: 2, complete: true), at: 5 * day), at: 5 * day)
+        try await write(codex(five: L(0, 5 * day + 5 * hour), weekly: L(30, 10 * day), account: account,
+                              saved: SavedResets(count: 1, complete: true), at: 5 * day + 2 * minute),
+                        at: 5 * day + 2 * minute)
+        let early = try await read(.codex, account, asOf: 14 * day).1.earlyResets
+        XCTAssertEqual(early.map(\.limit), [fiveHour])
+        XCTAssertEqual(early.map(\.savedReset), [.unknown])
+        XCTAssertEqual(early.map(\.rescue), [nil])
+    }
+
     func testTheRescueTest() async throws {
         var found = try await pair("at-90", before: 90)
         XCTAssertEqual(found.map(\.rescue), [.proven])
