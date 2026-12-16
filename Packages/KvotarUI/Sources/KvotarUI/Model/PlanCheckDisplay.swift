@@ -428,9 +428,14 @@ public enum PlanCheckDisplay {
             return best
         }
 
+        /// The limit the model rule chose: by its ID, so two limits with one name are not mixed.
+        var modelLimit: LimitWeeks.Limit? {
+            guard let id = evidence.modelLimit else { return nil }
+            return evidence.weeks.counting.first { $0.id == id }
+        }
+
         func modelRunOutDates(_ model: String) -> [Int] {
-            guard let limit = evidence.weeks.counting.first(where: { $0.id.model == model && $0.id.isWeekly })
-            else { return [] }
+            guard let limit = modelLimit else { return [] }
             let recent = recentFour(limit.weeks)
             return limit.runOutPoints.map(\.at).filter { at in
                 recent.contains { $0.week.start <= at && at < $0.week.end }
@@ -539,8 +544,7 @@ public enum PlanCheckDisplay {
                 return weekly.map { .weeks(bars: bars(recentFour($0.weeks), name: "weekly limit"),
                                            spoken: "") }.map(spokenWeeks)
             case .modelKeepsRunningOut(let model, _):
-                let limit = evidence.weeks.counting.first { $0.id.model == model && $0.id.isWeekly }
-                return limit.map { .weeks(bars: bars(recentFour($0.weeks), name: "\(model) weekly limit"),
+                return modelLimit.map { .weeks(bars: bars(recentFour($0.weeks), name: "\(model) weekly limit"),
                                           spoken: "") }.map(spokenWeeks)
             default:
                 return nil

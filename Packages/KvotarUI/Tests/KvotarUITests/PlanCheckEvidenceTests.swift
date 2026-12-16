@@ -623,3 +623,49 @@ final class PlanCheckOneCountTests: XCTestCase {
         XCTAssertEqual(p.watchedInLastFour, met, why)
     }
 }
+
+/// Two weekly limits with one model's name: the heading, the chart and the request use the one
+/// the rule chose, never the first of that name.
+final class PlanCheckModelLimitTests: XCTestCase {
+    typealias F = PlanCheckFixtures
+    typealias L = F.L
+
+    func testTheChosenLimitNotItsName() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        r.history(models: { t in [("Fable", L(10, r.weeklyReset(t))), ("Fable", L(10, r.weeklyReset(t)))] })
+        for d in [F.deadline(week: 0), F.deadline(week: 1)] {
+            let t = d - F.hour
+            r.write(r.codex(five: L(5, t + 5 * F.hour), weekly: L(10, d),
+                            models: [("Fable", L(10, d)), ("Fable", L(100, d))], at: t), at: t)
+        }
+        let table = try PlanCheckTestTable.load()
+        let result = r.evaluate(table: table, state: .init(payer: .init(.company, at: Int(F.base.timeIntervalSince1970 + F.end))))
+        guard case .modelKeepsRunningOut("Fable", 2) = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        XCTAssertEqual(result.evidence.modelLimit?.occurrence, 2, "the second of the name; occurrences count from 1")
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true, planBadge: nil,
+                                                                  table: table, now: F.base + F.end))
+        guard case .weeks(let bars, _)? = panel.chart else { return XCTFail("a weeks chart") }
+        XCTAssertEqual(bars.filter(\.ranOut).count, 2, bars.description)
+        XCTAssertEqual(panel.request?.facts.readings.filter { $0.contains("Fable weekly limit read 100%") }.count, 2,
+                       panel.request?.facts.readings.description ?? "no request")
+    }
+
+    /// One hit by the second of two same-name limits: its date is the one said.
+    func testASingleHitIsTheMarkedLimit() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        r.history(models: { t in [("Fable", L(10, r.weeklyReset(t))), ("Fable", L(10, r.weeklyReset(t)))] })
+        let d = F.deadline(week: 2)
+        let t = d - F.hour
+        r.write(r.codex(five: L(5, t + 5 * F.hour), weekly: L(10, d),
+                        models: [("Fable", L(10, d)), ("Fable", L(100, d))], at: t), at: t)
+        let table = try PlanCheckTestTable.load()
+        let result = r.evaluate(table: table)
+        guard case .modelReachedOnce("Fable", _) = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        XCTAssertEqual(result.evidence.modelLimit?.occurrence, 2)
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true, planBadge: nil,
+                                                                  table: table, now: F.base + F.end))
+        XCTAssertTrue(panel.sentences.contains { $0.hasPrefix("It reached 100% on ") }, panel.sentences.description)
+    }
+}

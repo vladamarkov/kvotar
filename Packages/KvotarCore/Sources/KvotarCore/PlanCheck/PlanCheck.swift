@@ -212,7 +212,8 @@ public struct PlanCheckResult: Sendable, Equatable {
         /// Rules 4 and 5: at every hit counted, a usable reading below 100 % of every other known
         /// limit, models included. Nil where the conclusion is about neither.
         public let otherLimitsHadRoom: Bool?
-        /// Rule 5: the model's limit, by key, occurrence and width.
+        /// Rules 5 and 12: the model's limit, by key, occurrence and width: the one the rule chose,
+        /// never another of the same name.
         public let modelLimit: PlanCheckLimit?
         /// Rule 1's proof; nil under any other rule.
         public let creditsLeft: CreditsLeft?
@@ -766,6 +767,9 @@ public enum PlanCheck {
                     hadRoom = otherLimitsHadRoom(at: winner.hits.map { ($0.at, [$0.run]) },
                                                  besides: winner.limit)
                 }
+            case .modelReachedOnce:
+                modelLimit = modelRecent.first { $0.1.contains { $0.mark == .ranOut } }?.0
+                hadRoom = nil
             default:
                 hadRoom = nil
             }
