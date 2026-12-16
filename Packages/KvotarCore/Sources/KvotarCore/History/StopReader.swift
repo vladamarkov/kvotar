@@ -72,6 +72,11 @@ public enum StopReader {
         /// Unix seconds: the first reading with access, when one ended it.
         public let endedAt: Int?
         public let length: Length
+        /// Unix seconds, only while `.stillClosed`: until when the readings prove access closed.
+        /// The earlier of 10 minutes after the older of its two proofs (the last reading showing
+        /// it closed, and the last reading) and, when every limit holding it has a reset, 60 s
+        /// after the latest of those.
+        public let closedProvenUntil: Int?
 
         /// A day the five-hour limit closed access: the five-hour limit is in its cause.
         public var isFiveHourClosing: Bool { cause.contains(where: \.isFiveHour) }
@@ -200,17 +205,34 @@ public enum StopReader {
 
         let closed = Array(runs[first...last])
         let length: Length
+        var provenUntil: Int?
         if let end {
             length = lengthOfEnded(runs: runs, closed: closed, first: first, end: end)
         } else if stillOpenAtEnd {
-            length = isStillClosed(closed: closed, now: now) ? .stillClosed : .unknown
+            let still = isStillClosed(closed: closed, now: now)
+            length = still ? .stillClosed : .unknown
+            if still { provenUntil = closedProvenUntil(closed: closed) }
         } else {
             // Ended by a proven reopening that nobody read.
             length = .unknown
         }
         return Closing(startAt: start.firstAt, alreadyUnderWay: underWay, cause: cause,
                        named: named, namedFromSignal: fromSignal,
-                       endedAt: end.map { runs[$0].firstAt }, length: length)
+                       endedAt: end.map { runs[$0].firstAt }, length: length,
+                       closedProvenUntil: provenUntil)
+    }
+
+    /// See `Closing.closedProvenUntil`. Called only for a closing `isStillClosed` accepted.
+    private static func closedProvenUntil(closed: [ReadingRun]) -> Int? {
+        guard let lastShown = showingClosed(closed, endedByClear: nil).last,
+              let lastRun = closed.last else { return nil }
+        var until = min(lastShown.lastAt, lastRun.lastAt) + freshSeconds
+        let resets = lastRun.spentAccountLimits.map(\.last.reset)
+        if !resets.isEmpty, let latest = resets.compactMap({ $0 }).max(),
+           !resets.contains(where: { $0 == nil }) {
+            until = min(until, latest + tolerance)
+        }
+        return until
     }
 
     /// The readings that show access closed: a blocked reading with credits not paying. Where no

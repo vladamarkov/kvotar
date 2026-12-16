@@ -1,0 +1,211 @@
+import XCTest
+@testable import KvotarCore
+
+/// Where two rules, or a rule and a record, meet (docs/spec/stops-and-plan-check.md, "What is
+/// counted" and "The conclusion"): one fixture each, through the real run writer.
+final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
+
+    /// One short stop is `This plan fits`, not `No recurring pattern yet`.
+    func testAShortStopIsNotNoPattern() async throws {
+        try await history(to: end)
+        try await fiveHourStop(at: 55 * day + 9 * hour, minutes: 20)
+        let found = try await check()
+        XCTAssertEqual(found.evidence.stops.count, 1)
+        XCTAssertEqual(found.conclusion, .fits)
+    }
+
+    /// The weekly at 100 % and a saved reset used on it, in one week, mark that week once: it ran
+    /// out, the first mark that fits. One week is not rule 3.
+    func testARunOutAndARescueInOneWeekAreOneWeek() async throws {
+        let d = deadline(week: 1)
+        let at = d - 3 * day + 2 * hour
+        try await history(to: end)
+        var t = at
+        while t <= at + 20 * minute {
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(100, d),
+                                  saved: SavedResets(count: 3, complete: true), at: t), at: t)
+            t += 5 * minute
+        }
+        try await write(codex(five: L(5, at + 5 * hour), weekly: L(0, d),
+                              saved: SavedResets(count: 2, complete: true), at: at + 22 * minute),
+                        at: at + 22 * minute)
+        let found = try await check()
+        let weekly = found.evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly }!
+        XCTAssertEqual(weekly.weeks.compactMap(\.mark), [.ranOut])
+        XCTAssertEqual(found.evidence.weeks.earlyResets.first?.rescue, .proven)
+        XCTAssertEqual(found.conclusion, .noPattern(seen: [.stops(1), .weeklyRunOutWeeks(1)]))
+    }
+
+    /// Two weeks that each ran out prove rule 3 though neither was watched.
+    func testTwoPartlyWatchedWeeksProveRule3() async throws {
+        try await history(to: end, every: 13 * hour)
+        try await weeklyRunOut(before: deadline(week: 0))
+        try await weeklyRunOut(before: deadline(week: 1))
+        let found = try await check()
+        XCTAssertLessThan(found.evidence.watchedWeeks.count, 2)
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+    }
+
+    /// Credits pay from 23:30, stop at 00:20 and resume at 00:50: one stop, which began the day
+    /// before, and one closing of 30 minutes that belongs to the day access closed.
+    func testCreditsStoppingAndResuming() async throws {
+        let paying = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10,
+                                currency: "USD", currencyExponent: 2)
+        // The cap is in minor units, the credits used in major ones.
+        let capped = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 50,
+                                currency: "USD", currencyExponent: 2)
+        let raised = ExtraUsage(isEnabled: true, monthlyLimit: 10_000, usedCredits: 50,
+                                currency: "USD", currencyExponent: 2)
+        let midnight = 51 * day
+        let reset = midnight + 70 * minute
+        try await history(.claude, to: end, plan: "pro",
+                          skip: { t in t > midnight - hour && t < midnight + 2 * self.hour })
+        var t = midnight - 30 * minute
+        while t < reset {
+            let extra = t < midnight + 20 * minute ? paying : t < midnight + 50 * minute ? capped : raised
+            try await write(claude(five: L(100, reset), weekly: L(10, weeklyReset(t)), credential: "pro",
+                                   extra: extra, at: t), at: t)
+            t += 5 * minute
+        }
+        try await write(claude(five: L(0, reset + 5 * hour), weekly: L(10, weeklyReset(t)),
+                               credential: "pro", extra: raised, at: reset + minute),
+                        at: reset + minute)
+        let found = try await check(tool: .claude)
+        XCTAssertEqual(found.evidence.stops.count, 1)
+        XCTAssertEqual(found.evidence.stops.first?.startAt, time(midnight - 30 * minute))
+        XCTAssertEqual(found.evidence.closings.map(\.startAt), [time(midnight + 20 * minute)])
+        XCTAssertEqual(found.evidence.closings.first?.length, .known(seconds: 30 * 60))
+        XCTAssertEqual(found.evidence.fiveHourDays, 1)
+        XCTAssertTrue(found.evidence.onCredits.isEmpty)
+        XCTAssertEqual(found.conclusion, .fits)
+    }
+
+    /// One raise of the monthly limit between two months that reached it is an adjustment, not a
+    /// schedule: rule 2.
+    func testARaisedMonthlyLimitIsNotASchedule() async throws {
+        let feb1 = offset(2, 1)
+        let until = offset(3, 1) + 9 * day
+        let account = try await monthlyAccount("raised", caps: { $0 < feb1 ? 1_000 : 1_100 },
+                                               until: until)
+        let found = try await check(account, asOf: until)
+        XCTAssertEqual(found.evidence.monthly.rises.count, 1)
+        XCTAssertFalse(found.evidence.monthly.onSchedule)
+        XCTAssertEqual(found.conclusion, .monthlyKeepsRunningOut(shared: false))
+    }
+
+    /// A model at 40 % leaves no room to spare, though the account's own limits stay low.
+    func testAModelAt40PercentAgainstRoomToSpare() async throws {
+        try await history(to: end, models: { t in [M(key: "m1", used: 40, reset: self.weeklyReset(t))] })
+        var found = try await check()
+        XCTAssertEqual(found.conclusion, .fits)
+
+        let low = AccountKey(rawValue: "codex:synthetic-model-low")
+        try await history(to: end, account: low,
+                          models: { t in [M(key: "m1", used: 20, reset: self.weeklyReset(t))] })
+        found = try await check(low)
+        XCTAssertEqual(found.conclusion, .roomToSpare(.toSpare))
+    }
+
+    /// Three 5-hour closings on three days, the middle one in an hour two sources disagree on the
+    /// plan: it is left out, so two days, not rule 4.
+    func testTwoStopsWithADisputedHourBetween() async throws {
+        try await history(to: end)
+        try await fiveHourStop(at: 50 * day + 9 * hour, minutes: 20)
+        try await fiveHourStop(at: 56 * day + 9 * hour, minutes: 20)
+        let at = 53 * day + 9 * hour
+        var t = at
+        while t < at + 20 * minute {
+            let other = PlanReading(source: .codexRateLimits, readAt: base + t, word: "pro")
+            try await write(codex(five: L(100, at + 20 * minute), weekly: L(10, weeklyReset(t)),
+                                  otherPlans: [other], at: t), at: t)
+            t += 5 * minute
+        }
+        try await write(codex(five: L(0, at + 21 * minute + 5 * hour), weekly: L(10, weeklyReset(t)),
+                              at: at + 21 * minute), at: at + 21 * minute)
+        let found = try await check()
+        XCTAssertTrue(found.plan.isDisputed(time(at)))
+        XCTAssertEqual(found.evidence.closings.count, 2)
+        XCTAssertEqual(found.evidence.fiveHourDays, 2)
+        XCTAssertEqual(found.conclusion, .noPattern(seen: [.stops(2), .fiveHourDays(2)]))
+    }
+
+    /// A closing that began before the last 30 days is not counted, though it ended inside them.
+    func testAPeriodThatStartsInsideABlock() async throws {
+        let periodStart = end - 30 * day
+        try await history(to: end, skip: { t in abs(t - periodStart) < 2 * self.hour })
+        try await fiveHourStop(at: periodStart - 20 * minute, minutes: 40)
+        let found = try await check()
+        XCTAssertTrue(found.evidence.stops.isEmpty)
+        XCTAssertTrue(found.evidence.closings.isEmpty)
+        XCTAssertEqual(found.conclusion, .fits)
+    }
+
+    /// Two closings of 35 minutes in one stop, credits paying between them, add up to over an
+    /// hour: rule 10, not rule 15.
+    func testTwo35MinuteClosingsInOneStop() async throws {
+        let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
+                            currencyExponent: 2)
+        let off = ExtraUsage(isEnabled: false, monthlyLimit: nil, usedCredits: nil, currency: nil,
+                             currencyExponent: nil)
+        let at = 55 * day + 9 * hour
+        let reset = at + 100 * minute
+        try await history(.claude, to: end, plan: "pro",
+                          skip: { t in t > at - hour && t < reset + self.hour })
+        var t = at
+        while t < reset {
+            let paying = t >= at + 35 * minute && t < at + 65 * minute
+            try await write(claude(five: L(100, reset), weekly: L(10, weeklyReset(t)), credential: "pro",
+                                   extra: paying ? on : off, at: t), at: t)
+            t += 5 * minute
+        }
+        try await write(claude(five: L(0, reset + 5 * hour), weekly: L(10, weeklyReset(t)),
+                               credential: "pro", extra: off, at: reset), at: reset)
+        let found = try await check(tool: .claude)
+        XCTAssertEqual(found.evidence.stops.count, 1)
+        XCTAssertEqual(found.evidence.closings.map(\.length),
+                       [.known(seconds: 35 * 60), .known(seconds: 35 * 60)])
+        XCTAssertEqual(found.conclusion, .oneLongInterruption(seconds: 70 * 60))
+    }
+
+    /// A monthly limit reached once, with a stop of 20 minutes, has no rule of its own: 16, not 15.
+    func testAShortMonthlyStopIsNotFits() async throws {
+        let account = AccountKey(rawValue: "codex:synthetic-monthly-stop")
+        let reset = offset(4, 1)
+        let reached = 55 * day + 9 * hour
+        var at: TimeInterval = 0
+        while at <= end {
+            let raisedLater = at > reached + 20 * minute
+            let cap: Double = raisedLater ? 2_000 : 1_000
+            let used: Double = at >= reached && at <= reached + 20 * minute ? 1_000 : (at < reached ? 300 : 1_000)
+            let limit = MonthlyLimit(limitAmount: cap, usedAmount: used, remainingPercent: 0,
+                                     resetsAt: base + reset)
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(10, weeklyReset(at)),
+                                  plan: "business", account: account, monthly: limit, at: at), at: at)
+            at += at >= reached && at < reached + 25 * minute ? 5 * minute
+                : at < reached && at + 4 * hour > reached ? reached - at : 4 * hour
+        }
+        let found = try await check(account)
+        XCTAssertEqual(found.evidence.stops.count, 1)
+        XCTAssertEqual(found.conclusion, .noPattern(seen: [.stops(1), .monthlyReached]))
+    }
+
+    /// Two saved resets in one week, each used at 92 %, are two hits in one rescued week: not
+    /// rule 14.
+    func testTwoHitsInOneWeek() async throws {
+        let d = deadline(week: 1)
+        let first = d - 3 * day + 2 * hour
+        for (k, at) in [first, first + day].enumerated() {
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(92, d),
+                                  saved: SavedResets(count: 3 - k, complete: true), at: at), at: at)
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(0, d),
+                                  saved: SavedResets(count: 2 - k, complete: true), at: at + 2 * minute),
+                            at: at + 2 * minute)
+        }
+        try await history(to: end, skip: { t in t > first && t < d }, weekly: { _ in 10 })
+        let found = try await check()
+        let weekly = found.evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly }!
+        XCTAssertEqual(weekly.weeks[1].mark, .rescued)
+        XCTAssertEqual(weekly.weeks[1].hits, 2)
+        XCTAssertEqual(found.conclusion.rule, 16)
+    }
+}

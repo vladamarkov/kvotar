@@ -141,8 +141,24 @@ class PlanCheckTestCase: XCTestCase {
 
     // MARK: Writing and reading
 
+    /// While set, `write` keeps readings here; `flush` writes them in time order, so a test can
+    /// lay down a quiet history first and its events after without a clock going back.
+    var held: [(at: TimeInterval, snapshot: QuotaSnapshot)]?
+
     func write(_ snapshot: QuotaSnapshot, at offset: TimeInterval) async throws {
+        if held != nil {
+            held!.append((offset, snapshot))
+            return
+        }
         try await store.writePoll(snapshot: snapshot, now: base + offset)
+    }
+
+    /// Writes the held readings in time order, the earlier held first at an equal time.
+    func flush() async throws {
+        guard let readings = held else { return }
+        held = nil
+        let ordered = readings.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
+        for (_, reading) in ordered { try await write(reading.snapshot, at: reading.at) }
     }
 
     /// Polls every `every` seconds from `from` to `to`, inclusive, each reading built for its time.
@@ -152,6 +168,40 @@ class PlanCheckTestCase: XCTestCase {
         while at <= to {
             try await write(reading(at), at: at)
             at += every
+        }
+    }
+
+    // MARK: Histories
+
+    /// The weekly deadline in force at `t`: every 7 days from day 3, so weeks counted back from a
+    /// whole day hold one deadline each. `shift` moves every deadline off the whole day.
+    func weeklyReset(_ t: TimeInterval, shift: TimeInterval = 0) -> TimeInterval {
+        let first = 3 * day + shift
+        guard t >= first else { return first }
+        return first + week * ((t - first) / week).rounded(.down) + week
+    }
+
+    /// A quiet history: a reading every 4 hours from `from` to `to`, the 5-hour limit at
+    /// `five(t)` with a window of its own, the weekly at `weekly(t)`. `skip` leaves a reading out.
+    func history(_ tool: Tool = .codex, from: TimeInterval = 0, to: TimeInterval,
+                 every: TimeInterval = 4 * 3_600, plan: String = "plus", shift: TimeInterval = 0,
+                 account: AccountKey? = nil, skip: (TimeInterval) -> Bool = { _ in false },
+                 five: (TimeInterval) -> Double? = { _ in 5 },
+                 weekly: (TimeInterval) -> Double = { _ in 10 },
+                 models: (TimeInterval) -> [M] = { _ in [] },
+                 extra: ExtraUsage? = nil) async throws {
+        var at = from
+        while at <= to {
+            defer { at += every }
+            if skip(at) { continue }
+            let fiveLimit = five(at).map { L($0, at + 5 * hour) }
+            let weeklyLimit = L(weekly(at), weeklyReset(at, shift: shift))
+            let snapshot = tool == .codex
+                ? codex(five: fiveLimit, weekly: weeklyLimit, models: models(at), plan: plan,
+                        account: account, at: at)
+                : claude(five: fiveLimit, weekly: weeklyLimit, models: models(at), credential: plan,
+                         extra: extra, account: account, at: at)
+            try await write(snapshot, at: at)
         }
     }
 
