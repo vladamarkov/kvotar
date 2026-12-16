@@ -386,4 +386,20 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .fiveHourKeepsRunningOut(days: 3))
         XCTAssertNil(found.evidence.held)
     }
+
+    /// Credit spend seen only within one day, $0 then $15 two minutes apart, is spend: no room
+    /// to spare.
+    func testCreditSpendWithinOneDayIsNoRoomToSpare() async throws {
+        try await history(.claude, to: end, plan: "pro")
+        for (k, used) in [(0.0, Decimal(0)), (2, 15)] {
+            let at = 20 * day + hour + k * minute
+            let extra = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: used,
+                                   currency: "USD", usedCreditsIsCached: false,
+                                   managedByOrganization: false, currencyExponent: 2)
+            try await write(claude(five: L(5, at + 5 * hour), weekly: L(10, weeklyReset(at)),
+                                   credential: "pro", extra: extra, at: at), at: at)
+        }
+        let found = try await check(tool: .claude)
+        XCTAssertNotEqual(found.conclusion.rule, 11)
+    }
 }

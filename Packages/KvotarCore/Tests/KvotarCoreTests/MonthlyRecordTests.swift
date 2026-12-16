@@ -129,6 +129,27 @@ final class MonthlyRecordTests: PlanCheckTestCase {
         XCTAssertEqual(found.noAmount, .growthNotSeen)
     }
 
+    /// A pace that ended at noon on the 1st: a rise the next day, after the reading the amount
+    /// rests on, is no second day of growth.
+    func testGrowthIsSeenOnlyUpToTheReadingTheAmountRestsOn() async throws {
+        func reading(_ at: TimeInterval, _ used: Double, cap: Double, reset: TimeInterval) async throws {
+            let limit = MonthlyLimit(limitAmount: cap, usedAmount: used,
+                                     remainingPercent: Int(max(0, (cap - used) / cap * 100)),
+                                     resetsAt: base + reset)
+            try await write(codex(plan: "business", monthly: limit, at: at), at: at)
+        }
+        for (at, used) in [(utc(2, 5), 30.0), (utc(2, 10), 60), (utc(2, 20), 100)] {
+            try await reading(at, used, cap: 100, reset: utc(3, 1))
+        }
+        try await reading(utc(3, 1, 0, 60), 0.0, cap: 100, reset: utc(4, 1))
+        try await reading(utc(3, 1, 12), 100, cap: 100, reset: utc(4, 1))
+        try await reading(utc(3, 2, 6), 110, cap: 200, reset: utc(4, 1))
+        let found = try await record(asOf: utc(3, 3))
+        XCTAssertNotNil(found.inARow)
+        XCTAssertNil(found.amount)
+        XCTAssertEqual(found.noAmount, .growthNotSeen)
+    }
+
     // MARK: Claude's minor units
 
     private func claudeMonth(_ readings: [(TimeInterval, Double, MonthlyUnitsSent?)],
@@ -168,6 +189,21 @@ final class MonthlyRecordTests: PlanCheckTestCase {
         XCTAssertEqual(found.noAmount, .unitsNotSent)
     }
 
+    /// A rise counts only between two readings that both carry the units as sent: 0 and 500
+    /// with none, then 1 000 with them the next day, is no second day of growth.
+    func testARiseNeedsTheUnitsAtBothEnds() async throws {
+        let sent = MonthlyUnitsSent(currency: "USD", exponent: 2)
+        let a = AccountKey(rawValue: "claude:synthetic-units-rise")
+        try await claudeMonth([(utc(9, 5), 10_000, sent), (utc(9, 10), 40_000, sent),
+                               (utc(9, 20), 100_000, sent)], reset: utc(10, 1), account: a)
+        try await claudeMonth([(utc(10, 1, 1), 0, nil), (utc(10, 1, 6), 50_000, nil),
+                               (utc(10, 2), 100_000, sent)], reset: utc(11, 1), account: a)
+        let found = try await record(.claude, a, asOf: utc(10, 3))
+        XCTAssertNotNil(found.inARow)
+        XCTAssertNil(found.amount)
+        XCTAssertEqual(found.noAmount, .growthNotSeen)
+    }
+
     // MARK: Credits
 
     private func credits(_ used: Decimal?, cached: Bool = false, organization: Bool = false,
@@ -186,6 +222,7 @@ final class MonthlyRecordTests: PlanCheckTestCase {
         var found = try await record(.claude, a, asOf: day + 5 * 60)
         XCTAssertEqual(found.creditsThisMonth, .init(amount: 18.5, currency: "USD", at: time(day)))
         XCTAssertEqual(found.creditFigures.map(\.amount), [12, 18.5], "earlier figures are dated facts")
+        XCTAssertEqual(found.creditRises, [time(day)])
         // Older than 10 minutes: no live figure.
         found = try await record(.claude, a, asOf: day + 11 * 60)
         XCTAssertNil(found.creditsThisMonth)
@@ -201,6 +238,14 @@ final class MonthlyRecordTests: PlanCheckTestCase {
         found = try await record(.claude, b, asOf: 60)
         XCTAssertNil(found.creditsThisMonth)
         XCTAssertTrue(found.creditFigures.isEmpty)
+
+        // Two figures in one day, $0 then $15: kept as the day's last, and still a rise.
+        let d = AccountKey(rawValue: "claude:synthetic-credits-one-day")
+        try await credits(0, at: 0, account: d)
+        try await credits(15, at: 2 * 60, account: d)
+        found = try await record(.claude, d, asOf: 3 * 60)
+        XCTAssertEqual(found.creditFigures.map(\.amount), [15])
+        XCTAssertEqual(found.creditRises, [time(2 * 60)])
 
         // No live reading at all: no manager is known, so nothing counts.
         let c = AccountKey(rawValue: "claude:synthetic-no-credits")

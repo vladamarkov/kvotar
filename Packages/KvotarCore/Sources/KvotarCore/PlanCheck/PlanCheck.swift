@@ -624,11 +624,7 @@ public enum PlanCheck {
                 return nil
             }
             let spent = runs.contains { $0.lastAt >= start && $0.creditsPaying == true }
-                || monthly.creditFigures.contains { figure in
-                    figure.at >= start && monthly.creditFigures.contains {
-                        $0.at < figure.at && $0.amount < figure.amount && $0.at >= start
-                    }
-                }
+                || monthly.creditRises.contains { $0 >= start }
             guard !spent else { return nil }
 
             let payer = input.payerTold ?? record.payer

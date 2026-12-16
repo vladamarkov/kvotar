@@ -80,6 +80,9 @@ public struct MonthlyRecord: Sendable, Equatable {
     public let creditsThisMonth: CreditFigure?
     /// Earlier live figures charged to this account, the last of each UTC day: dated facts only.
     public let creditFigures: [CreditFigure]
+    /// Unix seconds: each live figure charged to this account that rose above the one before it
+    /// in its currency, compared as read, before any figure is dropped for its day.
+    public let creditRises: [Int]
 
     /// Months reached, oldest first.
     public var reached: [Month] { months.filter { $0.reachedAt != nil } }
@@ -167,20 +170,31 @@ public struct MonthlyRecord: Sendable, Equatable {
                                              tool: tool, shared: shared, onSchedule: onSchedule)
         }
 
-        // Credits: live figures charged to this account.
-        var figures: [CreditFigure] = []
+        // Credits: live figures charged to this account. Rises are found on the figures as read;
+        // only then is each day reduced to its last.
+        var observed: [CreditFigure] = []
         for run in counted where run.creditsManagedByOrganization == false {
             guard let currency = run.creditsCurrency else { continue }
             for (text, at) in [(run.creditsFirst, run.creditsFirstAt), (run.creditsLast, run.creditsLastAt)] {
                 guard let text, let at,
                       let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX"))
                 else { continue }
-                let figure = CreditFigure(amount: value, currency: currency, at: at)
-                if let last = figures.last, last.at / 86_400 == at / 86_400 {
-                    figures[figures.count - 1] = figure
-                } else if figures.last != figure {
-                    figures.append(figure)
-                }
+                observed.append(CreditFigure(amount: value, currency: currency, at: at))
+            }
+        }
+        observed.sort { $0.at < $1.at }
+        var lastIn: [String: Decimal] = [:]
+        var creditRises: [Int] = []
+        for figure in observed {
+            if let before = lastIn[figure.currency], figure.amount > before { creditRises.append(figure.at) }
+            lastIn[figure.currency] = figure.amount
+        }
+        var figures: [CreditFigure] = []
+        for figure in observed {
+            if let last = figures.last, last.at / 86_400 == figure.at / 86_400 {
+                figures[figures.count - 1] = figure
+            } else {
+                figures.append(figure)
             }
         }
         let live = figures.last.flatMap { figure -> CreditFigure? in
@@ -189,7 +203,7 @@ public struct MonthlyRecord: Sendable, Equatable {
         }
         return MonthlyRecord(months: months, inARow: inARow, rises: rises, onSchedule: onSchedule,
                              amount: amount, noAmount: noAmount, creditsThisMonth: live,
-                             creditFigures: figures)
+                             creditFigures: figures, creditRises: creditRises)
     }
 
     /// Two rises by the same amount; with more than two, the gaps also match within a day, or
@@ -245,11 +259,17 @@ public struct MonthlyRecord: Sendable, Equatable {
             return (nil, .unitsNotSent)
         }
 
-        // Use seen growing on two separate days of the month the amount rests on.
+        // Use seen growing on two separate days of the month the amount rests on, up to the
+        // reading it rests on. On Claude each rise needs the units sent, alike, at both ends.
         let inMonth = byReset[basis.monthReset] ?? []
         var days = Set<Int>()
-        for (a, b) in zip(inMonth, inMonth.dropFirst()) {
-            if let x = a.used, let y = b.used, y > x { days.insert(b.at / 86_400) }
+        for (a, b) in zip(inMonth, inMonth.dropFirst()) where b.at <= basis.readingAt {
+            guard let x = a.used, let y = b.used, y > x else { continue }
+            if tool == .claude {
+                guard let u = a.units, let v = b.units, u.currency != nil, u.exponent != nil,
+                      u.currency == v.currency, u.exponent == v.exponent else { continue }
+            }
+            days.insert(b.at / 86_400)
         }
         guard days.count >= 2 else { return (nil, .growthNotSeen) }
 
