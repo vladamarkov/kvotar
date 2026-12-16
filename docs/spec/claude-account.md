@@ -134,6 +134,17 @@ belong to the owner they were read for, so another account's amount is never sho
 **No raw id is stored or logged.** Only the digest reaches the database; a failed profile or
 prepaid request is logged by error domain and code only. (Test `testNoRawIdInTheLogOrAnyTable`)
 
+**The Claude desktop app's past readings are matched by organization here.** The profile's
+`organization.uuid` is held in memory with the token's owner (`TokenIdentity.organization`). The
+one-time import of past limit readings asks the adapter for an expected owner's readings; the
+adapter answers only when that owner is the token's current one, keeps the file's samples whose
+organization equals it as a UUID (so case and spelling do not matter), and returns them with no
+organization in them. The raw id never leaves the adapter
+([stops and plan check](stops-and-plan-check.md#what-is-imported-from-the-claude-desktop-app)).
+(Tests `ClaudePastLimitsAdapterTests.testKeepsOnlyTheLiveOrganization`,
+`testNothingBeforeAProvenOwnerOrForAnotherAccount`,
+`NoContentStoredTests.testPastLimitFileFieldsReachNoTableLogErrorOrBundle`)
+
 ## From the usage response to a reading
 
 **One usage response becomes one reading** (`QuotaSnapshot`, tool `.claude`, source `.oauth` for Claude Code or `.claudeApp` for the Claude app).

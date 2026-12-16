@@ -275,8 +275,12 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   with OpenAI's week ids, product keys and figures
   ([usage breakdown](usage-breakdown.md#what-is-saved)), and the record of each time a limit
   stopped a tool: every account's runs and weekly readings
-  ([stops and plan check](stops-and-plan-check.md#the-stop-record)). The default bundle, its
-  summary and its logs hold none of them (`DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`).
+  ([stops and plan check](stops-and-plan-check.md#the-stop-record)), and the past limit readings
+  imported from Codex's logs and the Claude desktop app's file, with their accounts, limit names
+  and plans ([stops and plan check](stops-and-plan-check.md#past-limit-readings)). The default
+  bundle, its summary and its logs hold none of them
+  (`DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`,
+  `testThePastReadingsTravelInTheExtendedCopyOnly`).
   That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.

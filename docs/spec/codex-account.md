@@ -444,6 +444,13 @@ Reasons:
 
 The rule reads neither plan nor tool; Claude's not-started shape comes from its own payload ([claude account](claude-account.md)).
 
+**Past readings use the same two-clause test, measured from the line's own time.** The one-time
+import of the limits on Codex's session-log lines
+([stops and plan check](stops-and-plan-check.md#how-an-import-runs)) has no request: it calls
+`isPlaceholderShaped` with the line's time as both the time sent and the time read. A window that
+matches keeps its used percent and width and drops its reset. There is no drift clause, because
+there is no previous poll. (Test `CodexPastLimitsTests.testPlaceholderUsesTheLinesOwnTime`)
+
 ## Plan types
 
 **The plan is a raw string, never an enum,** stored and passed on as received

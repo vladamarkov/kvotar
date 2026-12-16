@@ -358,6 +358,10 @@ figure for the month, not a sum Kvotar makes.
 
 ## Past limit readings
 
+**Built (Part B1), both imports and their table; nothing reads the table yet.** What it feeds below
+is built with the History part of B1. The rules each import follows are under
+[How an import runs](#how-an-import-runs).
+
 ### What is imported from Codex
 
 - **Source.** Codex writes its limits on the token lines of its session logs: percent used,
@@ -427,13 +431,62 @@ figure for the month, not a sum Kvotar makes.
 - **That the readings are this login's is an assumption.** The file names the organization only, and
   another login of the same organization may have made them. They feed the chart and the early
   sign and nothing else.
-- **The file gives no reset time and no plan.** A reading is placed in a window only where the
-  window's bounds follow from resets Kvotar read itself; otherwise it is kept and placed in
-  none. Every window drawn from these readings is partly seen.
+- **The file gives no reset time and no plan.** Its readings are placed in no window: they are
+  kept with no reset and no plan, and show as points.
 - **Marked wherever its detail shows:** `From the Claude desktop app's records`.
 - **Without the file,** wherever Claude's limit history starts later than its token history, the
   surface says: `Claude limit history starts <date>, when Kvotar began watching. Claude Code
   keeps no past limit readings.`
+
+### How an import runs
+
+- **One transaction per source.** Each source's checked readings are collected in memory, then
+  its rows and its done mark (`past_limits_done_<tool>`) are written in one transaction, so there
+  is never a half import and a retry starts clean. A crash, a quit, a cancel, a failed lookup
+  or a failed write writes nothing and is not an attempt; the next launch tries again.
+- **One range for every try.** Before the first try its start is stored
+  (`past_limits_started_<tool>`); every retry imports after *start − 90 days*, up to *start*. If
+  it cannot be read or stored, nothing runs.
+- **Whose reading it is.** A Codex reading belongs to the stored owner of its session, else to
+  the account its first line names, else to none. A Claude reading is the live account's, and
+  the write checks that the live Claude account is still that one; if it changed, nothing is
+  written.
+- **The cutoff.** A reading is kept if it is older than its account's first own record; with no
+  account, the tool's first; with no own record yet, everything up to the start. The exact
+  records are `known_accounts.first_seen_at`, the `polled_at` of `quota_series`,
+  `weekly_series` and `poll_snapshots`, and `reading_runs.first_at`; the earliest wins. An hourly
+  row counts, by its hour, only when that hour is earlier than the hour of every exact record:
+  that can lose part of one hour, never import watched time. An account's own records include the
+  rows it adopted.
+- **Repeats.** Two readings are the same only if every column is equal; repeats collapse after
+  each has its final account, so the same sample in two accounts stays two. Rows are written in
+  the order time, reset, percent, then the rest, so file order never matters.
+- **Codex: when.** The last step of the launch backfill's task. A file is skipped only when its
+  session has a stored owner and was already watched at the lower end; every other file changed
+  after the lower end is read, plain or compressed, whatever its first line says. Only a fork
+  whose first line has no usable time skips a file. In a fork, a line up to 2 s after the fork's
+  time, or any time before it, is inherited and skipped, as in token counting; a line with no
+  readable time is skipped.
+- **Codex: what is read.** Only a line whose bytes contain `"rate_limits"` is decoded, and it is
+  used only when it is a token line. `limit_id` exactly `codex` is the account's limit; another
+  well-formed id is a model's own; a missing or malformed id drops the line's limits, so it can
+  never become an account reading. The plan, the id and the name are kept as read after a check
+  of their shape (1–64 characters of `A–Z a–z 0–9 . _ -`, a name may also have spaces); a bad
+  plan or name becomes nothing. A percent must be finite and 0 or more, with no upper cap; a width
+  is 1 minute to 366 days and a reset is in the years 2020 to 2100, else unknown.
+- **Codex: a file that cannot be read.** It notes one attempt for that session
+  (`past_limits_unreadable_codex`) when the sweep otherwise completed, and nothing is written.
+  When every unreadable file has three attempts they are left out and the import finishes. A
+  folder that cannot be listed is tried again at every launch. A damaged archive or a file that
+  is gone is permanent: what was read counts.
+- **Claude: when.** After a Claude poll whose reading has an identified owner and was written,
+  by either write path, once per launch until done. The organization is compared as a UUID inside
+  the account adapter, and the readings leave it without the organization.
+- **Claude: done or not.** Read to the end, also when nothing in it is kept, or no file at all,
+  finishes the import: a file that appears later only covers time Kvotar was watching. A file
+  that cannot be read, changes while it is read, is not JSON or has an unknown version, an owner
+  change or a failed write does not; the next launch tries again.
+- **Logs** carry counts, durations and a fixed error kind, never file, parser or SQL error text.
 
 ## The plan check
 
@@ -651,6 +704,11 @@ stretch without fresh readings has an unknown length. A limit with no reset says
 - **Past readings may give one early sign** under rule 8: `Two earlier Codex weeks reached 100%.
   Past readings can’t tell us whether you were blocked.` No suggestion and no popover line come
   from them.
+- **Counting the early sign, proposed for Part B step 2.** One rule for both tools, on the stored
+  readings, not on windows or points: go through the account's 7-day limit readings at 100 % or
+  more in time order, and count one only when it is more than 7 days after the last one counted.
+  Days 0, 6 and 12 are two. A week is 7 days wide, so two counted readings cannot share one. For
+  Claude the words say `At least two earlier Claude weeks reached 100%.`
 
 ### The question about work
 
@@ -825,7 +883,7 @@ follows the merge. The main branch is merged into the branch while the work runs
 | Part | Contains | Pages it rewrites |
 |---|---|---|
 | **A. The stop record** | A1 (built): the record of runs and the weekly readings, with the kept usage credits and the plan fields kept as read (one migration, `v32`), written by the poll; the reader that works out the stops; the consent window's copy. A2 (built): Hard blocks, the block count and the blocked days reading the record | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
-| **B. Past readings and the plan check** | The two imports and their table (one migration), the fold reading past readings, the plan table and its tests, the Plan check window with its conclusion, suggestion, question, comparison and request, the popover line, the count of saved resets | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
+| **B. Past readings and the plan check** | B1 (the imports built): the two imports and their table (one migration, `v33`). Still to build: the fold reading past readings, the plan table and its tests, the Plan check window with its conclusion, suggestion, question, comparison and request, the popover line, the count of saved resets | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
 
 A is built first, because B's conclusion reads the stop record and the kept usage credits. The
 record itself only grows from the day the release ships.
@@ -886,9 +944,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 
 | Gap | Today | Proposed |
 |---|---|---|
-| Codex's past limit readings are not read | The parser takes token counts from those lines and ignores the limits beside them | Part B (Decided 4) |
-| The Claude desktop app's past readings are not read | The file is not opened | Part B (Decided 4) |
-| Placing a reading that has no reset time | No rule has been tried on real data | Before Part B is built, replay the placement over the maintainer's own file against the windows Kvotar recorded for the same days; if it cannot be placed reliably, the readings show as points and enter no window |
+| Placing a reading that has no reset time | The Claude desktop app's readings have no reset, so no window follows from them | Accepted: shown as points, placed in no window |
 | No plan check, no plan table | History makes no claim about plans | Part B (Decided 3, 6, 7, 9) |
 | Two sources can name different plans | The runs keep both, by source (Part A1); the hourly summary still stores one, and a run of such hours is recorded there as plan changes | The plan check reads the runs and treats those hours as unknown (Decided 8) |
 | The thresholds are untested | Starting values | Part B carries synthetic fixtures: one for each conclusion, and one for each collision this page settles (a short stop against `No recurring pattern yet`, 100 % and a rescue in one week, two partly watched weeks, credits stopping and resuming in one stop, a raised monthly limit, a model at 40 % against room to spare, imported readings in the week of installation). The maintainer settles the values in Questions for owner, item 1, before the branch merges |
@@ -901,7 +957,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | The published prices are unverified | The table does not exist | Part B fills it from the providers' pages on the day, with each address and date in the row; a row that cannot be tied to the provider's field values stays empty |
 | A block across a switch of builds | A block running exactly while builds are switched can show two rows, once: the notification row of one build and the runs of the other | Accepted |
 | Access that came back unseen | Access that came back inside a gap, or in an older build, without a passed reset to prove it, is not seen: two blocks read as one | Accepted: a reopening needs proof ([The reader](#the-reader)) |
-| Two weekly samples in one second | A weekly-only poll and an anchored poll of the same account in the same second can leave one sample in `weekly_series` and one in `quota_series`, each the later of its own table | Part B settles which one wins before it reads the two series as one |
+| Two weekly samples in one second | A weekly-only poll and an anchored poll of the same account in the same second can leave one sample in `weekly_series` and one in `quota_series`, each the later of its own table | Rule proposed ([Counting the early sign](#the-first-weeks-and-thin-records)), settled in Part B step 2 |
 | Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
 | An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
@@ -934,3 +990,24 @@ Part A2:
   `+Quota.swift` ([History window](history.md#hard-blocks-read-the-stop-record)).
 - Tests: `HistoryStopRecordTests`, `HistoryExperienceStopRecordTests`,
   `SQLiteStoreAccountsTests.testHistoryReadersGivenAnOwnerReturnOnlyItsRows`.
+
+Part B1, the imports:
+
+- `Adapters/PastLimitReading.swift`: `PastLimitReading`, `PastLimitSource`, `PastLimitFileRead`;
+  `Storage/SQLiteStore+PastLimitReadings.swift`: `importPastLimitReadings` (the one
+  transaction, the owner, the range, the cutoff and the repeats), `pastLimitCutoffs`,
+  `pastLimitSessionsWatchedBefore`, `readPastLimitReadings`; migration `v33_past_limit_readings`.
+- `CodexAdapter/CodexPastLimits.swift`: the first line, the limit fields and their checks, the
+  fork and placeholder rules; `CodexLocalAdapter.pastLimitReadings(after:skip:)`, the sweep
+  through `JSONLBackfillReader`.
+- `ClaudeAdapter/ClaudePastLimits.swift`: the file's shape; `ClaudeAccountAdapter`'s
+  `PastLimitSource`, the organization compared as a UUID; `ClaudeAppDetector.readBoundedFile`
+  tells a missing file or folder apart.
+- `App/PollCoordinator.swift`: `runCodexPastLimitImport` after the launch backfill,
+  `startClaudePastLimitImport` after a written Claude reading with a proven owner.
+- Tests: `PastLimitImportTests`, `SQLiteStorePastLimitReadingsMigrationTests`,
+  `CodexPastLimitsTests`, `CodexPastLimitsSweepTests`, `ClaudePastLimitsTests`,
+  `ClaudePastLimitsAdapterTests`, `ClaudeAppPresenceTests.testABoundedReadTellsAbsentApart`,
+  `PastLimitImportCoordinatorTests`, `ClaudePastLimitImportCoordinatorTests`, both
+  `NoContentStoredTests`' past-limit tests,
+  `DiagnosticsBundleTests.testThePastReadingsTravelInTheExtendedCopyOnly`.

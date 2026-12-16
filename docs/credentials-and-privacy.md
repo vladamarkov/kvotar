@@ -78,6 +78,8 @@ that. See [decision 0001](decisions/0001-never-refresh-a-token.md).
 | `~/.codex/state_5.sqlite`, `~/.codex/goals_1.sqlite` | Thread metadata (model, file location) and an over-quota flag; opened read-only |
 | The `.git` file of a git worktree folder directly inside `/private/tmp` | Only while a Claude Code session or Codex thread works there right now: the one line naming the repository the worktree belongs to, read once per session and kept as text. Nothing outside `/private/tmp` is opened, links are not followed, and the repository folder itself is never opened, checked or listed |
 | `/Applications/Claude.app`, Claude app support folder | App metadata, bounded cache-marker presence and capped session-folder counts; an explicitly connected source decrypts only its OAuth cache in memory |
+| `plan-usage-history.json` in the Claude app support folder | Once, until it is read: the time and percent used of each past five-hour and weekly reading of the organization Kvotar's own Claude reading names. The organization is compared in memory and never stored |
+| The limit fields on Codex's session-log lines | Once, until read: the percent used, width, reset, limit id and name and plan of each past reading, for the time before Kvotar watched |
 | `~/.claude.json` | The account email, only if the provider's profile returns none and the file names the same account |
 
 The text of your prompts, Claude's replies and tool output is never stored. The session files

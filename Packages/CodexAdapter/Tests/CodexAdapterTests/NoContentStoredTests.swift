@@ -219,6 +219,98 @@ final class NoContentStoredTests: XCTestCase {
         }
     }
 
+    /// The limit fields of a token line: a marker in every other field of the line and of the
+    /// first line, the raw creator ids, a file that cannot be read and a write that fails. None of
+    /// them reaches a table, the log, a returned error or an ordinary bundle, and the valid
+    /// readings beside them arrive.
+    func testPastLimitFieldsReachNoTableLogErrorOrBundle() async throws {
+        let folder = root.appendingPathComponent("sessions/2026/01/01")
+        let limits = #""rate_limits":{"limit_id":"codex","limit_name":null,"note":"\#(marker)","credits":{"balance":"\#(marker)","has_credits":true},"primary":{"used_percent":12,"window_minutes":300,"resets_at":1767240000,"note":"\#(marker)"},"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":1767600000},"plan_type":"plus"}"#
+        let line = #"{"timestamp":"2026-01-01T00:05:00.000Z","type":"event_msg","note":"\#(marker)","payload":{"type":"token_count","text":"\#(marker)","info":{"last_token_usage":"\#(marker)"},\#(limits)}}"# + "\n"
+        try Data((sessionMeta + line).utf8).write(to: folder.appendingPathComponent("rollout-past.jsonl"))
+        let locked = folder.appendingPathComponent("rollout-locked.jsonl")
+        try Data((sessionMeta + line).utf8).write(to: locked)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+
+        let store = try SQLiteStore(path: dbPath)
+        let adapter = CodexLocalAdapter(
+            roots: [root.appendingPathComponent("sessions")],
+            metadataReader: CodexSQLiteMetadataReader(
+                statePath: root.appendingPathComponent("state_5.sqlite"),
+                goalsPath: root.appendingPathComponent("goals_1.sqlite")),
+            diagnostics: LiveDiagnosticsSink(store: store))
+        let sweep = await adapter.pastLimitReadings(after: .distantPast, skip: { _ in false })
+        XCTAssertEqual(sweep.summary.filesUnreadable, 1, "a read failed")
+        var returned = ["\(sweep.summary)", "\(sweep.counts)"]
+        let batch = SQLiteStore.PastLimitImport(source: .codexLog, start: 1_767_300_000,
+                                                candidates: sweep.candidates)
+        try execute("""
+            CREATE TRIGGER refuse_past BEFORE INSERT ON past_limit_readings
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+            """)
+        do {
+            _ = try await store.importPastLimitReadings(batch)
+            XCTFail("the write was refused")
+        } catch {
+            returned.append("\(error)")
+            Logger.error("Past limit write refused", component: .sqliteStore,
+                         metadata: ["error": SQLiteStore.errorKindForLog(error)])
+        }
+        try execute("DROP TRIGGER refuse_past")
+        let result = try await store.importPastLimitReadings(batch)
+        XCTAssertEqual(result, .written(rows: 2), "the valid readings arrive")
+        let owner = AccountKey.identified(tool: .codex, userId: creatorUserId,
+                                          workspaceId: creatorWorkspaceId)
+        let stored = try await store.readPastLimitReadings(tool: .codex, account: owner)
+        XCTAssertEqual(stored.map(\.usedPct), [12, 40])
+        XCTAssertEqual(Set(stored.map(\.planType)), ["plus"])
+
+        let logURL = Logger.logFileURL(basename: logBasename)
+        let sentinel = "r1-probe-complete-\(UUID().uuidString)"
+        Logger.info(sentinel, component: .codexLocalAdapter)
+        try await waitUntil {
+            ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").contains(sentinel)
+        }
+        let log = try String(contentsOf: logURL, encoding: .utf8)
+        for needle in [marker, creatorUserId, creatorWorkspaceId] {
+            for (table, column) in try cellsContaining(needle) {
+                XCTFail("\(needle) stored in \(table).\(column)")
+            }
+            XCTAssertFalse(log.contains(needle), "\(needle) in the log")
+            for text in returned { XCTAssertFalse(text.contains(needle), "\(needle) in \(text)") }
+        }
+
+        DiagnosticsCapture.setEnabled(false)
+        let bundleDirectory = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDirectory, withIntermediateDirectories: true)
+        let archive = try await DiagnosticsBundle.build(
+            store: store,
+            facts: .init(appVersion: "0.0.0 (0)", channel: .release,
+                         notificationAuthorization: "authorized", openAtLogin: false),
+            extended: false,
+            logDirectory: Logger.logDirectoryURL, destinationDirectory: bundleDirectory)
+        for path in try unzippedFiles(archive) {
+            let bytes = try Data(contentsOf: path)
+            for needle in [marker, creatorUserId, creatorWorkspaceId] {
+                XCTAssertNil(bytes.range(of: Data(needle.utf8)),
+                             "\(needle) in the diagnostics bundle at \(path.lastPathComponent)")
+            }
+        }
+    }
+
+    /// Runs one statement on the test database through a connection of its own.
+    private func execute(_ sql: String) throws {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
+            throw NSError(domain: "sqlite", code: 1)
+        }
+        defer { sqlite3_close(db) }
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw NSError(domain: "sqlite", code: 2)
+        }
+    }
+
     // MARK: - Fixture
 
     private var sessionMeta: String {

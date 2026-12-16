@@ -24,6 +24,8 @@ make test    # every test suite, with live access disabled
 |---|---|---|
 | ClaudeAdapter | `NoContentStoredTests.testConversationContentReachesNoTableLogOrBundle` | A marker placed in a prompt, answer, tool call, tool output and an undecodable line, ingested by both the launch backfill and the live watcher with DEBUG logging and diagnostics capture on, reaches no cell of any table, the log, or an ordinary diagnostics bundle |
 | CodexAdapter | `NoContentStoredTests.testConversationContentReachesNoTableLogOrBundle` | The same, for a Codex rollout (prompt, reasoning, tool call and output, answer) |
+| CodexAdapter | `NoContentStoredTests.testPastLimitFieldsReachNoTableLogErrorOrBundle` | The one-time import of past limit readings: a marker in every other field of a limit line and of the first line, the raw creator ids, a file that cannot be read and a write that fails reach no table, the log, a returned error or an ordinary bundle, and the valid readings beside them arrive |
+| ClaudeAdapter | `NoContentStoredTests.testPastLimitFileFieldsReachNoTableLogErrorOrBundle` | The same for the Claude desktop app's file of past readings, with the raw organization ids |
 | KvotarCore | `DiagnosticsPayloadSanitizerTests.testForbiddenContentAndCredentialsNeverSurvive` | Captured provider payloads lose tokens, prompts and code before storage |
 | KvotarCore | `DiagnosticsBundleTests.testOrdinaryArchiveCarriesLogsButNoDatabaseAndNoSessionFile` | An ordinary bundle never carries the database or a session file (an extended one, under consent, carries the database) |
 | KvotarCore | `SQLiteStoreDiagnosticsCaptureTests.testParseAnomalyStoresNamesNotValues` | An undecodable line is recorded by field names, never values |

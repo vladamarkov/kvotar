@@ -111,7 +111,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 
 ## Tables by purpose
 
-28 tables. "Kept" is what the code deletes, not a promise about disk size.
+29 tables. "Kept" is what the code deletes, not a promise about disk size.
 
 | Purpose | Table | One row is | Kept | Meaning owned by |
 |---|---|---|---|---|
@@ -123,6 +123,7 @@ commands belong to [CLI](cli.md) and [diagnostics](diagnostics.md#cli-commands-t
 | | `known_accounts` | One account ever proven for a tool: key, kind, email, plan, first and last seen, the adoption mark, the owed-baseline mark | Permanent | [Accounts](#accounts) |
 | | `reading_runs` | One run of an account's readings: consecutive fresh polls whose meaning did not change, with each limit's percent and reset at both ends, the plan readings, the credits, balance and monthly figures, and whether the reading was blocked. Stops are worked out from it, never stored | Permanent | [Stops and plan check](stops-and-plan-check.md#the-stop-record) |
 | | `weekly_series` | One weekly reading of one account, from a poll that left no `quota_series` row of its own: used %, reset and width, keyed by `(tool, account_key, polled_at, slot)` | Permanent | [Stops and plan check](stops-and-plan-check.md#the-weekly-readings) |
+| | `past_limit_readings` | One limit reading a tool recorded before Kvotar watched that account, imported once: Codex's from the `rate_limits` of its session logs, Claude's from the Claude desktop app's own file. Tool, source (`codex_log` or `claude_app`), account (NULL when the session has no owner), the reading's own time, the limit (`''` the account's, else a model limit's id) and its name, the slot, used %, reset and width when known, plan. Kept only older than the account's first own record | Permanent | [Stops and plan check](stops-and-plan-check.md#past-limit-readings) |
 | | `discontinuity_events` | An instant something changed, for example a limit, the plan, credits, a window reset, early reset, withdrawal or width change, a monthly rollover, an account switch | Permanent | [Quota readings](quota-readings.md#resets) |
 | Usage breakdown | `weekly_windows` | One weekly window of one account, for either tool: the latest and the earliest reset reported for it, the provider's start when a valid split supplied one, the width when reported, when it was first and last seen, the last weekly meter reading with its time, and the observed end when it was cut short. Every time is a whole second; the start and the latest reset are also kept with their fraction (`provider_started_at_exact`, `scheduled_reset_at_exact`, real, nullable), read only for a week's period bound | Permanent | [Usage breakdown](usage-breakdown.md#weeks-and-their-two-ends) |
 | | `weekly_window_polls` | One `poll_snapshots` row that resolved to a weekly window, and that window, so the window of the poll the launch restore picks is found again | Goes with its `poll_snapshots` row | [Usage breakdown](usage-breakdown.md#code-and-tests) |
@@ -398,6 +399,7 @@ The keys in use, by owner:
 | `monthly_attrib_accum_<tool>` (`.<account key>`) | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | `usage_breakdown_products_enabled`: absent is on, `false` is off, any other value is on; one value for the whole app | [usage breakdown](usage-breakdown.md#the-off-switch) |
 | `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_claude`, `jsonl_account_tag_done_codex_v2` (the owner pass; `jsonl_account_tag_done_codex`, its first version, stays unused), `jsonl_zst_catchup_done_codex` and `jsonl_zst_catchup_cutoff_codex` (the one-time read of compressed Codex sessions and its stored lower bound, kept unused once done) | [Local usage](local-usage.md) |
+| `past_limits_started_<tool>` (the first try's start, which fixes the range of every retry), `past_limits_done_<tool>` (set in the import's own transaction), `past_limits_unreadable_codex` (attempts per session id of a file that could not be read, cleared when done) | [Stops and plan check](stops-and-plan-check.md#past-limit-readings) |
 
 The notification preferences and `poll_cooldown_until.<tool>` stay per tool. A key written before
 accounts were tracked keeps its plain name and is read by no account; the four notification keys
@@ -413,18 +415,17 @@ unapplied migration at launch, before the first read or write. GRDB records each
 identifier in its own `grdb_migrations` table; the newest one is what logs, `kvotar doctor` and
 diagnostics bundles report (`latestSchemaMigration`).
 
-**Today the schema is at `v32_reading_runs`, and `schema_version` is
-`"32"`.** The three newest:
+**Today the schema is at `v33_past_limit_readings`, and `schema_version` is
+`"33"`.** The three newest:
 
 | Migration | What it does |
 |---|---|
-| `v30_codex_week_reports` | Adds `codex_week_reports`, primary key `(account_key, period_id)`, `codex_week_report_rows`, primary key `(account_key, period_id, position)` with a cascading foreign key to its week, and `codex_history_accounts`, keyed by `account_key`. All empty at first; nothing existing changes |
 | `v31_local_session_project_root` | Adds a nullable `project_root` on `local_sessions`: the repository of a session that worked in a linked git worktree, filled only by the live path ([local usage](local-usage.md#worktrees)); the raw `project` is never changed. No backfill: past rows stay NULL. The usage reports group by `COALESCE(project_root, project)`; `session_summaries` does not change and keeps the raw folder |
 | `v32_reading_runs` | Adds `reading_runs`, with indexes on `(tool, account_key)` and `(tool, account_key, last_at)`, and `weekly_series`, primary key `(tool, account_key, polled_at, slot)`, without rowid; both permanent and empty at first, no backfill. Adds a nullable `beside_runs` on `notification_events`, the only existing table changed: an older build inserts there by column name and only deletes old rows, so its rows stay unmarked and the runs are left alone ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)) |
+| `v33_past_limit_readings` | Adds `past_limit_readings`, with an index on `(tool, account_key, read_at)`; permanent and empty at first, filled once per tool by the past limit import, never by the migration. Nothing existing changes, and an older build ignores the table |
 
-(Tests `SQLiteStoreCodexWeeksTests.testV30MigrationIsAdditive`,
-`SQLiteStoreProjectRootTests.testV31KeepsRawFoldersAndStartsEmpty`,
-`SQLiteStoreReadingRunsMigrationTests`)
+(Tests `SQLiteStoreProjectRootTests.testV31KeepsRawFoldersAndStartsEmpty`,
+`SQLiteStoreReadingRunsMigrationTests`, `SQLiteStorePastLimitReadingsMigrationTests`)
 
 ### Rules for a new migration
 
@@ -432,7 +433,7 @@ diagnostics bundles report (`latestSchemaMigration`).
    rename or remove one that has shipped. Reason: GRDB keys on the identifier string, so a database
    that already ran a migration never runs it again, and a renamed one runs twice.
 2. **Name it `v<N>_<what_it_does>`,** with N one more than the highest in the file (the next is
-   `v33_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
+   `v34_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
    and `v3_codex_desktop_surface_bucket` from work whose migrations were never registered here, so `v4` was named past
    them. Do not reuse those names.
 3. **End it by writing `schema_version`** = N, with `INSERT OR REPLACE INTO settings` (as every
@@ -463,17 +464,19 @@ commit:
 
 | Test file (`Packages/KvotarCore/Tests/KvotarCoreTests/`) | Pins |
 |---|---|
-| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"32"`, and the list of every table (add a new table here) |
-| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"32"` |
-| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"32"` |
-| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"32"` |
-| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"32"` |
-| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"32"` |
-| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"32"` |
-| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"32"` |
-| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"32"` |
-| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"32"` |
-| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v32_reading_runs"` |
+| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"33"`, and the list of every table (add a new table here) |
+| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"33"` |
+| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"33"` |
+| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"33"` |
+| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"33"` |
+| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"33"` |
+| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"33"` |
+| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"33"` |
+| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"33"` |
+| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"33"` |
+| `SQLiteStoreReadingRunsMigrationTests.swift` | `schema_version` = `"33"` |
+| `SQLiteStorePastLimitReadingsMigrationTests.swift` | `schema_version` = `"33"` |
+| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v33_past_limit_readings"` |
 
 ## The AgentPilot import
 

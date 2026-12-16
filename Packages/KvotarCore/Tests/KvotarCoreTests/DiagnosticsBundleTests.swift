@@ -102,6 +102,39 @@ final class DiagnosticsBundleTests: XCTestCase {
         }
     }
 
+    /// The past limit readings travel in the extended copy of the database, and only there.
+    func testThePastReadingsTravelInTheExtendedCopyOnly() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let start = Int(now.timeIntervalSince1970)
+        let reading = PastLimitReading(
+            tool: .codex, source: .codexLog, account: nil, readAt: start - 86_400,
+            limitKey: "model_synthetic_past", limitName: "Synthetic Past Limit", slot: .primary,
+            usedPct: 77, resetsAt: start - 80_000, windowSeconds: 18_000)
+        _ = try await store.importPastLimitReadings(.init(
+            source: .codexLog, start: start,
+            candidates: [.init(sessionId: nil,
+                               headerAccount: AccountKey(rawValue: "codex:synthetic-past"),
+                               reading: reading)]))
+
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await unzip(try await buildBundle(capture: true))
+        let copy = try DatabaseQueue(path: extended.appendingPathComponent("kvotar.db").path)
+        let rows = try await copy.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM past_limit_readings") ?? 0
+        }
+        XCTAssertEqual(rows, 1)
+
+        let ordinary = try await unzip(try await buildBundle(capture: false))
+        for path in relativePaths(under: ordinary) {
+            XCTAssertFalse(path.hasSuffix(".db"), path)
+            let text = (try? String(contentsOf: ordinary.appendingPathComponent(path),
+                                    encoding: .utf8)) ?? ""
+            for needle in ["codex:synthetic-past", "model_synthetic_past", "Synthetic Past Limit"] {
+                XCTAssertFalse(text.contains(needle), "\(needle) in \(path)")
+            }
+        }
+    }
+
     /// The other half of the same rule, and the one that protects a tester who never consented:
     /// no capture window, no database — whatever else changes.
     func testOrdinaryArchiveStillCarriesNoDatabase() async throws {
