@@ -1254,6 +1254,10 @@ Everything on this page that is not marked built is a gap until the branch merge
 | A saved reset used below 90 % | `Why this conclusion?` explains a use across resets only for a saved reset at 90 % or more; below it, the week's figure stands without that sentence | Accepted |
 | Coverage for an account with no weekly rows | The coverage lines in `Why this conclusion?` are counted on the weekly limit's weeks; an account with no weekly limit gets none | Accepted |
 | An older build that extends a run in the same second | Its update leaves the saved resets and the monthly units as they were, and an end whose time still matches the run's last reading keeps the old count | Accepted: it needs a downgrade and a poll in the same second as this build's last |
+| A second account first seen in a session file while polling is on hold | A new session for another account, from the watcher or the backfill, gives it its first owner with no poll; nothing asks for a read, so the first account's early look can stay up | Accepted: it goes at the next focus of the window or the hourly look |
+| One second of Claude reset drift | A reply that names a reset one second off the steady one, polled on that second, can put one reading on either side of its reset, so History and the plan check can disagree on that one hit | Accepted: both read by the same rule; only the input moves |
+| A clock set back inside a week | After a clock set back a few seconds, two full readings of one paid window can read as two run-outs | Accepted; match stops by run, not time, if clock corrections are revisited |
+| A weekly-only account sharing a second | Where another account held the second, a weekly limit in the primary slot leaves History one block and no weekly window; History's extra samples read the secondary slot only | Accepted: it needs two accounts polled in one second |
 
 ## Code and tests
 
