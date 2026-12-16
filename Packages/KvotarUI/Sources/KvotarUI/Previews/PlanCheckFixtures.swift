@@ -85,8 +85,8 @@ public enum PlanCheckFixtures {
         func codex(five: L? = nil, weekly: L? = nil, models: [(String, L)] = [], plan: String? = "plus",
                    flag: Bool? = nil, signals: Set<ReadingProvenance.Signal> = [],
                    balance: Double? = nil, monthly: MonthlyLimit? = nil, saved: SavedResets? = nil,
-                   at: TimeInterval) -> QuotaSnapshot {
-            var plans: [PlanReading] = []
+                   otherPlans: [PlanReading] = [], at: TimeInterval) -> QuotaSnapshot {
+            var plans = otherPlans
             if let plan { plans.append(PlanReading(source: .codexAccount, readAt: base + at, word: plan)) }
             let spent = [five?.used, weekly?.used].contains { ($0 ?? 0) >= 100 }
             return QuotaSnapshot(

@@ -336,7 +336,11 @@ public enum PlanCheckDisplay {
                     let at = weeklyRecent.first { $0.mark == .ranOut }.flatMap { week in
                         weekly?.runOutPoints.first { $0.at >= week.week.start && $0.at < week.week.end }?.at
                     }
-                    let s = at.map { ["It reached 100% on \(day($0)), and work went on with \(creditsWord(tool))."] } ?? []
+                    // Credits are named only where a stop on credits holds the run-out.
+                    let s = at.map { at in
+                        [onCredits(at) ? "It reached 100% on \(day(at)), and work went on with \(creditsWord(tool))."
+                            : "It reached 100% on \(day(at))."]
+                    } ?? []
                     return ("Your weekly limit ran out once.", s)
                 case .nearlyRanOut:
                     return ("Your weekly limit nearly ran out once.", savedResetSentence.map { [$0] } ?? [])
@@ -384,10 +388,16 @@ public enum PlanCheckDisplay {
             if let total = knownTotal(weeklyClosings) {
                 return "\(toolName) was closed for about \(Fmt.span(seconds: total)) in total."
             }
-            if weeklyClosings.isEmpty, !evidence.onCredits.isEmpty {
+            let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
+            if weeklyClosings.isEmpty, weekly?.runOuts.contains(where: { $0 >= start && onCredits($0) }) == true {
                 return "Work went on with \(creditsWord(tool))."
             }
             return nil
+        }
+
+        /// A stop that went on with credits throughout holds the reading at `at`.
+        func onCredits(_ at: Int) -> Bool {
+            evidence.onCredits.contains { $0.startAt <= at && at <= $0.lastBlockedAt }
         }
 
         var weeklyHeldSentence: String? {
@@ -765,12 +775,24 @@ public enum PlanCheckDisplay {
             }
         }
 
+        /// Every recorded block; one the rules leave out says why: before this plan, in an hour
+        /// whose answers named two plans, or while a change of plan is open.
         func stopRows() -> [LabeledRow] {
-            let start = result.plan.countingStart
+            let plan = result.plan
             return evidence.blocks.sorted { $0.firedAt > $1.firedAt }.map { block in
                 let row = HistoryDisplay.blockRow(block)
-                guard let start, Int(block.firedAt.timeIntervalSince1970) < start else { return row }
-                return LabeledRow(label: row.label, value: row.value + " · earlier plan")
+                let at = Int(block.firedAt.timeIntervalSince1970)
+                let why: String
+                if let start = plan.countingStart, at < start {
+                    why = "earlier plan"
+                } else if plan.isDisputed(at) {
+                    why = "plan unclear"
+                } else if let pending = plan.pending, at >= pending.since {
+                    why = "plan changing"
+                } else {
+                    return row
+                }
+                return LabeledRow(label: row.label, value: row.value + " · " + why)
             }
         }
 

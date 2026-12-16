@@ -566,7 +566,8 @@ As built:
   reading inside the week, never a sum or a bound. A week with no reading says `No readings` and
   has no bar. `Ran out`, `Saved reset used` and `Partly covered` are written, not only coloured.
 - **The list of stops** under `Why this conclusion?` reads as in History, newest first, ten at a
-  time.
+  time. A block the rules leave out says why after its value: `earlier plan`, `plan unclear` (an
+  hour whose answers named two plans) or `plan changing` (a change not yet settled).
 - **States with little to show:** `Reading local records…`; `No readings of Codex yet.`; a failed
   read keeps the last panel with `Couldn’t update just now. This is from 3:12 pm.` until its own
   time to look again passes, and is then history only (no block box, no suggestion, no copy); rule
@@ -779,7 +780,10 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
   evidence under it.
 - **Rule 14 needs a proven run-out, not a reset.** A weekly limit seen at 100 % with work going on
   by credits gives `ran out once`. A weekly run-out that closed access is a stop, and rule 10 or
-  16 names it.
+  16 names it. The run-out is matched to its own stop before any filter by period, plan or hour:
+  a closing that began before the 30 days, or in an hour left out, is still a closing for its
+  week, and only a stop that went on with credits throughout, which takes a reading that showed
+  them, says work went on with credits.
 - **A limit that went on by credits and a monthly limit reached once** have no rule of their own
   and fall to rule 16, which names them.
 - **`Your weekly allowance held` needs the four weeks watched, with no weekly run-out or rescue.**

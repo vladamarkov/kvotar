@@ -663,6 +663,54 @@ final class PlanCheckEvidenceTests: XCTestCase {
                        Date(timeIntervalSince1970: TimeInterval(meter.at + PlanCheckRules.liveCreditSeconds + 1)))
     }
 
+    // MARK: A weekly hit and its stop
+
+    /// A Business account whose weekly limit closed access at 10:55 pm, in an hour its two
+    /// answers named Business and Enterprise; from 11 pm they agree and the meter is still full,
+    /// until the week's reset. No reading shows credits.
+    func testAClosingInAnExcludedHourIsNoCredits() throws {
+        let r = codex()
+        let d = F.deadline(week: 1)
+        r.history(plan: "business", skip: { t in t > d - 2 * self.hour && t < d + self.hour })
+        let disputed = [PlanReading(source: .codexRateLimits, readAt: F.base + d - 65 * minute, word: "enterprise")]
+        var t = d - 65 * minute
+        while t < d {
+            r.write(r.codex(five: L(5, t + 5 * hour), weekly: L(100, d), plan: "business",
+                            otherPlans: t < d - hour ? disputed : [], at: t), at: t)
+            t += 5 * minute
+        }
+        r.write(r.codex(five: L(5, d + 5 * hour), weekly: L(0, d + 7 * day), plan: "business", at: d + minute),
+                at: d + minute)
+        let (result, p) = try panel(r)
+        XCTAssertNotEqual(result.conclusion, .weeklyOnce(.ranOut))
+        let all = (words(p) + p.why.facts).joined(separator: " ")
+        XCTAssertFalse(all.contains("credits"), all)
+        XCTAssertTrue(all.contains("The weekly limit ran out once"), all)
+        XCTAssertEqual(p.why.stops.count, 1)
+        XCTAssertTrue(p.why.stops.allSatisfy { $0.value.hasSuffix(" · plan unclear") }, p.why.stops.description)
+    }
+
+    /// Claude's weekly limit closed access on day 32 and stayed closed to its reset on day 38,
+    /// with no credits read. On day 63 the closing's start is out of the 30 days, but its week is
+    /// still one of the last four: it is still a closing, never work on credits.
+    func testAClosingOutOfThePeriodIsStillAClosing() throws {
+        let r = claude()
+        let d = F.deadline(week: 3)
+        r.history(plan: "pro", skip: { t in t >= 32 * self.day && t <= d })
+        var t = 32 * day
+        while t < d {
+            r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), at: t), at: t)
+            t += 4 * hour
+        }
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(0, d + 7 * day), at: d + minute), at: d + minute)
+        let (result, p) = try panel(r)
+        XCTAssertNotEqual(result.conclusion, .weeklyOnce(.ranOut))
+        XCTAssertNotEqual(result.conclusion, .fits)
+        let all = (words(p) + p.why.facts).joined(separator: " ")
+        XCTAssertFalse(all.contains("credits"), all)
+        XCTAssertTrue(all.contains("The weekly limit ran out once"), all)
+    }
+
     // MARK: A reading past its own reset
 
     /// A Team account: the weekly limit full in the weeks to `fullWeeks`, then 98 % two minutes

@@ -568,10 +568,15 @@ public enum PlanCheck {
 
             let hits = weeklyRecent.filter { $0.hits > 0 }
             if quiet, hits.count == 1, let week = hits.first, week.hits == 1 {
-                if week.mark == .ranOut { return .weeklyOnce(.ranOut) }
-                let usedAt = week.rescueUsedAt ?? 0
-                return .weeklyOnce(usedAt >= PlanCheckRules.tightPercent ? .nearlyRanOut
-                                   : .savedResetExtraRoom)
+                if week.mark == .ranOut {
+                    // A run-out is work on credits only where its own stop never closed access.
+                    let own = weekly?.runOuts.filter { $0 >= week.week.start && $0 < week.week.end } ?? []
+                    if !own.isEmpty, own.allSatisfy(wentOnCredits) { return .weeklyOnce(.ranOut) }
+                } else {
+                    let usedAt = week.rescueUsedAt ?? 0
+                    return .weeklyOnce(usedAt >= PlanCheckRules.tightPercent ? .nearlyRanOut
+                                       : .savedResetExtraRoom)
+                }
             }
             if settledLimits, rule15() { return .fits }
             return .noPattern(seen: seen())
@@ -621,6 +626,18 @@ public enum PlanCheck {
                 input.calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(closing.startAt)))
             }
             return Set(days).count
+        }
+
+        /// The stop a reading at `at` lies in, from every stop read: matched before any filter by
+        /// period, plan or hour, so a closing that is not counted is still that hit's closing.
+        func stop(containing at: Int) -> StopReader.Stop? {
+            stops.first { $0.startAt <= at && at <= $0.lastBlockedAt }
+        }
+
+        /// Work went on with credits at `at`: its stop never closed access, which takes a reading
+        /// that showed credits paying. A reading in no stop shows nothing of the kind.
+        func wentOnCredits(_ at: Int) -> Bool {
+            stop(containing: at)?.continuedOnCreditsThroughout ?? false
         }
 
         /// Finished by a clear reading, or by a proven reopening.
@@ -701,9 +718,11 @@ public enum PlanCheck {
             guard !weeks.earlyResets.contains(where: { $0.at >= recentStart && $0.rescue != nil })
             else { return false }
             // A run-out counts only inside the stop it closed, and a weekly one that closed
-            // access is named by rule 10 or 16.
+            // access is named by rule 10 or 16: over the last four weeks, also where its stop
+            // began before the 30 days.
             for limit in weeks.limits {
-                for event in limit.runOuts where event >= periodStart {
+                let from = limit.id.isWeekly ? min(periodStart, recentStart) : periodStart
+                for event in limit.runOuts where event >= from {
                     guard limit.id.isAccount, !limit.id.isWeekly, countedStops.contains(where: {
                         event >= $0.startAt && event <= $0.lastBlockedAt
                     }) else { return false }
