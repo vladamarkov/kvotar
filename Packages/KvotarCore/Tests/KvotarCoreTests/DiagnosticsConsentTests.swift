@@ -21,7 +21,7 @@ final class DiagnosticsConsentTests: XCTestCase {
             XCTAssertFalse(DiagnosticsCapture.consentText.lowercased().contains(word), word)
         }
         // The text and its version move together: this test pins both, so a new text needs a
-        // new version here, and an older permission ends at the next start.
+        // new version here, and a permission from the older text asks again at the next save.
         XCTAssertEqual(DiagnosticsCapture.consentVersion, 2)
     }
 
@@ -121,104 +121,5 @@ final class DiagnosticsConsentTests: XCTestCase {
         // A decision already bound keeps its permission.
         XCTAssertEqual(DiagnosticsCapture.SaveDecision.askFirst(bindTo: active)
                         .rebound(after: .value(later), now: now), .askFirst(bindTo: active))
-    }
-
-    // MARK: The launch
-
-    /// An in-memory settings table for the launch's check; `failWrites` makes every write throw.
-    private final class Settings: @unchecked Sendable {
-        var values: [String: String] = [:]
-        var failWrites = false
-        var deleted = 0
-        struct Failure: Error {}
-
-        func settle(now: Date) async -> DiagnosticsCapture.LaunchSettlement {
-            await DiagnosticsCapture.settleAtLaunch(
-                read: { self.values[$0] },
-                write: { key, value in
-                    if self.failWrites { throw Failure() }
-                    self.values[key] = value
-                },
-                deletePayloads: {
-                    if self.failWrites { throw Failure() }
-                    self.deleted += 1
-                },
-                now: now)
-        }
-    }
-
-    /// A permission agreed to under the older text ends when this build first starts: flag off,
-    /// no expiry, the retained replies deleted. Choices may then be saved.
-    func testAnOlderPermissionEndsAtStart() async {
-        let settings = Settings()
-        settings.values = [DiagnosticsCapture.settingsKey: "1",
-                           DiagnosticsCapture.expiresAtSettingsKey: active,
-                           DiagnosticsCapture.consentExpirySettingsKey: active]
-        let settled = await settings.settle(now: now)
-        XCTAssertEqual(settled, .init(authorized: false, expiresAt: nil, choicesMaySave: true))
-        XCTAssertEqual(settings.values[DiagnosticsCapture.settingsKey], "0")
-        XCTAssertNil(settings.values[DiagnosticsCapture.expiresAtSettingsKey])
-        XCTAssertEqual(settings.deleted, 1)
-
-        // A permission from before receipts (no consent stored) ends too.
-        let bare = Settings()
-        bare.values = [DiagnosticsCapture.settingsKey: "1",
-                       DiagnosticsCapture.expiresAtSettingsKey: active]
-        let bareSettled = await bare.settle(now: now)
-        XCTAssertFalse(bareSettled.authorized)
-        XCTAssertEqual(bare.values[DiagnosticsCapture.settingsKey], "0")
-    }
-
-    /// A permission given in this build stands, and choices may be saved.
-    func testAPermissionUnderThisTextStands() async {
-        let settings = Settings()
-        settings.values = [DiagnosticsCapture.settingsKey: "1",
-                           DiagnosticsCapture.expiresAtSettingsKey: active,
-                           DiagnosticsCapture.consentExpirySettingsKey: receipt]
-        let settled = await settings.settle(now: now)
-        XCTAssertEqual(settled, .init(authorized: true,
-                                      expiresAt: Date(timeIntervalSince1970: 1_800_086_400),
-                                      choicesMaySave: true))
-        XCTAssertEqual(settings.deleted, 0)
-        XCTAssertEqual(settings.values[DiagnosticsCapture.settingsKey], "1")
-    }
-
-    /// Ending an older permission failed: choices stay refused.
-    func testAFailedEndRefusesChoices() async {
-        let settings = Settings()
-        settings.values = [DiagnosticsCapture.settingsKey: "1",
-                           DiagnosticsCapture.expiresAtSettingsKey: active,
-                           DiagnosticsCapture.consentExpirySettingsKey: active]
-        settings.failWrites = true
-        let settled = await settings.settle(now: now)
-        XCTAssertEqual(settled, .init(authorized: false, expiresAt: nil, choicesMaySave: false))
-    }
-
-    /// Off from the start: nothing to end, choices may be saved.
-    func testNothingToEnd() async {
-        let settings = Settings()
-        let settled = await settings.settle(now: now)
-        XCTAssertEqual(settled, .init(authorized: false, expiresAt: nil, choicesMaySave: true))
-    }
-
-    /// Upgrade, then answer, then an older build: it finds the permission off, and a permission it
-    /// grants writes the expiry alone, which this build ends again at its next start.
-    func testAnOlderBuildAfterTheUpgrade() async {
-        let settings = Settings()
-        settings.values = [DiagnosticsCapture.settingsKey: "1",
-                           DiagnosticsCapture.expiresAtSettingsKey: active,
-                           DiagnosticsCapture.consentExpirySettingsKey: active]
-        _ = await settings.settle(now: now)
-        // The older build reads the flag as off.
-        XCTAssertFalse(DiagnosticsCapture.isAuthorized(
-            storedValue: settings.values[DiagnosticsCapture.settingsKey],
-            expiresAtValue: settings.values[DiagnosticsCapture.expiresAtSettingsKey], now: now))
-        // It grants a permission under its own words: the receipt is the expiry alone.
-        settings.values[DiagnosticsCapture.settingsKey] = "1"
-        settings.values[DiagnosticsCapture.expiresAtSettingsKey] = later
-        settings.values[DiagnosticsCapture.consentExpirySettingsKey] = later
-        let back = await settings.settle(now: now)
-        XCTAssertFalse(back.authorized)
-        XCTAssertEqual(settings.values[DiagnosticsCapture.settingsKey], "0")
     }
 }

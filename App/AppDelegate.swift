@@ -22,9 +22,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     /// The History window (STEP_109) — one instance, created on first open.
     private var historyWindow: HistoryWindowController?
-    /// The plan check saves a choice only once the launch has ended any extended-diagnostics
-    /// permission given under an older consent text (docs/spec/diagnostics.md).
-    private var planCheckChoicesMaySave = false
     /// The Plan check window and the one owner of its reads.
     private var planCheckWindow: PlanCheckWindowController?
     private var planCheckRefresher: PlanCheckRefresher?
@@ -360,15 +357,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let debugRaw = (try? await store.readSetting(key: DebugMode.settingsKey)) ?? nil
                 Logger.setDebugModeEnabled(DebugMode.isEnabled(debugRaw))
-                // A permission agreed to under an older consent text ends here, on the off path
-                // (docs/spec/diagnostics.md). The plan check saves no choice until the settings
-                // read back show no older permission.
-                let settled = await DiagnosticsCapture.settleAtLaunch(store: store)
-                DiagnosticsCapture.setEnabled(settled.authorized, expiresAt: settled.expiresAt)
-                if settled.authorized, let expiry = settled.expiresAt {
+                let captureRaw =
+                    (try? await store.readSetting(key: DiagnosticsCapture.settingsKey)) ?? nil
+                let expiryRaw =
+                    (try? await store.readSetting(key: DiagnosticsCapture.expiresAtSettingsKey)) ?? nil
+                let authorized = DiagnosticsCapture.isAuthorized(
+                    storedValue: captureRaw, expiresAtValue: expiryRaw)
+                let expiry = expiryRaw.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+                DiagnosticsCapture.setEnabled(authorized, expiresAt: expiry)
+                if authorized, let expiry {
                     self?.scheduleDiagnosticsExpiry(at: expiry)
+                } else {
+                    try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
+                    try? await store.writeSetting(
+                        key: DiagnosticsCapture.expiresAtSettingsKey, value: nil)
+                    try? await store.deleteCapturedPayloads()
                 }
-                self?.planCheckChoicesMaySave = settled.choicesMaySave
                 // The run's identity line (STEP_135). Emitted here rather than at the top of
                 // launch because this is the first moment the debug/capture flags and the schema
                 // are known — and rotation no longer marks a launch, so the banner is what tells a
@@ -813,13 +817,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reloadCaptureSetting() {
         guard let store else { return }
         Task { [weak self] in
-            // The same check as at launch: a permission written by an older build, under its
-            // older words, takes the off path here too.
-            let settled = await DiagnosticsCapture.settleAtLaunch(store: store)
-            let enabled = settled.authorized
-            DiagnosticsCapture.setEnabled(enabled, expiresAt: settled.expiresAt)
-            if enabled, let expiry = settled.expiresAt {
+            let raw = (try? await store.readSetting(key: DiagnosticsCapture.settingsKey)) ?? nil
+            let expiryRaw =
+                (try? await store.readSetting(key: DiagnosticsCapture.expiresAtSettingsKey)) ?? nil
+            let enabled = DiagnosticsCapture.isAuthorized(
+                storedValue: raw, expiresAtValue: expiryRaw)
+            let expiry = expiryRaw.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+            DiagnosticsCapture.setEnabled(enabled, expiresAt: expiry)
+            if enabled, let expiry {
                 self?.scheduleDiagnosticsExpiry(at: expiry)
+            } else {
+                try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
+                try? await store.writeSetting(
+                    key: DiagnosticsCapture.expiresAtSettingsKey, value: nil)
+                try? await store.deleteCapturedPayloads()
             }
             Logger.info("Diagnostics capture reloaded from settings", component: .appLifecycle,
                         metadata: ["enabled": "\(enabled)"])
@@ -843,8 +854,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expiryValue = String(Int(expiry.timeIntervalSince1970))
         Task { [weak self] in
             // The receipt first: the consent given with this text, in this version, for this
-            // permission. A save asks again only for a permission this text was not shown for,
-            // and a launch ends one agreed to under another version.
+            // permission. A save asks again for a permission this text was not shown for.
             try? await store.writeSetting(
                 key: DiagnosticsCapture.consentExpirySettingsKey,
                 value: DiagnosticsCapture.consentReceipt(forExpiry: expiryValue))
@@ -1184,8 +1194,8 @@ extension AppDelegate {
     private struct PlanCheckUnavailable: Error {}
 
     /// The Plan check (docs/spec/stops-and-plan-check.md): the table is read once here; a read runs
-    /// at utility priority off the main actor, which only builds strings. A choice is saved only
-    /// for the account still live, and only once the launch has settled the consent receipt.
+    /// at utility priority off the main actor, which only builds strings. A choice is saved for the
+    /// account it was clicked for.
     fileprivate func setUpPlanCheck(coordinator: PollCoordinator) {
         let table = PlanTable.load()
         if showPlanCheckFixture(table: table) { return }
@@ -1208,13 +1218,11 @@ extension AppDelegate {
                         now: result.asOf)))
                 }.value
             },
-            save: { [weak self, weak coordinator] tool, account, choice in
-                let allowed = await MainActor.run {
-                    self?.planCheckChoicesMaySave == true && coordinator?.liveAccount[tool] == account
-                }
-                guard allowed, let reader else { throw PlanCheckUnavailable() }
-                try await reader.save(choice, tool: tool, account: account)
-            },
+            save: PlanCheckSaving.save(
+                write: { tool, account, choice in
+                    guard let reader else { throw PlanCheckUnavailable() }
+                    try await reader.save(choice, tool: tool, account: account)
+                }),
             copy: Self.copyToPasteboard)
         viewModel.throttleRunWrites = true
         refresher.attach(viewModel)

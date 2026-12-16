@@ -98,6 +98,8 @@ targets:
       # seam that puts nothing on screen; and the rule for its keys.
       - path: App/PlanCheckWindowController.swift
       - path: App/PlanCheckKeyRule.swift
+      # Where a choice is written: the account it was clicked for.
+      - path: App/PlanCheckSaving.swift
       - path: AppTests
     dependencies:
       - package: KvotarCore

@@ -80,15 +80,6 @@ keeps those replies for a short, consented window.
   output, credentials, or local session files. Only the retained responses are deleted when the
   window expires, or immediately if you turn it off. Kvotar keeps its own database.*
   (`DiagnosticsCapture.consentText`)
-- **A permission from an older text ends when this build first starts.** At launch, and whenever
-  the setting is reloaded, a permission stands only when its receipt is exactly `<that expiry>|2`.
-  Anything else (no receipt, the expiry alone that an older build writes, another version) takes
-  the off path: flag `0`, no expiry, retained replies deleted, so the menu shows it as off. Turning
-  it on again shows the new text. The settings are then read back, and the Plan check window saves
-  no choice until they show no older permission; if ending it failed, choices stay refused and the
-  window says `Couldn’t save that. Nothing changed.` (`DiagnosticsCapture.settleAtLaunch`,
-  `holdsAtLaunch`, `noOlderPermission`; tests `DiagnosticsConsentTests.testAnOlderPermissionEndsAtStart`,
-  `testAFailedEndRefusesChoices`, `testAnOlderBuildAfterTheUpgrade`)
 - **What an older build can still do.** Someone who goes back to an older build and turns extended
   diagnostics on there gets a bundle that holds the whole database, the plan check's choices
   included, under that build's older words. A permission given in **this** build also stays on
@@ -98,8 +89,10 @@ keeps those replies for a short, consented window.
   on and `diagnostics_consent_expiry` is not this build's receipt for `diagnostics_capture_expires_at`
   (a permission from before the text changed, or one given later in an older build, which writes
   the permission and not the receipt), **Save Diagnostics…** first shows the same text under
-  *Save Extended Diagnostics?*, with **Save** and **Cancel**. This is the second lock behind the
-  launch's. Save stores the receipt for that
+  *Save Extended Diagnostics?*, with **Save** and **Cancel**. A launch leaves such a permission
+  on; this ask is what keeps the plan check's choices from leaving the Mac before the new text
+  was seen (`DiagnosticsConsentTests.testASaveAsksAgainForAPermissionThatDidNotSeeTheText`).
+  Save stores the receipt for that
   permission and leaves the permission's expiry alone; Cancel saves nothing. A permission whose
   expiry is missing, is not a time or could not be read asks again too, and so does a consent that
   could not be read: a failed read is never taken for an absent value. When the permission's
