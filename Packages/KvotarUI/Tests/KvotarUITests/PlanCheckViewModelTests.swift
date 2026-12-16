@@ -85,7 +85,7 @@ final class PlanCheckViewModelTests: XCTestCase {
     private var times: [String: Date] = [:]
 
     /// The window on the fixture `loads.current` names, on a clock at that fixture's own time.
-    private func model(visible: Bool = true) -> PlanCheckViewModel {
+    private func model() -> PlanCheckViewModel {
         let loads = self.loads!
         clock = PlanCheckManualClock(times[loads.current]!)
         let vm = PlanCheckViewModel(
@@ -98,7 +98,6 @@ final class PlanCheckViewModelTests: XCTestCase {
                 return true
             },
             clock: clock.clock)
-        vm.isVisible = { visible }
         vm.accountChanged(.claude, to: account)
         return vm
     }
@@ -117,6 +116,91 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
         vm.open(.request)
         await vm.idle(.claude)
+    }
+
+    // MARK: The popover line
+
+    /// The line comes from the panel read for the account, with that account, and goes at once
+    /// with an account change.
+    func testTheLineFollowsThePanel() async throws {
+        loads.current = "five-hour-you-pay"
+        let vm = model()
+        var published: [[Tool: PlanCheckPopoverLine]] = []
+        vm.onLinesChanged = { published.append($0) }
+        await vm.idle(.claude)
+        let line = try XCTUnwrap(vm.lines[.claude])
+        XCTAssertEqual(line.account, account)
+        XCTAssertEqual(line.text, "Your 5-hour limit keeps running out ›")
+        XCTAssertEqual(published.last, vm.lines)
+        vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-b"))
+        XCTAssertNil(vm.lines[.claude], "gone before any await")
+        XCTAssertEqual(published.last, [:])
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.lines[.claude]?.account, AccountKey(rawValue: "claude:synthetic-b"))
+    }
+
+    /// The close mark hides the line at once, is saved with the latest stop the line knew, and
+    /// stays hidden until a read after the save lands. No notice in the window.
+    func testTheCloseMark() async throws {
+        loads.current = "five-hour-you-pay"
+        let vm = model()
+        await vm.idle(.claude)
+        let stop = try XCTUnwrap(vm.panel).stopRunID
+        loads.saveHolds = true
+        let task = Task { await vm.closeLine(.claude) }
+        await settle()
+        XCTAssertNil(vm.lines[.claude], "hidden at once")
+        loads.current = "fits"   // the read after the save: what the store now says
+        loads.releaseSave()
+        await task.value
+        XCTAssertEqual(saved, [.closeLine(stopRunID: stop)])
+        XCTAssertNil(vm.lines[.claude])
+        XCTAssertNil(vm.notice)
+    }
+
+    /// A close mark whose save fails brings the line back, and says nothing in the window.
+    func testAFailedCloseBringsTheLineBack() async throws {
+        loads.current = "five-hour-you-pay"
+        let vm = model()
+        await vm.idle(.claude)
+        loads.saveFails = true
+        await vm.closeLine(.claude)
+        XCTAssertNotNil(vm.lines[.claude])
+        XCTAssertNil(vm.notice)
+    }
+
+    /// Saved, but the read after it failed: the kept panel still has the line, which stays hidden
+    /// until a later read lands.
+    func testAClosedLineWaitsForARead() async throws {
+        loads.current = "five-hour-you-pay"
+        let vm = model()
+        await vm.idle(.claude)
+        loads.fails = true
+        await vm.closeLine(.claude)
+        guard case .kept = vm.content else { return XCTFail("kept: \(vm.content)") }
+        XCTAssertNil(vm.lines[.claude], "the kept panel still has it; it stays hidden")
+        loads.fails = false
+        loads.current = "fits"
+        await read(vm)
+        XCTAssertNil(vm.lines[.claude])
+    }
+
+    /// A kept panel has its line until its own `recheckAt`; past it, none.
+    func testAKeptPanelLosesItsLine() async throws {
+        loads.current = "five-hour-you-pay"
+        let vm = model()
+        await vm.idle(.claude)
+        loads.fails = true
+        vm.ask(.claude, .changed)
+        await vm.idle(.claude)
+        guard case .kept(let p, _, false) = vm.content else { return XCTFail("kept") }
+        XCTAssertNotNil(vm.lines[.claude], "kept, not yet expired")
+        await settle()
+        clock.advance(p.recheckAt.timeIntervalSince(clock.now))
+        await settle()
+        await vm.idle(.claude)
+        guard case .kept(_, _, true) = vm.content else { return XCTFail("expired: \(vm.content)") }
+        XCTAssertNil(vm.lines[.claude])
     }
 
     // MARK: The price
@@ -659,13 +743,18 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertTrue(vm.canCopy)
     }
 
-    func testAHiddenWindowReadsNothing() async {
-        let vm = model(visible: false)
+    /// The reader works with the window closed: the popover line needs its result. No window was
+    /// ever opened here.
+    func testItReadsWithTheWindowClosed() async {
+        let vm = model()
+        await vm.idle(.claude)
+        XCTAssertEqual(loads.calls, 1, "the account's first read")
         vm.ask(.claude, .runWritten)
+        await vm.idle(.claude)
         vm.wake()
-        await settle()
-        XCTAssertEqual(loads.calls, 0)
-        XCTAssertFalse(vm.isConfirmed, "the write still keeps Copy off")
+        await vm.idle(.claude)
+        XCTAssertEqual(loads.calls, 3)
+        XCTAssertTrue(vm.isConfirmed)
     }
 
     /// Slow reads after run writes wait a minute; the last write is always read.
@@ -706,24 +795,21 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(loads.calls, 3, "the held-back read was replaced, not added")
     }
 
-    /// A read held back while the window is hidden reads nothing when it falls due.
-    func testAHeldBackReadWaitsForTheWindow() async {
-        var visible = true
+    /// A read held back by the one-a-minute rule is made when it falls due, window or not.
+    func testAHeldBackReadIsMadeWhenItFallsDue() async {
         let vm = model()
-        vm.isVisible = { visible }
         vm.throttleRunWrites = true
         await vm.idle(.claude)
         vm.ask(.claude, .runWritten)
         await vm.idle(.claude)
         vm.ask(.claude, .runWritten)
-        visible = false
-        clock.advance(60)
         await settle()
         XCTAssertEqual(loads.calls, 2)
-        visible = true
-        vm.windowOpened()
+        clock.advance(60)
+        await settle()
         await vm.idle(.claude)
         XCTAssertEqual(loads.calls, 3)
+        XCTAssertTrue(vm.isConfirmed)
     }
 
     /// An account change replaces a held-back read.

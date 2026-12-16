@@ -1195,9 +1195,11 @@ extension AppDelegate {
 
     /// The Plan check (docs/spec/stops-and-plan-check.md): the table is read once here; a read runs
     /// at utility priority off the main actor, which only builds strings. A choice is saved for the
-    /// account it was clicked for.
+    /// account it was clicked for. It reads also while the window is closed, for the popover line;
+    /// the popover never waits for a read.
     fileprivate func setUpPlanCheck(coordinator: PollCoordinator) {
         let table = PlanTable.load()
+        self.viewModel.onOpenPlanCheck = { [weak self] tool in self?.openPlanCheck(tool: tool) }
         if showPlanCheckFixture(table: table) { return }
         let store = self.store
         let reader = store.map { PlanCheckReader(store: $0, table: table) }
@@ -1227,7 +1229,10 @@ extension AppDelegate {
         viewModel.throttleRunWrites = true
         refresher.attach(viewModel)
         let window = PlanCheckWindowController(viewModel: viewModel, refresher: refresher)
-        viewModel.isVisible = { [weak window] in window?.isVisible == true }
+        viewModel.onLinesChanged = { [weak self] lines in self?.viewModel.setPlanCheckLines(lines) }
+        self.viewModel.onClosePlanCheckLine = { [weak viewModel] tool in
+            Task { await viewModel?.closeLine(tool) }
+        }
         for tool in Tool.allCases {
             if let account = coordinator.liveAccount[tool] { viewModel.accountChanged(tool, to: account) }
         }
@@ -1263,7 +1268,6 @@ extension AppDelegate {
         let refresher = PlanCheckRefresher()
         refresher.attach(state.viewModel)
         let window = PlanCheckWindowController(viewModel: state.viewModel, refresher: refresher)
-        state.viewModel.isVisible = { [weak window] in window?.isVisible == true }
         planCheckRefresher = refresher
         planCheckWindow = window
         DispatchQueue.main.async { window.show() }

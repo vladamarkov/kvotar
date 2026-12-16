@@ -5,8 +5,9 @@ import KvotarUI
 /// When the Plan check is read (docs/spec/stops-and-plan-check.md, "When it is read"): the app's
 /// events, passed to the view model's one reader for each tool. After a committed run write, on
 /// open and focus, after an account change, once a past-readings import finishes, and on wake. The
-/// view model holds the rest: one read at a time, one timer at the earliest `recheckAt`, the
-/// retries after a failed read, and nothing while the window is hidden.
+/// view model holds the rest: one read at a time, one timer at the earliest `recheckAt`, and the
+/// retries after a failed read, with the window open or closed, for the window and the popover
+/// line alike.
 @MainActor
 final class PlanCheckRefresher {
     private weak var viewModel: PlanCheckViewModel?

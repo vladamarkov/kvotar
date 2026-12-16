@@ -54,6 +54,19 @@ final class EarlyLookTests: PlanCheckRuleTestCase {
         XCTAssertNil(found.earlyLook)
     }
 
+    /// An early look gives no popover line, whatever its count, and whoever pays.
+    func testAnEarlyLookHasNoPopoverLine() async throws {
+        try await ground()
+        let weeks = [old(34, reset: 38), old(41, reset: 45), old(48, reset: 52)]
+        for count in [2, 3] {
+            for payer in [PlanTable.Payer.developer, .company] {
+                let found = try await look(Array(weeks.prefix(count)), payer: payer)
+                XCTAssertEqual(found.earlyLook?.weeks.count, count)
+                XCTAssertFalse(PlanCheckLine.visible(found, now: date(60 * day)), "\(count) \(payer)")
+            }
+        }
+    }
+
     func testHowRecent() async throws {
         try await ground()
         var found = try await look([old(32, reset: 38).moved(by: 1), old(41, reset: 45)])

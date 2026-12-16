@@ -13,6 +13,8 @@ public enum PlanCheckChoice: Sendable, Equatable {
     /// `Not now` for this conclusion and its latest stop.
     case notNow(conclusion: String, stopRunID: Int64?)
     case undoNotNow
+    /// The popover line's close mark, for the latest stop the line knew (nil: none yet).
+    case closeLine(stopRunID: Int64?)
 }
 
 extension PlanCheckState {
@@ -31,6 +33,7 @@ extension PlanCheckState {
         case .notNow(let conclusion, let stopRunID):
             state.notNow = .init(conclusion: conclusion, stopRunID: stopRunID, at: at)
         case .undoNotNow: state.notNow = nil
+        case .closeLine(let stopRunID): state.lineClosed = .init(stopRunID: stopRunID, at: at)
         }
         return state
     }

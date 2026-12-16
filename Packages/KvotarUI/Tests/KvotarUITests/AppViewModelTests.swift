@@ -19,6 +19,23 @@ final class AppViewModelTests: XCTestCase {
                  burnRatePerMin: burn, isEstimate: false, pollCount: 5)
     }
 
+    /// `Plan check ›` and the line open the window on the tool of the tab shown; the close mark
+    /// goes to that tool.
+    func testPlanCheckOpensTheShownTool() {
+        let vm = AppViewModel()
+        var opened: [Tool] = []
+        var closed: [Tool] = []
+        vm.onOpenPlanCheck = { opened.append($0) }
+        vm.onClosePlanCheckLine = { closed.append($0) }
+        vm.activeTab = .codex
+        vm.openPlanCheck()
+        vm.activeTab = .claude
+        vm.openPlanCheck()
+        vm.closePlanCheckLine(.claude)
+        XCTAssertEqual(opened, [.codex, .claude])
+        XCTAssertEqual(closed, [.claude])
+    }
+
     func testLiveInitStartsLoading() {
         let vm = AppViewModel()
         XCTAssertEqual(vm.claudeState.phase, .loading)

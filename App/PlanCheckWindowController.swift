@@ -27,7 +27,6 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    var isVisible: Bool { window?.isVisible == true }
     var windowForTesting: NSWindow? { window }
 
     func show(tool: Tool? = nil) {

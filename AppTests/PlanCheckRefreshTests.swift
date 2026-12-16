@@ -9,18 +9,17 @@ import KvotarUI
 final class PlanCheckRefreshTests: XCTestCase {
     private let account = AccountKey(rawValue: "codex:synthetic-refresh")
 
-    private func make(visible: Bool = true) -> (PlanCheckRefresher, PlanCheckViewModel, LoadScript) {
+    private func make() -> (PlanCheckRefresher, PlanCheckViewModel, LoadScript) {
         let script = LoadScript(.noReadings)
         let vm = PlanCheckViewModel(tools: [.codex], load: { _, _ in try await script.load() },
                                     save: { _, _, _ in }, copy: { _ in true })
-        vm.isVisible = { visible }
         let refresher = PlanCheckRefresher()
         refresher.attach(vm)
         refresher.accountChanged(.codex, to: account)
         return (refresher, vm, script)
     }
 
-    /// Every event reads an open window once, and the read confirms.
+    /// Every event reads once, window open or not, and the read confirms.
     func testEachEventReads() async {
         let (refresher, vm, script) = make()
         await vm.idle(.codex)
@@ -42,14 +41,17 @@ final class PlanCheckRefreshTests: XCTestCase {
         }
     }
 
-    func testAHiddenWindowReadsNothing() async {
-        let (refresher, vm, script) = make(visible: false)
+    /// With no window at all, a run write and a wake are read: the popover line needs them.
+    func testItReadsWithoutAWindow() async {
+        let (refresher, vm, script) = make()
+        await vm.idle(.codex)
         refresher.runWritten(.codex)
+        await vm.idle(.codex)
         refresher.wake()
-        for _ in 0..<20 { await Task.yield() }
+        await vm.idle(.codex)
         let count = await script.count
-        XCTAssertEqual(count, 0)
-        XCTAssertFalse(vm.isConfirmed, "the write still keeps Copy off")
+        XCTAssertEqual(count, 3)
+        XCTAssertTrue(vm.isConfirmed)
     }
 
     func testAnAccountChangeClearsAtOnce() async {

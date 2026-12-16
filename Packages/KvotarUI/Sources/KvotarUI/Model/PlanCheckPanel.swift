@@ -100,6 +100,14 @@ public struct PlanCheckPanel: Sendable, Equatable {
         public let prices: String?
     }
 
+    /// The popover line: the conclusion, or `Review access options` during a block.
+    public struct Line: Sendable, Equatable {
+        /// `Your 5-hour limit keeps running out ›`
+        public let text: String
+        /// The same without the arrow, for VoiceOver.
+        public let spoken: String
+    }
+
     public struct QuestionOption: Sendable, Equatable {
         public let label: String
         public let answer: WorkAnswer
@@ -132,10 +140,27 @@ public struct PlanCheckPanel: Sendable, Equatable {
     public let request: PlanCheckRequest?
     /// Changes with the conclusion: an open window announces a new one once.
     public let conclusionKey: String
-    /// The latest stop's run, which `Not now` is tied to with the conclusion.
+    /// The latest stop's run, which `Not now` and the line's close mark are tied to.
     public let stopRunID: Int64?
+    /// Where `PlanCheckLine.visible` holds at the read; nil otherwise.
+    public let line: Line?
     /// The result's own `recheckAt`: past it, a panel kept after a failed read is history only.
     public let recheckAt: Date
+}
+
+/// The popover line of one tool, for the account its panel was read for.
+public struct PlanCheckPopoverLine: Sendable, Equatable {
+    public let tool: Tool
+    public let account: AccountKey
+    public let text: String
+    public let spoken: String
+
+    public init(tool: Tool, account: AccountKey, text: String, spoken: String) {
+        self.tool = tool
+        self.account = account
+        self.text = text
+        self.spoken = spoken
+    }
 }
 
 /// The comparison sheet: `Compare options` or `Compare plans`.

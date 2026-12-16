@@ -32,7 +32,11 @@ public struct PlanCheckClock: Sendable {
 /// a wake, the window opening or taking focus, an account change, a saved choice, opening a
 /// request, a deadline. At most one read runs, and requests during it leave one mark to read once
 /// more. When reading really ends, one timer is set: the panel's own `recheckAt`, or after a failed
-/// read a retry (a minute, then ten). A hidden window reads nothing; the next open reads.
+/// read a retry (a minute, then ten). It reads also while the window is closed: the popover line
+/// needs the result.
+///
+/// **The popover line** comes from the same panel (`lines`), for the account the panel was read
+/// for. Its close mark hides it at once and is saved like any choice; a failed save brings it back.
 ///
 /// **Copy waits for confirmed facts.** Each change (a write, a wake, a deadline, an account change,
 /// a click on a choice and its commit) counts; a read confirms only when no change came after it
@@ -89,7 +93,9 @@ public final class PlanCheckViewModel: ObservableObject {
 
     @Published public private(set) var tools: [Tool]
     @Published public var selected: Tool
-    @Published public private(set) var contents: [Tool: Content] = [:]
+    @Published public private(set) var contents: [Tool: Content] = [:] {
+        didSet { updateLines() }
+    }
     @Published public private(set) var sheet: Sheet?
     @Published public var draft: PlanCheckDraft?
     /// The facts the open draft was written from.
@@ -110,9 +116,13 @@ public final class PlanCheckViewModel: ObservableObject {
     @Published public private(set) var amountError: String?
     /// A new conclusion for the tool shown, said once to VoiceOver.
     @Published public private(set) var announcement: String?
-
-    /// Whether the window is on screen; a hidden window reads nothing.
-    public var isVisible: () -> Bool = { true }
+    /// The popover line for each tool, with the account it was read for: from a live panel, or
+    /// a kept one not yet past its `recheckAt`, and not just closed.
+    @Published public private(set) var lines: [Tool: PlanCheckPopoverLine] = [:] {
+        didSet { if lines != oldValue { onLinesChanged?(lines) } }
+    }
+    /// The app passes the lines to the popover's view model.
+    public var onLinesChanged: (([Tool: PlanCheckPopoverLine]) -> Void)?
     /// Reads after run writes at most once a minute for each tool, the last one always made,
     /// except while a request preview is open: one full read is slower than 100 ms.
     public var throttleRunWrites = false
@@ -151,6 +161,11 @@ public final class PlanCheckViewModel: ObservableObject {
     /// rebuilt in place if nothing else changed.
     private var expectedShared: (tool: Tool, shared: Bool)?
     private var saves: Task<Void, Never>?
+    /// A line closed here, hidden until a read that started after its save lands: the change
+    /// count of the save's commit, or `Int.max` while it is being written.
+    private var lineClosing: [Tool: Int] = [:] {
+        didSet { updateLines() }
+    }
 
     public init(tools: [Tool], selected: Tool? = nil, load: @escaping Load, save: @escaping Save,
                 copy: @escaping Copy, clock: PlanCheckClock = .system) {
@@ -231,6 +246,7 @@ public final class PlanCheckViewModel: ObservableObject {
     public func setTools(_ tools: [Tool]) {
         self.tools = tools
         if !tools.contains(selected), let first = tools.first { select(first) }
+        updateLines()
     }
 
     public func select(_ tool: Tool) {
@@ -257,6 +273,7 @@ public final class PlanCheckViewModel: ObservableObject {
         // Saves still waiting belong to the account they were clicked for.
         r.savesWaiting = 0
         readers[tool] = r
+        lineClosing[tool] = nil
         if tool == selected {
             closeAllSheets()
             notice = nil
@@ -273,7 +290,6 @@ public final class PlanCheckViewModel: ObservableObject {
     /// The one door for every read.
     public func ask(_ tool: Tool, _ reason: Reason) {
         if reason != .opened { readers[tool, default: Reader()].changes += 1 }
-        guard isVisible() else { return }
         if reason == .runWritten, throttleRunWrites, !(tool == selected && sheet == .request),
            let last = readers[tool]?.lastRunWriteRead, now().timeIntervalSince(last) < 60 {
             guard readers[tool]?.waiting == nil else { return }
@@ -303,7 +319,6 @@ public final class PlanCheckViewModel: ObservableObject {
     /// A read now, unless one is running: then one more after it. A read held back by the
     /// one-a-minute rule is replaced by this one.
     private func startRead(_ tool: Tool, afterRunWrite: Bool = false) {
-        guard isVisible() else { return }
         var r = readers[tool] ?? Reader()
         r.waiting?.cancel()
         r.waiting = nil
@@ -325,7 +340,7 @@ public final class PlanCheckViewModel: ObservableObject {
         repeat {
             readers[tool]?.again = false
             ok = await readOnce(tool)
-        } while readers[tool]?.again == true && isVisible()
+        } while readers[tool]?.again == true
         readers[tool]?.running = false
         readers[tool]?.again = false
         arm(tool, afterSuccess: ok)
@@ -362,6 +377,7 @@ public final class PlanCheckViewModel: ObservableObject {
             }
             let confirmedNow = confirm(tool, started: started)
             if let mark = readers[tool]?.saveToConfirm, started >= mark { readers[tool]?.saveToConfirm = nil }
+            if let mark = lineClosing[tool], started >= mark { lineClosing[tool] = nil }
             // A read that confirms the facts ends `Saved, but this page couldn’t update.`
             if confirmedNow, tool == selected, notice == PlanCheckDisplay.savedNotRead { notice = nil }
             reconcileSheet(tool, confirmedRead: confirmedNow)
@@ -498,10 +514,15 @@ public final class PlanCheckViewModel: ObservableObject {
     /// the window still shows the account it was clicked for.
     @discardableResult
     public func choose(_ choice: PlanCheckChoice) async -> Bool {
-        let tool = selected
+        await choose(choice, for: selected, quiet: false)
+    }
+
+    /// `quiet`: a choice made outside the window (the popover line's close mark) shows no notice
+    /// there.
+    private func choose(_ choice: PlanCheckChoice, for tool: Tool, quiet: Bool) async -> Bool {
         let token = token(tool)
         guard let account = token.account else { return false }
-        notice = nil
+        if !quiet { notice = nil }
         var r = readers[tool] ?? Reader()
         r.changes += 1
         r.savesWaiting += 1
@@ -528,7 +549,7 @@ public final class PlanCheckViewModel: ObservableObject {
             self.readers[tool]?.savesWaiting -= 1
             if failed {
                 if self.readers[tool]?.changes == clicked, wasConfirmed { self.readers[tool]?.confirmed = clicked }
-                if tool == self.selected { self.notice = PlanCheckDisplay.couldNotSave }
+                if tool == self.selected, !quiet { self.notice = PlanCheckDisplay.couldNotSave }
                 // The last save refused, with facts an earlier one changed still unconfirmed:
                 // read them again.
                 if self.readers[tool]?.savesWaiting == 0, !self.isConfirmed(tool) { self.startRead(tool) }
@@ -536,6 +557,9 @@ public final class PlanCheckViewModel: ObservableObject {
             }
             self.readers[tool]?.changes += 1
             self.readers[tool]?.saveToConfirm = self.readers[tool]?.changes
+            if case .closeLine = choice, self.lineClosing[tool] != nil {
+                self.lineClosing[tool] = self.readers[tool]?.changes
+            }
             if let sharing, tool == self.selected, self.sheet == .request {
                 self.expectedShared = (tool, sharing)
             }
@@ -553,6 +577,26 @@ public final class PlanCheckViewModel: ObservableObject {
     }
 
     public func undoNotNow() async { await choose(.undoNotNow) }
+
+    // MARK: The popover line
+
+    /// The close mark: hides `tool`'s line at once and saves it with the latest stop the line
+    /// knew. If the save fails, the line comes back.
+    public func closeLine(_ tool: Tool) async {
+        guard lines[tool] != nil, let p = panel(of: tool) else { return }
+        lineClosing[tool] = .max
+        let saved = await choose(.closeLine(stopRunID: p.stopRunID), for: tool, quiet: true)
+        if !saved, lineClosing[tool] == .max { lineClosing[tool] = nil }
+    }
+
+    private func updateLines() {
+        var next: [Tool: PlanCheckPopoverLine] = [:]
+        for tool in tools where lineClosing[tool] == nil && isCurrent(tool) {
+            guard let account = accounts[tool], let line = panel(of: tool)?.line else { continue }
+            next[tool] = .init(tool: tool, account: account, text: line.text, spoken: line.spoken)
+        }
+        if next != lines { lines = next }
+    }
 
     public func answer(_ answer: WorkAnswer?) async { await choose(.answer(answer)) }
 

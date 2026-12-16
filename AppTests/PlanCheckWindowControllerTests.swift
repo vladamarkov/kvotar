@@ -12,16 +12,14 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         let script = LoadScript(.noReadings)
         let vm = PlanCheckViewModel(tools: [.claude, .codex], load: { _, _ in try await script.load() },
                                     save: { _, _, _ in }, copy: { _ in true })
-        // Hidden until shown: the accounts arrive before the window opens and read nothing.
-        var shown = false
-        vm.isVisible = { shown }
+        // The accounts arrive before the window opens, and each is read once then.
         vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-window"))
         vm.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-window"))
         let refresher = PlanCheckRefresher()
         refresher.attach(vm)
         var presented = 0
         let controller = PlanCheckWindowController(viewModel: vm, refresher: refresher,
-                                                   present: { _ in presented += 1; shown = true })
+                                                   present: { _ in presented += 1 })
         return (controller, script, { presented })
     }
 
@@ -47,14 +45,17 @@ final class PlanCheckWindowControllerTests: XCTestCase {
 
     func testReadOnOpenAndFocus() async throws {
         let (controller, script, _) = make()
-        controller.show()
         await settle()
         var count = await script.count
-        XCTAssertEqual(count, 2, "each tool once on open")
+        XCTAssertEqual(count, 2, "each tool once when its account arrives, before any window")
+        controller.show()
+        await settle()
+        count = await script.count
+        XCTAssertEqual(count, 4, "each tool once on open")
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         await settle()
         count = await script.count
-        XCTAssertEqual(count, 4, "and again on focus")
+        XCTAssertEqual(count, 6, "and again on focus")
         controller.windowForTesting?.close()
     }
 

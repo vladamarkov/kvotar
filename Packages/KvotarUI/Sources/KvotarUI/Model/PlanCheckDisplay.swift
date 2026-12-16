@@ -55,6 +55,10 @@ public enum PlanCheckDisplay {
     public static let unsettled =
         "Your plan may have changed. Kvotar needs another reading confirming it at least a day later."
     public static let maxStops = 10
+    /// The popover: the line during a block, its close mark, and the footer link.
+    public static let reviewAccessOptions = "Review access options"
+    public static let hideLine = "Hide this line"
+    public static let footerLink = "Plan check"
 
     static func toolName(_ tool: Tool) -> String { tool == .claude ? "Claude" : "Codex" }
     static func creditsWord(_ tool: Tool) -> String { tool == .claude ? "usage credits" : "credits" }
@@ -104,7 +108,21 @@ public enum PlanCheckDisplay {
                 adviceWarning: !context.identified && request != nil ? notIdentifiedNote : nil,
                 why: why(moved: moved), question: question(),
                 comparison: PlanCheckDisplay.comparison(self), request: request,
-                conclusionKey: result.conclusion.key, stopRunID: result.lineKey.stopRunID, recheckAt: result.recheckAt)
+                conclusionKey: result.conclusion.key, stopRunID: result.lineKey.stopRunID,
+                line: line(heading: heading), recheckAt: result.recheckAt)
+        }
+
+        /// The popover line, where the rule shows one at the read: the heading without its full
+        /// stop, or during a block `Review access options`, because the block is described above it.
+        func line(heading: String) -> PlanCheckPanel.Line? {
+            guard PlanCheckLine.visible(result, now: result.asOf) else { return nil }
+            var spoken = heading
+            if result.block != nil {
+                spoken = PlanCheckDisplay.reviewAccessOptions
+            } else if spoken.hasSuffix(".") {
+                spoken.removeLast()
+            }
+            return .init(text: spoken + " ›", spoken: spoken)
         }
 
         var notIdentifiedNote: String {
