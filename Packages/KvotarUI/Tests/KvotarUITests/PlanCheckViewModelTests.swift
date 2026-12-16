@@ -232,6 +232,24 @@ final class PlanCheckViewModelTests: XCTestCase {
                                       tier: tier)])
     }
 
+    /// The selected tool's tab goes with no other to take its place: its sheet and notice go
+    /// with it, and its old form saves nothing.
+    func testTheLastToolGoingClosesItsSheet() async throws {
+        loads.current = "max"
+        let vm = model()
+        await vm.idle(.claude)
+        vm.setTools([.claude])
+        vm.open(.comparison)
+        vm.openPriceForm()
+        XCTAssertEqual(vm.sheet, .price)
+        vm.setTools([])
+        XCTAssertNil(vm.sheet)
+        XCTAssertNil(vm.notice)
+        vm.priceText = "180"
+        await vm.useMyPrice()
+        XCTAssertEqual(saved, [], "no tab, no save")
+    }
+
     // MARK: Copy
 
     func testCopyCopiesThePreview() async {

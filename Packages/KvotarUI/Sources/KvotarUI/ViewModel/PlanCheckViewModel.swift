@@ -248,7 +248,12 @@ public final class PlanCheckViewModel: ObservableObject {
     public func setTools(_ tools: [Tool]) {
         let added = tools.filter { !self.tools.contains($0) }
         self.tools = tools
-        if !tools.contains(selected), let first = tools.first { select(first) }
+        // The selected tool went: its sheets and notice go with it, also with no tool left.
+        if !tools.contains(selected) {
+            closeAllSheets()
+            notice = nil
+            if let first = tools.first { select(first) }
+        }
         for tool in added where accounts[tool] == nil && contents[tool] == nil { accountChanged(tool, to: nil) }
         updateLines()
     }
@@ -521,7 +526,9 @@ public final class PlanCheckViewModel: ObservableObject {
     /// the window still shows the account it was clicked for.
     @discardableResult
     public func choose(_ choice: PlanCheckChoice) async -> Bool {
-        await choose(choice, for: selected, quiet: false)
+        // A tab no longer offered takes no choice.
+        guard tools.contains(selected) else { return false }
+        return await choose(choice, for: selected, quiet: false)
     }
 
     /// `quiet`: a choice made outside the window (the popover line's close mark) shows no notice
