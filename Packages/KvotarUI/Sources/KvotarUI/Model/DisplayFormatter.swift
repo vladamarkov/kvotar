@@ -3029,7 +3029,15 @@ public enum Fmt {
     /// their own sign after the placeholder — `[used]% used`, `≈[off]%` — so filling one with
     /// `percent` renders `40%%`. Defined here, with `percent` calling *it*, so a row and the card
     /// that explains the row can never round the same figure differently (STEP_130).
-    static func percentNumber(_ value: Double) -> String { "\(Int(value.rounded()))" }
+    ///
+    /// A past reading keeps its percent as read, with no upper cap, so a figure can be too large
+    /// for `Int`: above a million it is written in short form (`1e+30`), and a value that is not
+    /// a number is written as such rather than crashing the page.
+    static func percentNumber(_ value: Double) -> String {
+        guard value.isFinite else { return value.isNaN ? "nan" : (value > 0 ? "inf" : "-inf") }
+        if abs(value) > 1_000_000 { return String(format: "%.0e", value) }
+        return "\(Int(value.rounded()))"
+    }
 
     static func oneDecimal(_ value: Double) -> String { String(format: "%.1f", value) }
 
