@@ -45,10 +45,12 @@ public enum DiagnosticsBundle {
 
     public enum BundleError: Error, LocalizedError {
         case zipFailed(status: Int32)
+        case noFreeName
 
         public var errorDescription: String? {
             switch self {
             case .zipFailed(let status): return "Archiving failed (ditto exit \(status))."
+            case .noFreeName: return "No free file name for the archive."
             }
         }
     }
@@ -181,19 +183,35 @@ public enum DiagnosticsBundle {
         try? Data(whatLookedWrongTemplate.utf8)
             .write(to: root.appendingPathComponent(whatLookedWrongName))
 
-        // 5. Zip. `--keepParent` so the archive expands into one folder, not loose files.
-        let archive = destinationDirectory.appendingPathComponent("\(name).zip")
-        try? fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-        try? fm.removeItem(at: archive)
+        // 5. Zip. `--keepParent` so the archive expands into one folder, not loose files. Zipped
+        //    beside the staging folder, then moved to a name of its own: a file already saved is
+        //    the user's and is never replaced (an ordinary and an extended save in one minute
+        //    share the stamp), so a taken name gets `-2`, `-3` and so on. The move refuses an
+        //    existing file, so two saves at once cannot take one name either.
+        let zipped = staging.appendingPathComponent("\(name).zip")
         let status = await ProcessRun.run(
             "/usr/bin/ditto",
-            arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", root.path, archive.path],
+            arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", root.path, zipped.path],
             timeout: 30)
         guard status == 0 else { throw BundleError.zipFailed(status: status ?? -1) }
+        try? fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        var archive = destinationDirectory.appendingPathComponent("\(name).zip")
+        var attempt = 1
+        while true {
+            do {
+                try fm.moveItem(at: zipped, to: archive)
+                break
+            } catch where fm.fileExists(atPath: archive.path) && attempt < 1_000 {
+                attempt += 1
+                archive = destinationDirectory.appendingPathComponent("\(name)-\(attempt).zip")
+            } catch where fm.fileExists(atPath: archive.path) {
+                throw BundleError.noFreeName
+            }
+        }
 
         let size = (try? fm.attributesOfItem(atPath: archive.path)[.size] as? Int) ?? nil
         Logger.info("Diagnostics bundle written", component: .appLifecycle,
-                    metadata: ["name": "\(name).zip", "bytes": "\(size ?? 0)",
+                    metadata: ["name": archive.lastPathComponent, "bytes": "\(size ?? 0)",
                                "capture": "\(extended)",
                                "channel": facts.channel.rawValue])
         return archive

@@ -47,6 +47,21 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertFalse(files.contains { $0.hasSuffix(".db") || $0.hasSuffix(".jsonl") })
     }
 
+    /// An ordinary save, then an extended one in the same minute: each gets a file of its own,
+    /// and the first keeps what it had, no database in it.
+    func testTwoSavesInOneMinuteKeepBothArchives() async throws {
+        let ordinary = try await buildBundle(capture: false)
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await buildBundle(capture: true)
+        XCTAssertNotEqual(ordinary, extended)
+        XCTAssertEqual(extended.lastPathComponent,
+                       ordinary.deletingPathExtension().lastPathComponent + "-2.zip")
+        let first = relativePaths(under: try await unzip(ordinary))
+        let second = relativePaths(under: try await unzip(extended))
+        XCTAssertFalse(first.contains("kvotar.db"), "the ordinary archive was not replaced")
+        XCTAssertTrue(second.contains("kvotar.db"))
+    }
+
     func testAuthorizedArchiveAddsOnlySafetyFilteredExtendedPayloads() async throws {
         DiagnosticsCapture.setEnabled(true)
         let archive = try await buildBundle(capture: true)

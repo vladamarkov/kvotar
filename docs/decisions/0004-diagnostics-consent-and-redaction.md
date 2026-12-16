@@ -40,7 +40,9 @@ replies once kept email addresses and organisation ids; identity fields are now 
   without an expiry is treated as off.
 - Turning capture off, or its expiry passing, deletes the captured replies while the app runs; an
   expiry that passed while the app was closed is cleaned up at the next launch. A retention job also
-  deletes any older than 24 hours. A zip already saved is the user's and is never touched.
+  deletes any older than 24 hours. A zip already saved is the user's and is never touched: each
+  save takes a file name of its own (`-2`, `-3` after the minute's stamp when one is taken), so an
+  extended save never replaces an ordinary one.
 - Redaction (`DiagnosticsPayloadSanitizer`) accepts only the known quota, profile and credits
   endpoints and replaces any field whose name contains a token-, content- or identity-shaped
   fragment (`access_token`, `refresh_token`, `authorization`, `secret`, `prompt`, `transcript`,
