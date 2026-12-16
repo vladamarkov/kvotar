@@ -360,6 +360,38 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.action, .none(.pendingChange))
     }
 
+    /// Minutes after an upgrade, its hour still holds the old plan's answer: no comparison, and
+    /// the history does not restart. A clean answer for the old plan ends the hold; one for the
+    /// new plan opens the usual change.
+    func testTheFirstMinutesAfterAnUpgrade() async throws {
+        for exit in ["plus", "prolite"] {
+            let a = AccountKey(rawValue: "codex:synthetic-upgrade-\(exit)")
+            try await history(to: end, account: a)
+            for d in [45 * day, 59 * day] { try await weeklyRunOut(before: d, account: a) }
+            for m in [10.0, 15, 20] {
+                let at = end + m * minute
+                try await write(codex(five: L(5, end + 5 * hour), weekly: L(10, weeklyReset(at)), plan: "prolite",
+                                      account: a, at: at), at: at)
+            }
+            var found = try await check(a, asOf: end + 21 * minute)
+            XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2), exit)
+            XCTAssertEqual(found.action, .none(.pendingChange), exit)
+            XCTAssertEqual(found.plan.countingStart, time(0), exit)
+
+            let at = end + hour + 5 * minute
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(10, weeklyReset(at)), plan: exit,
+                                  account: a, at: at), at: at)
+            found = try await check(a, asOf: at + minute)
+            if exit == "plus" {
+                XCTAssertEqual(found.plan.pending, nil)
+                guard case .compare = found.action else { XCTFail("\(found.action)"); continue }
+            } else {
+                XCTAssertEqual(found.plan.pending?.field, .plan)
+                XCTAssertEqual(found.action, .none(.pendingChange))
+            }
+        }
+    }
+
     /// A Claude week still open, possibly tight, takes no place among the four but still
     /// withholds `This plan fits` and `held`.
     func testAPossibleMarkInTheOpenWeek() async throws {

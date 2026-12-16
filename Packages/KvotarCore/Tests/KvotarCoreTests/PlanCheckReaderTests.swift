@@ -235,6 +235,22 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.state.answer?.ended, true)
     }
 
+    /// An old gap that the moving cutoff turns into a confirmed change ends no later answer.
+    func testAnOldGapEndsNoLaterAnswer() async throws {
+        try await history(to: 101 * day, five: { t in
+            t > 7 * self.day + 2 * self.hour && t < 7 * self.day + 10 * self.hour ? nil : 5
+        })
+        try await flush()
+        held = []
+        try await reader.saveAnswer(.once, tool: .codex, account: codexKey, asOf: date(99 * day))
+        for asOf in [99 * day + minute, 100 * day + 6 * hour, 101 * day] {
+            let found = try await read(asOf: asOf)
+            XCTAssertEqual(found.answer, .once, "\(asOf / day)")
+            XCTAssertEqual(found.state.answer?.ended, false)
+            XCTAssertEqual(found.conclusion, .roomToSpare(.hadRoomButOnce))
+        }
+    }
+
     func testTheCostOfAFullRead() async throws {
         held = nil
         let from = end - 93 * day

@@ -113,13 +113,14 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     // MARK: Ending
 
     /// Ends what no longer holds at `asOf`: an answer after 30 days, or once a change was confirmed
-    /// after it was given (one it did not know of, where it was saved with those it knew); nothing else about the plan record ends the rest.
+    /// after it was given and not known to it (where it was saved with those it knew); nothing else about the plan record ends the rest.
     public func endingAnswer(asOf: Int, record: PlanOnRecord) -> PlanCheckState {
         var next = self
         if var answer, !answer.ended {
             let expired = asOf - answer.at >= PlanCheckRules.answerSeconds
+            // A change it knew of never ends it; any other only if confirmed after it.
             let changed = record.settled.contains { change in
-                if let known = answer.knownChanges { return !known.contains(change.key) }
+                if answer.knownChanges?.contains(change.key) == true { return false }
                 return (change.confirmedAt ?? change.since + PlanCheckRules.settleSeconds) > answer.at
             }
             if expired || changed {
