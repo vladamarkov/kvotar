@@ -73,6 +73,22 @@ final class PlanCheckStateTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .tightForYou)
     }
 
+    /// The answer ends at the change's confirmation, not 24 hours after its first answer: Plus,
+    /// then Pro 100 on day 1, not confirmed until day 3; `Often` given on day 2 ends.
+    func testAnAnswerBeforeTheConfirmationEnds() async throws {
+        try await history(to: 40 * day)
+        try await write(codex(five: L(5, 41 * day + 5 * hour), weekly: L(10, weeklyReset(41 * day)),
+                              plan: "prolite", at: 41 * day), at: 41 * day)
+        try await history(from: 43 * day, to: end, plan: "prolite")
+        let given = time(42 * day + hour)
+        let found = try await check(state: .init(answer: .init(.often, at: given)))
+        let change = try XCTUnwrap(found.plan.settled.first { $0.field == .plan })
+        XCTAssertEqual(change.since, time(41 * day))
+        XCTAssertEqual(change.confirmedAt, time(43 * day))
+        XCTAssertNil(found.answer)
+        XCTAssertNotEqual(found.conclusion, .tightForYou)
+    }
+
     /// A block with no known reset is proven only while its last reading is 10 minutes old.
     func testABlockWithAnUnknownResetAfter600Seconds() async throws {
         try await history(to: end)

@@ -13,7 +13,8 @@ import Foundation
 ///   time and has a usable point: the high bound, for a peak and for a sum.
 ///
 /// Only runs that count on the plan on record are read: after counting starts, before a pending
-/// change, and not in a disputed hour.
+/// change, and not in a disputed hour; a model's limit also only after its own start and before
+/// its own open change.
 public struct LimitWeeks: Sendable, Equatable {
 
     /// One end of one run, for one limit.
@@ -204,7 +205,7 @@ public struct LimitWeeks: Sendable, Equatable {
             var here = Set<PlanCheckLimit>()
             for limit in run.limits {
                 let id = PlanCheckLimit(limit)
-                guard here.insert(id).inserted else { continue }
+                guard record.counts(run.firstAt, limit: id), here.insert(id).inserted else { continue }
                 if pointsOf[id] == nil { order.append(id) }
                 pointsOf[id, default: []].append(Point(
                     at: run.firstAt, percent: limit.first.percent, reset: limit.first.reset,

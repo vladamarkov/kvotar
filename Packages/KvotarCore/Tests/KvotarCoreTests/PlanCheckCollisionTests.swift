@@ -258,4 +258,60 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         found = try await check(other)
         XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
     }
+
+    /// A weekly hit while the 5-hour limit has been gone for six hours: the change is open, so
+    /// the hit does not make rule 3; the block stands, and nothing is suggested.
+    func testAHitWhileALimitChangeIsOpen() async throws {
+        try await history(to: end - 6 * hour)
+        try await weeklyRunOut(before: deadline(week: 2))
+        try await poll(from: end - 5 * hour, to: end, every: 30 * minute) { t in
+            self.codex(weekly: L(t >= end - self.hour ? 100 : 50, self.weeklyReset(end)), at: t)
+        }
+        let found = try await check()
+        XCTAssertEqual(found.plan.pending?.field, .limits)
+        XCTAssertEqual(found.conclusion, .blocking)
+        XCTAssertEqual(found.block?.holding, [PlanCheckLimit(slot: "secondary", seconds: 604_800)])
+        XCTAssertEqual(found.action, .none(.pendingChange))
+    }
+
+    /// A model full before days 52 and 59, then gone from every reading through day 63: that
+    /// model starts again, so its old run-outs make no rule 5.
+    func testAModelGoneForDaysMakesNoRule5() async throws {
+        try await history(to: end, models: { t in
+            t < 59 * self.day ? [M(key: "m1", used: 10, reset: self.weeklyReset(t))] : []
+        })
+        for d in [52.0, 59] {
+            let at = d * day - hour
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(10, d * day),
+                                  models: [M(key: "m1", used: 100, reset: d * day)], at: at), at: at)
+        }
+        let found = try await check()
+        XCTAssertNotEqual(found.conclusion.rule, 5)
+        XCTAssertNotEqual(found.conclusion.rule, 12)
+    }
+
+    /// A model's limit gone for six hours: its run-outs still make rule 5, with nothing
+    /// suggested; on a quiet account, no claim that the plan fits.
+    func testAModelChangeOpenForSixHours() async throws {
+        let gone = { (t: TimeInterval) in t > self.end - 6 * self.hour }
+        try await history(to: end, models: { t in
+            gone(t) ? [] : [M(key: "m1", used: 10, reset: self.weeklyReset(t))]
+        })
+        for d in [deadline(week: 0), deadline(week: 1)] {
+            let at = d - hour
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(10, d),
+                                  models: [M(key: "m1", used: 100, reset: d)], at: at), at: at)
+        }
+        var found = try await check()
+        XCTAssertEqual(found.conclusion, .modelKeepsRunningOut(model: "m1", weeks: 2))
+        XCTAssertEqual(found.action, .none(.pendingChange))
+
+        let quiet = AccountKey(rawValue: "codex:synthetic-model-open")
+        try await history(to: end, account: quiet, models: { t in
+            gone(t) ? [] : [M(key: "m1", used: 10, reset: self.weeklyReset(t))]
+        })
+        found = try await check(quiet)
+        XCTAssertFalse(found.plan.modelPending.isEmpty)
+        XCTAssertEqual(found.conclusion, .noPattern(seen: []))
+    }
 }

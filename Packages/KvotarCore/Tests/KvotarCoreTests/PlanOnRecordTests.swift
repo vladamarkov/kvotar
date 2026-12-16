@@ -108,6 +108,68 @@ final class PlanOnRecordTests: PlanCheckTestCase {
         XCTAssertNil(bare.price)
     }
 
+    /// A profile that says neither Pro nor Max, beside a credential that says Pro: the hour is
+    /// disputed, so nothing is priced or suggested from it.
+    func testFalseFlagsRuleOutTheirRows() async throws {
+        try await write(claude(profile: profile(pro: false, max: false, readAt: 0),
+                               credential: "pro", at: 0), at: 0)
+        let found = try await record(.claude, asOf: 60)
+        XCTAssertEqual(found.disputedHours, [PlanOnRecord.hour(t0)])
+        XCTAssertNil(found.identity)
+        XCTAssertNil(found.price)
+    }
+
+    /// A word no row knows, read in the hour a profile names Pro, stands for Pro, also in the
+    /// hour before the profile came: the credential repeated alone later does not displace it.
+    /// The same for a Team seat.
+    func testAnUnfamiliarWordBesideARowStandsForIt() async throws {
+        let at = 2 * hour
+        for (name, word, profile, rows) in [
+            ("pro", "claude_pro_monthly", profile(pro: true, max: false, readAt: at), ["claude-pro"]),
+            ("team", "team", profile(pro: false, max: false, organizationType: "claude_team", readAt: at),
+             ["claude-team-premium", "claude-team-standard"]),
+        ] {
+            let account = AccountKey(rawValue: "claude:synthetic-\(name)")
+            try await write(claude(credential: word, account: account, at: 0), at: 0)
+            try await write(claude(profile: profile, credential: word, account: account, at: at), at: at)
+            try await poll(from: 3 * hour, to: 3 * day, every: 3 * hour) {
+                self.claude(profile: profile, credential: word, account: account, at: $0)
+            }
+            let found = PlanOnRecord.read(runs: try await runs(.claude, account), tool: .claude,
+                                          table: table, asOf: date(3 * day))
+            XCTAssertEqual(found.identity, .rows(rows), name)
+            XCTAssertNil(found.pending, name)
+            XCTAssertTrue(found.settled.isEmpty, name)
+            XCTAssertEqual(found.payer, name == "pro" ? .developer : .company, name)
+            if name == "pro" { XCTAssertEqual(found.price?.amount, "20") }
+        }
+    }
+
+    /// A word no row knows, never read beside a row, does not displace the plan the table
+    /// identifies.
+    func testAnUnfamiliarWordNeverDisplacesAnIdentifiedPlan() async throws {
+        try await write(codex(five: L(10, 5 * hour), plan: "plus", at: 0), at: 0)
+        try await poll(from: day, to: 3 * day, every: 6 * hour) {
+            self.codex(five: L(10, $0 + 5 * self.hour), plan: "plus_new_name", at: $0)
+        }
+        let found = try await record(.codex, asOf: 3 * day)
+        XCTAssertEqual(found.identity, .rows(["codex-plus"]))
+        XCTAssertNil(found.pending)
+        XCTAssertTrue(found.settled.isEmpty)
+    }
+
+    /// Two names in one catch-all row are two plans: `business` to `enterprise` for a day settles.
+    func testTwoNamesInOneRowAreTwoPlans() async throws {
+        try await write(codex(five: L(10, 5 * hour), plan: "business", at: 0), at: 0)
+        try await write(codex(five: L(10, 5 * hour), plan: "enterprise", at: day), at: day)
+        try await write(codex(five: L(10, 5 * hour), plan: "enterprise", at: 2 * day), at: 2 * day)
+        let found = try await record(.codex, asOf: 2 * day)
+        XCTAssertEqual(found.identity, .rows(["codex-workspace"]))
+        XCTAssertEqual(found.name, "enterprise")
+        XCTAssertEqual(found.settled, [.init(field: .plan, since: time(day), confirmedAt: time(2 * day))])
+        XCTAssertEqual(found.countingStart, time(day))
+    }
+
     // MARK: Changes
 
     func testTheAppServerThenTheWebOnlyChangeNothing() async throws {
@@ -141,7 +203,7 @@ final class PlanOnRecordTests: PlanCheckTestCase {
         found = try await record(.codex, asOf: 2 * day)
         XCTAssertEqual(found.identity, .rows(["codex-pro-200"]))
         XCTAssertNil(found.pending)
-        XCTAssertEqual(found.settled, [.init(field: .plan, since: time(day))])
+        XCTAssertEqual(found.settled, [.init(field: .plan, since: time(day), confirmedAt: time(2 * day))])
         XCTAssertEqual(found.countingStart, time(day), "counting starts at the first changed answer")
         XCTAssertEqual(found.price?.amount, "200")
     }
@@ -194,7 +256,8 @@ final class PlanOnRecordTests: PlanCheckTestCase {
                                credential: "max", at: 2 * day + 2 * hour), at: 2 * day + 2 * hour)
         found = try await record(.claude, asOf: 2 * day + 2 * hour)
         XCTAssertEqual(found.tier, "tier_b")
-        XCTAssertEqual(found.settled, [.init(field: .tier, since: time(day))])
+        XCTAssertEqual(found.settled, [.init(field: .tier, since: time(day),
+                                             confirmedAt: time(2 * day + 2 * hour))])
         XCTAssertEqual(found.countingStart, time(day))
     }
 
@@ -283,5 +346,49 @@ final class PlanOnRecordTests: PlanCheckTestCase {
         XCTAssertEqual(found.countingStart, t0)
         XCTAssertEqual(found.accountLimits.count, 1)
         XCTAssertTrue(found.settled.isEmpty)
+        let model = PlanCheckLimit(slot: "secondary", model: "m1", seconds: 604_800)
+        XCTAssertEqual(found.modelStarts, [model: time(hour)], "the model starts when it came")
+    }
+
+    /// A limit gone for six hours is a change not yet settled: from its first reading nothing
+    /// counts, until it is back or a day has passed.
+    func testALimitGoneForSixHoursIsPending() async throws {
+        try await write(codex(five: L(10, 5 * hour), weekly: L(10, 6 * day), at: 0), at: 0)
+        try await poll(from: hour, to: 6 * hour, every: hour) {
+            self.codex(weekly: L(10, 6 * self.day), at: $0)
+        }
+        var found = try await record(.codex, asOf: 6 * hour)
+        XCTAssertEqual(found.pending, .init(field: .limits, since: time(hour)))
+        XCTAssertFalse(found.counts(time(2 * hour)))
+        try await write(codex(five: L(10, 12 * hour), weekly: L(10, 6 * day), at: 7 * hour), at: 7 * hour)
+        found = try await record(.codex, asOf: 7 * hour)
+        XCTAssertNil(found.pending, "back: the change is cancelled")
+        XCTAssertTrue(found.counts(time(2 * hour)))
+    }
+
+    /// A model's limit gone from every reading the account sent: open for six hours, settled
+    /// after a day, and then that model alone starts again.
+    func testAModelGoneRestartsThatModelOnly() async throws {
+        let model = PlanCheckLimit(slot: "secondary", model: "m1", seconds: 604_800)
+        try await poll(from: 0, to: 2 * day, every: 4 * hour) {
+            self.codex(weekly: L(10, 6 * self.day), models: [M(key: "m1", used: 5, reset: 6 * self.day)],
+                       at: $0)
+        }
+        try await poll(from: 2 * day + hour, to: 2 * day + 6 * hour, every: hour) {
+            self.codex(weekly: L(10, 6 * self.day), at: $0)
+        }
+        var found = try await record(.codex, asOf: 2 * day + 6 * hour)
+        XCTAssertEqual(found.modelPending, [model: time(2 * day + hour)])
+        XCTAssertNil(found.pending, "the account goes on")
+        XCTAssertFalse(found.counts(time(day), limit: model) && found.modelPending.isEmpty)
+        try await poll(from: 2 * day + 10 * hour, to: 4 * day, every: 4 * hour) {
+            self.codex(weekly: L(10, 6 * self.day), at: $0)
+        }
+        found = try await record(.codex, asOf: 4 * day)
+        XCTAssertTrue(found.modelPending.isEmpty)
+        XCTAssertEqual(found.modelStarts, [model: time(2 * day + hour)])
+        XCTAssertFalse(found.counts(time(day), limit: model), "its old readings no longer count")
+        XCTAssertTrue(found.counts(time(day)))
+        XCTAssertEqual(found.countingStart, t0)
     }
 }

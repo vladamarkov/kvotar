@@ -51,14 +51,21 @@ public struct PlanCheckLimit: Hashable, Sendable, Comparable {
 ///
 /// - **Votes are answers, by the hour each came back.** A profile reused from memory keeps the
 ///   time its answer came back, so it votes only in that hour.
-/// - **All fields an answer sent must fit a row together.** Answers in one hour that fit no common
-///   row make a disputed hour: its readings are left out. An unfamiliar value is no dispute.
+/// - **One hour's answers are read together.** The rows each names must share one row, less any
+///   row an explicit false flag rules out; otherwise the hour is disputed and its readings are
+///   left out. An unfamiliar word read in an hour that names rows stands for those rows wherever
+///   it appears, unless two hours tie it to different rows.
+/// - **An unfamiliar word never displaces a plan the table identifies,** nor cancels a change to
+///   one.
+/// - **The plan is its rows and its name:** two names in one catch-all row are two plans.
 /// - **A change is measured against the last settled value,** and settles after two answers that
 ///   both hold the changed value, at least 24 hours apart. Counting then starts at the first of
-///   them. Until then the new readings are left out. An answer with the settled value cancels it.
+///   them; what was said before it ends at the second. Until then the new readings are left out.
+///   An answer with the settled value cancels it.
 /// - **The account's limits are known by width.** One gone from, or new in, every reading with a
-///   window for 24 hours restarts the count. A model's limit restarts only that model, which its
-///   own readings do by themselves.
+///   window for 24 hours restarts the count; until then the readings from its first are left out.
+///   A model's limit, gone from or new in every reading the account sent, restarts that model
+///   only, and is left out while its change is open.
 public struct PlanOnRecord: Sendable, Equatable {
 
     /// What an answer, or an hour, says the plan is.
@@ -67,14 +74,26 @@ public struct PlanOnRecord: Sendable, Equatable {
         case rows([String])
         /// No row knows the value: the provider's own word.
         case unfamiliar(String)
+    }
+
+    /// The plan as the record compares it: its identity and the provider's name for it.
+    struct Plan: Equatable {
+        let identity: Identity
+        let name: String?
 
         /// The same plan, as far as both say.
-        public func isCompatible(with other: Identity) -> Bool {
-            switch (self, other) {
+        func isCompatible(with other: Plan) -> Bool {
+            if let a = name, let b = other.name, a != b { return false }
+            switch (identity, other.identity) {
             case let (.rows(a), .rows(b)): return !Set(a).isDisjoint(with: b)
             case let (.unfamiliar(a), .unfamiliar(b)): return a == b
             default: return false
             }
+        }
+
+        var isIdentified: Bool {
+            if case .rows = identity { return true }
+            return false
         }
     }
 
@@ -85,11 +104,23 @@ public struct PlanOnRecord: Sendable, Equatable {
     /// A change of one field: settled, or pending since its first answer.
     public struct Change: Sendable, Equatable {
         public let field: Field
-        /// Unix seconds: the first answer, or reading, that held the new value.
+        /// Unix seconds: the first answer, or reading, that held the new value. Counting starts
+        /// here.
         public let since: Int
+        /// Unix seconds: the answer, or reading, that settled it; nil while pending. What the
+        /// developer said before it no longer holds.
+        public let confirmedAt: Int?
+
+        public init(field: Field, since: Int, confirmedAt: Int? = nil) {
+            self.field = field
+            self.since = since
+            self.confirmedAt = confirmedAt
+        }
     }
 
     public let identity: Identity?
+    /// The provider's name for the settled plan: Codex's plan type, Claude's subscription type.
+    public let name: String?
     /// The rows that fit, in the table's order. Empty without a table or an answer.
     public let rows: [PlanTable.Row]
     /// The provider's own plan word, from the latest answer that sent one.
@@ -116,6 +147,10 @@ public struct PlanOnRecord: Sendable, Equatable {
     public let disputedHours: Set<Int>
     /// The account limits on record (models left out).
     public let accountLimits: Set<PlanCheckLimit>
+    /// Unix seconds: where a model's limit starts counting, after it settled new or gone.
+    public let modelStarts: [PlanCheckLimit: Int]
+    /// Unix seconds: a model limit's open change: from it, nothing of that model counts.
+    public let modelPending: [PlanCheckLimit: Int]
 
     /// The one row that fits, if exactly one does.
     public var row: PlanTable.Row? { rows.count == 1 ? rows[0] : nil }
@@ -130,6 +165,15 @@ public struct PlanOnRecord: Sendable, Equatable {
         return !isDisputed(time)
     }
 
+    /// Whether `limit`'s reading at `time` counts: on the plan, and for a model's limit, after
+    /// its own start and before its open change.
+    public func counts(_ time: Int, limit: PlanCheckLimit) -> Bool {
+        guard counts(time) else { return false }
+        if let start = modelStarts[limit], time < start { return false }
+        if let since = modelPending[limit], time >= since { return false }
+        return true
+    }
+
     static func hour(_ time: Int) -> Int { Int((Double(time) / 3_600).rounded(.down)) }
 
     // MARK: - Reading the runs
@@ -141,13 +185,18 @@ public struct PlanOnRecord: Sendable, Equatable {
         let fields: ReadingRun.Plan.Fields
     }
 
-    enum Vote: Equatable {
-        case rows(Set<String>)
-        case unfamiliar(String)
-        /// The answer's own fields name rows that no single row holds together.
-        case contradictory
-        /// No plan field that names a plan.
-        case nothing
+    /// What one answer says.
+    struct Vote: Equatable {
+        /// The rows it names; nil when it names none.
+        var rows: Set<String>?
+        /// Rows an explicit false flag rules out.
+        var excluded: Set<String> = []
+        /// Its own fields name rows that no single row holds together.
+        var contradictory = false
+        /// The provider's name for the plan, as sent.
+        var name: String?
+        /// The provider's own word, where no row knows the answer.
+        var unfamiliar: String?
     }
 
     /// The plan on record from one account's runs, in id order, up to `asOf`.
@@ -166,36 +215,45 @@ public struct PlanOnRecord: Sendable, Equatable {
             }
         }
         answers.sort { ($0.at, $0.source) < ($1.at, $1.source) }
-
         let votes = answers.map { vote(source: $0.source, fields: $0.fields, tool: tool, table: table) }
-        // Hours whose answers fit no common plan.
+
+        // Each hour read together: the rows its answers share, less what a false flag rules out.
         var byHour: [Int: [Vote]] = [:]
         for (answer, v) in zip(answers, votes) { byHour[hour(answer.at), default: []].append(v) }
         var disputed = Set<Int>()
+        var hourRows: [Int: Set<String>] = [:]
         for (h, hourVotes) in byHour {
-            if hourVotes.contains(.contradictory) { disputed.insert(h); continue }
-            let rowSets = hourVotes.compactMap { v -> Set<String>? in
-                if case .rows(let r) = v { return r }
-                return nil
-            }
-            if let first = rowSets.first,
-               rowSets.dropFirst().reduce(first, { $0.intersection($1) }).isEmpty {
-                disputed.insert(h)
-            }
+            if hourVotes.contains(where: \.contradictory) { disputed.insert(h); continue }
+            let named = hourVotes.compactMap(\.rows)
+            guard let first = named.first else { continue }
+            let excluded = hourVotes.reduce(into: Set<String>()) { $0.formUnion($1.excluded) }
+            let shared = named.dropFirst().reduce(first) { $0.intersection($1) }.subtracting(excluded)
+            if shared.isEmpty { disputed.insert(h) } else { hourRows[h] = shared }
         }
+        // An unfamiliar word read in an hour that names rows stands for them, unless two hours
+        // tie it to different rows.
+        var wordRows: [String: Set<String>] = [:]
+        var tiedTwice = Set<String>()
+        for (answer, v) in zip(answers, votes) {
+            guard let word = v.unfamiliar, let rows = hourRows[hour(answer.at)] else { continue }
+            if let known = wordRows[word], known != rows { tiedTwice.insert(word) }
+            wordRows[word] = rows
+        }
+        for word in tiedTwice { wordRows[word] = nil }
 
         let firstOwn = (runs.map(\.firstAt) + [firstOwnReading].compactMap { $0 }).min()
-        var plan = Settling<Identity>(compatible: { $0.isCompatible(with: $1) })
+        var plan = Settling<Plan>(compatible: { $0.isCompatible(with: $1) },
+                                  displaces: { new, old in new.isIdentified || !old.isIdentified })
         var tier = Settling<String>(compatible: ==)
         var seat = Settling<String>(compatible: ==)
         var tierAt: Int?
         var word: String?
         for (answer, v) in zip(answers, votes) where !disputed.contains(hour(answer.at)) {
             if let w = answer.fields.word { word = w }
-            switch v {
-            case .rows(let r): plan.take(.rows(r.sorted()), at: answer.at)
-            case .unfamiliar(let label): plan.take(.unfamiliar(label), at: answer.at)
-            case .contradictory, .nothing: break
+            if let rows = hourRows[hour(answer.at)] ?? v.unfamiliar.flatMap({ wordRows[$0] }) {
+                plan.take(Plan(identity: .rows(rows.sorted()), name: v.name), at: answer.at)
+            } else if let label = v.unfamiliar {
+                plan.take(Plan(identity: .unfamiliar(label), name: v.name), at: answer.at)
             }
             if let t = answer.fields.tier {
                 tier.take(t, at: answer.at)
@@ -205,50 +263,32 @@ public struct PlanOnRecord: Sendable, Equatable {
         }
 
         // The account's limits, by width, from every run with a window that is not in a disputed
-        // hour.
-        var limitSet: Set<PlanCheckLimit>?
-        var gone: [PlanCheckLimit: Int] = [:]
-        var new: [PlanCheckLimit: Int] = [:]
-        var limitChanges: [Int] = []
+        // hour; a model's from every such run.
+        var account = LimitSet()
+        var models = LimitSet()
         for run in runs where !disputed.contains(hour(run.firstAt)) {
-            let here = Set(run.limits.filter { !$0.isModel }.map(PlanCheckLimit.init))
-            guard !here.isEmpty else { continue }
-            guard var current = limitSet else { limitSet = here; continue }
-            for limit in current {
-                if here.contains(limit) { gone[limit] = nil } else if gone[limit] == nil {
-                    gone[limit] = run.firstAt
-                }
-            }
-            for limit in here where !current.contains(limit) && new[limit] == nil {
-                new[limit] = run.firstAt
-            }
-            for limit in new.keys where !here.contains(limit) { new[limit] = nil }
-            // A difference that held in every reading for 24 hours settles.
-            for (limit, since) in gone where run.lastAt - since >= PlanCheckRules.settleSeconds {
-                current.remove(limit)
-                gone[limit] = nil
-                limitChanges.append(since)
-            }
-            for (limit, since) in new where run.lastAt - since >= PlanCheckRules.settleSeconds {
-                current.insert(limit)
-                new[limit] = nil
-                limitChanges.append(since)
-            }
-            limitSet = current
+            let here = Set(run.limits.map(PlanCheckLimit.init))
+            let own = here.filter(\.isAccount)
+            guard !own.isEmpty else { continue }
+            account.observe(own, firstAt: run.firstAt, lastAt: run.lastAt)
+            models.observe(here.subtracting(own), firstAt: run.firstAt, lastAt: run.lastAt)
         }
+        var modelStarts: [PlanCheckLimit: Int] = [:]
+        for change in models.settled { modelStarts[change.limit] = change.since }
 
         var settled: [Change] = []
-        settled += plan.settledAt.map { Change(field: .plan, since: $0) }
-        settled += tier.settledAt.map { Change(field: .tier, since: $0) }
-        settled += seat.settledAt.map { Change(field: .seat, since: $0) }
-        settled += limitChanges.map { Change(field: .limits, since: $0) }
+        settled += plan.settled.map { Change(field: .plan, since: $0.since, confirmedAt: $0.at) }
+        settled += tier.settled.map { Change(field: .tier, since: $0.since, confirmedAt: $0.at) }
+        settled += seat.settled.map { Change(field: .seat, since: $0.since, confirmedAt: $0.at) }
+        settled += account.settled.map { Change(field: .limits, since: $0.since, confirmedAt: $0.at) }
         settled.sort { ($0.since, $0.field.rawValue) < ($1.since, $1.field.rawValue) }
         let pendings: [Change] = [
             plan.pendingSince.map { Change(field: .plan, since: $0) },
             tier.pendingSince.map { Change(field: .tier, since: $0) },
             seat.pendingSince.map { Change(field: .seat, since: $0) },
+            account.pending.values.min().map { Change(field: .limits, since: $0) },
         ].compactMap { $0 }
-        let pending = pendings.min { $0.since < $1.since }
+        let pending = pendings.min { ($0.since, $0.field.rawValue) < ($1.since, $1.field.rawValue) }
 
         var countingStart = firstOwn
         if let last = settled.last?.since, let start = countingStart {
@@ -257,10 +297,10 @@ public struct PlanOnRecord: Sendable, Equatable {
 
         // A tier read before the plan last changed no longer describes it.
         var settledTier = tier.value
-        if let changed = plan.settledAt.last, let at = tierAt, at < changed { settledTier = nil }
+        if let changed = plan.settled.last?.since, let at = tierAt, at < changed { settledTier = nil }
 
         let rows: [PlanTable.Row]
-        if case .rows(let ids)? = plan.value, let table {
+        if case .rows(let ids)? = plan.value?.identity, let table {
             rows = table.plans.filter { ids.contains($0.id) }
         } else {
             rows = []
@@ -276,22 +316,31 @@ public struct PlanOnRecord: Sendable, Equatable {
         let payers = Set(rows.map(\.payer))
         let choosers = Set(rows.map(\.chosenBy))
         return PlanOnRecord(
-            identity: plan.value, rows: rows, providerWord: word, tier: settledTier,
-            seat: seat.value, price: price,
+            identity: plan.value?.identity, name: plan.value?.name, rows: rows, providerWord: word,
+            tier: settledTier, seat: seat.value, price: price,
             payer: payers.count == 1 ? payers.first! : .unknown,
             chosenBy: choosers.count == 1 ? choosers.first! : .unknown,
             firstOwnReading: firstOwn, countingStart: countingStart, pending: pending,
-            settled: settled, disputedHours: disputed, accountLimits: limitSet ?? [])
+            settled: settled, disputedHours: disputed, accountLimits: account.current ?? [],
+            modelStarts: modelStarts, modelPending: models.pending)
     }
 
     /// One field's settled value and its pending change.
     struct Settling<Value: Equatable> {
         let compatible: (Value, Value) -> Bool
+        /// Whether a new value may displace the settled one: an unfamiliar word never displaces
+        /// an identified plan, nor cancels a change to one.
+        let displaces: (Value, Value) -> Bool
         private(set) var value: Value?
         private var pending: (value: Value, since: Int)?
-        private(set) var settledAt: [Int] = []
+        /// Each settled change: its first answer and the answer that settled it.
+        private(set) var settled: [(since: Int, at: Int)] = []
 
-        init(compatible: @escaping (Value, Value) -> Bool) { self.compatible = compatible }
+        init(compatible: @escaping (Value, Value) -> Bool,
+             displaces: @escaping (Value, Value) -> Bool = { _, _ in true }) {
+            self.compatible = compatible
+            self.displaces = displaces
+        }
 
         var pendingSince: Int? { pending?.since }
 
@@ -302,15 +351,53 @@ public struct PlanOnRecord: Sendable, Equatable {
                 pending = nil
                 return
             }
+            guard displaces(answer, current) else { return }
             if let p = pending, compatible(p.value, answer) {
                 if at - p.since >= PlanCheckRules.settleSeconds {
                     value = p.value
-                    settledAt.append(p.since)
+                    settled.append((p.since, at))
                     pending = nil
                 }
+            } else if let p = pending, !displaces(answer, p.value) {
+                return
             } else {
                 pending = (answer, at)
             }
+        }
+    }
+
+    /// A set of limits, each gone from or new in every reading for 24 hours settling.
+    struct LimitSet {
+        private(set) var current: Set<PlanCheckLimit>?
+        private var gone: [PlanCheckLimit: Int] = [:]
+        private var new: [PlanCheckLimit: Int] = [:]
+        private(set) var settled: [(limit: PlanCheckLimit, since: Int, at: Int)] = []
+
+        /// Each limit's open change: since its first reading.
+        var pending: [PlanCheckLimit: Int] { gone.merging(new) { min($0, $1) } }
+
+        mutating func observe(_ here: Set<PlanCheckLimit>, firstAt: Int, lastAt: Int) {
+            guard var now = current else { current = here; return }
+            for limit in now {
+                if here.contains(limit) { gone[limit] = nil } else if gone[limit] == nil {
+                    gone[limit] = firstAt
+                }
+            }
+            for limit in here where !now.contains(limit) && new[limit] == nil { new[limit] = firstAt }
+            for limit in new.keys where !here.contains(limit) { new[limit] = nil }
+            // A difference that held in every reading for 24 hours settles.
+            for (limit, since) in gone where lastAt - since >= PlanCheckRules.settleSeconds {
+                now.remove(limit)
+                gone[limit] = nil
+                settled.append((limit, since, lastAt))
+            }
+            for (limit, since) in new where lastAt - since >= PlanCheckRules.settleSeconds {
+                now.insert(limit)
+                new[limit] = nil
+                settled.append((limit, since, lastAt))
+            }
+            settled.sort { ($0.since, $0.limit) < ($1.since, $1.limit) }
+            current = now
         }
     }
 
@@ -349,17 +436,31 @@ public struct PlanOnRecord: Sendable, Equatable {
                      table: PlanTable?) -> Vote {
         let facts = facts(source: source, fields: fields)
         let fallback = label(source: source, fields: fields)
-        guard let table else { return fallback.map(Vote.unfamiliar) ?? .nothing }
+        var vote = Vote(name: fields.word)
+        guard let table else {
+            vote.unfamiliar = fallback
+            return vote
+        }
         let rows = table.plans.filter { $0.tool == tool.rawValue }
+        // A flag sent false rules out every row named by that flag being true.
+        vote.excluded = Set(rows.filter { row in
+            facts.contains { key, value in
+                value == .flag(false) && row.match.contains { $0[key] == .flag(true) }
+            }
+        }.map(\.id))
         // The values some row names a plan by; any other value is unfamiliar and decides nothing.
         let known = facts.filter { key, value in
             rows.contains { row in row.match.contains { $0[key] == value } }
         }
-        guard !known.isEmpty else { return fallback.map(Vote.unfamiliar) ?? .nothing }
+        guard !known.isEmpty else {
+            vote.unfamiliar = fallback
+            return vote
+        }
         let fits = rows.filter { row in
             row.match.contains { set in set.allSatisfy { facts[$0.key] == $0.value } }
                 && known.allSatisfy { key, value in row.match.contains { $0[key] == value } }
         }
-        return fits.isEmpty ? .contradictory : .rows(Set(fits.map(\.id)))
+        if fits.isEmpty { vote.contradictory = true } else { vote.rows = Set(fits.map(\.id)) }
+        return vote
     }
 }

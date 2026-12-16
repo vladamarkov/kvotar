@@ -246,8 +246,13 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
 
         // Blocked now by that monthly limit, the developer paying: options while blocked.
         let blocked = account("admin-blocked")
-        try await history(to: end, plan: "business", account: blocked)
         let reset = offset(4, 1)
+        try await poll(from: 0, to: end, every: 4 * hour) { at in
+            let limit = MonthlyLimit(limitAmount: 1_000, usedAmount: 500, remainingPercent: 50,
+                                     resetsAt: self.base + reset)
+            return self.codex(five: L(5, at + 5 * self.hour), weekly: L(10, self.weeklyReset(at)),
+                              plan: "business", account: blocked, monthly: limit, at: at)
+        }
         var t = end + hour
         while t <= end + hour + 30 * minute {
             let limit = MonthlyLimit(limitAmount: 1_000, usedAmount: 1_000, remainingPercent: 0,
@@ -260,6 +265,24 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .blocking)
         XCTAssertEqual(found.action, .request(.init(asks: [.optionsUntilReset], amount: nil,
                                                     noAmount: nil, assumedAlone: false)))
+
+        // A monthly limit seen for the first time in the block is a change not yet settled: the
+        // block stands, and nothing is suggested.
+        let new = account("admin-new-limit")
+        try await history(to: end, plan: "business", account: new)
+        t = end + hour
+        while t <= end + hour + 30 * minute {
+            let limit = MonthlyLimit(limitAmount: 1_000, usedAmount: 1_000, remainingPercent: 0,
+                                     resetsAt: base + reset)
+            try await write(codex(five: L(20, end + 5 * hour), weekly: L(30, 66 * day), plan: "business",
+                                  account: new, monthly: limit, at: t), at: t)
+            t += 5 * minute
+        }
+        found = try await check(new, asOf: end + hour + 30 * minute, payer: .developer)
+        XCTAssertEqual(found.conclusion, .blocking)
+        XCTAssertEqual(found.block?.holding.contains(where: \.isMonthly), true)
+        XCTAssertEqual(found.plan.pending?.field, .limits)
+        XCTAssertEqual(found.action, .none(.pendingChange))
     }
 
     /// The credits an organization manages, at their cap while blocked: which credit limit

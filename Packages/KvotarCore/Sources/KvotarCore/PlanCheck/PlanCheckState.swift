@@ -23,7 +23,8 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     }
 
     /// A monthly price the developer entered, for the plan it was entered for: the rows that fit
-    /// then, or the provider's word where no row did. Never used for another plan.
+    /// then, and the plan's name, or the provider's word where no row did. Never used for another
+    /// plan.
     public struct EnteredPrice: Sendable, Equatable, Codable {
         public var amount: String
         public var currency: String
@@ -41,10 +42,14 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
 
         public var value: Decimal? { Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX")) }
 
-        /// The plan on record is the one the price was entered for.
+        /// The plan on record is the one the price was entered for: the same rows and, where
+        /// both have one, the same name.
         public func belongs(to record: PlanOnRecord) -> Bool {
             switch record.identity {
-            case .rows(let ids)?: return ids.sorted() == rows
+            case .rows(let ids)?:
+                guard ids.sorted() == rows else { return false }
+                if let word, let name = record.name { return word == name }
+                return true
             case .unfamiliar(let w)?: return rows.isEmpty && w == word
             case nil: return false
             }
@@ -102,13 +107,15 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
 
     // MARK: Ending
 
-    /// Ends what no longer holds at `asOf`: an answer after 30 days or once a plan change that
-    /// settled after it; nothing else about the plan record ends the rest.
+    /// Ends what no longer holds at `asOf`: an answer after 30 days, or once a change was confirmed
+    /// after it was given; nothing else about the plan record ends the rest.
     public func endingAnswer(asOf: Int, record: PlanOnRecord) -> PlanCheckState {
         var next = self
         if var answer, !answer.ended {
             let expired = asOf - answer.at >= PlanCheckRules.answerSeconds
-            let changed = record.settled.contains { $0.since + PlanCheckRules.settleSeconds > answer.at }
+            let changed = record.settled.contains {
+                ($0.confirmedAt ?? $0.since + PlanCheckRules.settleSeconds) > answer.at
+            }
             if expired || changed {
                 answer.ended = true
                 next.answer = answer

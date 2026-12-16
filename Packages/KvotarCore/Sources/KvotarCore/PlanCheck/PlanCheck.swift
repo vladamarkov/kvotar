@@ -464,7 +464,9 @@ public enum PlanCheck {
                     return .oneLongInterruption(seconds: seconds)
                 }
             }
-            if let room = roomToSpare() { return .roomToSpare(room) }
+            // A model's limit changing: no claim that the plan fits until it settles.
+            let settledLimits = record.modelPending.isEmpty
+            if settledLimits, let room = roomToSpare() { return .roomToSpare(room) }
 
             let quiet = countedStops.isEmpty && block == nil
             let weeklyHit = weeklyRecent.contains { $0.mark == .ranOut || $0.mark == .rescued }
@@ -478,8 +480,8 @@ public enum PlanCheck {
             }
 
             let tight = weeklyRecent.filter { $0.mark == .tight }.count
-            if quiet, tight > 0, !weeklyHit, !anyRunOut, !anyPossible, onCredits.isEmpty,
-               !monthlyReachedRecently {
+            if quiet, settledLimits, tight > 0, !weeklyHit, !anyRunOut, !anyPossible,
+               onCredits.isEmpty, !monthlyReachedRecently {
                 if tight < PlanCheckRules.oftenTightWeeks { return .fitsButTight(weeks: tight) }
                 return .oftenTight(weeks: tight)
             }
@@ -491,7 +493,7 @@ public enum PlanCheck {
                 return .weeklyOnce(usedAt >= PlanCheckRules.tightPercent ? .nearlyRanOut
                                    : .savedResetExtraRoom)
             }
-            if rule15() { return .fits }
+            if settledLimits, rule15() { return .fits }
             return .noPattern(seen: seen())
         }
 
