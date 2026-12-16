@@ -233,7 +233,8 @@ extension PlanCheckDisplay {
                          note: "Other plans will show list prices, without a difference.",
                          use: "Use my price", cancel: "Cancel",
                          clear: record.price == nil ? "Clear price" : "Use list price",
-                         error: "Enter an amount above 0.", rows: ids, word: word, currency: "USD",
+                         error: "Enter an amount above 0.", rows: ids, word: word, tier: record.tier,
+                         currency: "USD",
                          entered: entered?.amount)
         }
         return .init(title: isRoom ? comparePlans : compareOptions,

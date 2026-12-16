@@ -28,28 +28,35 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     }
 
     /// A monthly price the developer entered, for the plan it was entered for: the rows that fit
-    /// then, and the plan's name, or the provider's word where no row did. Never used for another
-    /// plan.
+    /// then, the plan's name, or the provider's word where no row did, and the settled tier then
+    /// (nil where none was known, and in a price stored before the tier was kept). Never used for
+    /// another plan.
     public struct EnteredPrice: Sendable, Equatable, Codable {
         public var amount: String
         public var currency: String
         public var rows: [String]
         public var word: String?
+        public var tier: String?
         public var at: Int
 
-        public init(amount: String, currency: String, rows: [String], word: String? = nil, at: Int) {
+        public init(amount: String, currency: String, rows: [String], word: String? = nil,
+                    tier: String? = nil, at: Int) {
             self.amount = amount
             self.currency = currency
             self.rows = rows.sorted()
             self.word = word
+            self.tier = tier
             self.at = at
         }
 
         public var value: Decimal? { Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX")) }
 
         /// The plan on record is the one the price was entered for: the same rows and, where
-        /// both have one, the same name.
+        /// both have one, the same name and the same settled tier. The rows of Max and Ultra are
+        /// the same; only the tier tells them apart. Away and back to the same tier, the price
+        /// applies again.
         public func belongs(to record: PlanOnRecord) -> Bool {
+            if let tier, let now = record.tier, tier != now { return false }
             switch record.identity {
             case .rows(let ids)?:
                 guard ids.sorted() == rows else { return false }
@@ -128,20 +135,6 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
                 next.answer = answer
             }
         }
-        return next
-    }
-
-    /// Ends, for good, a price entered before a settled change to or from a tier the table
-    /// confirms: the answers' rows can stay the same while the plan changed. A first tier, and
-    /// answers without one, keep it.
-    public func endingPrice(record: PlanOnRecord) -> PlanCheckState {
-        guard let price = enteredPrice else { return self }
-        let switched = record.confirmedTierSwitches.contains {
-            ($0.confirmedAt ?? $0.since) > price.at
-        }
-        guard switched else { return self }
-        var next = self
-        next.enteredPrice = nil
         return next
     }
 

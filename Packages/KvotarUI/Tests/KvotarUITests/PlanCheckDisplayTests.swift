@@ -77,6 +77,28 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(either.comparison?.current.lines, ["Price not known"])
     }
 
+    /// A price entered under the form's tier applies; one entered under another known tier does
+    /// not, and the comparison keeps Max's list price and Ultra's difference; one entered with no
+    /// tier known applies.
+    func testAnEnteredPriceFollowsItsTier() throws {
+        let table = try PlanCheckTestTable.load()
+        let form = try XCTUnwrap(PlanCheckTestTable.fixture("max").panel.comparison?.priceForm)
+        XCTAssertEqual(form.tier, "default_claude_max_5x")
+        func comparison(_ tier: String?) throws -> PlanCheckComparison {
+            let choice = PlanCheckChoice.price(amount: "200", currency: "USD", rows: form.rows, word: form.word,
+                                               tier: tier)
+            let f = try XCTUnwrap(PlanCheckFixtures.fixture("max", table: table, choices: [choice]))
+            XCTAssertEqual(f.result.state.enteredPrice?.tier, tier)
+            return try XCTUnwrap(f.panel.comparison)
+        }
+        XCTAssertEqual(try comparison(form.tier).current.lines, ["$200 a month, your price"])
+        XCTAssertEqual(try comparison(nil).current.lines, ["$200 a month, your price"])
+        let other = try comparison("tier_other")
+        XCTAssertEqual(other.current.lines, ["$100 a month, list price"])
+        XCTAssertEqual(other.options.first?.title, "Ultra · $100 more per month")
+        XCTAssertEqual(other.priceLink, "Enter your price")
+    }
+
     func testRule04() throws {
         XCTAssertEqual(try words("five-hour-you-pay"),
                        ["Your 5-hour limit keeps running out.",

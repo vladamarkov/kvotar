@@ -625,7 +625,7 @@ public final class PlanCheckViewModel: ObservableObject {
         }
         priceError = nil
         let saved = await choose(.price(amount: "\(value)", currency: form.currency, rows: form.rows,
-                                        word: form.word))
+                                        word: form.word, tier: form.tier))
         if saved, sheet == .price, panel?.comparison != nil { sheet = .comparison }
     }
 

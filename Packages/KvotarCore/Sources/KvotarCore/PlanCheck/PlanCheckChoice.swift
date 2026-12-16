@@ -7,8 +7,8 @@ public enum PlanCheckChoice: Sendable, Equatable {
     case answer(WorkAnswer?)
     case payer(PlanTable.Payer)
     case shared(Bool)
-    /// A monthly price for the plan on record, with the rows and word it belongs to.
-    case price(amount: String, currency: String, rows: [String], word: String?)
+    /// A monthly price for the plan on record, with the rows, word and settled tier it belongs to.
+    case price(amount: String, currency: String, rows: [String], word: String?, tier: String? = nil)
     case clearPrice
     /// `Not now` for this conclusion and its latest stop.
     case notNow(conclusion: String, stopRunID: Int64?)
@@ -24,8 +24,9 @@ extension PlanCheckState {
         case .answer(let value): state.answer = value.map { .init($0, at: at) }
         case .payer(let payer): state.payer = .init(payer, at: at)
         case .shared(let shared): state.shared = .init(shared, at: at)
-        case .price(let amount, let currency, let rows, let word):
-            state.enteredPrice = .init(amount: amount, currency: currency, rows: rows, word: word, at: at)
+        case .price(let amount, let currency, let rows, let word, let tier):
+            state.enteredPrice = .init(amount: amount, currency: currency, rows: rows, word: word,
+                                       tier: tier, at: at)
         case .clearPrice: state.enteredPrice = nil
         case .notNow(let conclusion, let stopRunID):
             state.notNow = .init(conclusion: conclusion, stopRunID: stopRunID, at: at)

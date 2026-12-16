@@ -169,9 +169,10 @@ public struct PlanCheckComparison: Sendable, Equatable {
         /// `Use list price` (a list price exists) or `Clear price`; shown while a price is entered.
         public let clear: String
         public let error: String
-        /// The plan the price is entered for: its rows and the provider's word.
+        /// The plan the price is entered for: its rows, the provider's word and the settled tier.
         public let rows: [String]
         public let word: String?
+        public let tier: String?
         public let currency: String
         /// The amount entered now, for the field.
         public let entered: String?

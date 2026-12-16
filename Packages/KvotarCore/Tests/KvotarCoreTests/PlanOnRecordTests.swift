@@ -466,7 +466,6 @@ final class PlanOnRecordTierTests: PlanCheckTestCase {
         XCTAssertEqual(found.rows.map(\.id), ["claude-max"])
         XCTAssertNil(found.pending)
         XCTAssertTrue(found.settled.isEmpty)
-        XCTAssertTrue(found.confirmedTierSwitches.isEmpty)
         XCTAssertEqual(found.countingStart, t0)
     }
 
@@ -483,8 +482,6 @@ final class PlanOnRecordTierTests: PlanCheckTestCase {
         XCTAssertEqual(found.rows.map(\.id), ["claude-max", "claude-ultra"])
         XCTAssertNil(found.price)
         XCTAssertEqual(found.countingStart, time(day))
-        XCTAssertEqual(found.confirmedTierSwitches,
-                       [.init(field: .tier, since: time(day), confirmedAt: time(2 * day + hour))])
     }
 
     /// Max with the tier, then Pro, then the Max family, all without a tier, then a first
@@ -512,56 +509,84 @@ final class PlanOnRecordTierTests: PlanCheckTestCase {
                                                                    asOf: date(asOf))
     }
 
-    private func enter(_ amount: String, at: TimeInterval) async throws -> PlanCheckState.EnteredPrice {
+    private func enter(_ amount: String, tier: String?, at: TimeInterval) async throws -> PlanCheckState.EnteredPrice {
         let price = PlanCheckState.EnteredPrice(amount: amount, currency: "USD",
-                                                rows: ["claude-max", "claude-ultra"], at: time(at))
+                                                rows: ["claude-max", "claude-ultra"], tier: tier, at: time(at))
         try await store.writePlanCheckState(.init(enteredPrice: price), tool: .claude, account: claudeKey)
         return price
     }
 
-    /// A first tier only settles which of the two the person has, and answers without one say
-    /// nothing: the price entered for Max or Ultra stays.
-    func testAnEnteredPriceSurvivesAFirstTierAndMissingAnswers() async throws {
+    /// Entered with no tier known: a first tier, and answers without one, keep it.
+    func testAPriceWithNoTierHolds() async throws {
         try await write(maxProfile(nil, at: 0), at: 0)
-        let price = try await enter("200", at: hour)
+        let price = try await enter("200", tier: nil, at: hour)
         try await write(maxProfile(maxTier, at: 2 * day), at: 2 * day)
         try await write(maxProfile(nil, at: 3 * day), at: 3 * day)
         let found = try await read(asOf: 3 * day)
         XCTAssertEqual(found.plan.rows.map(\.id), ["claude-max"])
-        XCTAssertEqual(found.state.enteredPrice, price)
+        XCTAssertTrue(price.belongs(to: found.plan))
         let stored = try await store.readPlanCheckState(tool: .claude, account: claudeKey)
         XCTAssertEqual(stored.enteredPrice, price)
     }
 
-    /// A settled change between the confirmed tier and another, either way, ends the price for
-    /// good: it stays out once the change has left the reader's months.
-    func testAnEnteredPriceEndsAtATierSwitch() async throws {
-        for (n, (from, to)) in [("tier_other", maxTier), (maxTier, "tier_other")].enumerated() {
-            try await store.writePlanCheckState(.init(), tool: .claude, account: claudeKey)
-            let start = TimeInterval(n) * 200 * day
-            try await write(maxProfile(from, at: start), at: start)
-            _ = try await enter("200", at: start + hour)
-            try await write(maxProfile(to, at: start + day), at: start + day)
-            var found = try await read(asOf: start + day)
-            XCTAssertNotNil(found.state.enteredPrice, "\(from): kept while the change is pending")
-            try await write(maxProfile(to, at: start + 2 * day + hour), at: start + 2 * day + hour)
-            found = try await read(asOf: start + 2 * day + hour)
-            XCTAssertNil(found.state.enteredPrice, from)
-            var stored = try await store.readPlanCheckState(tool: .claude, account: claudeKey)
-            XCTAssertNil(stored.enteredPrice, from)
+    /// Entered on one tier, then a settled switch to another, with no read between: months later
+    /// only the new tier is in the reader's history, and the price does not apply. It is kept, so
+    /// back on its own tier it applies again; with the tier unknown it applies too.
+    func testAPriceAppliesOnlyOnItsOwnTier() async throws {
+        for (from, to) in [("tier_other", maxTier), (maxTier, "tier_other")] {
+            let key = AccountKey(rawValue: "claude:synthetic-\(from)")
+            try await write(claude(profile: profile(pro: false, max: true, tier: from, readAt: 0),
+                                   credential: nil, account: key, at: 0), at: 0)
+            let price = PlanCheckState.EnteredPrice(amount: "200", currency: "USD",
+                                                    rows: ["claude-max", "claude-ultra"], tier: from, at: time(hour))
+            try await store.writePlanCheckState(.init(enteredPrice: price), tool: .claude, account: key)
+            for at in [day, 2 * day + hour, 120 * day] {
+                try await write(claude(profile: profile(pro: false, max: true, tier: to, readAt: at),
+                                       credential: nil, account: key, at: at), at: at)
+            }
+            let reader = PlanCheckReader(store: store, table: table)
+            var found = try await reader.read(tool: .claude, account: key, asOf: date(120 * day))
+            XCTAssertEqual(found.plan.tier, to, from)
+            XCTAssertFalse(price.belongs(to: found.plan), from)
+            XCTAssertNil(found.state.enteredPrice.flatMap { $0.belongs(to: found.plan) ? $0 : nil }, from)
+            let stored = try await store.readPlanCheckState(tool: .claude, account: key)
+            XCTAssertEqual(stored.enteredPrice, price, "\(from): kept, not applied")
 
-            // Months later, with only the new tier in the reader's history.
-            let later = start + 120 * day
-            try await write(maxProfile(to, at: later), at: later)
-            found = try await read(asOf: later)
-            XCTAssertTrue(found.plan.confirmedTierSwitches.isEmpty, from)
-            XCTAssertNil(found.state.enteredPrice, from)
-            // A price entered after the switch holds.
-            let after = try await enter("150", at: later + hour)
-            found = try await read(asOf: later + hour)
-            XCTAssertEqual(found.state.enteredPrice, after, from)
-            stored = try await store.readPlanCheckState(tool: .claude, account: claudeKey)
-            XCTAssertEqual(stored.enteredPrice, after, from)
+            for at in [121 * day, 122 * day + hour] {
+                try await write(claude(profile: profile(pro: false, max: true, tier: from, readAt: at),
+                                       credential: nil, account: key, at: at), at: at)
+            }
+            found = try await reader.read(tool: .claude, account: key, asOf: date(122 * day + hour))
+            XCTAssertEqual(found.plan.tier, from, from)
+            XCTAssertTrue(price.belongs(to: found.plan), "\(from): back on its own tier")
         }
+    }
+
+    /// Max with the tier, then Pro, then the Max family without a tier: a price entered then has
+    /// no tier, so a first unfamiliar tier, sent again the next day, leaves it in use.
+    func testAPriceAfterAPlanChangeSurvivesItsFirstTier() async throws {
+        try await write(maxProfile(maxTier, at: 0), at: 0)
+        for at in [day, 2 * day + hour] {
+            try await write(claude(profile: profile(pro: true, max: false, readAt: at), credential: nil,
+                                   at: at), at: at)
+        }
+        for at in [3 * day, 4 * day + hour] { try await write(maxProfile(nil, at: at), at: at) }
+        var found = try await read(asOf: 4 * day + hour)
+        XCTAssertNil(found.plan.tier)
+        let price = try await enter("200", tier: found.plan.tier, at: 4 * day + 2 * hour)
+        for at in [5 * day, 6 * day + hour] { try await write(maxProfile("tier_other", at: at), at: at) }
+        found = try await read(asOf: 6 * day + hour)
+        XCTAssertEqual(found.plan.tier, "tier_other")
+        XCTAssertTrue(price.belongs(to: found.plan))
+        let stored = try await store.readPlanCheckState(tool: .claude, account: claudeKey)
+        XCTAssertEqual(stored.enteredPrice, price)
+    }
+
+    /// A price stored before the tier was kept reads as entered with no known tier.
+    func testAStoredPriceWithoutTheTier() throws {
+        let json = #"{"amount":"200","currency":"USD","rows":["claude-max","claude-ultra"],"at":5}"#
+        let price = try JSONDecoder().decode(PlanCheckState.EnteredPrice.self, from: Data(json.utf8))
+        XCTAssertNil(price.tier)
+        XCTAssertEqual(price.amount, "200")
     }
 }

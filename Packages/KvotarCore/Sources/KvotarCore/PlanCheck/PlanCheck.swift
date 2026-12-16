@@ -312,7 +312,7 @@ public enum PlanCheck {
                                          asOf: input.asOf,
                                          shared: input.state.shared?.value ?? false)
         // The answer ends first: it can give rule 7.
-        var state = input.state.endingAnswer(asOf: now, record: record).endingPrice(record: record)
+        var state = input.state.endingAnswer(asOf: now, record: record)
         let held = Input(tool: input.tool, account: input.account, runs: input.runs,
                          table: input.table, asOf: input.asOf, calendar: input.calendar, state: state,
                          firstOwnReading: input.firstOwnReading, older: input.older)
