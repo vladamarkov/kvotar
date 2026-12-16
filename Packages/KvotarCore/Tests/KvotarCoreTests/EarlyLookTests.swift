@@ -161,28 +161,30 @@ final class EarlyLookTests: PlanCheckRuleTestCase {
         let found = try await look([old(59.5, reset: 66), old(50, reset: 52)], planNow: "pro",
                                    tool: .claude, asOf: 62 * day)
         let look = try XCTUnwrap(found.earlyLook)
-        XCTAssertTrue(look.openWeekCounts)
         XCTAssertEqual(look.weeks.map(\.week.isOpen), [true, false])
     }
 
-    /// New runs at 100 % in the first and fourth closed weeks and 92 % in the open week: the open
-    /// week takes a place, the fourth falls out, and nothing comes of it, with no older rows or
-    /// with an unrelated older low one.
+    /// An older run-out in the fourth closed week and a new one in the latest, with sparse
+    /// readings: at 89 % the open week takes no place, so the two make an early look; at 92 % it
+    /// is marked and takes a place, the fourth week falls out, and nothing comes of it.
     func testAMarkedOpenWeekTakesAPlace() async throws {
         let open = 59 * day
-        try await history(.claude, from: 31 * day, to: 62 * day, every: 13 * hour, plan: "pro",
-                          weekly: { $0 >= open ? 92 : 10 })
-        for deadline in [59 * day, 38 * day] {
-            var t = deadline - 30 * minute
-            while t < deadline {
-                try await write(claude(five: L(5, t + 5 * hour), weekly: L(100, deadline), at: t), at: t)
+        for (n, (openUsed, expected)) in [(89.0, 2), (92.0, 0)].enumerated() {
+            let key = AccountKey(rawValue: "claude:synthetic-open-\(n)")
+            try await history(.claude, from: 35 * day, to: 62 * day, every: 13 * hour, plan: "pro",
+                              account: key, weekly: { $0 >= open ? openUsed : 10 })
+            var t = open - 30 * minute
+            while t < open {
+                try await write(claude(five: L(5, t + 5 * hour), weekly: L(100, open), account: key, at: t), at: t)
                 t += 5 * minute
             }
-        }
-        for readings in [[], [old(25, 20, reset: 31)]] {
-            let found = try await look(readings, planNow: "pro", tool: .claude, asOf: 62 * day)
-            XCTAssertEqual(found.conclusion.rule, 8)
-            XCTAssertNil(found.earlyLook)
+            let found = try await look([old(34, reset: 38)], planNow: "pro", tool: .claude, account: key,
+                                       asOf: 62 * day)
+            XCTAssertEqual(found.conclusion.rule, 8, "\(openUsed)")
+            XCTAssertEqual(found.earlyLook?.weeks.count ?? 0, expected, "\(openUsed)")
+            if expected > 0 {
+                XCTAssertEqual(found.earlyLook?.weeks.map(\.isOlderOnly), [false, true])
+            }
         }
     }
 

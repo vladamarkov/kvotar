@@ -40,34 +40,32 @@ final class PlanCheckEarlyLookDisplayTests: XCTestCase {
         XCTAssertEqual(look.advice, .none)
     }
 
+    /// Only what the early look rests on, in this order; no coverage, how a week passes, what a
+    /// Codex week is, or plan prices.
     func testWhyThisConclusion() throws {
         let why = try PlanCheckTestTable.fixture("early-look-why").panel.why
         XCTAssertEqual(why.rule, "An early look needs a weekly limit at 100% in 2 or more of the last 4 weeks.")
-        XCTAssertEqual(Array(why.facts.prefix(2)),
+        XCTAssertEqual(why.facts,
                        ["To say this plan fits, Kvotar needs two weeks that pass the coverage check.",
                         "Kvotar started checking coverage on Mar 6."])
-        XCTAssertFalse(why.facts.contains("Kvotar needs two weeks of readings to tell whether this plan fits."))
+        XCTAssertTrue(why.stops.isEmpty)
         XCTAssertEqual(why.dated.map { "\($0.label) = \($0.value)" },
                        ["Feb 25 · Weekly = 100% used · older reading",
                         "Feb 18 · Weekly = 100% used · older reading"])
-        XCTAssertEqual(why.coverage.first,
-                       "New readings only: 1 week met the coverage check, 1 was partly covered and 2 had no readings.")
-        XCTAssertEqual(Array(why.notes.prefix(4)),
+        XCTAssertEqual(why.coverage, [])
+        XCTAssertNil(why.prices)
+        XCTAssertEqual(why.notes,
                        ["Older readings can’t show whether you were blocked, and don’t show every plan change.",
-                        "Some readings are from before this version of Kvotar.",
-                        "Some are from before Kvotar told accounts apart. They are counted as this account’s.",
-                        "From Codex's own records on this Mac."])
+                        "Some readings are from before this version of Kvotar, some from Codex’s own records on this Mac.",
+                        "Some are from before Kvotar told accounts apart. They are counted as this account’s."])
 
-        // Kvotar's own readings, keyed: no note about accounts, and none about the imports.
-        let own = try PlanCheckTestTable.fixture("early-look").panel.why
-        XCTAssertEqual(Array(own.notes.prefix(2)),
+        // Kvotar's own readings, keyed: one source line, and no note about accounts.
+        XCTAssertEqual(try PlanCheckTestTable.fixture("early-look").panel.why.notes,
                        ["Older readings can’t show whether you were blocked, and don’t show every plan change.",
                         "Some readings are from before this version of Kvotar."])
-        XCTAssertFalse(own.notes.contains { $0.hasPrefix("Some are from before") || $0.hasPrefix("From ") })
-        let claude = try PlanCheckTestTable.fixture("early-look-claude").panel.why
-        XCTAssertEqual(Array(claude.notes.prefix(2)),
+        XCTAssertEqual(try PlanCheckTestTable.fixture("early-look-claude").panel.why.notes,
                        ["Older readings can’t show whether you were blocked, and don’t show every plan change.",
-                        "From the Claude desktop app's records on this Mac, matched by organization only."])
+                        "Some readings are from the Claude desktop app’s records on this Mac, matched by organization only."])
     }
 
     /// Updated on the first run's day with older rows four and eleven days before: the only line
@@ -92,31 +90,35 @@ final class PlanCheckEarlyLookDisplayTests: XCTestCase {
         XCTAssertFalse(lines.contains { $0.contains("start on") || $0.contains("readings start") })
     }
 
-    /// Updated during an open Claude week that read 100 % with credits keeping access open, and
-    /// one older full week: the open week counts, so the new readings' total names the completed
-    /// weeks it is about.
-    func testAnOpenWeekRenamesTheCoverageTotal() throws {
-        let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
-                            currencyExponent: 2)
-        let r = F.Recorder(tool: .claude, account: F.claudeKey)
-        r.history(from: 60 * F.day, to: 61 * F.day, plan: "pro", extra: on)
-        var t = 61 * F.day + F.hour
-        while t <= 61 * F.day + 2 * F.hour {
-            r.write(r.claude(five: F.L(5, t + 5 * F.hour), weekly: F.L(100, 66 * F.day), extra: on, at: t), at: t)
-            t += 10 * F.minute
+    /// Codex full from day 45 (reset 47) and day 52 (reset 54); Kvotar updated at day 53.25 while
+    /// the second meter is still full, below 100 % after the reset. The new runs alone start a
+    /// run-out in the latest week; Why names only the two weeks the combined readings give, and
+    /// says nothing else of the new readings' run-outs.
+    func testARunOutAcrossTheUpdateIsCountedOnce() throws {
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        var t = 53.25 * F.day
+        while t < 54 * F.day {
+            r.write(r.codex(five: F.L(20, t + 5 * F.hour), weekly: F.L(100, 54 * F.day), at: t), at: t)
+            t += 30 * F.minute
         }
+        r.history(from: 54 * F.day + F.hour, to: 60 * F.day)
         let table = try PlanCheckTestTable.load()
-        let asOf = 61 * F.day + 2 * F.hour
-        let result = r.evaluate(asOf: asOf, table: table,
-                                older: .init(readings: [F.old(50, reset: 52)], planNow: "pro"))
+        let result = r.evaluate(asOf: 60 * F.day, table: table,
+                                older: .init(readings: [F.old(45, reset: 47), F.old(52, reset: 54)],
+                                             planNow: "plus"))
         XCTAssertEqual(result.conclusion.rule, 8)
         let look = try XCTUnwrap(result.earlyLook)
-        XCTAssertTrue(look.openWeekCounts)
-        XCTAssertEqual(look.weeks.map(\.week.isOpen), [true, false])
-        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + asOf))
-        XCTAssertEqual(panel.why.coverage.first,
-                       "New readings in the last 4 completed weeks: 0 weeks met the coverage check and 4 had no readings.")
-        XCTAssertEqual(panel.why.dated.map(\.value), ["100% used", "100% used · older reading"])
+        XCTAssertEqual(look.weeks.count, 2)
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table,
+                                                                  now: F.base + 60 * F.day))
+        XCTAssertEqual(panel.sentences.first, "It reached 100% in 2 of the last 4 weeks.")
+        XCTAssertEqual(panel.why.dated.map(\.label), ["Mar 8 · Weekly", "Mar 1 · Weekly"])
+        var lines = panel.why.facts
+        lines += panel.why.notes
+        lines += panel.why.coverage
+        XCTAssertFalse(lines.contains { $0.contains("ran out") || $0.contains("block") && !$0.hasPrefix("Older") },
+                       "\(lines)")
+        XCTAssertTrue(panel.why.stops.isEmpty)
     }
 
     /// Nothing else moves: with older evidence added to every fixture, everything but the early

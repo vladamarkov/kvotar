@@ -646,6 +646,7 @@ public enum PlanCheckDisplay {
         // MARK: Why this conclusion?
 
         func why(moved: [String]) -> PlanCheckPanel.Why {
+            if let look = result.earlyLook { return earlyLookWhy(look, moved: moved) }
             var facts = moved
             let list = self.facts()
             let shownCount: Int
@@ -668,11 +669,6 @@ public enum PlanCheckDisplay {
                let sum = weeklyRecent.first(where: { $0.mark == .tight && $0.tightAt == nil }) {
                 facts.append("At least \(floorPercent(sum.lowSum))% of one weekly allowance, across resets.")
             }
-            // Under an early look, these two take the place of rule 8's two sentences.
-            if result.earlyLook != nil {
-                facts = ["To say this plan fits, Kvotar needs two weeks that pass the coverage check."]
-                    + [coverageStarted].compactMap { $0 } + facts
-            }
             var uniqueFacts: [String] = []
             for fact in facts where !uniqueFacts.contains(fact) { uniqueFacts.append(fact) }
 
@@ -685,6 +681,35 @@ public enum PlanCheckDisplay {
                 prices: result.table.flatMap { stamp in
                     longDay(stamp.checked).map { "Plan prices: version \(stamp.version), checked \($0)." }
                 })
+        }
+
+        /// Under an early look, only what it rests on: the rule, two lines in place of rule 8's
+        /// sentences, the weeks counted, and what older readings are. The new readings' own
+        /// counts, coverage and prices are left out, so no week is counted twice across the
+        /// update.
+        func earlyLookWhy(_ look: EarlyLook.Result, moved: [String]) -> PlanCheckPanel.Why {
+            let facts = moved + ["To say this plan fits, Kvotar needs two weeks that pass the coverage check."]
+                + [coverageStarted].compactMap { $0 }
+            let dated = look.weeks.map { week in
+                LabeledRow(label: "\(day(week.at)) · Weekly",
+                           value: week.sources.isEmpty ? "100% used" : "100% used · older reading")
+            }
+            var notes = ["Older readings can’t show whether you were blocked, and don’t show every plan change."]
+            var from: [String] = []
+            if look.sources.contains(.kvotar) { from.append("from before this version of Kvotar") }
+            if look.sources.contains(.codexLog) { from.append("from Codex’s own records on this Mac") }
+            if look.sources.contains(.claudeApp) {
+                from.append("from the Claude desktop app’s records on this Mac, matched by organization only")
+            }
+            if let first = from.first {
+                notes.append("Some readings are " + ([first] + from.dropFirst().map { "some " + $0 })
+                    .joined(separator: ", ") + ".")
+            }
+            if look.usesNoAccountRows {
+                notes.append("Some are from before Kvotar told accounts apart. They are counted as this account’s.")
+            }
+            return .init(title: whyTitle, rule: ruleSentence, facts: facts, stops: [], showAllStops: nil,
+                         allStops: [], dated: dated, coverage: [], notes: notes, prices: nil)
         }
 
         var eachLimitsHighest: [String] {
@@ -748,11 +773,6 @@ public enum PlanCheckDisplay {
                 if day(reset.before) != day(reset.at) { value += ", first seen" }
                 rows.append((reset.at, LabeledRow(label: "\(day(reset.at)) · Weekly", value: value)))
             }
-            // The early look's weeks: the day each run-out began.
-            for week in result.earlyLook?.weeks ?? [] {
-                rows.append((week.at, LabeledRow(label: "\(day(week.at)) · Weekly",
-                                                 value: week.sources.isEmpty ? "100% used" : "100% used · older reading")))
-            }
             for month in evidence.monthly.reached.suffix(2) {
                 if let at = month.reachedAt {
                     rows.append((at, LabeledRow(label: "\(monthName(at)) · Monthly", value: "limit reached")))
@@ -780,12 +800,6 @@ public enum PlanCheckDisplay {
             if partly > 0 { parts.append("\(partly) \(partly == 1 ? "was" : "were") partly covered") }
             if none > 0 { parts.append("\(none) had no readings") }
             var out = [joined(parts) + "."]
-            // Under an early look the count is of new readings: on the last four completed weeks,
-            // which are not the early look's four where a week still open takes a place.
-            if let look = result.earlyLook {
-                out[0] = (look.openWeekCounts ? "New readings in the last 4 completed weeks: "
-                          : "New readings only: ") + out[0]
-            }
             for week in weeks {
                 let gaps = week.gaps.filter { $0.kind != .unprovenIdle }
                 let lines = gaps.compactMap { gap -> String? in
@@ -806,19 +820,6 @@ public enum PlanCheckDisplay {
         func notes() -> [String] {
             var out: [String] = []
             if case .none(.pendingChange?) = result.action { out.append(unsettled) }
-            if let look = result.earlyLook {
-                out.append("Older readings can’t show whether you were blocked, and don’t show every plan change.")
-                if look.sources.contains(.kvotar) { out.append("Some readings are from before this version of Kvotar.") }
-                if look.usesNoAccountRows {
-                    out.append("Some are from before Kvotar told accounts apart. They are counted as this account’s.")
-                }
-                for (imported, past) in [(EarlyLook.Source.codexLog, PastLimitReading.Source.codexLog),
-                                         (.claudeApp, .claudeApp)] where look.sources.contains(imported) {
-                    let source = HistoryDisplay.quotaPastSource(past)
-                    out.append(past == .codexLog ? "\(source) on this Mac."
-                               : "\(source) on this Mac, matched by organization only.")
-                }
-            }
             if !evidence.closings.isEmpty { out.append("Closed time measures access only.") }
             if tool == .codex { out.append("A Codex week here is 7 days, counted back from now.") }
             if !evidence.weeks.earlyResets.isEmpty { out.append("An early reset alone doesn’t show who made it.") }

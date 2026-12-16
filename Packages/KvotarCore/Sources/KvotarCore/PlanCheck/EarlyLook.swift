@@ -80,8 +80,6 @@ public enum EarlyLook {
     public struct Result: Sendable, Equatable {
         /// The weeks that ran out, newest first: 2 to 4.
         public let weeks: [Week]
-        /// A Claude week still open takes one of the four places.
-        public let openWeekCounts: Bool
 
         public var usesNoAccountRows: Bool { weeks.contains(where: \.noAccount) }
         public var sources: Set<Source> { weeks.reduce(into: []) { $0.formUnion($1.sources) } }
@@ -139,14 +137,12 @@ public enum EarlyLook {
         // they marked it, or if an older reading shows it ran out; then the latest closed weeks.
         let inside = { (p: LimitWeeks.Point, w: LimitWeeks.Week) in p.at >= w.start && p.at < w.end }
         var chosen: [LimitWeeks.Week] = []
-        var openCounts = false
         for limitWeek in weekly.weeks {
             let w = limitWeek.week
             if w.isOpen {
                 if limitWeek.mark != nil
                     || runOuts.contains(where: { inside($0, w) && reading($0) != nil }) {
                     chosen.append(w)
-                    openCounts = true
                 }
                 continue
             }
@@ -166,7 +162,7 @@ public enum EarlyLook {
         }
         guard counted.count >= PlanCheckRules.recurringWeeks,
               counted.contains(where: \.isOlderOnly) else { return nil }
-        return Result(weeks: counted, openWeekCounts: openCounts)
+        return Result(weeks: counted)
     }
 
     /// Two plan words differ, unless both name the same rows of the plan table: another spelling
