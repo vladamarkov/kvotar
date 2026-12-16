@@ -15,6 +15,26 @@ public enum PlanCheckChoice: Sendable, Equatable {
     case undoNotNow
 }
 
+extension PlanCheckState {
+    /// The state with `choice` made at `at` (Unix seconds). The store's save and the window's
+    /// synthetic fixture share it.
+    public func applying(_ choice: PlanCheckChoice, at: Int) -> PlanCheckState {
+        var state = self
+        switch choice {
+        case .answer(let value): state.answer = value.map { .init($0, at: at) }
+        case .payer(let payer): state.payer = .init(payer, at: at)
+        case .shared(let shared): state.shared = .init(shared, at: at)
+        case .price(let amount, let currency, let rows, let word):
+            state.enteredPrice = .init(amount: amount, currency: currency, rows: rows, word: word, at: at)
+        case .clearPrice: state.enteredPrice = nil
+        case .notNow(let conclusion, let stopRunID):
+            state.notNow = .init(conclusion: conclusion, stopRunID: stopRunID, at: at)
+        case .undoNotNow: state.notNow = nil
+        }
+        return state
+    }
+}
+
 extension PlanCheckReader {
 
     /// Saves `choice`. A save in between, here or from the reader, is read again; three times
@@ -28,18 +48,7 @@ extension PlanCheckReader {
         let key = SQLiteStore.planCheckKey(tool: tool, account: account)
         for _ in 0..<3 {
             let text = try await store.readSetting(key: key)
-            var state = text.flatMap { try? PlanCheckState.decoded($0) } ?? .init()
-            switch choice {
-            case .answer: break
-            case .payer(let payer): state.payer = .init(payer, at: at)
-            case .shared(let shared): state.shared = .init(shared, at: at)
-            case .price(let amount, let currency, let rows, let word):
-                state.enteredPrice = .init(amount: amount, currency: currency, rows: rows, word: word, at: at)
-            case .clearPrice: state.enteredPrice = nil
-            case .notNow(let conclusion, let stopRunID):
-                state.notNow = .init(conclusion: conclusion, stopRunID: stopRunID, at: at)
-            case .undoNotNow: state.notNow = nil
-            }
+            let state = (text.flatMap { try? PlanCheckState.decoded($0) } ?? .init()).applying(choice, at: at)
             try await beforeWrite?()
             if try await store.replacePlanCheckState(state, tool: tool, account: account, expected: text) {
                 return
