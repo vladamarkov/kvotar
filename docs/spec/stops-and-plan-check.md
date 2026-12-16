@@ -580,7 +580,8 @@ stopping you`.
   wherever it appears, unless two hours tie it to different rows. Otherwise it never displaces a
   plan the table identifies, nor cancels a change to one.
 - **The plan is its rows and its name.** Two names in one row of the table (`business` and
-  `enterprise` in the workspace row) are two plans.
+  `enterprise` in the workspace row) are two plans: one after the other is a change, and both in
+  one hour dispute it. A word no row knows is not a name here.
 - **An unknown tier shows the plan as the provider named it,** with no list price and no price
   difference for it. The conclusion does not depend on the tier and still shows. A price the
   developer enters does not settle the tier.
@@ -590,14 +591,18 @@ stopping you`.
   changes only when a limit is gone from, or new in, every reading for 24 hours (a starting
   value). Until then the change is open: readings from its first are left out, and there is no
   suggestion; the current block is still shown. A model's limit, gone from or new in every reading
-  the account sent, is open for that model alone: its readings are left out, nothing is suggested
-  about it, and no conclusion says the plan fits. The existing plan-change rule only recognises two names trading places
+  the account sent, is open for that model alone: nothing is suggested about it, and no
+  conclusion says the plan fits. The existing plan-change rule only recognises two names trading places
   ([History window](history.md#the-30-day-report)), so this one is new.
 - **What ends the evidence:** any plan field (the name, the tier or the seat) that changed and held
   for the same 24 hours, or a settled change in which limits the account has. Counting then starts
   again, at the first answer that held the change; an answer to the question given before the
-  answer that confirmed it ends. A model's own limit that is new or gone restarts that model only.
-  Until a change settles, its readings are left out and there is no suggestion.
+  answer that confirmed it ends. The answer is saved with the changes already confirmed, so a later
+  reading that moves a confirmation's time cannot end it; a limit change is confirmed at the first
+  reading of its run that is a day on, where the run starts that late. A model's own limit that is
+  new or gone restarts that model's own weeks and run-outs only: every other test (resets, coverage,
+  room on the other limits, a smaller plan) still reads all its readings on the plan. Until a change
+  settles, there is no suggestion and no conclusion that the plan fits.
 - **What does not end it:** a new amount on the same monthly limit, an unknown price tier under an
   unchanged plan name, or two sources trading names. Hours in which the sources disagree are left
   out, and the time around them still counts.
@@ -630,7 +635,9 @@ stopping you`.
 - **Two bounds.** A claim that use was high rests on readings that are still usable (their reset
   not passed): the low bound. A claim that use stayed low takes, for every run that touches the
   time, its last percent: the high bound, which counts a run or a step that crosses a week's edge
-  whole. The high bound only withholds a claim and is never shown as use.
+  whole, except a reset into a window that began at the week's end: a Claude week ends at its
+  reset, so that use is the next week's. The high bound only withholds a claim and is never shown
+  as use.
 - **Possible marks.** A run that began with over a day to go and ended at 90 % or more is possibly
   tight; an early reset that passes the rescue test only on the high figures, or whose saved reset
   can be neither proven nor ruled out, is possibly rescued. They block room to spare, `This plan
@@ -659,7 +666,7 @@ stopping you`.
 - **A week is watched for a weekly limit,** the account's or a model's, when the last reading
   before each of its resets, and before the end of the week, is at most 12 hours before it. Before
   a reset it must be a reading of the window that ends there: one taken at the deadline belongs to
-  the next window. The 12 hours are the plan check's alone; History's fold keeps its own tolerance
+  the next window. A reset on the week's start is the week before's end, and counts there only. The 12 hours are the plan check's alone; History's fold keeps its own tolerance
   ([History window](history.md#the-quota-window-outcome-fold)). A gap in the middle does no harm,
   because the percent only rises until a reset. The price: use on another device in the last 12
   hours before a reset can be unseen.
@@ -912,7 +919,7 @@ sends; Kvotar sends nothing.
 - **No amount** for a shared limit, for one that rises on a schedule, where the use was not seen
   building up on at least two days up to the reading the pace rests on, or where the rounded figure
   is not above the current limit. On Claude a rise counts only between two readings that both
-  carry the units as sent, alike. The
+  carry, as sent, the units the amount is worked out in. The
   developer may type another amount above the current limit.
 
 ### The popover line
