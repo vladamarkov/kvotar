@@ -43,8 +43,8 @@ public struct PlanCheckResult: Sendable, Equatable {
         /// The credit meter's cap as the last reading sent it, while it is full.
         public let creditCap: Money?
         /// Unix seconds: the first reading seen with the meter at that cap, through the runs that
-        /// stayed at it; nil where none is known. Never the block's own start, which may come
-        /// before any meter was read.
+        /// stayed at it, and not before the block began; nil where none is known. Never the
+        /// block's start where no meter was read then.
         public let creditCapSeenAt: Int?
     }
 
@@ -452,7 +452,7 @@ public enum PlanCheck {
                          returnsAt: returnsAt, returnsWith: returnsWith, changesAt: resets.compactMap { $0 }.min(),
                          creditMeterFull: meterFull,
                          closedProvenUntil: closing.closedProvenUntil, creditCap: cap,
-                         creditCapSeenAt: seenAt)
+                         creditCapSeenAt: seenAt.map { max($0, closing.startAt) })
         }
 
         static func decimal(_ text: String) -> Decimal? {
