@@ -711,6 +711,52 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertTrue(all.contains("The weekly limit ran out once"), all)
     }
 
+    /// Claude at 100 % from `from` to the reset at `d`, credits paying throughout when `on`.
+    private func full(_ r: F.Recorder, from: TimeInterval, to d: TimeInterval, extra: ExtraUsage?) {
+        var t = from
+        while t < d {
+            r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), extra: extra, at: t), at: t)
+            t += 4 * hour
+        }
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(0, d + 7 * day), extra: extra, at: d + minute),
+                at: d + minute)
+    }
+
+    private var creditsOn: ExtraUsage {
+        ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD", currencyExponent: 2)
+    }
+
+    /// Claude at 100 % from day 32 to the reset on day 38, credits paying throughout. On day 60
+    /// and on day 63, when its stop has left the 30 days, the week is the same and so is what
+    /// is said of it: work went on with usage credits.
+    func testCreditsStayWhenTheirStopLeavesThePeriod() throws {
+        let r = claude()
+        let d = F.deadline(week: 3)
+        r.history(plan: "pro", extra: creditsOn, skip: { t in t >= 32 * self.day && t <= d })
+        full(r, from: 32 * day, to: d, extra: creditsOn)
+        for asOf in [60 * day, end] {
+            let (result, p) = try panel(r, asOf: asOf)
+            XCTAssertEqual(result.conclusion, .weeklyOnce(.ranOut), "day \(asOf / day)")
+            XCTAssertEqual(p.sentences, ["It reached 100% on \(Fmt.monthDay(F.base + 32 * day)), and work went on with usage credits."],
+                           "day \(asOf / day)")
+        }
+    }
+
+    /// The week to day 38 closed access with no credits; the week to day 52 went on with credits.
+    /// On day 63 the first closing has left the 30 days, but the two weeks are not summed up as
+    /// work on credits.
+    func testMixedWeeksAreNotAllCalledCredits() throws {
+        let r = claude()
+        let first = F.deadline(week: 3), second = F.deadline(week: 1)
+        r.history(plan: "pro", skip: { t in (t >= 32 * self.day && t <= first) || (t >= 48 * self.day && t <= second) })
+        full(r, from: 32 * day, to: first, extra: nil)
+        full(r, from: 48 * day, to: second, extra: creditsOn)
+        let (result, p) = try panel(r)
+        XCTAssertEqual(result.conclusion.rule, 3, "\(result.conclusion)")
+        let all = (words(p) + p.why.facts).joined(separator: " ")
+        XCTAssertFalse(p.sentences.contains("Work went on with usage credits."), all)
+    }
+
     // MARK: A reading past its own reset
 
     /// A Team account: the weekly limit full in the weeks to `fullWeeks`, then 98 % two minutes

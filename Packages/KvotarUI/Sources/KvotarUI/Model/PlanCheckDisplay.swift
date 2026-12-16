@@ -388,17 +388,17 @@ public enum PlanCheckDisplay {
             if let total = knownTotal(weeklyClosings) {
                 return "\(toolName) was closed for about \(Fmt.span(seconds: total)) in total."
             }
+            // Said of the weeks together only where every run-out in them went on with credits.
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
-            if weeklyClosings.isEmpty, weekly?.runOuts.contains(where: { $0 >= start && onCredits($0) }) == true {
+            let recent = weekly?.runOuts.filter { $0 >= start } ?? []
+            if weeklyClosings.isEmpty, !recent.isEmpty, recent.allSatisfy(onCredits) {
                 return "Work went on with \(creditsWord(tool))."
             }
             return nil
         }
 
-        /// A stop that went on with credits throughout holds the reading at `at`.
-        func onCredits(_ at: Int) -> Bool {
-            evidence.onCredits.contains { $0.startAt <= at && at <= $0.lastBlockedAt }
-        }
+        /// The run-out at `at` went on with credits, as Core decided it for that run-out.
+        func onCredits(_ at: Int) -> Bool { evidence.weeklyRunOutsOnCredits.contains(at) }
 
         var weeklyHeldSentence: String? {
             switch evidence.held {

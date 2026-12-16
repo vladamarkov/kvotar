@@ -202,6 +202,10 @@ public struct PlanCheckResult: Sendable, Equatable {
         /// Stops that went on by credits throughout and began in the period: a limit reached
         /// without a stop.
         public let onCredits: [StopReader.Stop]
+        /// The account weekly limit's run-outs whose own stop went on with credits throughout,
+        /// matched against every stop read, in or out of the period: decided once here, so what
+        /// is said of a week does not change when its stop leaves the 30 days.
+        public let weeklyRunOutsOnCredits: [Int]
         /// Every stop of the period as History lists it, so the day count and the list agree.
         public let blocks: [HistoryReport.LimitBlock]
         /// Local days on which the 5-hour limit closed access.
@@ -782,6 +786,7 @@ public enum PlanCheck {
             return .init(
                 weeks: weeks, monthly: monthly, periodStart: periodStart,
                 closings: countedClosings, stops: countedStops, onCredits: onCredits,
+                weeklyRunOutsOnCredits: weekly?.runOuts.filter(wentOnCredits) ?? [],
                 blocks: HistoryReportReader.recordedBlocks(
                     runs: runs, from: Date(timeIntervalSince1970: TimeInterval(periodStart)),
                     until: input.asOf),

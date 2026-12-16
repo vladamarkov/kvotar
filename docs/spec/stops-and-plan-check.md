@@ -795,7 +795,9 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
   16 names it. The run-out is matched to its own stop before any filter by period, plan or hour:
   a closing that began before the 30 days, or in an hour left out, is still a closing for its
   week, and only a stop that went on with credits throughout, which takes a reading that showed
-  them, says work went on with credits.
+  them, says work went on with credits. That match is made once, for each run-out, and every
+  sentence reads it, so what is said of a week does not change when its stop leaves the 30 days.
+  `Work went on with credits.` for several weeks together needs every run-out in them to have.
 - **A limit that went on by credits and a monthly limit reached once** have no rule of their own
   and fall to rule 16, which names them.
 - **`Your weekly allowance held` needs the four weeks watched, with no weekly run-out or rescue.**
