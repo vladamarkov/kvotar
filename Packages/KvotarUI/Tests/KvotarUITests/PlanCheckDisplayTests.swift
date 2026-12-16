@@ -160,13 +160,26 @@ final class PlanCheckDisplayTests: XCTestCase {
 
     // MARK: Across every fixture
 
+    /// A heading, at most two sentences (one beside the block box), and one suggestion: a title,
+    /// a short line of at most two sentences, and a button. Each sentence is one, none is empty,
+    /// and no line stands beside the block box.
     func testEveryPanelFitsTenSeconds() throws {
+        func oneSentence(_ text: String) -> Bool {
+            !text.isEmpty && text.hasSuffix(".") && !text.dropLast().contains(". ")
+        }
         for f in PlanCheckFixtures.all(table: try PlanCheckTestTable.load()) {
             let p = f.panel
+            XCTAssertFalse(p.heading.isEmpty, f.name)
             XCTAssertLessThanOrEqual(p.sentences.count, p.blockBox == nil ? 2 : 1, f.name)
+            for sentence in p.sentences { XCTAssertTrue(oneSentence(sentence), "\(f.name): \(sentence)") }
             if case .shown(let s) = p.advice {
-                XCTAssertNotNil(s.button, f.name)
-                XCTAssertLessThanOrEqual(s.line.map { _ in 1 } ?? 0, 1, f.name)
+                XCTAssertFalse(s.title.isEmpty, f.name)
+                XCTAssertFalse(s.button.isEmpty, f.name)
+                if let line = s.line {
+                    XCTAssertTrue(line.hasSuffix("."), "\(f.name): \(line)")
+                    XCTAssertLessThanOrEqual(line.dropLast().components(separatedBy: ". ").count, 2, "\(f.name): \(line)")
+                }
+                if p.blockBox != nil { XCTAssertNil(s.line, "\(f.name): no line beside the block box") }
             }
         }
     }

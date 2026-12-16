@@ -57,21 +57,26 @@ final class PlanCheckSnapshots: XCTestCase {
         }
     }
 
-    /// The panel's needed height at a narrow width stays within reach: nothing is clipped
-    /// sideways, and the content only grows downward, where the window scrolls.
+    /// At a narrow width nothing refuses to wrap: offered only a width, the panel draws no wider
+    /// than it, and grows downward, where the window scrolls, by no more than a narrow column
+    /// needs. A line that can't wrap, or a part that won't shrink, draws wider and fails.
     func testTheLayoutFitsNarrowWidths() throws {
         for picture in ["five-hour-you-pay", "weekly-company-blocked", "monthly-company", "room-to-spare"] {
             let state = try XCTUnwrap(PlanCheckPreviews.state(picture, table: PlanCheckTestTable.load()))
+            let panel = try XCTUnwrap(state.viewModel.panel)
+            func size(_ width: CGFloat) -> CGSize {
+                let renderer = ImageRenderer(content: PlanCheckPanelView(
+                    panel: panel, current: true, keptNote: nil, viewModel: state.viewModel,
+                    whyOpen: .constant(true), questionOpen: .constant(true), showAllStops: .constant(false)))
+                renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+                return renderer.nsImage?.size ?? .zero
+            }
+            let wide = size(640 - 48)
+            XCTAssertGreaterThan(wide.height, 0, picture)
             for width: CGFloat in [460, 340] {
-                let view = NSHostingView(rootView: PlanCheckPanelView(
-                    panel: try XCTUnwrap(state.viewModel.panel), current: true, keptNote: nil,
-                    viewModel: state.viewModel, whyOpen: .constant(true), questionOpen: .constant(true),
-                    showAllStops: .constant(false))
-                    .frame(width: width - 48))
-                let needed = view.fittingSize
-                XCTAssertLessThanOrEqual(needed.width, width - 48 + 0.5, "\(picture) at \(width)")
-                XCTAssertGreaterThan(needed.height, 0, "\(picture) at \(width)")
-                XCTAssertLessThan(needed.height, 2_400, "\(picture) at \(width)")
+                let narrow = size(width - 48)
+                XCTAssertLessThanOrEqual(narrow.width, width - 48 + 0.5, "\(picture) at \(width): wider than offered")
+                XCTAssertLessThanOrEqual(narrow.height, wide.height * 2.5, "\(picture) at \(width): grew too long")
             }
         }
     }

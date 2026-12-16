@@ -9,11 +9,12 @@ struct PlanCheckDaysChart: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            HStack(spacing: 3) {
+            // 31 marks and the range fit a 340 pt column: 3 pt marks, 2 pt apart.
+            HStack(spacing: 2) {
                 ForEach(Array(chart.marks.enumerated()), id: \.offset) { _, marked in
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(marked ? Theme.amber : Theme.meterTrack)
-                        .frame(minWidth: 4, maxWidth: 12)
+                        .frame(minWidth: 3, maxWidth: 12)
                         .frame(height: marked ? 16 : 6)
                 }
             }
