@@ -139,6 +139,14 @@ public struct PlanCheckResult: Sendable, Equatable {
         }
     }
 
+    /// Rule 1's proof: the end of the run it rests on, and what showed credits left.
+    public struct CreditsLeft: Sendable, Equatable {
+        public enum Proof: Sendable, Equatable { case monthlyRoom, balance }
+        /// Unix seconds.
+        public let at: Int
+        public let proof: Proof
+    }
+
     public enum Held: Sendable, Equatable {
         /// The four weeks watched, with no run-out or rescue, proven or possible.
         case held
@@ -168,6 +176,10 @@ public struct PlanCheckResult: Sendable, Equatable {
         /// Rules 4 and 5: at every hit counted, a usable reading below 100 % of every other known
         /// limit, models included. Nil where the conclusion is about neither.
         public let otherLimitsHadRoom: Bool?
+        /// Rule 5: the model's limit, by key, occurrence and width.
+        public let modelLimit: PlanCheckLimit?
+        /// Rule 1's proof; nil under any other rule.
+        public let creditsLeft: CreditsLeft?
     }
 
     /// The popover line's key: the latest stop, by its first run id.
@@ -411,9 +423,29 @@ public enum PlanCheck {
         /// The start of the oldest of the last four weeks.
         var recentStart: Int { weeklyRecent.last?.week.start ?? (now - 4 * PlanCheckRules.weekSeconds) }
 
-        /// Any limit's last four weeks with a possible mark.
+        /// Any limit's last four weeks with a possible mark, or its week still open: an open week
+        /// takes a place only when marked, but a possible mark there still withholds a claim.
         var anyPossible: Bool {
-            weeks.limits.contains { Self.recentFour($0.weeks).contains(where: \.isPossible) }
+            weeks.limits.contains { limit in
+                Self.recentFour(limit.weeks).contains(where: \.isPossible)
+                    || limit.weeks.contains { $0.week.isOpen && $0.isPossible }
+            }
+        }
+
+        /// Rule 5's model: the model weekly limit that ran out in the most of its own last four
+        /// weeks, two or more, the first by key on a tie; with the run-outs those weeks count.
+        var modelWinner: (limit: PlanCheckLimit, weeks: Int, hits: [LimitWeeks.Point])? {
+            var best: (limit: PlanCheckLimit, weeks: Int, hits: [LimitWeeks.Point])?
+            for limit in weeks.limits where !limit.id.isAccount && limit.id.isWeekly {
+                let ran = Self.recentFour(limit.weeks).filter { $0.mark == .ranOut }
+                guard ran.count >= PlanCheckRules.recurringWeeks,
+                      ran.count > (best?.weeks ?? 0) else { continue }
+                let hits = limit.runOutPoints.filter { p in
+                    ran.contains { $0.week.start <= p.at && p.at < $0.week.end }
+                }
+                best = (limit.id, ran.count, hits)
+            }
+            return best
         }
 
         /// Any limit's run-out in the last four weeks.
@@ -428,7 +460,7 @@ public enum PlanCheck {
         // MARK: The rules, in order
 
         func conclusion() -> PlanCheckResult.Conclusion {
-            if rule1() { return .stoppedWithCreditsLeft }
+            if creditsLeft() != nil { return .stoppedWithCreditsLeft }
             if monthly.inARow != nil, !monthly.onSchedule {
                 return .monthlyKeepsRunningOut(shared: input.shared)
             }
@@ -440,11 +472,8 @@ public enum PlanCheck {
             if fiveHourDays >= PlanCheckRules.fiveHourDays {
                 return .fiveHourKeepsRunningOut(days: fiveHourDays)
             }
-            let models = modelRecent.map { ($0.0, $0.1.filter { $0.mark == .ranOut }.count) }
-                .filter { $0.1 >= PlanCheckRules.recurringWeeks }
-                .sorted { ($1.1, $0.0) < ($0.1, $1.0) }
-            if let (model, count) = models.first {
-                return .modelKeepsRunningOut(model: model.model ?? "", weeks: count)
+            if let winner = modelWinner {
+                return .modelKeepsRunningOut(model: winner.limit.model ?? "", weeks: winner.weeks)
             }
             if let block, block.returnsAt.map({ $0 - now > PlanCheckRules.farResetSeconds }) ?? true {
                 return .blocking
@@ -497,34 +526,42 @@ public enum PlanCheck {
             return .noPattern(seen: seen())
         }
 
-        /// 1. The provider or Spend control said blocked, every known account limit was usable
-        /// and none full, and the monthly limit had room or a balance was above zero: all at the
-        /// same end of one run, within 7 days. An expired monthly figure is no room.
-        func rule1() -> Bool {
+        /// 1. The provider or Spend control said blocked, every account limit on record was read,
+        /// usable and not full, and the monthly limit had room or a balance was above zero: all at
+        /// the same end of one run, an end within 7 days that counts on this plan. An expired
+        /// monthly figure is no room; no limit on record proves nothing. The latest such end.
+        func creditsLeft() -> PlanCheckResult.CreditsLeft? {
+            let known = record.accountLimits
+            guard !known.isEmpty else { return nil }
             for run in runs.reversed() where run.lastAt >= now - PlanCheckRules.recentBlockSeconds {
                 guard run.blocked,
                       run.signals.contains(.provider) || run.signals.contains(.spendControl)
                 else { continue }
                 let account = run.limits.filter { !$0.isModel }
-                for end in [true, false] {
-                    let at = end ? run.firstAt : run.lastAt
+                guard known.isSubset(of: Set(account.map(PlanCheckLimit.init))) else { continue }
+                for first in [false, true] {
+                    let at = first ? run.firstAt : run.lastAt
+                    guard at >= now - PlanCheckRules.recentBlockSeconds, at <= now,
+                          record.counts(at) else { continue }
                     let usable = account.allSatisfy { limit in
-                        let point = end ? limit.first : limit.last
+                        let point = first ? limit.first : limit.last
                         guard point.percent != nil, !limit.spent else { return false }
                         return point.reset.map { at <= $0 } ?? true
                     }
                     guard usable else { continue }
                     let monthlyRoom = account.contains { limit in
-                        let point = end ? limit.first : limit.last
+                        let point = first ? limit.first : limit.last
                         guard limit.slot == "monthly", let percent = point.percent,
                               let reset = point.reset else { return false }
                         return percent < PlanCheckRules.fullPercent && reset > at
                     }
-                    let balance = (end ? run.balanceFirst : run.balanceLast).map { $0 > 0 } ?? false
-                    if monthlyRoom || balance { return true }
+                    if monthlyRoom { return .init(at: at, proof: .monthlyRoom) }
+                    if (first ? run.balanceFirst : run.balanceLast).map({ $0 > 0 }) ?? false {
+                        return .init(at: at, proof: .balance)
+                    }
                 }
             }
-            return false
+            return nil
         }
 
         /// 4. Distinct local days of counted closings with the 5-hour limit in their cause.
@@ -652,14 +689,22 @@ public enum PlanCheck {
 
         func evidence(for conclusion: PlanCheckResult.Conclusion) -> PlanCheckResult.Evidence {
             var hadRoom: Bool?
+            var modelLimit: PlanCheckLimit?
             switch conclusion {
             case .fiveHourKeepsRunningOut:
-                let times = countedClosings.filter(\.isFiveHourClosing).map(\.startAt)
-                hadRoom = otherLimitsHadRoom(at: times, besides: weeks.limits.first { $0.id.isFiveHour }?.id)
-            case .modelKeepsRunningOut(let model, _):
-                let limit = weeks.limits.first { $0.id.model == model && $0.id.isWeekly }
-                let times = limit?.runOuts.filter { $0 >= recentStart } ?? []
-                hadRoom = otherLimitsHadRoom(at: times, besides: limit?.id)
+                let five = weeks.limits.first { $0.id.isFiveHour }
+                // Each closing at its first reading: the 5-hour limit's points then name the run.
+                let hits = countedClosings.filter(\.isFiveHourClosing).map { closing in
+                    let points = five?.points.filter { $0.at == closing.startAt } ?? []
+                    return (closing.startAt, points.map(\.run))
+                }
+                hadRoom = otherLimitsHadRoom(at: hits, besides: five?.id)
+            case .modelKeepsRunningOut:
+                if let winner = modelWinner {
+                    modelLimit = winner.limit
+                    hadRoom = otherLimitsHadRoom(at: winner.hits.map { ($0.at, [$0.run]) },
+                                                 besides: winner.limit)
+                }
             default:
                 hadRoom = nil
             }
@@ -671,38 +716,49 @@ public enum PlanCheck {
                     until: input.asOf),
                 fiveHourDays: fiveHourDays,
                 watchedWeeks: weeks.watchedWeeks(record: record, asOf: input.asOf),
-                held: held(), otherLimitsHadRoom: hadRoom)
+                held: held(), otherLimitsHadRoom: hadRoom, modelLimit: modelLimit,
+                creditsLeft: { if case .stoppedWithCreditsLeft = conclusion { return creditsLeft() }; return nil }())
         }
 
-        /// The four complete weeks watched with no hit or rescue, proven or possible; or one of
-        /// them ran out.
+        /// The weekly limit's four weeks, chosen as the conclusion chooses them: each counted (seven
+        /// full days on the counted plan) and watched, with no hit and no rescue, proven or
+        /// possible; or one of them ran out, the rest so. A possible mark in the week still open
+        /// withholds both.
         func held() -> PlanCheckResult.Held? {
             guard let weekly else { return nil }
-            let four = Array(weekly.weeks.filter { !$0.week.isOpen }.prefix(PlanCheckRules.recentWeeks))
-            guard four.count == PlanCheckRules.recentWeeks else { return nil }
-            let clean = { (w: LimitWeeks.LimitWeek) in
-                w.hits == 0 && w.mark != .rescued && !w.possiblyRescued
+            let four = Self.recentFour(weekly.weeks)
+            guard four.count == PlanCheckRules.recentWeeks,
+                  !weekly.weeks.contains(where: { $0.week.isOpen && $0.isPossible }) else { return nil }
+            let counted = Set(weeks.countedWeeks(record: record, asOf: input.asOf))
+            let sound = { (w: LimitWeeks.LimitWeek) in
+                counted.contains(w.week) && w.isWatched && w.hits == 0 && w.mark != .rescued
+                    && !w.isPossible
             }
-            if four.allSatisfy({ $0.isWatched && clean($0) }) { return .held }
+            if four.allSatisfy(sound) { return .held }
             let ran = four.filter { $0.mark == .ranOut }
-            if ran.count == 1, ran[0].hits == 1, four.filter({ !clean($0) }).count == 1 {
+            if ran.count == 1, ran[0].hits == 1, four.filter({ $0 != ran[0] }).allSatisfy(sound) {
                 return .alsoRanOutOnce
             }
             return nil
         }
 
         /// A usable reading below 100 % of every other limit seen in the period, models included,
-        /// at each of `times`. A missing reading is not room; nor is a second full model.
-        func otherLimitsHadRoom(at times: [Int], besides limit: PlanCheckLimit?) -> Bool {
-            guard !times.isEmpty else { return false }
+        /// at each hit: at its time, in the runs it lies in (all of them, where the hit names
+        /// none). A missing reading is not room; nor is a second full model.
+        func otherLimitsHadRoom(at hits: [(at: Int, runs: [Int])],
+                                besides limit: PlanCheckLimit?) -> Bool {
+            guard !hits.isEmpty else { return false }
             let others = weeks.limits.filter { other in
                 other.id != limit && other.points.contains { $0.at >= periodStart && $0.at <= now }
             }
-            for time in times {
+            for hit in hits {
                 for other in others {
-                    guard let point = other.points.first(where: { $0.at == time }), point.isUsable,
-                          let percent = point.percent, percent < PlanCheckRules.fullPercent
-                    else { return false }
+                    let points = other.points.filter {
+                        $0.at == hit.at && (hit.runs.isEmpty || hit.runs.contains($0.run))
+                    }
+                    guard !points.isEmpty, points.allSatisfy({ point in
+                        point.isUsable && (point.percent ?? 100) < PlanCheckRules.fullPercent
+                    }) else { return false }
                 }
             }
             return true

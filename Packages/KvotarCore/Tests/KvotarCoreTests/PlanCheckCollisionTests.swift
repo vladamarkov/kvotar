@@ -314,4 +314,76 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertFalse(found.plan.modelPending.isEmpty)
         XCTAssertEqual(found.conclusion, .noPattern(seen: []))
     }
+
+    /// A Claude week still open, possibly tight, takes no place among the four but still
+    /// withholds `This plan fits` and `held`.
+    func testAPossibleMarkInTheOpenWeek() async throws {
+        let shift = 30 * minute
+        let deadline = 66 * day + shift
+        let crossing = deadline - day
+        let asOf = crossing + 2 * hour
+        try await history(.claude, to: asOf, plan: "pro", shift: shift,
+                          skip: { t in t >= crossing - 2 * self.hour && t < crossing + self.hour },
+                          weekly: { t in t >= crossing ? 91 : 10 })
+        try await poll(from: crossing - 20 * minute, to: crossing + 20 * minute, every: 5 * minute) { t in
+            let used = 89 + 2 * (t - (crossing - 20 * self.minute)) / (40 * self.minute)
+            return self.claude(five: L(5, crossing + 5 * self.hour), weekly: L(used, deadline),
+                               credential: "pro", at: t)
+        }
+        let found = try await check(tool: .claude, asOf: asOf)
+        let weekly = try XCTUnwrap(found.evidence.weeks.limits.first { $0.id.isWeekly && $0.id.isAccount })
+        let open = try XCTUnwrap(weekly.weeks.first)
+        XCTAssertTrue(open.week.isOpen)
+        XCTAssertNil(open.mark)
+        XCTAssertTrue(open.isPossible)
+        XCTAssertEqual(found.conclusion, .noPattern(seen: [.possibleMarks]))
+        XCTAssertNil(found.evidence.held)
+    }
+
+    /// Four clean weeks and a weekly run-out in the week still open: the allowance did not hold.
+    func testARunOutInTheOpenWeekIsNotHeld() async throws {
+        try await history(.claude, to: end - 4 * hour, plan: "pro")
+        var t = end - 30 * minute
+        while t <= end {
+            try await write(claude(five: L(5, t + 5 * hour), weekly: L(100, 66 * day), credential: "pro",
+                                   at: t), at: t)
+            t += 5 * minute
+        }
+        let found = try await check(tool: .claude, asOf: end)
+        XCTAssertEqual(found.conclusion, .blocking)
+        XCTAssertEqual(found.evidence.held, .alsoRanOutOnce)
+    }
+
+    /// Rule 5 checks the hits it counts: on Claude a model's weeks are its own, so a hit the
+    /// account's weeks leave out still needs the other limits to have had room.
+    func testRule5ChecksTheHitsItCounts() async throws {
+        let modelReset = { (t: TimeInterval) in self.weeklyReset(t, shift: -2 * self.day) }
+        try await history(.claude, to: end, plan: "pro",
+                          weekly: { t in t >= 60 * self.day ? 95 : 10 },
+                          models: { t in [M(key: "A", used: 10, reset: modelReset(t)),
+                                          M(key: "B", used: 10, reset: modelReset(t))] })
+        for (d, bFull) in [(35.0, true), (49, false)] {
+            let at = d * day + hour
+            try await write(claude(five: L(5, at + 5 * hour), weekly: L(10, weeklyReset(at)),
+                                   models: [M(key: "A", used: 100, reset: modelReset(at)),
+                                            M(key: "B", used: bFull ? 100 : 10, reset: modelReset(at))],
+                                   credential: "pro", at: at), at: at)
+        }
+        let found = try await check(tool: .claude)
+        XCTAssertEqual(found.conclusion, .modelKeepsRunningOut(model: "A", weeks: 2))
+        XCTAssertEqual(found.evidence.otherLimitsHadRoom, false, "B was full at the first hit")
+    }
+
+    /// A week watched only from a settled plan change in its middle is not seven full days on
+    /// the plan: the allowance is not said to have held.
+    func testAWeekPartlyOnThePlanIsNotHeld() async throws {
+        let change = end - 22 * day
+        try await history(to: change - 4 * hour)
+        try await history(from: change, to: end, plan: "prolite")
+        for d in [50.0, 53, 56] { try await fiveHourStop(at: d * day + 9 * hour, minutes: 30, plan: "prolite") }
+        let found = try await check()
+        XCTAssertEqual(found.plan.countingStart, time(change))
+        XCTAssertEqual(found.conclusion, .fiveHourKeepsRunningOut(days: 3))
+        XCTAssertNil(found.evidence.held)
+    }
 }

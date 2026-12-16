@@ -102,6 +102,7 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
                               signals: [.provider], balance: 5, at: end + hour), at: end + hour)
         var found = try await check(asOf: end + hour + minute)
         XCTAssertEqual(found.conclusion, .stoppedWithCreditsLeft)
+        XCTAssertEqual(found.evidence.creditsLeft, .init(at: time(end + hour), proof: .balance))
 
         // Just missing: no balance. The block stands, with no limit to name.
         let other = AccountKey(rawValue: "codex:synthetic-rule1")
@@ -114,14 +115,45 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.block?.holding, [])
     }
 
+    /// A block that reports only some of the account's limits proves nothing about the rest;
+    /// one from before a plan change that settled is not on this plan.
+    func testRule01NeedsEveryLimitOnThisPlan() async throws {
+        try await history(to: end)
+        try await write(codex(five: L(20, end + 6 * hour), weekly: L(100, 66 * day), at: end + hour),
+                        at: end + hour)
+        try await write(codex(five: L(80, end + 6 * hour), flag: true, signals: [.provider],
+                              balance: 5, at: end + hour + 2 * minute), at: end + hour + 2 * minute)
+        var found = try await check(asOf: end + hour + 3 * minute)
+        XCTAssertNotEqual(found.conclusion, .stoppedWithCreditsLeft, "the weekly was not read")
+        XCTAssertNil(found.evidence.creditsLeft)
+
+        // Blocked with a balance on Plus; Pro 100 from an hour later, confirmed a day after.
+        let changed = AccountKey(rawValue: "codex:synthetic-rule1-changed")
+        let block = end - 4 * day
+        try await history(to: block - 4 * hour, account: changed)
+        try await write(codex(five: L(20, block + 6 * hour), weekly: L(30, weeklyReset(block)),
+                              account: changed, flag: true, signals: [.provider], balance: 5,
+                              at: block), at: block)
+        try await history(from: block + hour, to: end, plan: "prolite", account: changed)
+        found = try await check(changed)
+        XCTAssertEqual(found.plan.countingStart, time(block + hour))
+        XCTAssertNotEqual(found.conclusion, .stoppedWithCreditsLeft)
+    }
+
     func testRule01WithAStaleMonthlyMeter() async throws {
         let monthly = { (reset: TimeInterval) in
             MonthlyLimit(limitAmount: 100, usedAmount: 50, remainingPercent: 50,
                          resetsAt: self.base + reset)
         }
-        for (name, reset, expected) in [("fresh", end + 10 * day, true), ("stale", end, false)] {
+        // At the reading's own second the reading is still usable, but the month has no room.
+        for (name, reset, expected) in [("fresh", end + 10 * day, true), ("stale", end, false),
+                                        ("at-the-reset", end + hour, false)] {
             let account = AccountKey(rawValue: "codex:synthetic-\(name)")
-            try await history(to: end, account: account)
+            // The monthly limit is read throughout: one new in the block would be a change.
+            try await poll(from: 0, to: end, every: 4 * hour) { at in
+                self.codex(five: L(5, at + 5 * self.hour), weekly: L(10, self.weeklyReset(at)),
+                           account: account, monthly: monthly(end + 10 * self.day), at: at)
+            }
             try await write(codex(five: L(20, end + 6 * hour), weekly: L(30, 66 * day),
                                   account: account, flag: true, signals: [.provider],
                                   monthly: monthly(reset), at: end + hour), at: end + hour)
