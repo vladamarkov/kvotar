@@ -16,14 +16,20 @@ class PlanCheckRuleTestCase: PlanCheckTestCase {
 
     func check(_ account: AccountKey? = nil, tool: Tool = .codex, asOf: TimeInterval? = nil,
                answer: WorkAnswer? = nil, payer: PlanTable.Payer? = nil,
-               shared: Bool = false) async throws -> PlanCheckResult {
+               shared: Bool = false, state given: PlanCheckState? = nil) async throws -> PlanCheckResult {
         try await flush()
         held = []
         let key = account ?? (tool == .claude ? claudeKey : codexKey)
+        let at = time(asOf ?? end)
+        var state = given ?? PlanCheckState()
+        if given == nil {
+            state.answer = answer.map { .init($0, at: at) }
+            state.payer = payer.map { .init($0, at: at) }
+            state.shared = shared ? .init(true, at: at) : nil
+        }
         return PlanCheck.evaluate(.init(
             tool: tool, account: key, runs: try await runs(tool, key), table: table,
-            asOf: date(asOf ?? end), calendar: utcCalendar, answer: answer, payerTold: payer,
-            shared: shared))
+            asOf: date(asOf ?? end), calendar: utcCalendar, state: state))
     }
 
     /// The 5-hour limit full from `at` for `minutes`, read every 5 minutes, then a clear reading a
@@ -42,10 +48,11 @@ class PlanCheckRuleTestCase: PlanCheckTestCase {
     }
 
     /// The weekly limit full for the last 30 minutes before the deadline `deadline`.
-    func weeklyRunOut(before deadline: TimeInterval, account: AccountKey? = nil) async throws {
+    func weeklyRunOut(before deadline: TimeInterval, account: AccountKey? = nil,
+                      plan: String = "plus") async throws {
         var t = deadline - 30 * minute
         while t < deadline {
-            try await write(codex(five: L(5, t + 5 * hour), weekly: L(100, deadline),
+            try await write(codex(five: L(5, t + 5 * hour), weekly: L(100, deadline), plan: plan,
                                   account: account, at: t), at: t)
             t += 5 * minute
         }

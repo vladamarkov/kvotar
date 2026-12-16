@@ -51,7 +51,7 @@ public struct PlanTable: Sendable, Equatable, Decodable {
         }
     }
 
-    public enum Payer: String, Sendable, Equatable, Decodable {
+    public enum Payer: String, Sendable, Equatable, Codable {
         case developer, company, unknown
     }
 

@@ -188,10 +188,19 @@ public struct PlanCheckResult: Sendable, Equatable {
     public let block: CurrentBlock?
     public let conclusion: Conclusion
     public let evidence: Evidence
+    /// The one thing to do, from one table read from the top.
+    public let action: Action
+    /// `Never` or `Not now` set the action aside.
+    public let hidden: Hidden?
+    /// The answer that held when this was worked out.
+    public let answer: WorkAnswer?
+    /// What the developer said, with what ended now marked ended. The reader stores it when it
+    /// differs from what it read, so an ended part cannot come back.
+    public let state: PlanCheckState
     public let lineKey: LineKey
     /// The first of: the block's proof ending, its reset, the credit figure turning 10 minutes
-    /// old, a change settling, the first own reading + 24 hours, an answer or `Not now` ending,
-    /// a closed line coming back, and an hour on.
+    /// old, a change settling, the first own reading + 24 hours, an answer, `Not now` or a closed
+    /// line ending, and an hour on.
     public let recheckAt: Date
     public let table: TableStamp?
 }
@@ -209,25 +218,24 @@ public enum PlanCheck {
         public let asOf: Date
         /// For rule 4's local days.
         public let calendar: Calendar
-        /// An answer that still holds.
-        public let answer: WorkAnswer?
-        public let payerTold: PlanTable.Payer?
-        /// The developer said the monthly limit is shared.
-        public let shared: Bool
+        /// What the developer said, as stored.
+        public let state: PlanCheckState
 
         public init(tool: Tool, account: AccountKey, runs: [ReadingRun], table: PlanTable?,
-                    asOf: Date, calendar: Calendar = .current, answer: WorkAnswer? = nil,
-                    payerTold: PlanTable.Payer? = nil, shared: Bool = false) {
+                    asOf: Date, calendar: Calendar = .current, state: PlanCheckState = .init()) {
             self.tool = tool
             self.account = account
             self.runs = runs
             self.table = table
             self.asOf = asOf
             self.calendar = calendar
-            self.answer = answer
-            self.payerTold = payerTold
-            self.shared = shared
+            self.state = state
         }
+
+        /// The answer that holds, once what ended is marked.
+        var answer: WorkAnswer? { state.heldAnswer }
+        var payerTold: PlanTable.Payer? { state.payer.map(\.value) }
+        var shared: Bool { state.shared?.value ?? false }
     }
 
     public static func evaluate(_ input: Input) -> PlanCheckResult {
@@ -238,18 +246,31 @@ public enum PlanCheck {
         let weeks = LimitWeeks.read(runs: runs, record: record, table: input.table,
                                     tool: input.tool, asOf: input.asOf)
         let monthly = MonthlyRecord.read(runs: runs, record: record, tool: input.tool,
-                                         asOf: input.asOf, shared: input.shared)
-        let facts = Facts(input: input, runs: runs, now: now, record: record, weeks: weeks,
+                                         asOf: input.asOf,
+                                         shared: input.state.shared?.value ?? false)
+        // The answer ends first: it can give rule 7.
+        var state = input.state.endingAnswer(asOf: now, record: record)
+        let held = Input(tool: input.tool, account: input.account, runs: input.runs,
+                         table: input.table, asOf: input.asOf, calendar: input.calendar, state: state)
+        let facts = Facts(input: held, runs: runs, now: now, record: record, weeks: weeks,
                           monthly: monthly)
         let conclusion = facts.conclusion()
-        let payer = PlanCheckResult.Payer(value: input.payerTold ?? record.payer,
-                                          told: input.payerTold != nil)
+        let lineKey = PlanCheckResult.LineKey(stopRunID: facts.stops.last?.runIDs.first)
+        state = state.endingSetAsides(asOf: now, conclusion: conclusion.key, lineKey: lineKey)
+        let payer = PlanCheckResult.Payer(value: held.payerTold ?? record.payer,
+                                          told: held.payerTold != nil)
+        let evidence = facts.evidence(for: conclusion)
+        let entered = state.enteredPrice.flatMap { $0.belongs(to: record) ? $0 : nil }
+        let actions = ActionFacts(
+            conclusion: conclusion, record: record, table: input.table, payer: payer.value,
+            answer: held.answer, shared: held.shared, entered: entered, block: facts.block,
+            monthly: monthly, otherLimitsHadRoom: evidence.otherLimitsHadRoom, lastRun: runs.last)
         return PlanCheckResult(
             tool: input.tool, account: input.account, asOf: input.asOf, plan: record,
-            payer: payer, block: facts.block, conclusion: conclusion,
-            evidence: facts.evidence(for: conclusion),
-            lineKey: .init(stopRunID: facts.stops.last?.runIDs.first),
-            recheckAt: facts.recheckAt(),
+            payer: payer, block: facts.block, conclusion: conclusion, evidence: evidence,
+            action: actions.action(), hidden: actions.hidden(notNow: state.heldNotNow != nil),
+            answer: held.answer, state: state, lineKey: lineKey,
+            recheckAt: facts.recheckAt(state: state),
             table: input.table.map { .init(version: $0.version, checked: $0.checked) })
     }
 
@@ -652,12 +673,14 @@ public enum PlanCheck {
 
         // MARK: When to look again
 
-        func recheckAt() -> Date {
+        func recheckAt(state: PlanCheckState) -> Date {
             var times: [Int] = [now + 3_600]
-            if let until = block?.closedProvenUntil { times.append(until) }
-            if let reset = block?.returnsAt { times.append(reset + StopReader.tolerance) }
+            if let ending = state.nextEnding() { times.append(ending) }
+            // Each of these holds through its last second: look again one second after.
+            if let until = block?.closedProvenUntil { times.append(until + 1) }
+            if let reset = block?.returnsAt { times.append(reset + StopReader.tolerance + 1) }
             if let figure = monthly.creditsThisMonth {
-                times.append(figure.at + PlanCheckRules.liveCreditSeconds)
+                times.append(figure.at + PlanCheckRules.liveCreditSeconds + 1)
             }
             if let pending = record.pending { times.append(pending.since + PlanCheckRules.settleSeconds) }
             if let first = record.firstOwnReading { times.append(first + PlanCheckRules.settleSeconds) }
