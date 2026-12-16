@@ -178,7 +178,7 @@ extension PlanCheck {
         // MARK: The table
 
         func action() -> PlanCheckResult.Action {
-            if record.pending != nil { return .none(.pendingChange) }
+            if record.pending != nil || record.contested != nil { return .none(.pendingChange) }
             // A model whose own limit is changing: nothing about it is suggested yet.
             if case .modelKeepsRunningOut(let model, _) = conclusion,
                record.modelPending.keys.contains(where: { $0.model == model }) {

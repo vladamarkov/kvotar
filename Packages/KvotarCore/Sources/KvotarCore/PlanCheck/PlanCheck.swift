@@ -499,6 +499,7 @@ public enum PlanCheck {
             // The plan, its limits or a model's limit changing: no claim that the plan fits until
             // the change settles.
             let settledLimits = record.modelPending.isEmpty && record.pending == nil
+                && record.contested == nil
             if settledLimits, let room = roomToSpare() { return .roomToSpare(room) }
 
             let quiet = countedStops.isEmpty && block == nil

@@ -154,6 +154,10 @@ public struct PlanOnRecord: Sendable, Equatable {
     public let modelStarts: [PlanCheckLimit: Int]
     /// Unix seconds: a model limit's open change: from it, nothing of that model counts.
     public let modelPending: [PlanCheckLimit: Int]
+    /// Unix seconds: the latest plan answer, where its hour is disputed and names another plan
+    /// than the settled one. No plan is compared, and none fits, until a clean answer; the
+    /// count does not restart on it.
+    public let contested: Int?
 
     /// The one row that fits, if exactly one does.
     public var row: PlanTable.Row? { rows.count == 1 ? rows[0] : nil }
@@ -269,6 +273,16 @@ public struct PlanOnRecord: Sendable, Equatable {
             if let s = answer.fields.seat { seat.take(s, at: answer.at) }
         }
 
+        // The latest answers disputed, and naming another plan than the settled one.
+        var contested: Int?
+        if let last = answers.last, disputed.contains(hour(last.at)), let current = plan.value {
+            let other = zip(answers, votes).contains { answer, v in
+                guard hour(answer.at) == hour(last.at), let rows = v.rows else { return false }
+                return !Plan(identity: .rows(rows.sorted()), name: v.name).isCompatible(with: current)
+            }
+            if other { contested = last.at }
+        }
+
         // The account's limits, by width, from every run with a window that is not in a disputed
         // hour; a model's from every such run.
         var account = LimitSet()
@@ -329,7 +343,7 @@ public struct PlanOnRecord: Sendable, Equatable {
             chosenBy: choosers.count == 1 ? choosers.first! : .unknown,
             firstOwnReading: firstOwn, countingStart: countingStart, pending: pending,
             settled: settled, disputedHours: disputed, accountLimits: account.current ?? [],
-            modelStarts: modelStarts, modelPending: models.pending)
+            modelStarts: modelStarts, modelPending: models.pending, contested: contested)
     }
 
     /// One field's settled value and its pending change.

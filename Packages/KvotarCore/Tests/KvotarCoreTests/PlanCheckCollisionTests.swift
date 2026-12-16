@@ -390,6 +390,18 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
                 XCTAssertEqual(found.action, .none(.pendingChange))
             }
         }
+        // A quiet account in those minutes: no claim that the plan fits.
+        let quiet = AccountKey(rawValue: "codex:synthetic-upgrade-quiet")
+        try await history(to: end, account: quiet)
+        for m in [10.0, 15, 20] {
+            let at = end + m * minute
+            try await write(codex(five: L(5, end + 5 * hour), weekly: L(10, weeklyReset(at)), plan: "prolite",
+                                  account: quiet, at: at), at: at)
+        }
+        let found = try await check(quiet, asOf: end + 21 * minute)
+        XCTAssertNotNil(found.plan.contested)
+        XCTAssertNotEqual(found.conclusion.rule, 11)
+        XCTAssertNotEqual(found.conclusion.rule, 15)
     }
 
     /// A Claude week still open, possibly tight, takes no place among the four but still
