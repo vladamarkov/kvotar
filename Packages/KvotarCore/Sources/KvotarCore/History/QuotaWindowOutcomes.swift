@@ -214,21 +214,28 @@ public enum QuotaWindowOutcomes {
         var byAnchor: [Date: [QuotaSeriesPoint]] = [:]
         for point in points { byAnchor[point.resetsAt, default: []].append(point) }
 
-        var groups: [[QuotaSeriesPoint]] = []
+        return grouped(Array(byAnchor.keys)).map { anchors in
+            anchors.flatMap { byAnchor[$0] ?? [] }.sorted { $0.polledAt < $1.polledAt }
+        }
+    }
+
+    /// Distinct anchors ascending, grouped by the rule above; each group ascending.
+    static func grouped(_ anchors: [Date]) -> [[Date]] {
+        var groups: [[Date]] = []
         var opener: Date?
         var newest: Date?
-        for anchor in byAnchor.keys.sorted() {
+        for anchor in Set(anchors).sorted() {
             if let open = opener, let last = newest,
                anchor.timeIntervalSince(last) <= anchorJitterTolerance,
                anchor.timeIntervalSince(open) <= anchorJitterTolerance * 2 {
-                groups[groups.count - 1].append(contentsOf: byAnchor[anchor] ?? [])
+                groups[groups.count - 1].append(anchor)
             } else {
                 opener = anchor
-                groups.append(byAnchor[anchor] ?? [])
+                groups.append([anchor])
             }
             newest = anchor
         }
-        return groups.map { $0.sorted { $0.polledAt < $1.polledAt } }
+        return groups
     }
 
     /// The reset anchors behind each window `compute` folds from `points`, by the same grouping,

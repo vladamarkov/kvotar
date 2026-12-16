@@ -170,31 +170,37 @@ public struct PastLimitHistory: Sendable, Equatable {
             return width == weekly || reading.slot == .primary
         }
 
-        // Joining: each reading against the own windows of its width, in the stored order, each
-        // own window's group growing as readings join it.
-        var anchors = own.map(\.anchors)
+        // Joining. The past resets of each width are grouped first, by the fold's own rule, so a
+        // group is what the fold would make of them; a group then joins an own window of its
+        // width when one of its resets is within 60 s of one of the window's recorded resets and
+        // the two together stay within 120 s. A group that fits two own windows is left out
+        // whole. Own windows are never regrouped.
         var joined = Array(repeating: [PastLimitReading](), count: own.count)
         var unjoined: [PastLimitReading] = []
         let jitter = QuotaWindowOutcomes.anchorJitterTolerance
-        for reading in placeable {
-            guard let resetUnix = reading.resetsAt else { continue }
-            let reset = Date(timeIntervalSince1970: TimeInterval(resetUnix))
-            let fits = own.indices.filter { index in
-                guard own[index].outcome.windowSeconds == reading.windowSeconds,
-                      let low = anchors[index].first, let high = anchors[index].last else {
-                    return false
+        for (width, readings) in Dictionary(grouping: placeable, by: { $0.windowSeconds ?? 0 }) {
+            let byReset = Dictionary(grouping: readings, by: { $0.resetsAt ?? 0 })
+            let resets = byReset.keys.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            for group in QuotaWindowOutcomes.grouped(resets) {
+                guard let low = group.first, let high = group.last else { continue }
+                let fits = own.indices.filter { index in
+                    guard own[index].outcome.windowSeconds == width,
+                          let ownLow = own[index].anchors.first,
+                          let ownHigh = own[index].anchors.last else { return false }
+                    let near = group.contains { reset in
+                        own[index].anchors.contains { abs($0.timeIntervalSince(reset)) <= jitter }
+                    }
+                    return near && max(high, ownHigh).timeIntervalSince(min(low, ownLow)) <= jitter * 2
                 }
-                let near = anchors[index].contains { abs($0.timeIntervalSince(reset)) <= jitter }
-                return near && max(high, reset).timeIntervalSince(min(low, reset)) <= jitter * 2
-            }
-            switch fits.count {
-            case 0: unjoined.append(reading)
-            case 1:
-                joined[fits[0]].append(reading)
-                anchors[fits[0]] = (anchors[fits[0]] + [reset]).sorted()
-            default: continue
+                let members = group.flatMap { byReset[Int($0.timeIntervalSince1970)] ?? [] }
+                switch fits.count {
+                case 0: unjoined += members
+                case 1: joined[fits[0]] += members
+                default: continue
+                }
             }
         }
+        joined = joined.map { $0.sorted() }
         let earlier = own.indices.filter { !joined[$0].isEmpty }
             .sorted { own[$0].outcome.resetsAt < own[$1].outcome.resetsAt }
             .map { index in

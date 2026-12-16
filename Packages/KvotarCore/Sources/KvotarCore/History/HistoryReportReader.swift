@@ -10,6 +10,9 @@ import Foundation
 public struct HistoryReportReader: Sendable {
     private let store: SQLiteStore
     private let valueEngine: EstimatedValueEngine
+    /// Runs once the past readings have been read, before anything is built from them: lets a
+    /// test commit an import there.
+    var afterPastLimitsReadForTesting: (@Sendable () async -> Void)?
 
     public init(store: SQLiteStore, valueEngine: EstimatedValueEngine) {
         self.store = store
@@ -211,15 +214,18 @@ public struct HistoryReportReader: Sendable {
                           calendar: Calendar) async -> PastLimitHistory {
         guard !owner.readsNothing, let live = owner.live,
               let cutoffs = try? await store.pastLimitCutoffs(tool: tool),
-              let readings = try? await store.readPastLimitReadings(tool: tool, account: live)
+              let state = try? await store.readPastLimitState(
+                tool: tool, account: live, source: tool == .claude ? .claudeApp : .codexLog)
         else { return .empty }
+        // The rows and the done mark come from one transaction: an import committed after it
+        // is seen at the next open, whole.
+        let readings = state.readings
         let firstOwnRecord = cutoffs.cutoff(for: live)
+        await afterPastLimitsReadForTesting?()
         var historyStart: Date?
         if tool == .claude {
-            let done = try? await store.readSetting(
-                key: SQLiteStore.pastLimitsDoneKey(.claudeApp))
             historyStart = PastLimitHistory.claudeHistoryStart(
-                importDone: done.map { $0 != nil }, hasPastRows: !readings.isEmpty,
+                importDone: state.importDone, hasPastRows: !readings.isEmpty,
                 tokenHistoryFrom: tokenHistoryFrom, firstOwnRecord: firstOwnRecord,
                 periodStart: start)
         }

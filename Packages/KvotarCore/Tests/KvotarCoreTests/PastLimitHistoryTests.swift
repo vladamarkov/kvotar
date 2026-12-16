@@ -86,16 +86,34 @@ final class PastLimitHistoryTests: XCTestCase {
         XCTAssertEqual(weekly.windows.map(\.outcome.windowSeconds), [fiveHours])
     }
 
-    /// Joining touches nothing of the own window: its id, figure, mark, ending and completion
-    /// stay what Kvotar's readings say, even with an earlier 100 %.
-    func testOwnWindowsNeverChange() {
-        let window = own([r], pct: 30)
-        let before = window.outcome
-        let history = build([past(r - 4_000, pct: 100, reset: r)], own: [window])
-        XCTAssertEqual(window.outcome, before)
-        XCTAssertEqual(history.earlier.first?.windowID, before.id)
-        XCTAssertNil(before.hitLimitAt)
-        XCTAssertEqual(before.highWaterPct, 30)
+    /// The past resets are grouped first, by the fold's own rule, and then each group joins as
+    /// one: readings with resets R−100, R−50 and R−100 are one window with own R, as the fold of
+    /// all four would make them, in whatever order they were read.
+    func testResetsAreGroupedBeforeReadingsJoin() {
+        let window = own([r])
+        for resets in [[r - 100, r - 50, r - 100], [r - 100, r - 50, r - 100].reversed()] {
+            let readings = zip([r - 4_000, r - 3_000, r - 2_000], resets).enumerated().map {
+                past($0.element.0, pct: [40, 50, 100][$0.offset], reset: $0.element.1)
+            }
+            let history = build(readings, own: [window])
+            XCTAssertTrue(history.windows.isEmpty, "no reading split off: \(resets)")
+            XCTAssertEqual(history.earlier(for: window.outcome.id)?.readings.map(\.usedPct),
+                           [40, 50, 100], "\(resets)")
+        }
+        // The fold of all four agrees: one window.
+        let all = [r - 4_000, r - 3_000, r - 2_000, r - 600].enumerated().map { index, at in
+            QuotaSeriesPoint(polledAt: date(at), usedPct: 30,
+                             resetsAt: date([r - 100, r - 50, r - 100, r][index]),
+                             windowSeconds: fiveHours)
+        }
+        XCTAssertEqual(QuotaWindowOutcomes.compute(tool: .codex, points: all, now: now,
+                                                   providerContractSeconds: fiveHours).count, 1)
+
+        // A group that fits two own windows is left out whole.
+        let split = build([past(r - 3_000, reset: r + 40), past(r - 2_000, reset: r + 70)],
+                          own: [own([r]), own([r + 110])])
+        XCTAssertTrue(split.earlier.isEmpty)
+        XCTAssertTrue(split.windows.isEmpty)
     }
 
     /// An earlier 100 % is its own fact: its time and source, on the own window it joined.
@@ -261,6 +279,79 @@ final class PastLimitHistoryTests: XCTestCase {
     private func codexReport(_ store: SQLiteStore) async throws -> HistoryReport.ToolReport {
         let report = try await reader(store).report(now: now, calendar: utc)
         return try XCTUnwrap(report.tools.first { $0.tool == .codex })
+    }
+
+    /// Joining touches nothing of the own window: read before and after an earlier 100 % joins
+    /// it, its outcome — id, figure, mark, ending, completion — is what Kvotar's readings say.
+    func testOwnWindowsNeverChange() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await poll(store, alice, at: r - 600, pct: 30, reset: r)
+        let before = try await codexReport(store)
+        try await insert(store, [past(r - 4_000, pct: 100, reset: r, account: alice)])
+        let after = try await codexReport(store)
+        XCTAssertEqual(after.quotaWindows, before.quotaWindows)
+        let window = try XCTUnwrap(after.quotaWindows.first)
+        XCTAssertNil(window.hitLimitAt)
+        XCTAssertEqual(window.highWaterPct, 30)
+        XCTAssertEqual(after.pastLimits.earlier(for: window.id)?.hitLimitAt, date(r - 4_000))
+        XCTAssertTrue(after.pastLimits.windows.isEmpty)
+    }
+
+    /// The rows and the import's done mark are read together: an import that commits both
+    /// between History's reads never makes History say Claude's limit history starts when
+    /// Kvotar began, with older readings stored.
+    func testAnImportBetweenReadsShowsNoFalseStart() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let claude = AccountKey.identified(tool: .claude, userId: "user-synthetic-0002",
+                                           workspaceId: "org-synthetic-c")
+        let first = Int(now.timeIntervalSince1970) - 5 * 86_400
+        var work = TokenEvent(
+            tool: .claude, sessionId: "s1", project: "/u/p", model: "claude-synthetic",
+            surfaceBucket: "Claude Code", startedAt: date(first - 15 * 86_400), inputTokens: 1_000,
+            outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0,
+            recordedAt: date(first - 15 * 86_400), dedupKey: "k1")
+        work.accountKey = claude
+        try await store.writeTokenEvents([work])
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .claude, primaryUsedPct: 10, primaryResetsAt: date(first + 3_600),
+            primaryWindowSeconds: fiveHours, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: false, accountKey: claude), now: date(first))
+        let row = past(first - 86_400, pct: 44, reset: nil, width: nil, source: .claudeApp,
+                       tool: .claude, account: claude)
+        let doneKey = SQLiteStore.pastLimitsDoneKey(.claudeApp)
+        // The import's commit: its rows and its done mark in one transaction.
+        let importer: @Sendable () async -> Void = {
+            try? await store.withPool { pool in
+                try pool.write { db in
+                    try db.execute(sql: """
+                        INSERT INTO past_limit_readings
+                            (tool, source, account_key, read_at, limit_key, slot, used_pct)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, arguments: [row.tool.rawValue, row.source.rawValue,
+                                         row.account?.rawValue, row.readAt, row.limitKey,
+                                         row.slot.rawValue, row.usedPct])
+                    try SQLiteStore.writeSetting(db, key: doneKey, value: "1")
+                }
+            }
+        }
+        var racing = try await reader(store)
+        racing.afterPastLimitsReadForTesting = importer
+        func claudeReport(_ reader: HistoryReportReader) async throws -> PastLimitHistory {
+            let report = try await reader.report(now: now, calendar: utc)
+            return try XCTUnwrap(report.tools.first { $0.tool == .claude }).pastLimits
+        }
+        let during = try await claudeReport(racing)
+        XCTAssertNil(during.historyStartsAt, "read before the import: not done, no sentence")
+        let after = try await claudeReport(try await reader(store))
+        XCTAssertNil(after.historyStartsAt)
+        XCTAssertEqual(after.dots.map(\.usedPct), [44])
+
+        // Without the rows, the done mark gives the sentence: the test can see it.
+        try await store.withPool { pool in
+            try pool.write { db in try db.execute(sql: "DELETE FROM past_limit_readings") }
+        }
+        let none = try await claudeReport(try await reader(store))
+        XCTAssertEqual(none.historyStartsAt, date(first))
     }
 
     /// Only the live account's readings are shown: another account's and those with no account
