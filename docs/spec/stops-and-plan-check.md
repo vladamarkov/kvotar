@@ -443,7 +443,9 @@ is built with the History part of B1. The rules each import follows are under
 - **One transaction per source.** Each source's checked readings are collected in memory, then
   its rows and its done mark (`past_limits_done_<tool>`) are written in one transaction, so there
   is never a half import and a retry starts clean. A crash, a quit, a cancel, a failed lookup
-  or a failed write writes nothing and is not an attempt; the next launch tries again.
+  or a failed write writes nothing and is not an attempt; the next launch tries again. A cancel
+  is checked as the write begins and again just before it commits, so a quit that arrives while
+  the write waits for the database still writes nothing.
 - **One range for every try.** Before the first try its start is stored
   (`past_limits_started_<tool>`); every retry imports after *start − 90 days*, up to *start*. If
   it cannot be read or stored, nothing runs.
@@ -454,10 +456,16 @@ is built with the History part of B1. The rules each import follows are under
 - **The cutoff.** A reading is kept if it is older than its account's first own record; with no
   account, the tool's first; with no own record yet, everything up to the start. The exact
   records are `known_accounts.first_seen_at`, the `polled_at` of `quota_series`,
-  `weekly_series` and `poll_snapshots`, and `reading_runs.first_at`; the earliest wins. An hourly
-  row counts, by its hour, only when that hour is earlier than the hour of every exact record:
-  that can lose part of one hour, never import watched time. An account's own records include the
-  rows it adopted.
+  `weekly_series` and `poll_snapshots`, and `reading_runs.first_at`; the earliest wins. An
+  account's hourly row counts, by its hour, only when that hour is earlier than the hour of every
+  exact record of that account, whose exact records are permanent: a first poll at 10:47 keeps a
+  reading from 10:15. That can lose part of one hour, never import watched time.
+- **Rows from before accounts were tracked** are resolved on their own, because their only exact
+  record can be a snapshot that the cleanup later folds into an hour: their earliest exact record,
+  or their earliest hour, taken at its one poll's time when it holds one poll and from its start
+  when it holds more (the earlier poll's time is then unknown, so the hour is left out whole).
+  That cutoff is also the adopting account's, and the tool's cutoff is the earliest of every
+  account's and this one.
 - **Repeats.** Two readings are the same only if every column is equal; repeats collapse after
   each has its final account, so the same sample in two accounts stays two. Rows are written in
   the order time, reset, percent, then the rest, so file order never matters.
@@ -470,13 +478,16 @@ is built with the History part of B1. The rules each import follows are under
 - **Codex: what is read.** Only a line whose bytes contain `"rate_limits"` is decoded, and it is
   used only when it is a token line. `limit_id` exactly `codex` is the account's limit; another
   well-formed id is a model's own; a missing or malformed id drops the line's limits, so it can
-  never become an account reading. The plan, the id and the name are kept as read after a check
+  never become an account reading. The two are counted apart in the log (`limits_without_id`
+  for a missing or null id, `limits_with_bad_id` for any other). The plan, the id and the name are kept as read after a check
   of their shape (1–64 characters of `A–Z a–z 0–9 . _ -`, a name may also have spaces); a bad
   plan or name becomes nothing. A percent must be finite and 0 or more, with no upper cap; a width
   is 1 minute to 366 days and a reset is in the years 2020 to 2100, else unknown.
-- **Codex: a file that cannot be read.** It notes one attempt for that session
-  (`past_limits_unreadable_codex`) when the sweep otherwise completed, and nothing is written.
-  When every unreadable file has three attempts they are left out and the import finishes. A
+- **Codex: a file that cannot be read.** The import's own transaction counts one attempt for
+  that session (`past_limits_unreadable_codex`) when the sweep otherwise completed, and writes
+  nothing else; the count is saved only with that outcome, so a refused or cancelled write leaves
+  it as it was. When every unreadable file has three attempts they are left out and the import
+  finishes, and the count is cleared with an audit row, as other settings are. A
   folder that cannot be listed is tried again at every launch. A damaged archive or a file that
   is gone is permanent: what was read counts.
 - **Claude: when.** After a Claude poll whose reading has an identified owner and was written,
@@ -484,9 +495,11 @@ is built with the History part of B1. The rules each import follows are under
   the account adapter, and the readings leave it without the organization.
 - **Claude: done or not.** Read to the end, also when nothing in it is kept, or no file at all,
   finishes the import: a file that appears later only covers time Kvotar was watching. A file
-  that cannot be read, changes while it is read, is not JSON or has an unknown version, an owner
-  change or a failed write does not; the next launch tries again.
-- **Logs** carry counts, durations and a fixed error kind, never file, parser or SQL error text.
+  that cannot be read, changes while it is read (also when it is replaced in one step or
+  removed before the read ends), is not JSON or has an unknown version, an owner change, a cancel
+  or a failed write does not; the next launch tries again.
+- **Logs** carry counts, durations to the millisecond and a fixed error kind, never file, parser
+  or SQL error text. A failed write of the import logs its kind at ERROR from the store.
 
 ## The plan check
 
@@ -958,6 +971,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | A block across a switch of builds | A block running exactly while builds are switched can show two rows, once: the notification row of one build and the runs of the other | Accepted |
 | Access that came back unseen | Access that came back inside a gap, or in an older build, without a passed reset to prove it, is not seen: two blocks read as one | Accepted: a reopening needs proof ([The reader](#the-reader)) |
 | Two weekly samples in one second | A weekly-only poll and an anchored poll of the same account in the same second can leave one sample in `weekly_series` and one in `quota_series`, each the later of its own table | Rule proposed ([Counting the early sign](#the-first-weeks-and-thin-records)), settled in Part B step 2 |
+| The Codex import's memory and launch cost | Measured once on a synthetic 1.1 GB folder of 500 sessions and 40,000 rows: a 15.7 s sweep after the launch's other passes, 0.9–1.1 GB peak memory (the existing backfill reached the same peak on that folder; the cause and a denser folder are not measured), and one poll waiting 0.46 s for the write. Every reading is held in memory until the write | Accepted for a one-time import; revisit if a real launch shows more |
 | Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
 | An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
@@ -995,14 +1009,15 @@ Part B1, the imports:
 
 - `Adapters/PastLimitReading.swift`: `PastLimitReading`, `PastLimitSource`, `PastLimitFileRead`;
   `Storage/SQLiteStore+PastLimitReadings.swift`: `importPastLimitReadings` (the one
-  transaction, the owner, the range, the cutoff and the repeats), `pastLimitCutoffs`,
+  transaction, the owner, the range, the cutoff, the repeats, the attempts and the cancel
+  checks), `pastLimitStart`, `pastLimitCutoffs`,
   `pastLimitSessionsWatchedBefore`, `readPastLimitReadings`; migration `v33_past_limit_readings`.
 - `CodexAdapter/CodexPastLimits.swift`: the first line, the limit fields and their checks, the
   fork and placeholder rules; `CodexLocalAdapter.pastLimitReadings(after:skip:)`, the sweep
   through `JSONLBackfillReader`.
 - `ClaudeAdapter/ClaudePastLimits.swift`: the file's shape; `ClaudeAccountAdapter`'s
   `PastLimitSource`, the organization compared as a UUID; `ClaudeAppDetector.readBoundedFile`
-  tells a missing file or folder apart.
+  tells a missing file or folder apart, and a file replaced or removed during the read.
 - `App/PollCoordinator.swift`: `runCodexPastLimitImport` after the launch backfill,
   `startClaudePastLimitImport` after a written Claude reading with a proven owner.
 - Tests: `PastLimitImportTests`, `SQLiteStorePastLimitReadingsMigrationTests`,

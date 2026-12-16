@@ -225,7 +225,7 @@ final class NoContentStoredTests: XCTestCase {
     /// readings beside them arrive.
     func testPastLimitFieldsReachNoTableLogErrorOrBundle() async throws {
         let folder = root.appendingPathComponent("sessions/2026/01/01")
-        let limits = #""rate_limits":{"limit_id":"codex","limit_name":null,"note":"\#(marker)","credits":{"balance":"\#(marker)","has_credits":true},"primary":{"used_percent":12,"window_minutes":300,"resets_at":1767240000,"note":"\#(marker)"},"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":1767600000},"plan_type":"plus"}"#
+        let limits = #""rate_limits":{"limit_id":"codex","limit_name":null,"note":"\#(marker)","credits":{"balance":"\#(marker)","has_credits":true},"primary":{"used_percent":12,"window_minutes":300,"resets_at":1767240000,"note":"\#(marker)"},"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":1767600000},"plan_type":"synthplan"}"#
         let line = #"{"timestamp":"2026-01-01T00:05:00.000Z","type":"event_msg","note":"\#(marker)","payload":{"type":"token_count","text":"\#(marker)","info":{"last_token_usage":"\#(marker)"},\#(limits)}}"# + "\n"
         try Data((sessionMeta + line).utf8).write(to: folder.appendingPathComponent("rollout-past.jsonl"))
         let locked = folder.appendingPathComponent("rollout-locked.jsonl")
@@ -264,7 +264,7 @@ final class NoContentStoredTests: XCTestCase {
                                           workspaceId: creatorWorkspaceId)
         let stored = try await store.readPastLimitReadings(tool: .codex, account: owner)
         XCTAssertEqual(stored.map(\.usedPct), [12, 40])
-        XCTAssertEqual(Set(stored.map(\.planType)), ["plus"])
+        XCTAssertEqual(Set(stored.map(\.planType)), ["synthplan"])
 
         let logURL = Logger.logFileURL(basename: logBasename)
         let sentinel = "r1-probe-complete-\(UUID().uuidString)"

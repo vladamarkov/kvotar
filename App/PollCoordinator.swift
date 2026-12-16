@@ -51,6 +51,9 @@ final class PollCoordinator {
     private var claudePastLimitsTried = false
     /// The Claude import in flight, for tests to wait on.
     private var claudePastLimitTask: Task<Void, Never>?
+    /// The summary of this launch's last Codex past-limit sweep, for tests to count the files it
+    /// opened and skipped; nil when no sweep ran.
+    private(set) var lastCodexPastLimitSweepForTesting: JSONLBackfillReader.Summary?
     /// Derives the popover's local-session / surface / est-value / tok-min data from the local JSONL
     /// streams (Step 22). Nil only when there is no store to persist/query against.
     private let attribution: AttributionEngine?
@@ -2740,19 +2743,40 @@ final class PollCoordinator {
 
     // MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "Past limit readings")
 
-    /// The sessions whose files could not be read, each with the number of imports that met it
-    /// unreadable. Cleared when the import is done.
-    static let pastLimitsUnreadableKey = "past_limits_unreadable_codex"
-    /// After this many attempts a file that cannot be read is left out, and the import finishes.
-    static let pastLimitsAttemptsBeforeLeavingOut = 3
+    /// Seconds since `since`, to the millisecond, for a log line.
+    private static func seconds(since: Date) -> String {
+        String(format: "%.3f", Date().timeIntervalSince(since))
+    }
+
+    /// Writes one import through the store with this task's cancellation passed in, so a cancel
+    /// that arrives while the write waits for the database, or during it, still commits nothing.
+    private static func importCancellably(
+        _ batch: SQLiteStore.PastLimitImport, store: SQLiteStore
+    ) async throws -> SQLiteStore.PastLimitImportResult {
+        let flag = CancelFlag()
+        return try await withTaskCancellationHandler {
+            try await store.importPastLimitReadings(batch, isCancelled: { flag.isSet })
+        } onCancel: {
+            flag.set()
+        }
+    }
+
+    /// A cancel seen from another thread: set by the task's cancellation handler, read by the
+    /// store inside its transaction.
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
 
     /// The one-time import of Codex's past limit readings: one sweep over the session logs of the
     /// 90 days before its start, then the readings and the done mark in one transaction. The start
     /// is stored before the first sweep and fixes the range for every retry; if it cannot be read
     /// or stored, nothing runs. A crash, a cancel, a folder that cannot be listed, a failed lookup
     /// or a failed write writes nothing and is no attempt: the next launch runs it again. A file
-    /// that cannot be read stops the import too, and is noted; once every such file has been met
-    /// three times, they are left out and the import finishes.
+    /// that cannot be read is counted in the import's own transaction, which then writes nothing
+    /// else; once every such file has been met three times, they are left out and it finishes.
     func runCodexPastLimitImport() async {
         guard let store else { return }
         let source = PastLimitReading.Source.codexLog
@@ -2763,17 +2787,9 @@ final class PollCoordinator {
         }
         let start: Int
         do {
-            guard try await store.readSetting(key: SQLiteStore.pastLimitsDoneKey(source)) == nil
-            else { return }
-            if let stored = try await store.readSetting(
-                key: SQLiteStore.pastLimitsStartedKey(source)) {
-                guard let seconds = Int(stored) else { return notDone("start_unreadable") }
-                start = seconds
-            } else {
-                start = Int(clock().timeIntervalSince1970)
-                try await store.writeSetting(key: SQLiteStore.pastLimitsStartedKey(source),
-                                             value: String(start))
-            }
+            guard let stored = try await store.pastLimitStart(
+                source: source, now: Int(clock().timeIntervalSince1970)) else { return }
+            start = stored
         } catch {
             return notDone("settings_failed")
         }
@@ -2788,6 +2804,7 @@ final class PollCoordinator {
         let sweep = await codexLocal.pastLimitReadings(
             after: Date(timeIntervalSince1970: TimeInterval(lower)),
             skip: { skipped.contains($0) })
+        lastCodexPastLimitSweepForTesting = sweep.summary
         let summary = sweep.summary
         var metadata = [
             "files": "\(summary.filesScanned)", "skipped": "\(summary.filesSkipped)",
@@ -2798,39 +2815,37 @@ final class PollCoordinator {
             "lines_without_time": "\(sweep.counts.linesWithoutTime)",
             "lines_inherited": "\(sweep.counts.linesInherited)",
             "limits_without_id": "\(sweep.counts.limitsWithoutId)",
+            "limits_with_bad_id": "\(sweep.counts.limitsWithBadId)",
             "text_dropped": "\(sweep.counts.textDropped)",
             "forks_without_time": "\(sweep.counts.forksWithoutTime)",
-            "sweep_s": "\(Int(Date().timeIntervalSince(begun)))",
+            "sweep_s": Self.seconds(since: begun),
         ]
         guard !summary.listingFailed, !summary.cancelled, !Task.isCancelled else {
             return notDone(summary.listingFailed ? "listing_failed" : "cancelled", metadata)
         }
         let unreadable = Set(summary.files.filter { $0.end == .failed }
             .map { CodexLocalAdapter.sessionId(forFilePath: $0.path) })
-        if !unreadable.isEmpty {
-            guard let attempts = await notePastLimitAttempts(store: store, sessions: unreadable)
-            else { return notDone("settings_failed", metadata) }
-            guard unreadable.allSatisfy({ attempts[$0, default: 0]
-                >= Self.pastLimitsAttemptsBeforeLeavingOut }) else {
-                return notDone("files_unreadable", metadata)
-            }
-        }
         let writeStart = Date()
         do {
-            let result = try await store.importPastLimitReadings(.init(
+            let result = try await Self.importCancellably(.init(
                 source: source, start: start, candidates: sweep.candidates,
-                clearedKeys: [Self.pastLimitsUnreadableKey]))
-            metadata["write_s"] = "\(Int(Date().timeIntervalSince(writeStart)))"
-            metadata["duration_s"] = "\(Int(Date().timeIntervalSince(begun)))"
+                unreadableSessions: unreadable), store: store)
+            metadata["write_s"] = Self.seconds(since: writeStart)
+            metadata["duration_s"] = Self.seconds(since: begun)
             switch result {
             case .written(let rows):
                 metadata["rows"] = "\(rows)"
                 Logger.info("Codex past limit import done", component: .codexLocalAdapter,
                             metadata: metadata)
+            case .tryAgain:
+                notDone("files_unreadable", metadata)
+            case .cancelled:
+                notDone("cancelled", metadata)
             case .alreadyDone, .ownerChanged:
                 return
             }
         } catch {
+            // The store logged the failure, with a fixed kind, at ERROR.
             metadata["error"] = SQLiteStore.errorKindForLog(error)
             notDone("write_failed", metadata)
         }
@@ -2855,33 +2870,28 @@ final class PollCoordinator {
     /// The one-time import of the Claude desktop app's past readings for `expected`, the live,
     /// proven account. Its start is stored the first time and fixes the range, as for Codex. A file
     /// read to its end, or no file, finishes it; a file that could not be read, changed during
-    /// the read, is not JSON or has an unknown version, an owner that changed, or a failed write
-    /// leaves it for the next launch. The write checks that `expected` is still the live account.
+    /// the read, is not JSON or has an unknown version, an owner that changed, a cancel or a
+    /// failed write leaves it for the next launch. The write checks that `expected` is still the
+    /// live account.
     func runClaudePastLimitImport(expected: AccountKey) async {
         guard let store, let pastLimitSource else { return }
         let source = PastLimitReading.Source.claudeApp
-        func notDone(_ reason: String, _ extra: [String: String] = [:]) {
+        let begun = Date()
+        var metadata: [String: String] = [:]
+        func notDone(_ reason: String) {
+            metadata["duration_s"] = Self.seconds(since: begun)
             Logger.info("Claude past limit import not done", component: .pollEngine,
-                        metadata: extra.merging(["reason": reason]) { current, _ in current })
+                        metadata: metadata.merging(["reason": reason]) { _, new in new })
         }
         let start: Int
         do {
-            guard try await store.readSetting(key: SQLiteStore.pastLimitsDoneKey(source)) == nil
-            else { return }
-            if let stored = try await store.readSetting(
-                key: SQLiteStore.pastLimitsStartedKey(source)) {
-                guard let seconds = Int(stored) else { return notDone("start_unreadable") }
-                start = seconds
-            } else {
-                start = Int(clock().timeIntervalSince1970)
-                try await store.writeSetting(key: SQLiteStore.pastLimitsStartedKey(source),
-                                             value: String(start))
-            }
+            guard let stored = try await store.pastLimitStart(
+                source: source, now: Int(clock().timeIntervalSince1970)) else { return }
+            start = stored
         } catch {
             return notDone("settings_failed")
         }
         let readings: [PastLimitReading]
-        var metadata: [String: String] = [:]
         switch await pastLimitSource.pastLimitReadings(expected: expected) {
         case .absent:
             readings = []
@@ -2893,48 +2903,34 @@ final class PollCoordinator {
         case .notRead(let failure):
             return notDone(failure.rawValue)
         }
+        metadata["read_s"] = Self.seconds(since: begun)
+        guard !Task.isCancelled else { return notDone("cancelled") }
+        let writeStart = Date()
         do {
-            let result = try await store.importPastLimitReadings(.init(
+            let result = try await Self.importCancellably(.init(
                 source: source, start: start,
                 candidates: readings.map {
                     .init(sessionId: nil, headerAccount: expected, reading: $0)
                 },
-                expectedLiveAccount: expected))
+                expectedLiveAccount: expected), store: store)
+            metadata["write_s"] = Self.seconds(since: writeStart)
             switch result {
             case .written(let rows):
                 metadata["rows"] = "\(rows)"
+                metadata["duration_s"] = Self.seconds(since: begun)
                 Logger.info("Claude past limit import done", component: .pollEngine,
                             metadata: metadata)
             case .ownerChanged:
-                notDone(PastLimitReadFailure.ownerChanged.rawValue, metadata)
-            case .alreadyDone:
+                notDone(PastLimitReadFailure.ownerChanged.rawValue)
+            case .cancelled:
+                notDone("cancelled")
+            case .alreadyDone, .tryAgain:
                 return
             }
         } catch {
+            // The store logged the failure, with a fixed kind, at ERROR.
             metadata["error"] = SQLiteStore.errorKindForLog(error)
-            notDone("write_failed", metadata)
-        }
-    }
-
-    /// Notes one more attempt for each session whose file could not be read; nil when the count
-    /// could not be read or stored.
-    private func notePastLimitAttempts(store: SQLiteStore,
-                                       sessions: Set<String>) async -> [String: Int]? {
-        do {
-            var attempts: [String: Int] = [:]
-            if let stored = try await store.readSetting(key: Self.pastLimitsUnreadableKey) {
-                attempts = (try? JSONDecoder().decode([String: Int].self,
-                                                      from: Data(stored.utf8))) ?? [:]
-            }
-            for session in sessions { attempts[session, default: 0] += 1 }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try await store.writeSetting(
-                key: Self.pastLimitsUnreadableKey,
-                value: String(decoding: try encoder.encode(attempts), as: UTF8.self))
-            return attempts
-        } catch {
-            return nil
+            notDone("write_failed")
         }
     }
 

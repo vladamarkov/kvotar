@@ -19,6 +19,15 @@ extension SQLiteStore {
         "past_limits_started_\(source.tool.rawValue)"
     }
 
+    /// The settings key holding, per session id, how many imports met that session's file
+    /// unreadable. Saved only with an import that returns for another try; cleared when done.
+    public static func pastLimitsUnreadableKey(_ source: PastLimitReading.Source) -> String {
+        "past_limits_unreadable_\(source.tool.rawValue)"
+    }
+
+    /// After this many imports that met it unreadable, a file is left out and the import finishes.
+    public static let pastLimitsAttemptsBeforeLeavingOut = 3
+
     /// A fixed kind for a failed write, for a log line: an SQLite result code or an error type,
     /// never the error's text.
     public static func errorKindForLog(_ error: Error) -> String { errorKind(error) }
@@ -53,16 +62,16 @@ extension SQLiteStore {
         /// Set for a source that belongs to a proven account: nothing is written unless it is
         /// still the tool's live account.
         public var expectedLiveAccount: AccountKey?
-        /// Settings cleared in the same transaction once the import is done.
-        public var clearedKeys: [String]
+        /// The sessions whose files could not be read in this attempt.
+        public var unreadableSessions: Set<String>
 
         public init(source: PastLimitReading.Source, start: Int, candidates: [Candidate],
-                    expectedLiveAccount: AccountKey? = nil, clearedKeys: [String] = []) {
+                    expectedLiveAccount: AccountKey? = nil, unreadableSessions: Set<String> = []) {
             self.source = source
             self.start = start
             self.candidates = candidates
             self.expectedLiveAccount = expectedLiveAccount
-            self.clearedKeys = clearedKeys
+            self.unreadableSessions = unreadableSessions
         }
     }
 
@@ -74,60 +83,143 @@ extension SQLiteStore {
         case alreadyDone
         /// The expected account is no longer the live one: nothing was written.
         case ownerChanged
+        /// A file could not be read and has not yet been met unreadable often enough to be left
+        /// out: one attempt was counted for it, and nothing else was written.
+        case tryAgain
+        /// The import was cancelled before it committed: nothing was written.
+        case cancelled
     }
 
-    /// Writes one source's import in one transaction: stop if it is already done; check the live
-    /// account where one is expected; give each reading its owner; keep the readings inside the
-    /// range and older than their owner's first own record; collapse exact repeats; write the
-    /// rows, in order, and the done mark. Any failure writes nothing.
-    public func importPastLimitReadings(_ batch: PastLimitImport) throws -> PastLimitImportResult {
-        let tool = batch.source.tool
-        return try withPool { pool in
-            try pool.write { db in
-                let doneKey = Self.pastLimitsDoneKey(batch.source)
-                if try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?",
-                                       arguments: [doneKey]) != nil {
-                    return .alreadyDone
+    private struct ImportCancelled: Error {}
+
+    /// The stored start of a source's import, or `now` stored as its start the first time; nil
+    /// when the import is done. A failure logs a fixed kind and throws.
+    public func pastLimitStart(source: PastLimitReading.Source, now: Int) throws -> Int? {
+        do {
+            return try withPool { pool in
+                try pool.write { db -> Int? in
+                    if try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?",
+                                           arguments: [Self.pastLimitsDoneKey(source)]) != nil {
+                        return nil
+                    }
+                    let key = Self.pastLimitsStartedKey(source)
+                    if let stored = try String.fetchOne(
+                        db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key]) {
+                        guard let start = Int(stored) else { throw PastLimitStartUnreadable() }
+                        return start
+                    }
+                    try Self.writeSetting(db, key: key, value: String(now))
+                    return now
                 }
-                if let expected = batch.expectedLiveAccount {
-                    let live = try String.fetchOne(
-                        db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
-                        arguments: [tool.rawValue])
-                    guard live == expected.rawValue else { return .ownerChanged }
-                }
-                let owners = try Self.storedSessionOwners(db, tool: tool)
-                let cutoffs = try Self.pastLimitCutoffs(db, tool: tool)
-                let lower = batch.start - Self.pastLimitsReach
-                var kept = Set<PastLimitReading>()
-                for candidate in batch.candidates {
-                    var reading = candidate.reading
-                    reading.tool = tool
-                    reading.source = batch.source
-                    reading.account = candidate.sessionId.flatMap { owners[$0] }
-                        ?? candidate.headerAccount
-                    guard reading.readAt > lower, reading.readAt <= batch.start else { continue }
-                    if let cutoff = cutoffs.cutoff(for: reading.account),
-                       reading.readAt >= cutoff { continue }
-                    kept.insert(reading)
-                }
-                let rows = kept.sorted()
-                for row in rows {
-                    try db.execute(sql: """
-                        INSERT INTO past_limit_readings
-                            (tool, source, account_key, read_at, limit_key, limit_name, slot,
-                             used_pct, resets_at, window_seconds, plan_type)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, arguments: [row.tool.rawValue, row.source.rawValue,
-                                         row.account?.rawValue, row.readAt, row.limitKey,
-                                         row.limitName, row.slot.rawValue, row.usedPct,
-                                         row.resetsAt, row.windowSeconds, row.planType])
-                }
-                try Self.writeSetting(db, key: doneKey, value: String(batch.start))
-                for key in batch.clearedKeys {
-                    try db.execute(sql: "DELETE FROM settings WHERE key = ?", arguments: [key])
-                }
-                return .written(rows: rows.count)
             }
+        } catch {
+            Logger.error("Past limit start write failed", component: .sqliteStore,
+                         metadata: ["tool": source.tool.rawValue,
+                                    "error": Self.errorKind(error)])
+            throw error
+        }
+    }
+
+    /// The stored start is not a number.
+    public struct PastLimitStartUnreadable: Error {}
+
+    /// Writes one source's import in one transaction: stop if it is cancelled or already done;
+    /// check the live account where one is expected; when a file could not be read, count one
+    /// attempt for its session and, unless every such file has been met often enough to be left
+    /// out, save the counts and return for another try; otherwise give each reading its owner,
+    /// keep the readings inside the range and older than their owner's first own record, collapse
+    /// exact repeats, write the rows in order, the done mark, and clear the counts. Cancellation
+    /// is checked again just before either outcome commits. Any failure writes nothing, and logs
+    /// a fixed kind.
+    public func importPastLimitReadings(
+        _ batch: PastLimitImport,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) throws -> PastLimitImportResult {
+        let tool = batch.source.tool
+        do {
+            return try withPool { pool in
+                try pool.write { db in
+                    guard !isCancelled() else { throw ImportCancelled() }
+                    let doneKey = Self.pastLimitsDoneKey(batch.source)
+                    if try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?",
+                                           arguments: [doneKey]) != nil {
+                        return .alreadyDone
+                    }
+                    if let expected = batch.expectedLiveAccount {
+                        let live = try String.fetchOne(
+                            db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
+                            arguments: [tool.rawValue])
+                        guard live == expected.rawValue else { return .ownerChanged }
+                    }
+                    let attemptsKey = Self.pastLimitsUnreadableKey(batch.source)
+                    let storedAttempts = try String.fetchOne(
+                        db, sql: "SELECT value FROM settings WHERE key = ?",
+                        arguments: [attemptsKey])
+                    if !batch.unreadableSessions.isEmpty {
+                        var attempts = storedAttempts.flatMap {
+                            try? JSONDecoder().decode([String: Int].self, from: Data($0.utf8))
+                        } ?? [:]
+                        for session in batch.unreadableSessions {
+                            attempts[session, default: 0] += 1
+                        }
+                        let leftOut = batch.unreadableSessions.allSatisfy {
+                            attempts[$0, default: 0] >= Self.pastLimitsAttemptsBeforeLeavingOut
+                        }
+                        if !leftOut {
+                            let encoder = JSONEncoder()
+                            encoder.outputFormatting = [.sortedKeys]
+                            try Self.writeSetting(
+                                db, key: attemptsKey,
+                                value: String(decoding: try encoder.encode(attempts),
+                                              as: UTF8.self))
+                            guard !isCancelled() else { throw ImportCancelled() }
+                            return .tryAgain
+                        }
+                    }
+                    let owners = try Self.storedSessionOwners(db, tool: tool)
+                    let cutoffs = try Self.pastLimitCutoffs(db, tool: tool)
+                    let lower = batch.start - Self.pastLimitsReach
+                    var kept = Set<PastLimitReading>()
+                    for candidate in batch.candidates {
+                        var reading = candidate.reading
+                        reading.tool = tool
+                        reading.source = batch.source
+                        reading.account = candidate.sessionId.flatMap { owners[$0] }
+                            ?? candidate.headerAccount
+                        guard reading.readAt > lower, reading.readAt <= batch.start else {
+                            continue
+                        }
+                        if let cutoff = cutoffs.cutoff(for: reading.account),
+                           reading.readAt >= cutoff { continue }
+                        kept.insert(reading)
+                    }
+                    let rows = kept.sorted()
+                    for row in rows {
+                        try db.execute(sql: """
+                            INSERT INTO past_limit_readings
+                                (tool, source, account_key, read_at, limit_key, limit_name, slot,
+                                 used_pct, resets_at, window_seconds, plan_type)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """, arguments: [row.tool.rawValue, row.source.rawValue,
+                                             row.account?.rawValue, row.readAt, row.limitKey,
+                                             row.limitName, row.slot.rawValue, row.usedPct,
+                                             row.resetsAt, row.windowSeconds, row.planType])
+                    }
+                    try Self.writeSetting(db, key: doneKey, value: String(batch.start))
+                    // Cleared as other settings are, with an audit row; never added when absent.
+                    if storedAttempts != nil {
+                        try Self.writeSetting(db, key: attemptsKey, value: nil)
+                    }
+                    guard !isCancelled() else { throw ImportCancelled() }
+                    return .written(rows: rows.count)
+                }
+            }
+        } catch is ImportCancelled {
+            return .cancelled
+        } catch {
+            Logger.error("Past limit import write failed", component: .sqliteStore,
+                         metadata: ["tool": tool.rawValue, "error": Self.errorKind(error)])
+            throw error
         }
     }
 
@@ -218,19 +310,26 @@ extension SQLiteStore {
     }
 
     /// Exact records: the account's first sighting, its first polled reading, weekly reading and
-    /// run. The earliest wins. An hourly summary counts, by its hour's start, only when its hour
-    /// is earlier than the hour of every exact record: a summary of the first polled hour would
-    /// otherwise move the cutoff back to the start of that hour, into time Kvotar was watching.
-    /// The account that adopted the rows recorded before accounts were tracked counts them as its
-    /// own, here only.
+    /// run. The earliest wins. An account's hourly summary counts, by its hour's start, only when
+    /// its hour is earlier than the hour of every exact record of that account: a summary of the
+    /// first polled hour would otherwise move the cutoff back to the start of that hour, into time
+    /// Kvotar was watching, and the account's exact records are permanent.
+    ///
+    /// The rows recorded before accounts were tracked (no account) are resolved apart, because
+    /// their exact record can be a snapshot the cleanup later folds into an hour: the earliest of
+    /// their exact records and their earliest hour, taken at its one poll's time when it holds one
+    /// poll, else from its start. That legacy cutoff is the adopter's as well as its own, and the
+    /// tool's cutoff is the earliest of every account's and the legacy one.
     static func pastLimitCutoffs(_ db: Database, tool: Tool) throws -> PastLimitCutoffs {
         let name = tool.rawValue
-        var exact: [String?: Int] = [:]
-        var hourly: [String?: Int] = [:]
-        func take(_ sql: String, into map: inout [String?: Int]) throws {
+        var exact: [String: Int] = [:]
+        var hourly: [String: Int] = [:]
+        var legacy: Int?
+        func lower(_ value: Int?) { if let value { legacy = min(legacy ?? value, value) } }
+        func take(_ sql: String, into map: inout [String: Int]) throws {
             for row in try Row.fetchAll(db, sql: sql, arguments: [name]) {
                 guard let at = row[1] as Int? else { continue }
-                let key = row[0] as String?
+                guard let key = row[0] as String? else { lower(at); continue }
                 map[key] = min(map[key] ?? at, at)
             }
         }
@@ -246,30 +345,37 @@ extension SQLiteStore {
                 """, into: &exact)
         }
         try take("""
-            SELECT account_key, MIN(hour_start) FROM history_rollups WHERE tool = ?
+            SELECT account_key, MIN(hour_start) FROM history_rollups
+            WHERE tool = ? AND account_key IS NOT NULL
             GROUP BY account_key
             """, into: &hourly)
-
-        let toolExact = exact.values.min()
-        let toolHourly = hourly.values.min()
-        if let adopter = try String.fetchOne(db, sql: """
-            SELECT account_key FROM known_accounts
-            WHERE tool = ? AND adopted_history_before IS NOT NULL
-            ORDER BY rowid ASC LIMIT 1
+        if let hour = try Row.fetchOne(db, sql: """
+            SELECT hour_start, snapshot_count, last_polled_at FROM history_rollups
+            WHERE tool = ? AND account_key IS NULL
+            ORDER BY hour_start ASC LIMIT 1
             """, arguments: [name]) {
-            if let unowned = exact[nil] { exact[adopter] = min(exact[adopter] ?? unowned, unowned) }
-            if let unowned = hourly[nil] {
-                hourly[adopter] = min(hourly[adopter] ?? unowned, unowned)
-            }
+            let start: Int = hour["hour_start"]
+            let count: Int = hour["snapshot_count"]
+            let last: Int = hour["last_polled_at"]
+            lower(count == 1 ? last : start)
         }
+
         var byAccount: [AccountKey: Int] = [:]
-        for key in Set(exact.keys).union(hourly.keys).compactMap({ $0 }) {
+        for key in Set(exact.keys).union(hourly.keys) {
             if let cutoff = combinedCutoff(exact: exact[key], hourly: hourly[key]) {
                 byAccount[AccountKey(rawValue: key)] = cutoff
             }
         }
-        return PastLimitCutoffs(byAccount: byAccount,
-                                tool: combinedCutoff(exact: toolExact, hourly: toolHourly))
+        if let legacy, let adopter = try String.fetchOne(db, sql: """
+            SELECT account_key FROM known_accounts
+            WHERE tool = ? AND adopted_history_before IS NOT NULL
+            ORDER BY rowid ASC LIMIT 1
+            """, arguments: [name]) {
+            let key = AccountKey(rawValue: adopter)
+            byAccount[key] = min(byAccount[key] ?? legacy, legacy)
+        }
+        let toolCutoff = (Array(byAccount.values) + (legacy.map { [$0] } ?? [])).min()
+        return PastLimitCutoffs(byAccount: byAccount, tool: toolCutoff)
     }
 
     /// The earliest exact record, or the earliest hourly summary when its hour is earlier than

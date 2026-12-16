@@ -93,7 +93,7 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
 
     /// A limit line read at `at`, unix seconds.
     private func limitLine(at: Int, pct: Double = 30) -> String {
-        #"{"timestamp":"\#(iso(at))","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":\#(pct),"window_minutes":300,"resets_at":\#(at + 3_000)},"plan_type":"plus"}}}"# + "\n"
+        #"{"timestamp":"\#(iso(at))","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":\#(pct),"window_minutes":300,"resets_at":\#(at + 3_000)},"plan_type":"synthplan"}}}"# + "\n"
     }
 
     @discardableResult
@@ -150,6 +150,7 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
         let done = try await setting(doneKey)
         XCTAssertNil(done)
+        XCTAssertNil(coordinator.lastCodexPastLimitSweepForTesting, "no file was opened")
     }
 
     func testRetriesKeepTheFirstRange() async throws {
@@ -283,12 +284,14 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
             accountKey: watched), now: Date(timeIntervalSince1970: TimeInterval(start - 100 * 86_400)))
         try session("rollout-stored-newer", [limitLine(at: start - 86_400)])
         try session("rollout-header-only", [limitLine(at: start - 86_400, pct: 50)])
+        try session("rollout-stored-watched", [limitLine(at: start - 86_400, pct: 70)])
         try await store.withPool { pool in
             try pool.write { db in
                 try db.execute(sql: """
                     INSERT INTO local_sessions (session_id, tool, last_seen_at, account_key)
-                    VALUES ('rollout-stored-newer', 'codex', 0, ?)
-                    """, arguments: [newer.rawValue])
+                    VALUES ('rollout-stored-newer', 'codex', 0, ?),
+                           ('rollout-stored-watched', 'codex', 0, ?)
+                    """, arguments: [newer.rawValue, watched.rawValue])
             }
         }
         await coordinator.runCodexPastLimitImport()
@@ -296,6 +299,117 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
         XCTAssertEqual(newers.map(\.usedPct), [30])
         let watchedRows = try await rows()
         XCTAssertTrue(watchedRows.isEmpty, "watched time imports nothing")
+        let sweep = try XCTUnwrap(coordinator.lastCodexPastLimitSweepForTesting)
+        XCTAssertEqual(sweep.filesSkipped, 1)
+        let opened = Set(sweep.files.map { URL(fileURLWithPath: $0.path).lastPathComponent })
+        XCTAssertEqual(opened, ["rollout-stored-newer.jsonl", "rollout-header-only.jsonl"],
+                       "only the file whose stored owner was watched is not opened")
+    }
+
+    // MARK: Failures inside the write
+
+    /// The third launch that meets a file unreadable has its done mark refused: the count stays
+    /// at two, so the next launch is the third meeting again and finishes.
+    func testARefusedThirdWriteKeepsTheCount() async throws {
+        try session("rollout-good", [limitLine(at: start - 86_400)])
+        let bad = try session("rollout-bad", [limitLine(at: start - 2 * 86_400)])
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: bad.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: bad.path)
+        }
+        await coordinator.runCodexPastLimitImport()
+        await coordinator.runCodexPastLimitImport()
+        try await refuseSetting(doneKey, true)
+        await coordinator.runCodexPastLimitImport()
+        let kept = try await setting(unreadableKey)
+        XCTAssertEqual(kept, #"{"rollout-bad":2}"#)
+        let none = try await rows()
+        XCTAssertTrue(none.isEmpty)
+        try await refuseSetting(doneKey, false)
+        await coordinator.runCodexPastLimitImport()
+        let done = try await setting(doneKey)
+        XCTAssertNotNil(done)
+    }
+
+    /// A start, a retry count and a final write that the database refuses with a marked message:
+    /// the marker reaches neither the log nor an ordinary diagnostics bundle.
+    func testARefusedWriteLeavesNoDatabaseTextInTheLogOrBundle() async throws {
+        let basename = "past-limit-coordinator-\(UUID().uuidString.prefix(8))"
+        Logger.useLogFile(basename: basename)
+        defer {
+            Logger.useLogFile(basename: ProductIdentity.logBasename)
+            try? FileManager.default.removeItem(at: Logger.logFileURL(basename: basename))
+        }
+        let marker = "PAST-LIMIT-DB-MARKER-\(UUID().uuidString.prefix(6))"
+        func refuse(_ key: String) async throws {
+            try await store.withPool { pool in
+                try pool.write { db in
+                    try db.execute(sql: """
+                        CREATE TRIGGER refuse_marked BEFORE INSERT ON settings
+                        WHEN NEW.key = '\(key)'
+                        BEGIN SELECT RAISE(ABORT, '\(marker)'); END
+                        """)
+                }
+            }
+        }
+        func allow() async throws {
+            try await store.withPool { pool in
+                try pool.write { db in try db.execute(sql: "DROP TRIGGER refuse_marked") }
+            }
+        }
+        try session("rollout-good", [limitLine(at: start - 86_400)])
+        try await refuse(startKey)
+        await coordinator.runCodexPastLimitImport()
+        try await allow()
+        let bad = try session("rollout-bad", [limitLine(at: start - 2 * 86_400)])
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: bad.path)
+        try await refuse(unreadableKey)
+        await coordinator.runCodexPastLimitImport()
+        try await allow()
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bad.path)
+        try await refuse(doneKey)
+        await coordinator.runCodexPastLimitImport()
+        try await allow()
+
+        let url = Logger.logFileURL(basename: basename)
+        let sentinel = "past-limit-probe-\(UUID().uuidString)"
+        Logger.info(sentinel, component: .codexLocalAdapter)
+        var log = ""
+        for _ in 0..<100 {
+            log = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            if log.contains(sentinel) { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(log.contains("Past limit start write failed"))
+        XCTAssertEqual(log.components(separatedBy: "Past limit import write failed").count - 1, 2)
+        XCTAssertFalse(log.contains(marker), "the database's text reached the log")
+
+        let bundleDirectory = directory.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDirectory,
+                                                withIntermediateDirectories: true)
+        let archive = try await DiagnosticsBundle.build(
+            store: store,
+            facts: .init(appVersion: "0.0.0 (0)", channel: .release,
+                         notificationAuthorization: "authorized", openAtLogin: false),
+            extended: false,
+            logDirectory: Logger.logDirectoryURL, destinationDirectory: bundleDirectory)
+        let unzipped = directory.appendingPathComponent("unzipped", isDirectory: true)
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-x", "-k", archive.path, unzipped.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        let files = FileManager.default.enumerator(at: unzipped, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath } ?? []
+        XCTAssertFalse(files.isEmpty)
+        var sawOurLog = false
+        for file in files {
+            let bytes = try Data(contentsOf: file)
+            if bytes.range(of: Data(sentinel.utf8)) != nil { sawOurLog = true }
+            XCTAssertNil(bytes.range(of: Data(marker.utf8)), file.lastPathComponent)
+        }
+        XCTAssertTrue(sawOurLog, "the bundle holds the log the failures were written to")
     }
 }
 
@@ -447,6 +561,56 @@ final class ClaudePastLimitImportCoordinatorTests: XCTestCase {
                     BEGIN SELECT RAISE(ABORT, 'refused'); END
                     """ : "DROP TRIGGER refuse_poll")
             }
+        }
+    }
+
+    /// Stopped while the file is being read: the readings that come back afterwards, or no file,
+    /// write nothing and leave the import for the next launch.
+    func testAStopDuringTheReadWritesNothing() async throws {
+        for answer in [PastLimitFileRead.read([sample(start - 86_400)]), .absent] {
+            let gate = Gate()
+            let source = FakeSource()
+            self.source = source
+            await source.set(answer)
+            await source.set(beforeAnswer: { await gate.wait() })
+            coordinator = makeCoordinator()
+            await claude.enqueue(reading(alice))
+            _ = await coordinator.pollOnceForTesting(tool: .claude)
+            let reached = await gate.waitUntilWaiting()
+            XCTAssertTrue(reached, "the read started: \(answer)")
+            coordinator.stop()
+            await gate.open()
+            await coordinator.waitForClaudePastLimitImportForTesting()
+            let asked = await source.asked
+            XCTAssertEqual(asked, [alice])
+            let notFinished = try await done()
+            XCTAssertNil(notFinished, "\(answer)")
+            let rows = try await store.readPastLimitReadings(tool: .claude, account: alice)
+            XCTAssertTrue(rows.isEmpty)
+        }
+    }
+
+    /// Holds a read until the test opens it.
+    private actor Gate {
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var isOpen = false
+        private var arrived = false
+        func wait() async {
+            arrived = true
+            guard !isOpen else { return }
+            await withCheckedContinuation { waiting = $0 }
+        }
+        /// False when no read arrived within five seconds.
+        func waitUntilWaiting() async -> Bool {
+            for _ in 0..<500 where !arrived {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return arrived
+        }
+        func open() {
+            isOpen = true
+            waiting?.resume()
+            waiting = nil
         }
     }
 

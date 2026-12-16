@@ -39,7 +39,7 @@ final class CodexPastLimitsSweepTests: XCTestCase {
 
     private func limitLine(minute: Int, pct: Double) -> String {
         let at = String(format: "2026-07-01T10:%02d:00.000Z", minute)
-        return #"{"timestamp":"\#(at)","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":\#(pct),"window_minutes":300,"resets_at":1782910000},"secondary":null,"plan_type":"plus"}}}"# + "\n"
+        return #"{"timestamp":"\#(at)","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":\#(pct),"window_minutes":300,"resets_at":1782910000},"secondary":null,"plan_type":"synthplan"}}}"# + "\n"
     }
 
     private func adapter(lineLimit: Int = JSONLBackfillReader.codexLineLimit) -> CodexLocalAdapter {

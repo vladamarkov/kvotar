@@ -40,11 +40,13 @@ final class PastLimitImportTests: XCTestCase {
     @discardableResult
     private func importing(_ candidates: [SQLiteStore.PastLimitImport.Candidate],
                            expected: AccountKey? = nil, source: PastLimitReading.Source = .codexLog,
-                           cleared: [String] = []) async throws
+                           unreadable: Set<String> = [],
+                           isCancelled: @escaping @Sendable () -> Bool = { false }) async throws
         -> SQLiteStore.PastLimitImportResult {
         try await store.importPastLimitReadings(.init(
             source: source, start: start, candidates: candidates,
-            expectedLiveAccount: expected, clearedKeys: cleared))
+            expectedLiveAccount: expected, unreadableSessions: unreadable),
+            isCancelled: isCancelled)
     }
 
     /// Every past row, each as its column values in text, `id` first.
@@ -117,11 +119,145 @@ final class PastLimitImportTests: XCTestCase {
         XCTAssertEqual(rowCount, 2)
     }
 
+    /// The attempts are cleared the way other settings are: an audit row records it.
     func testTheDoneImportClearsItsKeys() async throws {
         try await store.writeSetting(key: "past_limits_unreadable_codex", value: "{}")
-        try await importing([], cleared: ["past_limits_unreadable_codex"])
+        try await importing([])
         let kept = try await store.readSetting(key: "past_limits_unreadable_codex")
         XCTAssertNil(kept)
+        let audit = try await store.withPool { pool in
+            try pool.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT old_value, new_value FROM settings_changes
+                    WHERE key = 'past_limits_unreadable_codex' ORDER BY rowid
+                    """).map { [$0[0] as String? ?? "nil", $0[1] as String? ?? "nil"] }
+            }
+        }
+        XCTAssertEqual(audit, [["nil", "{}"], ["{}", "nil"]])
+    }
+
+    /// With no attempts stored, finishing does not add a key.
+    func testADoneImportWithNoAttemptsAddsNoKey() async throws {
+        try await importing([])
+        let rows = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT COUNT(*) FROM settings WHERE key = 'past_limits_unreadable_codex'
+                    """)
+            }
+        }
+        XCTAssertEqual(rows, 0)
+    }
+
+    // MARK: Attempts and cancellation
+
+    private func attempts() async throws -> String? {
+        try await store.readSetting(key: "past_limits_unreadable_codex")
+    }
+
+    /// A file met unreadable is counted inside the import's own transaction: twice it returns for
+    /// another try with the count stored; the third time it is left out and the import finishes.
+    func testAnUnreadableFileIsCountedInTheSameTransaction() async throws {
+        let batch = [candidate(reading(start - 600), header: alice)]
+        let first = try await importing(batch, unreadable: ["s-locked"])
+        XCTAssertEqual(first, .tryAgain)
+        let one = try await attempts()
+        XCTAssertEqual(one, #"{"s-locked":1}"#)
+        let rowsAfterFirst = try await allRows().count
+        XCTAssertEqual(rowsAfterFirst, 0)
+        let second = try await importing(batch, unreadable: ["s-locked"])
+        XCTAssertEqual(second, .tryAgain)
+        let third = try await importing(batch, unreadable: ["s-locked"])
+        XCTAssertEqual(third, .written(rows: 1))
+        let cleared = try await attempts()
+        XCTAssertNil(cleared)
+    }
+
+    /// The third meeting's write is refused: the count stays at two, because it is saved only
+    /// with an outcome that returns for another try.
+    func testARefusedThirdWriteKeepsTheCount() async throws {
+        let batch = [candidate(reading(start - 600), header: alice)]
+        _ = try await importing(batch, unreadable: ["s-locked"])
+        _ = try await importing(batch, unreadable: ["s-locked"])
+        try await refuseDoneMark(true)
+        let refused = try? await importing(batch, unreadable: ["s-locked"])
+        XCTAssertNil(refused)
+        let kept = try await attempts()
+        XCTAssertEqual(kept, #"{"s-locked":2}"#)
+        try await refuseDoneMark(false)
+        let next = try await importing(batch, unreadable: ["s-locked"])
+        XCTAssertEqual(next, .written(rows: 1))
+    }
+
+    /// Cancelled on entry, or just before either outcome is committed: nothing is written, not
+    /// the rows, not the done mark, not an attempt.
+    func testACancelWritesNothingAtEitherPoint() async throws {
+        let batch = [candidate(reading(start - 600), header: alice)]
+        let onEntry = try await importing(batch, isCancelled: { true })
+        XCTAssertEqual(onEntry, .cancelled)
+        final class Calls: @unchecked Sendable {
+            private let lock = NSLock(); private var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let calls = Calls()
+        let beforeCommit = try await importing(batch, isCancelled: { calls.next() > 1 })
+        XCTAssertEqual(beforeCommit, .cancelled)
+        let retryCalls = Calls()
+        let beforeRetry = try await importing(batch, unreadable: ["s-locked"],
+                                              isCancelled: { retryCalls.next() > 1 })
+        XCTAssertEqual(beforeRetry, .cancelled)
+        let rows = try await allRows().count
+        XCTAssertEqual(rows, 0)
+        let done = try await store.readSetting(key: "past_limits_done_codex")
+        XCTAssertNil(done)
+        let counted = try await attempts()
+        XCTAssertNil(counted)
+    }
+
+    /// The start is stored once and kept for every later call; once done there is none.
+    func testTheStartIsStoredOnce() async throws {
+        let first = try await store.pastLimitStart(source: .codexLog, now: start)
+        let later = try await store.pastLimitStart(source: .codexLog, now: start + 9_999)
+        XCTAssertEqual(first, start)
+        XCTAssertEqual(later, start)
+        try await importing([])
+        let done = try await store.pastLimitStart(source: .codexLog, now: start + 9_999)
+        XCTAssertNil(done)
+    }
+
+    /// A failed write of the import logs a fixed kind at ERROR, never the database's own text.
+    func testAFailedWriteLogsAFixedKind() async throws {
+        let basename = "past-limit-\(UUID().uuidString.prefix(8))"
+        Logger.useLogFile(basename: basename)
+        defer {
+            Logger.useLogFile(basename: ProductIdentity.logBasename)
+            try? FileManager.default.removeItem(at: Logger.logFileURL(basename: basename))
+        }
+        let marker = "PAST-LIMIT-MARKER-\(UUID().uuidString.prefix(6))"
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER refuse_all BEFORE INSERT ON settings
+                    BEGIN SELECT RAISE(ABORT, '\(marker)'); END
+                    """)
+            }
+        }
+        _ = try? await store.pastLimitStart(source: .codexLog, now: start)
+        _ = try? await importing([candidate(reading(start - 600), header: alice)])
+        _ = try? await importing([], unreadable: ["s-locked"])
+        let url = Logger.logFileURL(basename: basename)
+        let sentinel = "past-limit-probe-\(UUID().uuidString)"
+        Logger.error(sentinel, component: .sqliteStore)
+        var log = ""
+        for _ in 0..<100 {
+            log = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            if log.contains(sentinel) { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(log.contains("Past limit import write failed"))
+        XCTAssertTrue(log.contains("Past limit start write failed"))
+        XCTAssertFalse(log.contains(marker), "the database's own text reached the log")
+        XCTAssertFalse(log.contains("INSERT"), "SQL reached the log")
     }
 
     private func refuseDoneMark(_ refuse: Bool) async throws {
@@ -294,6 +430,92 @@ final class PastLimitImportTests: XCTestCase {
             candidates: [candidate(reading(hour + 15 * 60), header: alice)]))
         let kept = try await store.readPastLimitReadings(tool: .codex, account: alice)
         XCTAssertEqual(kept.map(\.readAt), [hour + 15 * 60])
+    }
+
+    /// A poll from before accounts were tracked, with no reset, leaves only a snapshot; the
+    /// cleanup rolls it into an hour with no owner. The first identified account, proven later in
+    /// that hour, adopts it.
+    private func legacyPoll(at: Int) async throws {
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 10, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: false,
+            accountKey: nil), now: Date(timeIntervalSince1970: TimeInterval(at)))
+    }
+
+    /// One legacy poll at :05, Alice proven at :47: her cutoff and the tool's are :05, before
+    /// the cleanup and after it, so a reading at :30 stays out and one at :02 gets in.
+    func testALegacyHourWithOnePollUsesItsTime() async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let hour = now - now % 3_600 - 5 * 3_600
+        try await legacyPoll(at: hour + 5 * 60)
+        try await poll(alice, at: hour + 47 * 60)
+        try await poll(alice, at: now - 60)
+        let before = try await store.pastLimitCutoffs(tool: .codex)
+        XCTAssertEqual(before.cutoff(for: alice), hour + 5 * 60)
+        XCTAssertEqual(before.cutoff(for: nil), hour + 5 * 60)
+        try await store.runRetentionCleanup()
+        let legacyRollup = try await store.withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT snapshot_count FROM history_rollups WHERE account_key IS NULL
+                    """)
+            }
+        }
+        XCTAssertEqual(legacyRollup, 1, "the legacy poll was rolled up")
+        let after = try await store.pastLimitCutoffs(tool: .codex)
+        XCTAssertEqual(after.cutoff(for: alice), hour + 5 * 60)
+        XCTAssertEqual(after.cutoff(for: nil), hour + 5 * 60)
+        try await store.importPastLimitReadings(.init(
+            source: .codexLog, start: now,
+            candidates: [candidate(reading(hour + 2 * 60), header: alice),
+                         candidate(reading(hour + 30 * 60), header: alice),
+                         candidate(reading(hour + 30 * 60))]))
+        let alices = try await store.readPastLimitReadings(tool: .codex, account: alice)
+        XCTAssertEqual(alices.map(\.readAt), [hour + 2 * 60])
+        let nobody = try await store.readPastLimitReadings(tool: .codex, account: nil)
+        XCTAssertTrue(nobody.isEmpty)
+    }
+
+    /// Two legacy polls in one hour: once rolled up, the earlier one's time is not known, so the
+    /// whole hour is left out.
+    func testALegacyHourWithMorePollsIsLeftOutWhole() async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let hour = now - now % 3_600 - 5 * 3_600
+        try await legacyPoll(at: hour + 5 * 60)
+        try await legacyPoll(at: hour + 20 * 60)
+        try await poll(alice, at: hour + 47 * 60)
+        try await poll(alice, at: now - 60)
+        let before = try await store.pastLimitCutoffs(tool: .codex)
+        XCTAssertEqual(before.cutoff(for: alice), hour + 5 * 60)
+        XCTAssertEqual(before.cutoff(for: nil), hour + 5 * 60)
+        try await store.runRetentionCleanup()
+        let after = try await store.pastLimitCutoffs(tool: .codex)
+        XCTAssertEqual(after.cutoff(for: alice), hour)
+        XCTAssertEqual(after.cutoff(for: nil), hour)
+        try await store.importPastLimitReadings(.init(
+            source: .codexLog, start: now,
+            candidates: [candidate(reading(hour - 60), header: alice),
+                         candidate(reading(hour + 2 * 60), header: alice),
+                         candidate(reading(hour + 30 * 60), header: alice)]))
+        let alices = try await store.readPastLimitReadings(tool: .codex, account: alice)
+        XCTAssertEqual(alices.map(\.readAt), [hour - 60])
+    }
+
+    /// A snapshot alone sets the cutoff (no series, run or sighting row).
+    func testASnapshotAloneSetsTheCutoff() async throws {
+        let at = start - 4 * 86_400
+        let owner = alice.rawValue
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO poll_snapshots (tool, polled_at, account_key, rate_limit_reached)
+                    VALUES ('codex', ?, ?, 0)
+                    """, arguments: [at, owner])
+            }
+        }
+        let cutoffs = try await store.pastLimitCutoffs(tool: .codex)
+        XCTAssertEqual(cutoffs.cutoff(for: alice), at)
+        XCTAssertEqual(cutoffs.cutoff(for: nil), at)
     }
 
     func testAnOlderHourCountsFromItsStart() async throws {
