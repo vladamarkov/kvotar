@@ -260,14 +260,16 @@ public struct MonthlyRecord: Sendable, Equatable {
         }
 
         // Use seen growing on two separate days of the month the amount rests on, up to the
-        // reading it rests on. On Claude each rise needs the units sent, alike, at both ends.
+        // reading it rests on. On Claude each rise needs, at both ends, the units the amount is
+        // worked out in.
         let inMonth = byReset[basis.monthReset] ?? []
         var days = Set<Int>()
         for (a, b) in zip(inMonth, inMonth.dropFirst()) where b.at <= basis.readingAt {
             guard let x = a.used, let y = b.used, y > x else { continue }
             if tool == .claude {
-                guard let u = a.units, let v = b.units, u.currency != nil, u.exponent != nil,
-                      u.currency == v.currency, u.exponent == v.exponent else { continue }
+                guard let u = a.units, let v = b.units, let unit = units.first,
+                      u.currency == unit.0, u.exponent == unit.1,
+                      v.currency == unit.0, v.exponent == unit.1 else { continue }
             }
             days.insert(b.at / 86_400)
         }

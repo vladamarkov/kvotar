@@ -204,6 +204,23 @@ final class MonthlyRecordTests: PlanCheckTestCase {
         XCTAssertEqual(found.noAmount, .growthNotSeen)
     }
 
+    /// Rises in euros prove nothing about a meter read in dollars: the higher limit is asked
+    /// for, with no amount.
+    func testARiseNeedsTheUnitsTheAmountIsIn() async throws {
+        let usd = MonthlyUnitsSent(currency: "USD", exponent: 2)
+        let eur = MonthlyUnitsSent(currency: "EUR", exponent: 2)
+        let a = AccountKey(rawValue: "claude:synthetic-units-currency")
+        try await claudeMonth([(utc(9, 5), 10_000, usd), (utc(9, 10), 40_000, usd),
+                               (utc(9, 20), 100_000, usd)], reset: utc(10, 1), account: a)
+        try await claudeMonth([(utc(10, 1, 1), 0, eur), (utc(10, 1, 6), 25_000, eur),
+                               (utc(10, 2), 50_000, eur), (utc(10, 3, 1), 100_000, usd)],
+                              reset: utc(11, 1), account: a)
+        let found = try await record(.claude, a, asOf: utc(10, 4))
+        XCTAssertNotNil(found.inARow)
+        XCTAssertNil(found.amount)
+        XCTAssertEqual(found.noAmount, .growthNotSeen)
+    }
+
     // MARK: Credits
 
     private func credits(_ used: Decimal?, cached: Bool = false, organization: Bool = false,
