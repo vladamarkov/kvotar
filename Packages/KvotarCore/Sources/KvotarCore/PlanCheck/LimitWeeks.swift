@@ -412,7 +412,9 @@ public struct LimitWeeks: Sendable, Equatable {
         /// Each run-out's first point: a full meter stays one event until a reset, or a reading
         /// below 100 % that is not a correction, whatever its slot and also without a reset time.
         /// A reading unchanged after a correction is still the corrected one, so 100, 99, 99, 100
-        /// is one event; a rise below 100 % is a reading of its own.
+        /// is one event; a rise below 100 % is a reading of its own. A full reading taken after
+        /// its own reset is no run-out, whatever the live state judged within its tolerance: it
+        /// neither starts an event nor ends one.
         static func runOuts(_ withPercent: [Point], kinds: [Step?]) -> [Point] {
             var events: [Point] = []
             var ongoing = false
@@ -420,6 +422,7 @@ public struct LimitWeeks: Sendable, Equatable {
             for (i, p) in withPercent.enumerated() {
                 let kind = kinds[i]
                 if kind == .reset || kind == .unknown { ongoing = false }
+                if p.spent, !p.isUsable { continue }
                 if p.spent {
                     if !ongoing { events.append(p) }
                     ongoing = true

@@ -376,7 +376,7 @@ public enum PlanCheckDisplay {
         var weeklyClosings: [StopReader.Closing] {
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
             return evidence.closings.filter { closing in
-                closing.startAt >= start && closing.cause.contains(where: \.isSevenDay)
+                closing.startAt >= start && closing.isSevenDayClosing
             }
         }
 

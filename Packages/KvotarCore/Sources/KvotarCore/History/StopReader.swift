@@ -78,8 +78,13 @@ public enum StopReader {
         /// after the latest of those.
         public let closedProvenUntil: Int?
 
-        /// A day the five-hour limit closed access: the five-hour limit is in its cause.
-        public var isFiveHourClosing: Bool { cause.contains(where: \.isFiveHour) }
+        /// The cause's limits read inside their own window: a first reading taken after a limit's
+        /// reset proves nothing of that limit, even where the live state still held it spent.
+        public var readCause: [Limit] { cause.filter { $0.reset.map { startAt <= $0 } ?? true } }
+        /// A day the five-hour limit closed access: the five-hour limit is in its read cause.
+        public var isFiveHourClosing: Bool { readCause.contains(where: \.isFiveHour) }
+        /// The seven-day limit closed access: it is in the read cause.
+        public var isSevenDayClosing: Bool { readCause.contains(where: \.isSevenDay) }
     }
 
     public struct Stop: Sendable, Equatable {

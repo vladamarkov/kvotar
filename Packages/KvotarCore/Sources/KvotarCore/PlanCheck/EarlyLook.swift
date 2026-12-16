@@ -157,7 +157,7 @@ public enum EarlyLook {
             guard let first = runOuts.first(where: { inside($0, w) }) else { return nil }
             let olderHere = full.filter { $0.at >= w.start && $0.at < w.end }
             return Week(week: w, at: first.at, sources: Set(olderHere.map(\.source)),
-                        newReading: weekly.points.contains { $0.spent && inside($0, w) },
+                        newReading: weekly.points.contains { $0.spent && $0.isUsable && inside($0, w) },
                         noAccount: olderHere.contains(where: \.noAccount))
         }
         guard counted.count >= PlanCheckRules.recurringWeeks,

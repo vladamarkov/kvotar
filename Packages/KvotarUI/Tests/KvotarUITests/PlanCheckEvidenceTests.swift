@@ -662,6 +662,45 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertEqual(fixture.result.recheckAt,
                        Date(timeIntervalSince1970: TimeInterval(meter.at + PlanCheckRules.liveCreditSeconds + 1)))
     }
+
+    // MARK: A reading past its own reset
+
+    /// A Team account: the weekly limit full in the weeks to `fullWeeks`, then 98 % two minutes
+    /// before the reset of day 52 and 100 % with that old reset 30 seconds after it, as a poll at
+    /// the boundary can read; the new week's first reading follows at 2 %.
+    private func staleAfterReset(fullWeeks: [TimeInterval]) -> F.Recorder {
+        let r = claude()
+        let d = F.deadline(week: 1)
+        r.history(plan: "team", organizationType: "claude_team", skip: { t in t > d - 5 * self.minute && t < d + self.hour })
+        for w in fullWeeks { r.weeklyRunOut(before: w, plan: "team", organizationType: "claude_team") }
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(98, d), credential: "team",
+                         organizationType: "claude_team", at: d - 2 * minute), at: d - 2 * minute)
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(100, d), credential: "team",
+                         organizationType: "claude_team", at: d + 30), at: d + 30)
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(2, d + 7 * day), credential: "team",
+                         organizationType: "claude_team", at: d + 10 * minute), at: d + 10 * minute)
+        return r
+    }
+
+    /// A reading past its own reset is no weekly hit: the chart, the conclusion, the popover line
+    /// and the request all leave it out.
+    func testAReadingPastItsResetIsNoWeeklyHit() throws {
+        let (result, p) = try panel(staleAfterReset(fullWeeks: [F.deadline(week: 2), F.deadline(week: 3)]),
+                                    state: .init(payer: .init(.company, at: at)))
+        XCTAssertEqual(result.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        guard case .weeks(let bars, _)? = p.chart else { return XCTFail("rule 3 draws the weeks") }
+        XCTAssertEqual(bars.map { $0.ranOut }, [true, true, false, false], bars.map { $0.value }.description)
+        let staleDay = Fmt.monthDay(F.base + F.deadline(week: 1))
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        XCTAssertFalse(readings.contains { $0.contains(staleDay) }, readings.description)
+
+        let (once, q) = try panel(staleAfterReset(fullWeeks: [F.deadline(week: 2)]),
+                                  state: .init(payer: .init(.company, at: at)))
+        XCTAssertNotEqual(once.conclusion.rule, 3, "\(once.conclusion)")
+        XCTAssertFalse(PlanCheckLine.visible(once, now: F.base + end), "\(once.action)")
+        let later = q.request?.facts.readings ?? []
+        XCTAssertFalse(later.contains { $0.contains(staleDay) }, later.description)
+    }
 }
 
 /// A larger plan offered only if the developer is on a given one keeps that condition, for a
