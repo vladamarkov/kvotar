@@ -103,7 +103,8 @@ public struct PlanOnRecord: Sendable, Equatable {
     /// Who pays and who chooses, as the rows say: unknown where they disagree or none fits.
     public let payer: PlanTable.Payer
     public let chosenBy: PlanTable.ChosenBy
-    /// Unix seconds: the account's first own reading in the runs read.
+    /// Unix seconds: the account's first own reading: its first run ever where the caller knows
+    /// it, else the first of the runs read.
     public let firstOwnReading: Int?
     /// Unix seconds: where counting starts on this plan and these limits.
     public let countingStart: Int?
@@ -151,7 +152,7 @@ public struct PlanOnRecord: Sendable, Equatable {
 
     /// The plan on record from one account's runs, in id order, up to `asOf`.
     public static func read(runs: [ReadingRun], tool: Tool, table: PlanTable?,
-                            asOf: Date) -> PlanOnRecord {
+                            asOf: Date, firstOwnReading: Int? = nil) -> PlanOnRecord {
         let now = Int(asOf.timeIntervalSince1970)
         let runs = runs.filter { $0.firstAt <= now }
         var seen = Set<Answer>()
@@ -183,7 +184,7 @@ public struct PlanOnRecord: Sendable, Equatable {
             }
         }
 
-        let firstOwn = runs.map(\.firstAt).min()
+        let firstOwn = (runs.map(\.firstAt) + [firstOwnReading].compactMap { $0 }).min()
         var plan = Settling<Identity>(compatible: { $0.isCompatible(with: $1) })
         var tier = Settling<String>(compatible: ==)
         var seat = Settling<String>(compatible: ==)

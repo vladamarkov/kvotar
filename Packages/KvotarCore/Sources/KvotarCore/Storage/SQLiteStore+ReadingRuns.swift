@@ -267,20 +267,23 @@ extension SQLiteStore {
                 }
                 // Each account's first run by id, through the (tool, account) index: the first
                 // that can be decoded, so a damaged row (a time out of range) never dates it.
-                return try accounts.compactMap { account -> Int? in
-                    let rows = try Row.fetchCursor(db, sql: """
-                        SELECT * FROM reading_runs WHERE tool = ? AND account_key = ?
-                        ORDER BY id
-                        """, arguments: [tool.rawValue, account])
-                    while let row = try rows.next() {
-                        if let run = ReadingRun(row: row) { return run.firstAt }
-                    }
-                    return nil
-                }
+                return try accounts.compactMap { try Self.firstRunAt(db, tool: tool, account: $0) }
                 .min()
                 .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             }
         }
+    }
+
+    /// One account's first run by id that can be decoded: its time, unix seconds.
+    static func firstRunAt(_ db: Database, tool: Tool, account: String) throws -> Int? {
+        let rows = try Row.fetchCursor(db, sql: """
+            SELECT * FROM reading_runs WHERE tool = ? AND account_key = ?
+            ORDER BY id
+            """, arguments: [tool.rawValue, account])
+        while let row = try rows.next() {
+            if let run = ReadingRun(row: row) { return run.firstAt }
+        }
+        return nil
     }
 
     /// Rows that cannot be decoded are skipped.

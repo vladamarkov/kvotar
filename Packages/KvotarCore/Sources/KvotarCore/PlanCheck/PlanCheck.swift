@@ -229,11 +229,15 @@ public enum PlanCheck {
         public let state: PlanCheckState
         /// The tool's imported past readings: they give the early sign and nothing else.
         public let pastReadings: [PastLimitReading]
+        /// Unix seconds: the account's first run ever, where `runs` start later. Nil: the first
+        /// of `runs`.
+        public let firstOwnReading: Int?
 
         public init(tool: Tool, account: AccountKey, runs: [ReadingRun], table: PlanTable?,
                     asOf: Date, calendar: Calendar = .current, state: PlanCheckState = .init(),
-                    pastReadings: [PastLimitReading] = []) {
+                    pastReadings: [PastLimitReading] = [], firstOwnReading: Int? = nil) {
             self.pastReadings = pastReadings
+            self.firstOwnReading = firstOwnReading
             self.tool = tool
             self.account = account
             self.runs = runs
@@ -253,7 +257,7 @@ public enum PlanCheck {
         let now = Int(input.asOf.timeIntervalSince1970)
         let runs = input.runs.filter { $0.firstAt <= now }
         let record = PlanOnRecord.read(runs: runs, tool: input.tool, table: input.table,
-                                       asOf: input.asOf)
+                                       asOf: input.asOf, firstOwnReading: input.firstOwnReading)
         let weeks = LimitWeeks.read(runs: runs, record: record, table: input.table,
                                     tool: input.tool, asOf: input.asOf)
         let monthly = MonthlyRecord.read(runs: runs, record: record, tool: input.tool,
@@ -262,7 +266,8 @@ public enum PlanCheck {
         // The answer ends first: it can give rule 7.
         var state = input.state.endingAnswer(asOf: now, record: record)
         let held = Input(tool: input.tool, account: input.account, runs: input.runs,
-                         table: input.table, asOf: input.asOf, calendar: input.calendar, state: state)
+                         table: input.table, asOf: input.asOf, calendar: input.calendar, state: state,
+                         firstOwnReading: input.firstOwnReading)
         let facts = Facts(input: held, runs: runs, now: now, record: record, weeks: weeks,
                           monthly: monthly)
         let conclusion = facts.conclusion()

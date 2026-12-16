@@ -86,6 +86,17 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .roomToSpare(.toSpare))
         let theirs = try await read(other, asOf: end)
         XCTAssertEqual(theirs.conclusion, .fiveHourKeepsRunningOut(days: 3))
+
+        // Each account keeps its own answer, read in the order A, B, A.
+        try await store.writePlanCheckState(.init(answer: .init(.often, at: time(end) - 60)),
+                                            tool: .codex, account: codexKey)
+        try await store.writePlanCheckState(.init(answer: .init(.never, at: time(end) - 60)),
+                                            tool: .codex, account: other)
+        var answers: [WorkAnswer?] = []
+        for account in [codexKey, other, codexKey] {
+            answers.append(try await read(account, asOf: end).answer)
+        }
+        XCTAssertEqual(answers, [.often, .never, .often])
     }
 
     /// A failed read is an error, not a quiet account.
@@ -110,14 +121,64 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .roomToSpare(.toSpare))
         let stored = try await store.readPlanCheckState(tool: .codex, account: codexKey)
         XCTAssertEqual(stored.notNow?.ended, true)
-        // Unchanged: no second write.
-        _ = try await read(asOf: end + 60)
+        // Unchanged: no second write, and no write asked for.
+        var quiet = reader
+        let asked = Counter()
+        quiet.beforeWrite = { await asked.add() }
+        _ = try await quiet.read(tool: .codex, account: codexKey, asOf: date(end + 60),
+                                 calendar: utcCalendar)
+        let askedCount = await asked.value
+        XCTAssertEqual(askedCount, 0)
         let writes = try await store.withPool { pool in
             try pool.read { db in
                 try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings_changes WHERE key LIKE 'plan_check.%'")
             }
         }
         XCTAssertEqual(writes, 2)
+    }
+
+    /// The first own reading is the account's first run, not the start of the 93 days read.
+    func testTheFirstOwnReadingIsNotTheCutoff() async throws {
+        try await history(to: 110 * day, every: 13 * hour)
+        let found = try await read(asOf: 110 * day)
+        XCTAssertEqual(found.plan.firstOwnReading, t0)
+    }
+
+    /// A save between the read and the write wins: the reader reads again, so a cleared answer
+    /// or a new price is never overwritten by the snapshot it started from.
+    func testASaveDuringTheReadWins() async throws {
+        try await history(to: end)
+        try await flush()
+        held = []
+        let started = PlanCheckState(
+            answer: .init(.never, at: time(end) - 60),
+            notNow: .init(conclusion: "rule_3", stopRunID: nil, at: time(end) - 60))
+        let price = PlanCheckState.EnteredPrice(amount: "18", currency: "USD", rows: ["codex-plus"],
+                                                at: time(end) - 30)
+        var edited = started
+        edited.enteredPrice = price
+        let store = self.store!
+        let key = codexKey
+        for (name, intervening) in [("clear", PlanCheckState()), ("price", edited)] {
+            try await store.writePlanCheckState(started, tool: .codex, account: key)
+            var reader = self.reader
+            let once = Once()
+            reader.beforeWrite = {
+                guard await once.first() else { return }
+                try await store.writePlanCheckState(intervening, tool: .codex, account: key)
+            }
+            let found = try await reader.read(tool: .codex, account: key, asOf: date(end),
+                                              calendar: utcCalendar)
+            let stored = try await store.readPlanCheckState(tool: .codex, account: key)
+            if name == "clear" {
+                XCTAssertTrue(stored.isEmpty, "the cleared answer stays cleared")
+                XCTAssertNil(found.answer)
+            } else {
+                XCTAssertEqual(stored.enteredPrice, price, "the new price is kept")
+                XCTAssertEqual(stored.answer?.value, .never)
+                XCTAssertEqual(stored.notNow?.ended, true, "what ended is still stored")
+            }
+        }
     }
 
     /// The whole read on about 6,500 runs over 93 days, with three model limits and 2,000 past
@@ -159,3 +220,16 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
     }
 }
 
+/// The first call only.
+actor Once {
+    private var done = false
+    func first() -> Bool {
+        defer { done = true }
+        return !done
+    }
+}
+
+actor Counter {
+    private(set) var value = 0
+    func add() { value += 1 }
+}

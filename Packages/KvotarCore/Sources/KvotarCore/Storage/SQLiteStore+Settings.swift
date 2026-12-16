@@ -42,14 +42,18 @@ extension SQLiteStore {
                 }
             }
         } catch {
-            // A sensitive key's failure names its family and the kind of error only: the
-            // database's own text can quote what was being written.
-            let metadata = Self.isSensitiveSetting(key)
-                ? ["key": Self.sensitiveFamily(of: key), "error_kind": Self.errorKind(error)]
-                : ["key": key, "error": "\(error)"]
-            Logger.error("Setting write failed", component: .sqliteStore, metadata: metadata)
+            Self.logSettingWriteFailure(key: key, error: error)
             throw error
         }
+    }
+
+    /// A sensitive key's failure names its family and the kind of error only: the database's own
+    /// text can quote what was being written.
+    static func logSettingWriteFailure(key: String, error: Error) {
+        let metadata = isSensitiveSetting(key)
+            ? ["key": sensitiveFamily(of: key), "error_kind": errorKind(error)]
+            : ["key": key, "error": "\(error)"]
+        Logger.error("Setting write failed", component: .sqliteStore, metadata: metadata)
     }
 
     /// Keys that may hold something the developer told Kvotar: their changes are kept with both

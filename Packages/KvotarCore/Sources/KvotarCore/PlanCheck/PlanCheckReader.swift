@@ -6,25 +6,38 @@ import Foundation
 /// cannot return; nothing else is written. A failed read is an error, never an empty result.
 public struct PlanCheckReader: Sendable {
 
+    /// Something was saved between each read and its write, three times running.
+    public struct Conflict: Error {}
+
     public let store: SQLiteStore
     public let table: PlanTable?
+    /// Called just before a write; tests save something here to make a conflict.
+    var beforeWrite: (@Sendable () async throws -> Void)?
 
     public init(store: SQLiteStore, table: PlanTable?) {
         self.store = store
         self.table = table
     }
 
+    /// What ended is written only over the value it was worked out from: a save in between (an
+    /// answer cleared, a price entered) wins, and the account is read again.
     public func read(tool: Tool, account: AccountKey, asOf: Date = Date(),
                      calendar: Calendar = .current) async throws -> PlanCheckResult {
         let since = asOf.addingTimeInterval(-TimeInterval(PlanCheckRules.lookBackDays * 86_400))
-        let record = try await store.readPlanCheckRecord(tool: tool, account: account, since: since)
-        let stored = record.state ?? .init()
-        let result = PlanCheck.evaluate(.init(
-            tool: tool, account: account, runs: record.runs, table: table, asOf: asOf,
-            calendar: calendar, state: stored, pastReadings: record.pastReadings))
-        if result.state != stored {
-            try await store.writePlanCheckState(result.state, tool: tool, account: account)
+        for _ in 0..<3 {
+            let record = try await store.readPlanCheckRecord(tool: tool, account: account, since: since)
+            let stored = record.state ?? .init()
+            let result = PlanCheck.evaluate(.init(
+                tool: tool, account: account, runs: record.runs, table: table, asOf: asOf,
+                calendar: calendar, state: stored, pastReadings: record.pastReadings,
+                firstOwnReading: record.firstOwnReading))
+            if result.state == stored { return result }
+            try await beforeWrite?()
+            if try await store.replacePlanCheckState(result.state, tool: tool, account: account,
+                                                     expected: record.stateText) {
+                return result
+            }
         }
-        return result
+        throw Conflict()
     }
 }

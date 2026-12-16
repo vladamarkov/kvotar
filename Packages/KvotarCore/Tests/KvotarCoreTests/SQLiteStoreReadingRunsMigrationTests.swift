@@ -73,7 +73,8 @@ final class SQLiteStoreReadingRunsMigrationTests: XCTestCase {
     /// enough and superseded, so it really rolls them up.
     func testAnOlderBuildsWritesLeaveTheRunsAlone() async throws {
         let store = try SQLiteStore(path: path)
-        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        // The start of this hour: the two old polls share a UTC hour, so they are one run.
+        let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3_600).rounded(.down) * 3_600)
         let base = now.addingTimeInterval(-3 * 3_600)
         let account = AccountKey(rawValue: "claude:synthetic")
         let reading = QuotaSnapshot(
