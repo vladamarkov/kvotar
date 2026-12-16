@@ -262,6 +262,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.answer(.often)
         XCTAssertEqual(saved, [.answer(.often)])
         XCTAssertEqual(vm.notice, PlanCheckDisplay.savedNotRead)
+        await settle()  // the timer’s task starts its wait
         XCTAssertEqual(clock.pending, [60], "the failed read after a save is tried again in a minute")
     }
 
@@ -494,6 +495,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         let shown = vm.sheet
         // The kept panel's own deadline comes before the retry: it expires then, and reads again.
         let left = p.recheckAt.timeIntervalSince(clock.now)
+        await settle()  // the timer’s task starts its wait
         XCTAssertEqual(clock.pending, [min(60, left)])
         clock.advance(left)
         await settle()
@@ -545,6 +547,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
         let p = try XCTUnwrap(vm.panel)
         let left = p.recheckAt.timeIntervalSince(clock.now)
+        await settle()  // the timer’s task starts its wait
         XCTAssertEqual(clock.pending, [left])
         clock.advance(left - 1)
         await settle()
@@ -553,6 +556,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await settle()
         await vm.idle(.claude)
         XCTAssertEqual(loads.calls, 2, "read at recheckAt")
+        await settle()  // the timer’s task starts its wait
         XCTAssertTrue(clock.pending.isEmpty, "the same panel again: its deadline was used")
         await settle()
         XCTAssertEqual(loads.calls, 2, "no loop of reads on an overdue panel")
@@ -577,6 +581,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await settle()
         await vm.idle(.claude)
         XCTAssertEqual(loads.calls, 3, "read once more: the deadline came during the read")
+        await settle()  // the timer’s task starts its wait
         XCTAssertTrue(clock.pending.isEmpty)
         await settle()
         XCTAssertEqual(loads.calls, 3)
@@ -588,6 +593,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         let vm = model()
         await vm.idle(.claude)
         XCTAssertEqual(vm.content, .failed)
+        await settle()  // the timer’s task starts its wait
         XCTAssertEqual(clock.pending, [60])
         clock.advance(59)
         await settle()
@@ -596,6 +602,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await settle()
         await vm.idle(.claude)
         XCTAssertEqual(loads.calls, 2)
+        await settle()  // the timer’s task starts its wait
         XCTAssertEqual(clock.pending, [600])
         loads.fails = false
         clock.advance(600)
