@@ -66,10 +66,12 @@ pull request.
 ## About this page
 
 This page is the specification for one piece of work, agreed with the maintainer and built on one branch,
-in two parts. It is written before the code and travels on that branch with it. Until the code
-lands, the current behavior is what the other pages describe: a block is an `over_quota` notification row
-([History window](history.md#hard-blocks)), nobody is asked about their work, History has four modes
-and makes no claim about plans.
+in two parts, both now built. It travels with the code. A block is read from the stop record of
+reading runs, whatever the notification switches say; an `over_quota` notification row is a block
+only where it has no `beside_runs` mark, from before the update or an older build
+([History window](history.md#hard-blocks)). The Plan
+check reads with its window closed too, so the popover line can show before the window is ever
+opened.
 
 The page was checked against the main branch on 2026-12-12, after Claude accounts, the usage
 breakdown and the compact popover merged. What changed here: stops, past readings and the plan

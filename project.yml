@@ -92,7 +92,8 @@ targets:
       - path: App/PollCoordinator.swift
       # The order of the quit write, run against a real store by the past-limit import tests.
       - path: App/QuitEventWrite.swift
-      # The Plan check's reads: when they run, and that a hidden window asks for none.
+      # The Plan check's reads: when they run, the window open or closed (the popover line reads
+      # them too).
       - path: App/PlanCheckRefresher.swift
       # The Plan check window: one window, hidden on close, read on open and focus, shown through a
       # seam that puts nothing on screen; and the rule for its keys.

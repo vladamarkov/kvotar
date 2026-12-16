@@ -432,7 +432,9 @@ public struct HistoryReport: Sendable, Equatable {
         /// Recorded transitions **into** the four critical states inside the period, oldest
         /// first (STEP_158). Multiple entries on one day are multiple facts — the presentation
         /// layer may summarize, but the times stay accessible. Hard blocks are *not* here:
-        /// `limitBlocks` (REV-73, `notification_events`) stays their one source.
+        /// `limitBlocks` stays their one source, read from the stop record of runs (an old
+        /// `notification_events` row only where it has no `beside_runs` mark), so a block is
+        /// recorded with notifications off too.
         public let criticalObservations: [CriticalObservation]
         /// Provider-observed quota windows inside the period, oldest first (REV-93 §4, STEP_181) —
         /// the evidence Explore quota charts. Provider truth, not local observation: each entry is
