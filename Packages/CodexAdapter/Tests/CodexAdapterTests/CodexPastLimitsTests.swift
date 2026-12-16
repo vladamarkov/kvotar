@@ -28,7 +28,7 @@ final class CodexPastLimitsTests: XCTestCase {
     /// A token line at `seconds` after the base time.
     private func line(at seconds: Double = 0, envelope: String = "event_msg",
                       payloadType: String = "token_count", id: String? = #""codex""#,
-                      name: String = "null", plan: String = #""plus""#,
+                      name: String = "null", plan: String = #""synthplan""#,
                       primary: String? = nil, secondary: String? = nil,
                       timestamp: String? = nil) -> String {
         var limits: [String] = []
@@ -67,10 +67,10 @@ final class CodexPastLimitsTests: XCTestCase {
         XCTAssertEqual(readings, [
             PastLimitReading(tool: .codex, source: .codexLog, account: nil, readAt: base,
                              slot: .primary, usedPct: 12.5, resetsAt: base + 3_600,
-                             windowSeconds: 18_000, planType: "plus"),
+                             windowSeconds: 18_000, planType: "synthplan"),
             PastLimitReading(tool: .codex, source: .codexLog, account: nil, readAt: base,
                              slot: .secondary, usedPct: 40, resetsAt: base + 400_000,
-                             windowSeconds: 604_800, planType: "plus"),
+                             windowSeconds: 604_800, planType: "synthplan"),
         ])
     }
 
@@ -89,11 +89,18 @@ final class CodexPastLimitsTests: XCTestCase {
     }
 
     func testOnlyCodexIsTheAccountsLimit() {
-        for id in [nil, "null", "42", #""""#, #""has space""#, #""codex/x""#,
-                   #""\#(String(repeating: "a", count: 65))""#] {
+        for id in [nil, "null"] {
             let (readings, counts) = read([line(id: id)])
             XCTAssertTrue(readings.isEmpty, id ?? "missing")
             XCTAssertEqual(counts.limitsWithoutId, 1, id ?? "missing")
+            XCTAssertEqual(counts.limitsWithBadId, 0, id ?? "missing")
+        }
+        for id in ["42", #""""#, #""has space""#, #""codex/x""#,
+                   #""\#(String(repeating: "a", count: 65))""#] {
+            let (readings, counts) = read([line(id: id)])
+            XCTAssertTrue(readings.isEmpty, id)
+            XCTAssertEqual(counts.limitsWithBadId, 1, id)
+            XCTAssertEqual(counts.limitsWithoutId, 0, id)
         }
         let (other, _) = read([line(id: #""Codex""#)])
         XCTAssertEqual(Set(other.map(\.limitKey)), ["Codex"], "only exactly `codex` is the account's")
@@ -199,10 +206,14 @@ final class CodexPastLimitsTests: XCTestCase {
         XCTAssertEqual(kept.first?.limitName, "Model X 2.5")
     }
 
+    /// A provider that drops the id is told apart from one that sends a bad one: one mixed file,
+    /// two counts.
     func testABadIdIsCountedApart() {
-        let (readings, counts) = read([line(id: #""model x""#)])
-        XCTAssertTrue(readings.isEmpty)
-        XCTAssertEqual(counts.limitsWithoutId, 1)
+        let (readings, counts) = read([line(id: nil), line(id: "null"), line(id: #""model x""#),
+                                       line(id: "7"), line(id: #""codex""#)])
+        XCTAssertEqual(Set(readings.map(\.limitKey)), [PastLimitReading.accountLimit])
+        XCTAssertEqual(counts.limitsWithoutId, 2)
+        XCTAssertEqual(counts.limitsWithBadId, 2)
         XCTAssertEqual(counts.textDropped, 0)
     }
 

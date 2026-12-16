@@ -44,8 +44,11 @@ public struct CodexPastLimits {
         public var linesWithoutTime = 0
         /// Lines of a fork copied from its parent.
         public var linesInherited = 0
-        /// Lines whose limit id is missing or malformed: their limits are dropped.
+        /// Lines whose limit id is missing or null: their limits are dropped.
         public var limitsWithoutId = 0
+        /// Lines whose limit id is there but not a well-formed id (a number, empty, a character
+        /// outside the allowed set, too long): their limits are dropped.
+        public var limitsWithBadId = 0
         /// A plan or name that failed the check and was dropped.
         public var textDropped = 0
         /// Files skipped whole: a fork whose first line has no usable time.
@@ -59,6 +62,7 @@ public struct CodexPastLimits {
             linesWithoutTime += other.linesWithoutTime
             linesInherited += other.linesInherited
             limitsWithoutId += other.limitsWithoutId
+            limitsWithBadId += other.limitsWithBadId
             textDropped += other.textDropped
             forksWithoutTime += other.forksWithoutTime
         }
@@ -119,8 +123,12 @@ public struct CodexPastLimits {
             counts.linesInherited += 1
             return []
         }
-        guard let id = limits.limitId, isPlainText(id, allowsSpaces: false) else {
+        guard limits.hasLimitId else {
             counts.limitsWithoutId += 1
+            return []
+        }
+        guard let id = limits.limitId, isPlainText(id, allowsSpaces: false) else {
+            counts.limitsWithBadId += 1
             return []
         }
         let plan = checkedText(limits.planType, allowsSpaces: false, counts: &counts)
@@ -270,6 +278,8 @@ private struct RawPayload: Decodable {
 }
 
 private struct RawRateLimits: Decodable {
+    /// The key is there with a value other than null.
+    let hasLimitId: Bool
     let limitId: String?
     let limitName: String?
     let planType: String?
@@ -285,6 +295,8 @@ private struct RawRateLimits: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Keys.self)
+        hasLimitId = container.contains(.limitId)
+            && !((try? container.decodeNil(forKey: .limitId)) ?? false)
         limitId = (try? container.decodeIfPresent(String.self, forKey: .limitId)) ?? nil
         limitName = (try? container.decodeIfPresent(String.self, forKey: .limitName)) ?? nil
         planType = (try? container.decodeIfPresent(String.self, forKey: .planType)) ?? nil
