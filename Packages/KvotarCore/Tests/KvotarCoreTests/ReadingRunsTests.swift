@@ -730,4 +730,159 @@ final class ReadingRunsTests: XCTestCase {
         let awaited24 = try await count("SELECT COUNT(*) FROM reading_runs")
         XCTAssertEqual(awaited24, 2)
     }
+
+    // MARK: Saved resets and monthly units at both ends
+
+    private func saved(_ count: Int, complete: Bool = false,
+                       expiry: Int? = nil) -> ReadingProvenance {
+        ReadingProvenance(savedResets: SavedResets(count: count, complete: complete,
+                                                   nextExpiry: expiry))
+    }
+
+    private func column(_ name: String) async throws -> [String?] {
+        try await store.withPool { pool in
+            try pool.read { db in
+                try String?.fetchAll(db, sql: "SELECT \(name) FROM reading_runs ORDER BY id")
+            }
+        }
+    }
+
+    /// Each end alone: the first only from the run's first reading, the last from every reading
+    /// and cleared by one with no count. A change of count starts no run.
+    func testSavedResetsAtEachEndAndNoNewRunOnAChange() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        try await write(reading(provenance: saved(3, complete: true, expiry: t + 50_000)), at: 0)
+        try await write(reading(provenance: saved(2)), at: 120)
+        var stored = try await runs()
+        XCTAssertEqual(stored.count, 1, "a change of count starts no run")
+        XCTAssertEqual(stored[0].savedResetsFirst,
+                       .init(at: t, count: 3, complete: true, nextExpiry: t + 50_000))
+        XCTAssertEqual(stored[0].savedResetsLast,
+                       .init(at: t + 120, count: 2, complete: false, nextExpiry: nil))
+
+        try await write(reading(), at: 240)
+        stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertNotNil(stored[0].savedResetsFirst)
+        XCTAssertNil(stored[0].savedResetsLast, "a reading with no count clears the last end")
+        let text = try await column("saved_resets")
+        XCTAssertEqual(text, [#"{"first":{"at":\#(t),"complete":true,"count":3,"next_expiry":\#(t + 50_000)}}"#])
+
+        try await write(reading(provenance: saved(1)), at: 360)
+        stored = try await runs()
+        XCTAssertEqual(stored[0].savedResetsLast?.count, 1)
+        XCTAssertEqual(stored[0].savedResetsLast?.at, t + 360)
+
+        // A run that starts with no count has no first end, whatever comes later.
+        try await write(reading(primary: 5), at: 480)
+        try await write(reading(primary: 6, provenance: saved(1)), at: 600)
+        stored = try await runs()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertNil(stored[1].savedResetsFirst)
+        XCTAssertEqual(stored[1].savedResetsLast?.at, t + 600)
+    }
+
+    func testNoCountAtAllLeavesTheColumnNull() async throws {
+        try await write(reading(), at: 0)
+        try await write(reading(), at: 120)
+        let text = try await column("saved_resets")
+        XCTAssertEqual(text, [nil])
+        let units = try await column("monthly_units_sent")
+        XCTAssertEqual(units, [nil])
+    }
+
+    private let claudeKey = AccountKey(rawValue: "claude:synthetic")
+
+    private func claudeMonthly(units: MonthlyUnitsSent?) -> QuotaSnapshot {
+        reading(tool: .claude, account: claudeKey, primary: nil, primaryReset: nil,
+                primaryWidth: nil,
+                monthly: MonthlyLimit(limitAmount: 50_000, usedAmount: 1_000, remainingPercent: 98,
+                                      resetsAt: base + 900_000,
+                                      unit: .money(currency: "USD", exponent: 2)),
+                provenance: ReadingProvenance(monthlyUnitsSent: units))
+    }
+
+    /// Neither, only one, or both sent: each end keeps what was sent, never the default the
+    /// adapter filled in. The `v32` columns keep the unit the limit was counted in.
+    func testMonthlyUnitsAsSent() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        try await write(claudeMonthly(units: nil), at: 0)
+        try await write(claudeMonthly(units: .init(currency: nil, exponent: 2)), at: 120)
+        var stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertNil(stored[0].monthlyUnitsFirst, "neither sent: no end")
+        XCTAssertEqual(stored[0].monthlyUnitsLast, .init(at: t + 120, currency: nil, exponent: 2))
+        XCTAssertEqual(stored[0].monthlyCurrency, "USD")
+        XCTAssertEqual(stored[0].monthlyExponent, 2)
+
+        try await write(claudeMonthly(units: .init(currency: "USD", exponent: 2)), at: 240)
+        stored = try await claudeRuns()
+        XCTAssertEqual(stored[0].monthlyUnitsLast, .init(at: t + 240, currency: "USD", exponent: 2))
+        let text = try await column("monthly_units_sent")
+        XCTAssertEqual(text, [#"{"last":{"at":\#(t + 240),"currency":"USD","exponent":2}}"#])
+
+        try await write(claudeMonthly(units: nil), at: 360)
+        stored = try await claudeRuns()
+        XCTAssertNil(stored[0].monthlyUnitsLast, "a reading that sent neither clears the last end")
+
+        // A reading with no monthly limit keeps no units, whatever its provenance says.
+        let noLimit = reading(account: AccountKey(rawValue: "codex:units"),
+                              provenance: ReadingProvenance(
+                                  monthlyUnitsSent: .init(currency: "USD", exponent: 2)))
+        try await write(noLimit, at: 0)
+        let codex = try await runs(AccountKey(rawValue: "codex:units"))
+        XCTAssertNil(codex.first?.monthlyUnitsFirst)
+    }
+
+    /// A row an older build wrote and this build extends: the new columns were NULL, so only the
+    /// last end is known. Units of a monthly reach work the same way.
+    func testARowFromAnOlderBuildExtendedByThisOne() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        try await write(claudeMonthly(units: .init(currency: "USD", exponent: 2)), at: 0)
+        try await execute("UPDATE reading_runs SET saved_resets = NULL, monthly_units_sent = NULL")
+        try await write(claudeMonthly(units: .init(currency: "USD", exponent: 2)), at: 120)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertNil(stored[0].monthlyUnitsFirst)
+        XCTAssertEqual(stored[0].monthlyUnitsLast?.at, t + 120)
+    }
+
+    /// After a downgrade an older build extends the run by column name and moves `last_at`
+    /// without touching the new columns: the stale last end no longer matches and is dropped,
+    /// the first still counts, and this build's next reading sets the last again.
+    func testAWriteAfterADowngrade() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        try await write(reading(provenance: saved(4)), at: 0)
+        try await write(reading(provenance: saved(3)), at: 120)
+        try await execute("UPDATE reading_runs SET last_at = \(t + 240)")
+        var stored = try await runs()
+        XCTAssertEqual(stored[0].savedResetsFirst?.count, 4)
+        XCTAssertNil(stored[0].savedResetsLast, "an end dated at another reading proves nothing")
+
+        try await write(reading(provenance: saved(2)), at: 360)
+        stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].savedResetsLast, .init(at: t + 360, count: 2, complete: false,
+                                                        nextExpiry: nil))
+    }
+
+    /// Text that cannot be decoded rejects the row, as for every other column.
+    func testUndecodableEndsRejectTheRow() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        let damage = [
+            ("saved-junk", "UPDATE reading_runs SET saved_resets = 'junk'"),
+            ("saved-count", #"UPDATE reading_runs SET saved_resets = '{"first":{"at":\#(t)}}'"#),
+            ("saved-negative", #"UPDATE reading_runs SET saved_resets = '{"first":{"at":\#(t),"count":-1}}'"#),
+            ("saved-expiry", #"UPDATE reading_runs SET saved_resets = '{"first":{"at":\#(t),"count":1,"complete":true,"next_expiry":9223372036854775807}}'"#),
+            ("units-junk", "UPDATE reading_runs SET monthly_units_sent = X'FF'"),
+            ("units-type", #"UPDATE reading_runs SET monthly_units_sent = '{"last":{"at":\#(t),"exponent":"two"}}'"#),
+        ]
+        for (name, sql) in damage {
+            let key = AccountKey(rawValue: "codex:ends-\(name)")
+            try await write(reading(account: key, provenance: saved(1)), at: 0)
+            try await execute(sql + " WHERE account_key = '\(key.rawValue)'")
+            let readable = try await runs(key)
+            XCTAssertEqual(readable, [], name)
+        }
+    }
 }

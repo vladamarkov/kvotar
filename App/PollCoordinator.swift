@@ -2434,17 +2434,8 @@ final class PollCoordinator {
             let moments = DiscontinuityDetector.detect(
                 previous: previousSnapshot, current: snapshot, now: now,
                 recentPlanChanges: recentPlanChanges)
-            // REV-69 §17.1: a Codex `early_reset` is "written together with" an observed
-            // `available_count` decrement. No column carries it and the field has read 0 in every
-            // stored payload (STEP_114 probe), so the decrement is logged, not stored — the hourly
-            // count survives in `history_rollups.rate_limit_reset_credits_count_last`.
-            if moments.contains(where: { $0.eventType == .earlyReset }),
-               let before = previousSnapshot?.rateLimitResetCreditsCount,
-               let after = snapshot.rateLimitResetCreditsCount, after < before {
-                Logger.info("Banked reset used with early reset", component: .pollEngine,
-                            metadata: ["tool": tool.rawValue,
-                                       "banked_resets": "\(before)→\(after)"])
-            }
+            // No line names saved resets: the count is kept in the record of runs, and only the
+            // plan check says whether one was used (docs/spec/stops-and-plan-check.md).
             if let store, !moments.isEmpty {
                 try? await store.writeDiscontinuityEvents(tool: tool, observedAt: now,
                                                           events: moments,

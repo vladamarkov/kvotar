@@ -53,8 +53,9 @@ final class SQLiteStorePastLimitReadingsMigrationTests: XCTestCase {
              try Row.fetchAll(db, sql: "SELECT * FROM weekly_series"),
              try Row.fetchAll(db, sql: "SELECT * FROM reading_runs"))
         }
-        try migrator.migrate(pool)
-        try migrator.migrate(pool)   // opened twice
+        // Up to `v33` itself: a later migration may add columns to these tables.
+        try migrator.migrate(pool, upTo: "v33_past_limit_readings")
+        try migrator.migrate(pool, upTo: "v33_past_limit_readings")   // opened twice
 
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(

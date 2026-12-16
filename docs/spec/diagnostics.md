@@ -274,7 +274,8 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   ([usage breakdown](usage-breakdown.md#claudes-saved-split)), and Codex's saved finished weeks
   with OpenAI's week ids, product keys and figures
   ([usage breakdown](usage-breakdown.md#what-is-saved)), and the record of each time a limit
-  stopped a tool: every account's runs and weekly readings
+  stopped a tool: every account's runs and weekly readings, each run with the saved-reset counts
+  and the monthly units as sent at its two ends
   ([stops and plan check](stops-and-plan-check.md#the-stop-record)), and the past limit readings
   imported from Codex's logs and the Claude desktop app's file, with their accounts, limit names
   and plans ([stops and plan check](stops-and-plan-check.md#past-limit-readings)). The default

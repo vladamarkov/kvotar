@@ -127,7 +127,8 @@ extension SQLiteStore {
         tool, account_key, first_at, last_at, blocked, signals, credits_paying, limits, plans,
         credits_first, credits_first_at, credits_last, credits_last_at, credits_cap,
         credits_currency, credits_exponent, credits_managed_by_org, balance_first, balance_last,
-        monthly_used_first, monthly_used_last, monthly_cap, monthly_currency, monthly_exponent
+        monthly_used_first, monthly_used_last, monthly_cap, monthly_currency, monthly_exponent,
+        saved_resets, monthly_units_sent
         """
 
     private static func arguments(_ run: ReadingRun) throws -> StatementArguments {
@@ -141,6 +142,9 @@ extension SQLiteStore {
             run.creditsManagedByOrganization.map { $0 ? 1 : 0 },
             run.balanceFirst, run.balanceLast, run.monthlyUsedFirst, run.monthlyUsedLast,
             run.monthlyCap, run.monthlyCurrency, run.monthlyExponent,
+            try ReadingRunCoding.savedResets(first: run.savedResetsFirst, last: run.savedResetsLast),
+            try ReadingRunCoding.monthlyUnits(first: run.monthlyUnitsFirst,
+                                              last: run.monthlyUnitsLast),
         ]
         return StatementArguments(values)
     }
@@ -148,7 +152,7 @@ extension SQLiteStore {
     private static func insert(_ db: Database, _ run: ReadingRun) throws {
         try db.execute(sql: """
             INSERT INTO reading_runs (\(columns))
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: arguments(run))
     }
 
@@ -158,7 +162,7 @@ extension SQLiteStore {
         args += [id]
         try db.execute(sql: """
             UPDATE reading_runs SET (\(columns)) =
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             WHERE id = ?
             """, arguments: args)
     }
@@ -314,7 +318,10 @@ extension ReadingRun {
                   let limitsText = try text("limits"),
                   let limits = ReadingRunCoding.limits(from: limitsText),
                   let plansText = try text("plans"),
-                  let plans = ReadingRunCoding.plans(from: plansText)
+                  let plans = ReadingRunCoding.plans(from: plansText),
+                  let savedResets = ReadingRunCoding.savedResets(from: try text("saved_resets")),
+                  let monthlyUnits = ReadingRunCoding.monthlyUnits(
+                      from: try text("monthly_units_sent"))
             else { return nil }
             self.init(
                 id: Int64(id), tool: tool, accountKey: accountKey, firstAt: firstAt,
@@ -330,7 +337,13 @@ extension ReadingRun {
                 monthlyUsedFirst: try double("monthly_used_first"),
                 monthlyUsedLast: try double("monthly_used_last"),
                 monthlyCap: try double("monthly_cap"), monthlyCurrency: try text("monthly_currency"),
-                monthlyExponent: try int("monthly_exponent"))
+                monthlyExponent: try int("monthly_exponent"),
+                // An end counts only at the run's own first or last reading: one left by an older
+                // build, which extended the run without touching the column, is dropped.
+                savedResetsFirst: savedResets.first.flatMap { $0.at == firstAt ? $0 : nil },
+                savedResetsLast: savedResets.last.flatMap { $0.at == lastAt ? $0 : nil },
+                monthlyUnitsFirst: monthlyUnits.first.flatMap { $0.at == firstAt ? $0 : nil },
+                monthlyUnitsLast: monthlyUnits.last.flatMap { $0.at == lastAt ? $0 : nil })
         } catch {
             return nil
         }
@@ -339,7 +352,7 @@ extension ReadingRun {
     }
 }
 
-/// The JSON of the three text columns. Keys sorted, so equal runs give equal text.
+/// The JSON of the five text columns. Keys sorted, so equal runs give equal text.
 enum ReadingRunCoding {
 
     private struct LimitJSON: Codable {
@@ -392,6 +405,29 @@ enum ReadingRunCoding {
             case source, at, word, pro, max, tier, seat, omitted
             case organizationType = "organization_type"
         }
+    }
+
+    private struct SavedResetsJSON: Codable {
+        let at: Int
+        let count: Int
+        let complete: Bool?
+        let nextExpiry: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case at, count, complete
+            case nextExpiry = "next_expiry"
+        }
+    }
+
+    private struct UnitsJSON: Codable {
+        let at: Int
+        let currency: String?
+        let exponent: Int?
+    }
+
+    private struct EndsJSON<End: Codable>: Codable {
+        let first: End?
+        let last: End?
     }
 
     private static let encoder: JSONEncoder = {
@@ -455,5 +491,58 @@ enum ReadingRunCoding {
                               seat: $0.seat, organizationType: $0.organizationType,
                               omitted: $0.omitted ?? []))
         }
+    }
+
+    /// `{"first":…,"last":…}`, each end left out when nil; NULL when both are.
+    static func savedResets(first: ReadingRun.SavedResetsEnd?,
+                            last: ReadingRun.SavedResetsEnd?) throws -> String? {
+        guard first != nil || last != nil else { return nil }
+        func json(_ end: ReadingRun.SavedResetsEnd?) -> SavedResetsJSON? {
+            end.map {
+                SavedResetsJSON(at: $0.at, count: $0.count, complete: $0.complete ? true : nil,
+                                nextExpiry: $0.nextExpiry)
+            }
+        }
+        return try text(EndsJSON(first: json(first), last: json(last)))
+    }
+
+    /// Both ends as stored, before the `at` rule; nil when the text cannot be decoded. NULL
+    /// gives two empty ends.
+    static func savedResets(
+        from text: String?
+    ) -> (first: ReadingRun.SavedResetsEnd?, last: ReadingRun.SavedResetsEnd?)? {
+        guard let text else { return (nil, nil) }
+        guard let raw = try? JSONDecoder().decode(EndsJSON<SavedResetsJSON>.self,
+                                                  from: Data(text.utf8)) else { return nil }
+        func end(_ json: SavedResetsJSON?) -> ReadingRun.SavedResetsEnd? {
+            json.map {
+                ReadingRun.SavedResetsEnd(at: $0.at, count: $0.count, complete: $0.complete ?? false,
+                                          nextExpiry: $0.nextExpiry)
+            }
+        }
+        return (end(raw.first), end(raw.last))
+    }
+
+    /// The same shape for the monthly units.
+    static func monthlyUnits(first: ReadingRun.MonthlyUnitsEnd?,
+                             last: ReadingRun.MonthlyUnitsEnd?) throws -> String? {
+        guard first != nil || last != nil else { return nil }
+        func json(_ end: ReadingRun.MonthlyUnitsEnd?) -> UnitsJSON? {
+            end.map { UnitsJSON(at: $0.at, currency: $0.currency, exponent: $0.exponent) }
+        }
+        return try text(EndsJSON(first: json(first), last: json(last)))
+    }
+
+    static func monthlyUnits(
+        from text: String?
+    ) -> (first: ReadingRun.MonthlyUnitsEnd?, last: ReadingRun.MonthlyUnitsEnd?)? {
+        guard let text else { return (nil, nil) }
+        guard let raw = try? JSONDecoder().decode(EndsJSON<UnitsJSON>.self,
+                                                  from: Data(text.utf8)) else { return nil }
+        func end(_ json: UnitsJSON?) -> ReadingRun.MonthlyUnitsEnd? {
+            json.map { ReadingRun.MonthlyUnitsEnd(at: $0.at, currency: $0.currency,
+                                                  exponent: $0.exponent) }
+        }
+        return (end(raw.first), end(raw.last))
     }
 }

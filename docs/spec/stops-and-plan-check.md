@@ -183,7 +183,9 @@ or the blocked test of it; no field holds a duration.
 | Plans | Each plan reading of the run, by source, with the fields as sent and when the first and the last of them were read ([The plan on record](#the-plan-on-record)) |
 | Credits (Claude) | Paying, not paying, or not reported (no credits object; always on Codex). The first and last live figure in the run, each with its own time, as exact decimal text in major units; the cap, the currency and its exponent, and whether the organization manages them, from live readings only |
 | Balance (Codex) | The credit balance at both ends, as the provider sent it, with no unit |
-| Monthly limit | The amount used at both ends, the cap, its currency and exponent |
+| Monthly limit | The amount used at both ends, the cap, its currency and exponent. These two are the unit the limit was counted in, with Claude's defaults (`USD`, 2) where the reply left one out |
+| Monthly units as sent (Claude) | `monthly_units_sent`: the currency and the exponent at each end, each only when both money objects sent it, with that reading's time. An end with neither is left out. Built (`v34`) |
+| Saved resets (Codex) | `saved_resets`: at each end, the count of saved resets, with that reading's time; `complete` when the reply listed exactly that many available resets, each with a readable expiry or an explicit `null`; and then the earliest expiry, none meaning none expires. The first end is set only by the run's first reading, the last by every reading, and a reading with no count clears it. A change of count starts no run. From the app-server's reply when it sent a count, else the web reply's count alone, never one with the other's detail. Built (`v34`) |
 
 - **A cached credits figure is not a reading.** A cached reading still makes credits `not paying`
   and leaves the figures, the cap and the manager as they were.
@@ -207,6 +209,10 @@ weekly row has a savepoint of its own, apart from the run's. (`SQLiteStore.write
   mark is empty ([notifications](notifications.md)). So rows from before the update, and from an
   older build used later, still show, and a block is never counted twice.
 - **Going back to an older build** leaves the runs alone. It adds none, so the time is a gap.
+- **An end of the saved resets or of the monthly units counts only when its time is the run's own**
+  first or last reading. An older build extends a run by column name and leaves both columns as
+  they were, so the last end it leaves behind no longer matches and is ignored; the next reading of
+  this build sets it again. Text that cannot be decoded rejects the row, as for every other column.
 
 ### The reader
 
@@ -642,6 +648,9 @@ reset*, one the provider gave them to spend when they choose.
   open. Several in one week are still one week.
 - **Any other reset** is a plain fact. It can still leave a tight week.
 - **The saved-reset count is read from bodies Kvotar already receives.** No new call is made.
+  Built: the count and what the list proves are kept at both ends of each run
+  ([What a run holds](#what-a-run-holds)). Nothing logs a count, and no line says a saved reset was
+  used.
 - **Saved resets of the 5-hour limit are not counted** in this work.
 
 ### The conclusion
@@ -967,7 +976,6 @@ Everything on this page that is not marked built is a gap until the branch merge
 | No plan check, no plan table | History makes no claim about plans | Part B (Decided 3, 6, 7, 9) |
 | Two sources can name different plans | The runs keep both, by source (Part A1); the hourly summary still stores one, and a run of such hours is recorded there as plan changes | The plan check reads the runs and treats those hours as unknown (Decided 8) |
 | The thresholds are untested | Starting values | Part B carries synthetic fixtures: one for each conclusion, and one for each collision this page settles (a short stop against `No recurring pattern yet`, 100 % and a rescue in one week, two partly watched weeks, credits stopping and resuming in one stop, a raised monthly limit, a model at 40 % against room to spare, imported readings in the week of installation). The maintainer settles the values in Questions for owner, item 1, before the branch merges |
-| The saved-reset count around a reset is not reliable | The web source's count is stored with each reading and kept hourly; the app-server source sends it and Kvotar does not decode it ([Codex account](codex-account.md#known-gaps)) | Part B decodes it, and keeps the count read on each side of a reset (Decided 10) |
 | A reset that keeps its deadline is not recorded | An early reset is recorded only when the deadline moves | Part B records a fall of the used percent under the same deadline as well |
 | Nothing recognises a settled change in an account's limits | Plan names trading places are recognised; limits appearing or going are only logged | Part B adds the 24-hour rule ([The plan on record](#the-plan-on-record)) |
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
@@ -981,8 +989,22 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
 | An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
+| An older build that extends a run in the same second | Its update leaves the saved resets and the monthly units as they were, and an end whose time still matches the run's last reading keeps the old count | Accepted: it needs a downgrade and a poll in the same second as this build's last |
 
 ## Code and tests
+
+Part B, step 2, what is kept:
+
+- `Adapters/AccountAdapter.swift`: `SavedResets`, `MonthlyUnitsSent` on `ReadingProvenance`;
+  `CodexRPCResponses.swift`: `CodexRateLimits.ResetCredits` (the app-server's count and list);
+  `CodexAccountAdapter.swift`: each reading's saved resets from one source;
+  `ClaudeAccountAdapter.monthlyUnitsSent(by:)`.
+- `History/ReadingRun.swift`: `SavedResetsEnd`, `MonthlyUnitsEnd`, set at both ends;
+  `Storage/SQLiteStore+ReadingRuns.swift`: the two columns and the rule for an end's time;
+  migration `v34_saved_resets_and_units`.
+- Tests: `CodexSavedResetsTests`, `ReadingRunsTests` (saved resets and monthly units),
+  `SQLiteStoreSavedResetsMigrationTests`, `ClaudeReadingProvenanceTests.testTheMonthlyUnitsAreKeptAsSent`,
+  `PollCoordinatorSavedResetsTests`.
 
 Part A1:
 

@@ -1,4 +1,5 @@
 import Foundation
+import KvotarCore
 
 // Decodable shapes for the two Codex app-server RPC result payloads (Baseline §8.1, §8.7).
 // Only the fields Step 8 exposes are declared; unknown keys are ignored by JSONDecoder and
@@ -208,8 +209,13 @@ public struct CodexRateLimits: Decodable, Sendable, Equatable {
     /// The workspace the numbers belong to. Compared with `account/read`'s workspace id: a reading
     /// is accepted only when both calls of a poll name the same one (decision record 0006).
     public let accountId: String?
+    /// The saved resets: a count and, when the provider lists them, each available one's expiry.
+    /// Lenient: an unexpected shape degrades to nil and never fails the poll.
+    public let rateLimitResetCredits: ResetCredits?
 
-    private enum CodingKeys: String, CodingKey { case rateLimits, rateLimitsByLimitId, accountId }
+    private enum CodingKeys: String, CodingKey {
+        case rateLimits, rateLimitsByLimitId, accountId, rateLimitResetCredits
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -217,5 +223,89 @@ public struct CodexRateLimits: Decodable, Sendable, Equatable {
         rateLimitsByLimitId =
             (try? container.decodeIfPresent([String: Limits].self, forKey: .rateLimitsByLimitId)) ?? nil
         accountId = (try? container.decodeIfPresent(String.self, forKey: .accountId)) ?? nil
+        rateLimitResetCredits =
+            (try? container.decodeIfPresent(ResetCredits.self, forKey: .rateLimitResetCredits)) ?? nil
+    }
+
+    /// `rateLimitResetCredits`: `availableCount`, and from `credits[]` only each entry's `status`
+    /// and `expiresAt`. An entry's id, title and description are never decoded. The provider's
+    /// schema says a `null` list means only the count is known, and that the list may be capped.
+    public struct ResetCredits: Decodable, Sendable, Equatable {
+        /// One listed reset. Every field degrades on its own; an entry that is not an object
+        /// decodes with nothing readable, which makes the list odd.
+        public struct Credit: Decodable, Sendable, Equatable {
+            public enum Expiry: Sendable, Equatable {
+                case at(Int)
+                /// Sent as an explicit `null`: this reset does not expire.
+                case never
+                /// Missing, or not a number.
+                case unreadable
+            }
+
+            public let status: String?
+            public let expiry: Expiry
+
+            private enum CodingKeys: String, CodingKey { case status, expiresAt }
+
+            public init(status: String?, expiry: Expiry) {
+                self.status = status
+                self.expiry = expiry
+            }
+
+            public init(from decoder: Decoder) throws {
+                guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                    status = nil
+                    expiry = .unreadable
+                    return
+                }
+                status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil
+                if !c.contains(.expiresAt) {
+                    expiry = .unreadable
+                } else if (try? c.decodeNil(forKey: .expiresAt)) == true {
+                    expiry = .never
+                } else if let seconds = try? c.decode(Int.self, forKey: .expiresAt) {
+                    expiry = .at(seconds)
+                } else {
+                    expiry = .unreadable
+                }
+            }
+        }
+
+        public let availableCount: Int?
+        /// Nil when the list was `null`, missing or not a list.
+        public let credits: [Credit]?
+
+        private enum CodingKeys: String, CodingKey { case availableCount, credits }
+
+        public init(availableCount: Int?, credits: [Credit]?) {
+            self.availableCount = availableCount
+            self.credits = credits
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            availableCount = (try? c.decodeIfPresent(Int.self, forKey: .availableCount)) ?? nil
+            credits = (try? c.decodeIfPresent([Credit].self, forKey: .credits)) ?? nil
+        }
+
+        /// The reading's saved resets, or nil without a usable count. Complete only when the list
+        /// holds exactly `availableCount` available entries, every entry's status was readable,
+        /// and each available one had a readable expiry or an explicit `null`.
+        public var savedResets: SavedResets? {
+            guard let count = availableCount, count >= 0 else { return nil }
+            guard let credits, credits.allSatisfy({ $0.status != nil }) else {
+                return SavedResets(count: count)
+            }
+            let available = credits.filter { $0.status == "available" }
+            guard available.count == count,
+                  available.allSatisfy({ $0.expiry != .unreadable }) else {
+                return SavedResets(count: count)
+            }
+            let expiries = available.compactMap { credit -> Int? in
+                if case .at(let seconds) = credit.expiry { return seconds }
+                return nil
+            }
+            return SavedResets(count: count, complete: true, nextExpiry: expiries.min())
+        }
     }
 }

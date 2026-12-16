@@ -925,7 +925,7 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
 
             let version = try String.fetchOne(
                 db, sql: "SELECT value FROM settings WHERE key = 'schema_version'")
-            XCTAssertEqual(version, "33")
+            XCTAssertEqual(version, "34")
         }
     }
 
@@ -964,7 +964,7 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         defer { try? pool.close() }
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "33")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "34")
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM local_sessions"), 2)
             XCTAssertEqual(try Int.fetchOne(db, sql: """
                 SELECT COUNT(*) FROM local_sessions WHERE account_key IS NULL

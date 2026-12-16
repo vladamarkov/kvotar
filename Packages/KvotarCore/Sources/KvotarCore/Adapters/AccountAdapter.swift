@@ -1065,12 +1065,21 @@ public struct ReadingProvenance: Sendable, Equatable {
     /// The credit balance as the provider sent it, a finite number or text that is one. No unit:
     /// the provider states none. Never shown; the popover's credit row reads `creditsBalance`.
     public var balance: Double?
+    /// The saved resets the provider said the account holds, from one source only: never one
+    /// source's count with another's detail. Nil when the reply sent no count.
+    public var savedResets: SavedResets?
+    /// The monthly limit's currency and exponent as the provider sent them, before the adapter
+    /// filled in a default. Nil when the reading has no monthly limit, or neither was sent.
+    public var monthlyUnitsSent: MonthlyUnitsSent?
 
     public init(plans: [PlanReading] = [], reachedSignals: Set<Signal> = [],
-                balance: Double? = nil) {
+                balance: Double? = nil, savedResets: SavedResets? = nil,
+                monthlyUnitsSent: MonthlyUnitsSent? = nil) {
         self.plans = plans
         self.reachedSignals = reachedSignals
         self.balance = balance
+        self.savedResets = savedResets
+        self.monthlyUnitsSent = monthlyUnitsSent
     }
 
     /// The same, with no reached signal.
@@ -1078,6 +1087,43 @@ public struct ReadingProvenance: Sendable, Equatable {
         var copy = self
         copy.reachedSignals = []
         return copy
+    }
+}
+
+/// The saved resets one reply reported (docs/spec/stops-and-plan-check.md, "Resets before the
+/// deadline"). Only the count and what the list proves; never a reset's id, title or description.
+public struct SavedResets: Sendable, Equatable {
+    /// How many saved resets the provider said are available.
+    public let count: Int
+    /// The reply listed exactly `count` available resets, and each had a readable expiry or an
+    /// explicit `null`. A missing, short or odd list is not complete.
+    public let complete: Bool
+    /// The earliest expiry among the listed resets, unix seconds. Kept only when `complete`: then
+    /// nil means none of them expires. Without `complete` it is always nil and proves nothing.
+    public let nextExpiry: Int?
+
+    public init(count: Int, complete: Bool = false, nextExpiry: Int? = nil) {
+        self.count = count
+        self.complete = complete
+        self.nextExpiry = complete ? nextExpiry : nil
+    }
+}
+
+/// The monthly limit's units as the provider sent them. A field is set only when both money
+/// objects sent it; the adapter's own default is never here.
+public struct MonthlyUnitsSent: Sendable, Equatable {
+    public let currency: String?
+    public let exponent: Int?
+
+    public init(currency: String?, exponent: Int?) {
+        self.currency = currency
+        self.exponent = exponent
+    }
+
+    /// Nil when neither field was sent.
+    public static func sent(currency: String?, exponent: Int?) -> MonthlyUnitsSent? {
+        currency == nil && exponent == nil ? nil
+            : MonthlyUnitsSent(currency: currency, exponent: exponent)
     }
 }
 

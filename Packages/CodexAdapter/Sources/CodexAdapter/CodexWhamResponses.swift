@@ -1,4 +1,5 @@
 import Foundation
+import KvotarCore
 
 // Decodable shape for the direct `wham/usage` fallback response (Baseline §8.2 confirmed
 // Enterprise capture). Only the fields Step 9 normalizes are declared; unknown keys are ignored
@@ -131,6 +132,12 @@ public struct CodexWhamUsage: Decodable, Sendable, Equatable {
     public struct ResetCredits: Decodable, Sendable, Equatable {
         /// Banked resets; stored in `poll_snapshots`, display deferred to Alpha A18 (§8.2).
         public let availableCount: Int?
+
+        /// The count alone: the web reply lists no detail, so it is never complete.
+        public var savedResets: SavedResets? {
+            guard let count = availableCount, count >= 0 else { return nil }
+            return SavedResets(count: count)
+        }
     }
 
     /// One `additional_rate_limits[]` entry — a per-model allowance (UI Spec §2.7 → §REV92).

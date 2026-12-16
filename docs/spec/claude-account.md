@@ -440,6 +440,12 @@ tests `testEnterpriseSpendMapsToMonthlyLimit`, `testSpendDisabledBuildsNoMonthly
 | Unit | Money in `limit.currency` (else `USD`), `limit.exponent` (else 2) |
 | Reset | Start of the next calendar month in UTC, computed on the Mac; source `derived_calendar_month_utc` |
 
+**The units are also kept as sent.** The reading's provenance carries the currency and the exponent
+only where both money objects sent them, so a filled-in `USD` or 2 is told apart from a sent one;
+the record of runs keeps them in `monthly_units_sent`
+([stops and plan check](stops-and-plan-check.md#what-a-run-holds)). The popover does not change.
+(`monthlyUnitsSent(by:)`; test `ClaudeReadingProvenanceTests.testTheMonthlyUnitsAreKeptAsSent`)
+
 The payload has no reset for this pool; the calendar-month cycle was checked against claude.ai's
 own page, and the reset is never shown as payload data. Example (invented): used `2500`, limit
 `10000`, exponent 2, percent 25 reads 25.00 of 100.00, 75 % remaining.

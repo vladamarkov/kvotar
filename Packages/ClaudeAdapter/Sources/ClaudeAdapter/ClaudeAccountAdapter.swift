@@ -502,12 +502,14 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             // The plan as each source sent it: the owner's profile, with the time it was read,
             // and the credential's `subscriptionType`, dated when this poll read it. No reached
             // signal: `rateLimitReached` here is this adapter's own test, not a provider flag.
+            // The monthly limit's units as sent, beside the defaults `monthlyLimit` filled in.
             provenance: ReadingProvenance(plans: [
                 owner.profilePlan,
                 credential.subscriptionType.map {
                     PlanReading(source: .claudeCredential, readAt: credentialReadAt, word: $0)
                 },
-            ].compactMap { $0 })
+            ].compactMap { $0 },
+            monthlyUnitsSent: monthlyLimit == nil ? nil : Self.monthlyUnitsSent(by: usage.spend))
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,
@@ -782,6 +784,17 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                          exponent: spend.limit?.exponent ?? 2),
             source: "derived_calendar_month_utc"
         )
+    }
+
+    /// The monthly limit's currency and exponent as the reply sent them: each only when both money
+    /// objects sent it. `monthlyLimit(from:now:)` puts `USD` and 2 where one is left out; this
+    /// keeps that default apart from what was sent. Nil when neither was.
+    static func monthlyUnitsSent(by spend: ClaudeUsageResponse.SpendResponse?) -> MonthlyUnitsSent? {
+        let currency = spend?.used?.currency != nil && spend?.limit?.currency != nil
+            ? spend?.limit?.currency : nil
+        let exponent = spend?.used?.exponent != nil && spend?.limit?.exponent != nil
+            ? spend?.limit?.exponent : nil
+        return MonthlyUnitsSent.sent(currency: currency, exponent: exponent)
     }
 
     /// `used` and `limit` must share currency + exponent, or "used of limit" is a lie in either

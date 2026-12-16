@@ -101,6 +101,38 @@ public struct ReadingRun: Sendable, Equatable {
         public static let maximumValueLength = 1_000
     }
 
+    /// The saved resets one reading of the run reported, with that reading's time.
+    public struct SavedResetsEnd: Sendable, Equatable {
+        /// Unix seconds: the reading's own time. The end counts only when this is the run's
+        /// `firstAt` (for `first`) or `lastAt` (for `last`); a stored end that is not is dropped.
+        public let at: Int
+        public let count: Int
+        public let complete: Bool
+        /// Only when `complete`; then nil means none of them expires.
+        public let nextExpiry: Int?
+
+        public init(at: Int, count: Int, complete: Bool, nextExpiry: Int?) {
+            self.at = at
+            self.count = count
+            self.complete = complete
+            self.nextExpiry = complete ? nextExpiry : nil
+        }
+    }
+
+    /// The monthly limit's currency and exponent as one reading sent them, with its time. Same
+    /// rule for `at` as `SavedResetsEnd`.
+    public struct MonthlyUnitsEnd: Sendable, Equatable {
+        public let at: Int
+        public let currency: String?
+        public let exponent: Int?
+
+        public init(at: Int, currency: String?, exponent: Int?) {
+            self.at = at
+            self.currency = currency
+            self.exponent = exponent
+        }
+    }
+
     public enum Signal: String, Sendable, Equatable, CaseIterable {
         case goal
         case provider
@@ -142,6 +174,16 @@ public struct ReadingRun: Sendable, Equatable {
     public let monthlyCap: Double?
     public let monthlyCurrency: String?
     public let monthlyExponent: Int?
+    /// The saved resets at the run's first and last reading, each set by that reading alone:
+    /// `first` only by the reading that started the run, `last` by every reading, and cleared by
+    /// one with no count. A change of count starts no run.
+    public var savedResetsFirst: SavedResetsEnd?
+    public var savedResetsLast: SavedResetsEnd?
+    /// The monthly units as sent, at both ends, by the same rule. Nil: not sent, or a reading
+    /// written by an older build. The `monthly_currency` and `monthly_exponent` columns keep their
+    /// meaning: the unit the limit was counted in, defaults included.
+    public var monthlyUnitsFirst: MonthlyUnitsEnd?
+    public var monthlyUnitsLast: MonthlyUnitsEnd?
 
     public init(id: Int64? = nil, tool: Tool, accountKey: String, firstAt: Int, lastAt: Int,
                 blocked: Bool, signals: [Signal], creditsPaying: Bool?, limits: [Limit],
@@ -152,7 +194,9 @@ public struct ReadingRun: Sendable, Equatable {
                 balanceFirst: Double? = nil, balanceLast: Double? = nil,
                 monthlyUsedFirst: Double? = nil, monthlyUsedLast: Double? = nil,
                 monthlyCap: Double? = nil, monthlyCurrency: String? = nil,
-                monthlyExponent: Int? = nil) {
+                monthlyExponent: Int? = nil, savedResetsFirst: SavedResetsEnd? = nil,
+                savedResetsLast: SavedResetsEnd? = nil, monthlyUnitsFirst: MonthlyUnitsEnd? = nil,
+                monthlyUnitsLast: MonthlyUnitsEnd? = nil) {
         self.id = id
         self.tool = tool
         self.accountKey = accountKey
@@ -178,6 +222,10 @@ public struct ReadingRun: Sendable, Equatable {
         self.monthlyCap = monthlyCap
         self.monthlyCurrency = monthlyCurrency
         self.monthlyExponent = monthlyExponent
+        self.savedResetsFirst = savedResetsFirst
+        self.savedResetsLast = savedResetsLast
+        self.monthlyUnitsFirst = monthlyUnitsFirst
+        self.monthlyUnitsLast = monthlyUnitsLast
     }
 
     /// The account limits (models left out) spent in the run's readings.
@@ -221,6 +269,14 @@ extension ReadingRun {
         for plan in plans {
             guard Self.saneTime(plan.firstReadAt), Self.saneTime(plan.lastReadAt),
                   plan.firstReadAt <= plan.lastReadAt else { return false }
+        }
+        for end in [savedResetsFirst, savedResetsLast].compactMap({ $0 }) {
+            guard Self.saneTime(end.at), end.count >= 0 else { return false }
+            if let expiry = end.nextExpiry, !Self.saneTime(expiry) { return false }
+        }
+        for end in [monthlyUnitsFirst, monthlyUnitsLast].compactMap({ $0 })
+        where !Self.saneTime(end.at) {
+            return false
         }
         return true
     }
@@ -292,6 +348,11 @@ public struct RunObservation: Sendable, Equatable {
     public let credits: LiveCredits?
     public let balance: Double?
     public let monthly: Monthly?
+    /// The saved resets the reading reported. An expiry outside the sane range leaves the list
+    /// unproven.
+    public let savedResets: SavedResets?
+    /// The monthly units as sent; nil without a monthly limit.
+    public let monthlyUnits: MonthlyUnitsSent?
 
     /// The reading at `now`, or nil when it names no account, or `now` is outside the sane range:
     /// such a reading writes no run.
@@ -348,6 +409,14 @@ public struct RunObservation: Sendable, Equatable {
             if case .money(let c, let e) = limit.unit { currency = c; exponent = e }
             return Monthly(used: limit.usedAmount, cap: limit.limitAmount, currency: currency,
                            exponent: exponent)
+        }
+        monthlyUnits = snapshot.monthlyLimit == nil ? nil : snapshot.provenance.monthlyUnitsSent
+        savedResets = snapshot.provenance.savedResets.flatMap { saved in
+            guard saved.count >= 0 else { return nil }
+            if let expiry = saved.nextExpiry, !ReadingRun.saneTime(expiry) {
+                return SavedResets(count: saved.count)
+            }
+            return saved
         }
     }
 
@@ -438,6 +507,21 @@ public struct RunObservation: Sendable, Equatable {
             ($0.model ?? "", $0.occurrence ?? 1, $0.slot) < ($1.model ?? "", $1.occurrence ?? 1, $1.slot)
         }
         return out + models
+    }
+
+    /// The saved resets as one end of a run, dated at this reading.
+    var savedResetsEnd: ReadingRun.SavedResetsEnd? {
+        savedResets.map {
+            ReadingRun.SavedResetsEnd(at: at, count: $0.count, complete: $0.complete,
+                                      nextExpiry: $0.nextExpiry)
+        }
+    }
+
+    /// The monthly units as one end of a run, dated at this reading.
+    var monthlyUnitsEnd: ReadingRun.MonthlyUnitsEnd? {
+        monthlyUnits.map {
+            ReadingRun.MonthlyUnitsEnd(at: at, currency: $0.currency, exponent: $0.exponent)
+        }
     }
 
     /// The limits spent in this reading, by key.
@@ -553,7 +637,9 @@ extension ReadingRun {
             balanceFirst: o.balance, balanceLast: o.balance,
             monthlyUsedFirst: o.monthly?.used, monthlyUsedLast: o.monthly?.used,
             monthlyCap: o.monthly?.cap, monthlyCurrency: o.monthly?.currency,
-            monthlyExponent: o.monthly?.exponent)
+            monthlyExponent: o.monthly?.exponent,
+            savedResetsFirst: o.savedResetsEnd, savedResetsLast: o.savedResetsEnd,
+            monthlyUnitsFirst: o.monthlyUnitsEnd, monthlyUnitsLast: o.monthlyUnitsEnd)
         run.takeLiveCredits(o)
         return run
     }
@@ -578,6 +664,10 @@ extension ReadingRun {
         }
         run.balanceLast = o.balance
         run.monthlyUsedLast = o.monthly?.used
+        // Each reading sets the last end, and one without a count or units clears it. The first
+        // end is the starting reading's alone.
+        run.savedResetsLast = o.savedResetsEnd
+        run.monthlyUnitsLast = o.monthlyUnitsEnd
         run.takeLiveCredits(o)
         return run
     }

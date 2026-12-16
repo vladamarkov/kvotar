@@ -1530,6 +1530,18 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "33", Int(Date().timeIntervalSince1970)])
         }
+
+        // v34: the saved resets read at both ends of a run, and the monthly limit's currency and
+        // exponent as the provider sent them (docs/spec/stops-and-plan-check.md, "The stop
+        // record"). Nullable text, no backfill. An older build inserts and updates by column name,
+        // so it leaves both columns alone; an end counts only when its time is the run's own.
+        migrator.registerMigration("v34_saved_resets_and_units") { db in
+            try db.execute(sql: "ALTER TABLE reading_runs ADD COLUMN saved_resets TEXT")
+            try db.execute(sql: "ALTER TABLE reading_runs ADD COLUMN monthly_units_sent TEXT")
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "34", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

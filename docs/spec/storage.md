@@ -415,17 +415,17 @@ unapplied migration at launch, before the first read or write. GRDB records each
 identifier in its own `grdb_migrations` table; the newest one is what logs, `kvotar doctor` and
 diagnostics bundles report (`latestSchemaMigration`).
 
-**Today the schema is at `v33_past_limit_readings`, and `schema_version` is
-`"33"`.** The three newest:
+**Today the schema is at `v34_saved_resets_and_units`, and `schema_version` is
+`"34"`.** The three newest:
 
 | Migration | What it does |
 |---|---|
-| `v31_local_session_project_root` | Adds a nullable `project_root` on `local_sessions`: the repository of a session that worked in a linked git worktree, filled only by the live path ([local usage](local-usage.md#worktrees)); the raw `project` is never changed. No backfill: past rows stay NULL. The usage reports group by `COALESCE(project_root, project)`; `session_summaries` does not change and keeps the raw folder |
 | `v32_reading_runs` | Adds `reading_runs`, with indexes on `(tool, account_key)` and `(tool, account_key, last_at)`, and `weekly_series`, primary key `(tool, account_key, polled_at, slot)`, without rowid; both permanent and empty at first, no backfill. Adds a nullable `beside_runs` on `notification_events`, the only existing table changed: an older build inserts there by column name and only deletes old rows, so its rows stay unmarked and the runs are left alone ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)) |
 | `v33_past_limit_readings` | Adds `past_limit_readings`, with an index on `(tool, account_key, read_at)`; permanent and empty at first, filled once per tool by the past limit import, never by the migration. Nothing existing changes, and an older build ignores the table |
+| `v34_saved_resets_and_units` | Adds two nullable text columns on `reading_runs`: `saved_resets`, the saved-reset count at both ends of a run, and `monthly_units_sent`, the monthly limit's currency and exponent as the provider sent them ([stops and plan check](stops-and-plan-check.md#what-a-run-holds)). No backfill. An older build inserts and updates by column name and leaves both alone; an end counts only when its time is the run's own first or last reading, so one an older build left behind is ignored |
 
-(Tests `SQLiteStoreProjectRootTests.testV31KeepsRawFoldersAndStartsEmpty`,
-`SQLiteStoreReadingRunsMigrationTests`, `SQLiteStorePastLimitReadingsMigrationTests`)
+(Tests `SQLiteStoreReadingRunsMigrationTests`, `SQLiteStorePastLimitReadingsMigrationTests`,
+`SQLiteStoreSavedResetsMigrationTests`)
 
 ### Rules for a new migration
 
@@ -433,7 +433,7 @@ diagnostics bundles report (`latestSchemaMigration`).
    rename or remove one that has shipped. Reason: GRDB keys on the identifier string, so a database
    that already ran a migration never runs it again, and a renamed one runs twice.
 2. **Name it `v<N>_<what_it_does>`,** with N one more than the highest in the file (the next is
-   `v34_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
+   `v35_…`). The numbers skip 2 and 3: early databases may carry `v2_local_usage_reasoning_tokens`
    and `v3_codex_desktop_surface_bucket` from work whose migrations were never registered here, so `v4` was named past
    them. Do not reuse those names.
 3. **End it by writing `schema_version`** = N, with `INSERT OR REPLACE INTO settings` (as every
@@ -464,19 +464,19 @@ commit:
 
 | Test file (`Packages/KvotarCore/Tests/KvotarCoreTests/`) | Pins |
 |---|---|
-| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"33"`, and the list of every table (add a new table here) |
-| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"33"` |
-| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"33"` |
-| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"33"` |
-| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"33"` |
-| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"33"` |
-| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"33"` |
-| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"33"` |
-| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"33"` |
-| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"33"` |
-| `SQLiteStoreReadingRunsMigrationTests.swift` | `schema_version` = `"33"` |
-| `SQLiteStorePastLimitReadingsMigrationTests.swift` | `schema_version` = `"33"` |
-| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v33_past_limit_readings"` |
+| `SQLiteStoreTests.swift` (`testMigrationCreatesAllTablesAndSchemaVersion`) | `schema_version` = `"34"`, and the list of every table (add a new table here) |
+| `SQLiteStorePollHealthTests.swift` | `schema_version` = `"34"` |
+| `SQLiteStoreQuotaSeriesTests.swift` (two tests) | `schema_version` = `"34"` |
+| `SQLiteStoreTokenEventsTests.swift` (two tests) | `schema_version` = `"34"` |
+| `SQLiteStoreModelLimitSeriesTests.swift` | `schema_version` = `"34"` |
+| `SQLiteStoreAccountsTests.swift` (`testV26KeepsOldRowsAndAddsNullColumns`) | `schema_version` = `"34"` |
+| `SQLiteStoreRetentionTests.swift` (`testV27CopiesRollupsUnchanged`) | `schema_version` = `"34"` |
+| `SQLiteStoreWeeklyWindowsTests.swift` (`testV29MigrationIsAdditive`) | `schema_version` = `"34"` |
+| `SQLiteStoreCodexWeeksTests.swift` (`testV30MigrationIsAdditive`) | `schema_version` = `"34"` |
+| `SQLiteStoreProjectRootTests.swift` (`testV31KeepsRawFoldersAndStartsEmpty`) | `schema_version` = `"34"` |
+| `SQLiteStoreReadingRunsMigrationTests.swift` | `schema_version` = `"34"` |
+| `SQLiteStoreSavedResetsMigrationTests.swift` | `schema_version` = `"34"` |
+| `DiagnosticsBundleTests.swift` (`testManifestReportsIdentityCaptureAndSchema`) | The newest identifier, `"v34_saved_resets_and_units"` |
 
 ## The AgentPilot import
 

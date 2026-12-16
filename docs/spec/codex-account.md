@@ -224,7 +224,8 @@ wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `hi
 | Spend control reached | `rateLimits.spendControlReached` | `spend_control.reached` |
 | Monthly limit | `rateLimits.individualLimit` | `spend_control.individual_limit` |
 | Credits balance | `rateLimits.credits.balance` | `credits.balance` |
-| Banked resets | not mapped (`nil`) | `rate_limit_reset_credits.available_count` |
+| Banked resets (the count on the reading) | not mapped (`nil`), so `poll_snapshots` and the hourly summary are as before | `rate_limit_reset_credits.available_count` |
+| Saved resets (the record of runs only) | `rateLimitResetCredits.availableCount`, and from `credits[]` only each entry's `status` and `expiresAt`; complete when exactly that many `available` entries were listed, each with a readable expiry or an explicit `null`. Never an id, title or description | the same count, never complete. A supplemented reading takes the app-server's value whole when it sent a count ([stops and plan check](stops-and-plan-check.md#what-a-run-holds)) |
 | Model allowances | `rateLimitsByLimitId`, minus the main limit | `additional_rate_limits[]` |
 | Email, plan | `account/read` `account.email`, `account.planType` (else `rateLimits.planType`) | `email`, `plan_type` |
 | Owner: user id | `account/read` `userId` | `user_id` |
@@ -520,7 +521,7 @@ Code that reads the plan:
 | Placeholder weekly dates stored before this rule stay | Readings and weekly records already written from a sliding secondary reset are not rewritten | Accepted: no migration; new readings carry no placeholder date |
 | No captured not-started main secondary | The captured Plus start sequence has a seven-day primary and a null secondary; the secondary tests simulate the reported shape on both transports | Capture one when a fixture-only chance arises |
 | A restored not-started weekly reads *reset unknown* | `poll_snapshots` stores no secondary width, so before the first successful poll after launch the restored weekly fails `secondaryWindowIsUnanchored` | Accepted: no storage change, never infer a width from a zero; the first poll corrects it seconds after launch |
-| App-server path never carries banked resets | `rateLimitResetCredits` is in the app-server body but not decoded | Decode it, with the existing fixture |
+| A filled list of saved resets never captured | Every fixture sends `"credits": []`; the shape of an entry is taken from OpenAI's published app-server schema, and the tests use an invented one | Capture one when a fixture-only chance arises |
 | `account/read` decodes strictly | A wrong type in `account.email`, `planType` or `type` fails the app-server poll | Decode those fields leniently, like the rest |
 | The supplemented reading is tagged `.wham` | Windows came from the app-server | Moot once display-semantics Decided 2 lands; otherwise tag by the windows' source |
 | Two different emails never seen live | The owner rules were exercised live with one login in two workspaces and a sign-out and sign-in; two logins only in synthetic tests | Proposal: a live check by a tester with two logins |

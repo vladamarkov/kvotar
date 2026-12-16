@@ -464,8 +464,9 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// `account/rateLimits/read`; `null` primary/secondary → Null-window (fields `nil`, no warning).
     /// **`spendControlReached` *is* carried by RPC** (STEP_98, corrected from the opposite claim):
     /// the 2026-08-12 capture shows it on every `account/rateLimits/read` body, beside
-    /// `rateLimitReachedType`. **Banked resets** (`rateLimitResetCredits`) are the half that
-    /// remains wham-only here — the RPC body does carry them, but nothing below maps them.
+    /// `rateLimitReachedType`. **Saved resets** (`rateLimitResetCredits`) go to the reading's
+    /// provenance only, with what the list proves; `rateLimitResetCreditsCount` stays nil on this
+    /// path, so `poll_snapshots` and the hourly summary are as before.
     /// An **unanchored** primary or main secondary window loses its reset here (REV-57 §4/§5).
     /// `requestedAt` is when the quota call was sent (`nil`: at `now`); the placeholder rule
     /// judges drift from it, so a slow reply is not read as a window that started.
@@ -550,7 +551,8 @@ public actor CodexAccountAdapter: AccountAdapter {
                     },
                 ].compactMap { $0 },
                 reachedSignals: reached == true ? [.provider] : [],
-                balance: limits.credits?.recordedBalance)
+                balance: limits.credits?.recordedBalance,
+                savedResets: rateLimits.rateLimitResetCredits?.savedResets)
         )
     }
 
@@ -620,7 +622,7 @@ public actor CodexAccountAdapter: AccountAdapter {
         return planType == "enterprise" || planType == "business"
     }
 
-    private static func mergeWhamSupplement(into snapshot: QuotaSnapshot,
+    static func mergeWhamSupplement(into snapshot: QuotaSnapshot,
                                             usage: CodexWhamUsage,
                                             headers: CodexRateLimitHeaders,
                                             monthly: MonthlyLimit,
@@ -654,11 +656,15 @@ public actor CodexAccountAdapter: AccountAdapter {
             planType: snapshot.planType ?? usage.planType,
             accountKey: snapshot.accountKey,
             // The web plan was added once its owner was proven (the caller). The merged reply's
-            // balance wins where it has one, as `creditsBalance` above.
+            // balance wins where it has one, as `creditsBalance` above. The saved resets come
+            // whole from one source: the app-server's when it sent a count, else the web's count.
             provenance: ReadingProvenance(
                 plans: snapshot.provenance.plans,
                 reachedSignals: snapshot.provenance.reachedSignals,
-                balance: usage.credits?.recordedBalance ?? snapshot.provenance.balance)
+                balance: usage.credits?.recordedBalance ?? snapshot.provenance.balance,
+                savedResets: snapshot.provenance.savedResets
+                    ?? usage.rateLimitResetCredits?.savedResets,
+                monthlyUnitsSent: snapshot.provenance.monthlyUnitsSent)
         )
     }
 
@@ -805,7 +811,8 @@ public actor CodexAccountAdapter: AccountAdapter {
                     [PlanReading(source: .codexWeb, readAt: receivedAt ?? now, word: $0)]
                 } ?? [],
                 reachedSignals: reached == true ? [.provider] : [],
-                balance: usage.credits?.recordedBalance)
+                balance: usage.credits?.recordedBalance,
+                savedResets: usage.rateLimitResetCredits?.savedResets)
         )
     }
 
@@ -880,7 +887,9 @@ public actor CodexAccountAdapter: AccountAdapter {
             provenance: ReadingProvenance(
                 plans: snapshot.provenance.plans,
                 reachedSignals: snapshot.provenance.reachedSignals.union([.goalDatabase]),
-                balance: snapshot.provenance.balance)
+                balance: snapshot.provenance.balance,
+                savedResets: snapshot.provenance.savedResets,
+                monthlyUnitsSent: snapshot.provenance.monthlyUnitsSent)
         )
     }
 

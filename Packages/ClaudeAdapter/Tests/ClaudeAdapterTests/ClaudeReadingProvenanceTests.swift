@@ -157,4 +157,45 @@ final class ClaudeReadingProvenanceTests: XCTestCase {
         XCTAssertEqual(snap.provenance.reachedSignals, [],
                        "Claude's flag is the adapter's own test, not the provider's")
     }
+
+    // MARK: The monthly units as sent
+
+    /// The Enterprise spend reply with its money objects rewritten by `edit`.
+    private func enterprise(_ edit: (String) -> String) async throws -> QuotaSnapshot {
+        let body = edit(String(decoding: try fixtureData("usage_enterprise_spend"), as: UTF8.self))
+        let fetcher = MockFetcher()
+        fetcher.setRoute(ClaudeAccountAdapter.usageURL, StubResponse(data: Data(body.utf8)))
+        try fetcher.setProfile(.identified("profile_enterprise_usage_based"))
+        let at = t0
+        return try await ClaudeAccountAdapter(
+            tokenProvider: SequenceTokenProvider(["tok"]), fetcher: fetcher,
+            localConfigURL: isolatedConfigURL(), now: { at }).fetchQuotaSnapshot()
+    }
+
+    /// The limit keeps `USD` and 2 where the reply leaves one out; the provenance keeps only what
+    /// both money objects sent.
+    func testTheMonthlyUnitsAreKeptAsSent() async throws {
+        let both = try await enterprise { $0 }
+        XCTAssertEqual(both.provenance.monthlyUnitsSent,
+                       MonthlyUnitsSent(currency: "USD", exponent: 2))
+
+        let noCurrency = try await enterprise {
+            $0.replacingOccurrences(of: #""currency": "USD", "exponent": 2"#,
+                                    with: #""exponent": 2"#)
+        }
+        XCTAssertEqual(noCurrency.monthlyLimit?.unit, .money(currency: "USD", exponent: 2))
+        XCTAssertEqual(noCurrency.provenance.monthlyUnitsSent,
+                       MonthlyUnitsSent(currency: nil, exponent: 2))
+
+        let neither = try await enterprise {
+            $0.replacingOccurrences(of: #", "currency": "USD", "exponent": 2"#, with: "")
+        }
+        XCTAssertEqual(neither.monthlyLimit?.unit, .money(currency: "USD", exponent: 2))
+        XCTAssertNil(neither.provenance.monthlyUnitsSent)
+
+        let noLimit = try await adapter(profile: "profile_max", clock: Clock(t0))
+            .fetchQuotaSnapshot()
+        XCTAssertNil(noLimit.monthlyLimit)
+        XCTAssertNil(noLimit.provenance.monthlyUnitsSent, "no monthly limit, no units")
+    }
 }
