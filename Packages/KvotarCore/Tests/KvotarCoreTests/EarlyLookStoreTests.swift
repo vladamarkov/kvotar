@@ -238,8 +238,9 @@ final class EarlyLookStoreTests: PlanCheckRuleTestCase {
         // Not the weekly limit: a window with no width, the 5-hour one, a model's.
         try await series(codexKey, 41, reset: 45, width: nil)
         try await series(codexKey, 42, reset: 42.1, width: 18_000, inPrimary: true)
-        try await imported(codexKey, 43, key: "m1")
-        try await imported(codexKey, 44, width: 18_000)
+        // Each with a reset of its own, so it would be a run-out of its own if it were read.
+        try await imported(codexKey, 43, reset: 50, key: "m1")
+        try await imported(codexKey, 44, reset: 51, width: 18_000)
         do {
             let value = try await read().earlyLook
             XCTAssertNil(value)
