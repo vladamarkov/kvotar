@@ -278,7 +278,10 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   and the monthly units as sent at its two ends
   ([stops and plan check](stops-and-plan-check.md#the-stop-record)), and the past limit readings
   imported from Codex's logs and the Claude desktop app's file, with their accounts, limit names
-  and plans ([stops and plan check](stops-and-plan-check.md#past-limit-readings)). The default
+  and plans ([stops and plan check](stops-and-plan-check.md#past-limit-readings)), and, in the
+  `plan_check.` settings, what the developer told the plan check for each account (the answer
+  about work, who pays, an entered price). Nothing writes those settings until the Plan check
+  window is built; the consent text names them in that step. The default
   bundle, its summary and its logs hold none of them
   (`DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`,
   `testThePastReadingsTravelInTheExtendedCopyOnly`).

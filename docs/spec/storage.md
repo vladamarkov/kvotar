@@ -382,7 +382,9 @@ One row per key: `key` (primary key), `value` (text, may be `NULL`), `updated_at
   one transaction, and nothing when the value is already set
   ([usage breakdown](usage-breakdown.md#the-off-switch)).
 - **A key that might ever hold something sensitive** must log its change with both values `NULL`.
-  No key does today, so no such branch exists.
+  The `plan_check.` family is such a key: `writeSetting` keeps each change as an event with both
+  values `NULL`, and a failed write logs only the key's family and the kind of error, never the
+  value or the database's own text. (`SQLiteStore.isSensitiveSetting`; `PlanCheckStateTests`)
 
 The keys in use, by owner:
 
@@ -399,6 +401,7 @@ The keys in use, by owner:
 | `monthly_attrib_accum_<tool>` (`.<account key>`) | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | `usage_breakdown_products_enabled`: absent is on, `false` is off, any other value is on; one value for the whole app | [usage breakdown](usage-breakdown.md#the-off-switch) |
 | `jsonl_backfill_watermark_<tool>`, `jsonl_attribution_enrichment_done_<tool>`, `jsonl_reemission_cleanup_done_codex`, `jsonl_forked_history_cleanup_done_codex`, `jsonl_surface_repair_done_codex_d95`, `jsonl_account_tag_done_claude`, `jsonl_account_tag_done_codex_v2` (the owner pass; `jsonl_account_tag_done_codex`, its first version, stays unused), `jsonl_zst_catchup_done_codex` and `jsonl_zst_catchup_cutoff_codex` (the one-time read of compressed Codex sessions and its stored lower bound, kept unused once done) | [Local usage](local-usage.md) |
+| `plan_check.<tool>.<account key>`: one JSON value per account, what the developer told the plan check (the answer about work, who pays, whether a monthly limit is shared, an entered price with the plan it was entered for, `Not now`, the popover line's close mark), each with its instant and whether it ended. An ended part is kept, so it cannot return. Nothing writes it until the Plan check window is built | [Stops and plan check](stops-and-plan-check.md#the-question-about-work) |
 | `past_limits_started_<tool>` (the first try's start, which fixes the range of every retry), `past_limits_done_<tool>` (set in the import's own transaction), `past_limits_unreadable_codex` (attempts per session id of a file that could not be read, saved in the import's own transaction and cleared with an audit row when done) | [Stops and plan check](stops-and-plan-check.md#past-limit-readings) |
 
 The notification preferences and `poll_cooldown_until.<tool>` stay per tool. A key written before

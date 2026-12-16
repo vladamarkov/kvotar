@@ -515,6 +515,11 @@ early sign under What it feeds is Part B's. The rules each import follows are un
 
 ## The plan check
 
+Built (Part B, step 2): the rules below in Core, from the plan on record to the conclusion, the one
+action and the request as cases and numbers, what the developer said kept with how it ended, and
+the reader. Not built: the window, its link and words, the question's controls and the popover
+line, so nothing here shows yet ([Code and tests](#code-and-tests)).
+
 ### Where it lives
 
 A window of its own, titled **`Plan check`**. One panel per tool, for the account the popover
@@ -577,8 +582,10 @@ stopping you`.
   changes only when a limit is gone from, or new in, every reading for 24 hours (a starting
   value). The existing plan-change rule only recognises two names trading places
   ([History window](history.md#the-30-day-report)), so this one is new.
-- **What ends the evidence:** a plan name that changed and held for the same 24 hours, or a settled
-  change in which limits the account has. Counting then starts again.
+- **What ends the evidence:** any plan field (the name, the tier or the seat) that changed and held
+  for the same 24 hours, or a settled change in which limits the account has. Counting then starts
+  again. A model's own limit that is new or gone restarts that model only. Until a change settles,
+  its readings are left out and there is no suggestion.
 - **What does not end it:** a new amount on the same monthly limit, an unknown price tier under an
   unchanged plan name, or two sources trading names. Hours in which the sources disagree are left
   out, and the time around them still counts.
@@ -608,6 +615,19 @@ stopping you`.
   a run-out of its limit and not a stop ([above](#the-reader)).
 - **What a reading proves is one-sided.** One reading at 100 % proves the limit ran out. A low
   reading before a gap proves nothing about how high it went.
+- **Two bounds.** A claim that use was high rests on readings that are still usable (their reset
+  not passed): the low bound. A claim that use stayed low takes, for every run that touches the
+  time, its last percent: the high bound, which counts a run or a step that crosses a week's edge
+  whole. The high bound only withholds a claim and is never shown as use.
+- **Possible marks.** A run that began with over a day to go and ended at 90 % or more is possibly
+  tight; an early reset that passes the rescue test only on the high figures, or whose saved reset
+  can be neither proven nor ruled out, is possibly rescued. They block room to spare, `This plan
+  fits` (both kinds), and `held`; they never make a pattern.
+- **A fall of 5 points or more is a reset, a smaller one a correction.** Reason: a reset goes to
+  zero, so a drop of a few points within minutes is the provider correcting itself. After a
+  correction the weekly sum waits until the old figure is passed.
+- **One event marks one week,** the one where it began. A full meter stays one event until a reset,
+  or a reading below 100 % that is not a correction, so 100, 99, 100 is one run-out.
 - **Imported past readings enter no calculation:** no peak, sum, mark, rescue, coverage or
   eligibility, also in a week that spans the day Kvotar was installed. They give only the
   [early sign](#the-first-weeks-and-thin-records).
@@ -617,9 +637,12 @@ stopping you`.
 ### What counts as watched
 
 - **A week is watched for a weekly limit,** the account's or a model's, when the last reading
-  before each of its resets, and before the end of the week, is inside the window fold's tolerance
+  before each of its resets, and before the end of the week, is at most 12 hours before it. Before
+  a reset it must be a reading of the window that ends there: one taken at the deadline belongs to
+  the next window. The 12 hours are the plan check's alone; History's fold keeps its own tolerance
   ([History window](history.md#the-quota-window-outcome-fold)). A gap in the middle does no harm,
-  because the percent only rises until a reset.
+  because the percent only rises until a reset. The price: use on another device in the last 12
+  hours before a reset can be unseen.
 - **A week is watched for the 5-hour limit** when, across every gap long enough to hide a window,
   the weekly percent did not rise and the weekly limit was not reset. With no weekly limit to
   check against, such a gap leaves the week unwatched.
@@ -672,6 +695,7 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
 | 11 | [Room to spare](#room-to-spare) | `You have room to spare on this plan.` On a company seat: `You have a lot of room on this seat.` With no smaller plan: `This plan fits.` |
 | 12 | One model's limit ran out in one week; no stop, no block now, no weekly run-out or rescue | `<Model> reached its weekly limit once.` For several times in that week: `<Model> reached its weekly limit in one week.` |
 | 13 | Tight weeks only; no stop, block, run-out or rescue | `This plan fits, although one week got tight.` or `… two weeks got tight.` |
+| 13a | As 13, with three or four tight weeks | `Your weekly limit often gets tight.`, with the count under it. No suggestion |
 | 14 | One weekly run-out or rescued week; no stop and no block now | `Your weekly limit ran out once.`, `Your weekly limit nearly ran out once.` or, for a reset used below 90 %, `A saved reset gave you extra room one week.` |
 | 15 | At most one stop, finished and shorter than an hour; no block now, no limit of any kind reached without a stop, no rescue, no tight week | `This plan fits.` |
 | 16 | Everything else | `No recurring pattern yet.`, with what was seen named under it |
@@ -933,7 +957,7 @@ follows the merge. The main branch is merged into the branch while the work runs
 | Part | Contains | Pages it rewrites |
 |---|---|---|
 | **A. The stop record** | A1 (built): the record of runs and the weekly readings, with the kept usage credits and the plan fields kept as read (one migration, `v32`), written by the poll; the reader that works out the stops; the consent window's copy. A2 (built): Hard blocks, the block count and the blocked days reading the record | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
-| **B. Past readings and the plan check** | B1 (the imports built): the two imports and their table (one migration, `v33`). Still to build: the fold reading past readings, the plan table and its tests, the Plan check window with its conclusion, suggestion, question, comparison and request, the popover line, the count of saved resets | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
+| **B. Past readings and the plan check** | B1 (the imports built): the two imports and their table (one migration, `v33`). B2 (built): the count of saved resets (`v34`), the plan table and its tests, and in Core the conclusion, suggestion, request and the stored answer. Still to build: the fold reading past readings, the Plan check window with its words, question, comparison and request, the popover line | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
 
 A is built first, because B's conclusion reads the stop record and the kept usage credits. The
 record itself only grows from the day the release ships.
@@ -995,19 +1019,17 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Gap | Today | Proposed |
 |---|---|---|
 | Placing a reading that has no reset time | The Claude desktop app's readings have no reset, so no window follows from them | Accepted: shown as points, placed in no window |
-| No plan check, no plan table | History makes no claim about plans | Part B (Decided 3, 6, 7, 9) |
-| Two sources can name different plans | The runs keep both, by source (Part A1); the hourly summary still stores one, and a run of such hours is recorded there as plan changes | The plan check reads the runs and treats those hours as unknown (Decided 8) |
-| The thresholds are untested | Starting values | Part B carries synthetic fixtures: one for each conclusion, and one for each collision this page settles (a short stop against `No recurring pattern yet`, 100 % and a rescue in one week, two partly watched weeks, credits stopping and resuming in one stop, a raised monthly limit, a model at 40 % against room to spare, imported readings in the week of installation). The maintainer settles the values in Questions for owner, item 1, before the branch merges |
-| A reset that keeps its deadline is not recorded | An early reset is recorded only when the deadline moves | Part B records a fall of the used percent under the same deadline as well |
-| Nothing recognises a settled change in an account's limits | Plan names trading places are recognised; limits appearing or going are only logged | Part B adds the 24-hour rule ([The plan on record](#the-plan-on-record)) |
+| No plan check window yet | The rules, the plan table and the reader are built in Core; nothing shows them, and History makes no claim about plans | Part B, steps 3 and 4 |
+| The thresholds are starting values | Synthetic fixtures are built: one for each conclusion, matching and just missing, and one for each collision this page settles (`PlanCheckTests`, `PlanCheckCollisionTests`) | The maintainer settles the values in Questions for owner, item 1, before the branch merges |
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
-| OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); whether that total is the week's final percent used is unchecked | Before Part B, check it on fixtures. If it is, a saved week may mark a Codex weekly window seen to the end; if not, it stays out of the plan check |
+| OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); it is not proven equal to the week's final percent used | Kept out of the plan check until a fixture proves it equal |
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
-| Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json` |
+| Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json`. Named as a larger or smaller plan, each carries its list price |
+| Last month's credit spend is always unknown | Nothing the provider sends proves a month's end | So spend never puts the larger plan first; this month's spend only adds a comparison, for rules 3 and 4 |
+| Two equal one-off rises of a monthly limit look like a schedule | Two rises by the same amount are a schedule, as agreed | Accepted: rule 9, and no amount, until a third rise differs |
 | Codex's other workspace values | `business` and the other workspace plan values share one row with no name, price or neighbour: OpenAI's own client calls `business` `Enterprise` while the popover badge says `Business` | Accepted: the badge's name is used |
 | A block across a switch of builds | A block running exactly while builds are switched can show two rows, once: the notification row of one build and the runs of the other | Accepted |
 | Access that came back unseen | Access that came back inside a gap, or in an older build, without a passed reset to prove it, is not seen: two blocks read as one | Accepted: a reopening needs proof ([The reader](#the-reader)) |
-| Two weekly samples in one second | A weekly-only poll and an anchored poll of the same account in the same second can leave one sample in `weekly_series` and one in `quota_series`, each the later of its own table | Rule proposed ([Counting the early sign](#the-first-weeks-and-thin-records)), settled in Part B step 2 |
 | The Codex import's memory and launch cost | Measured once on a synthetic 1.1 GB folder of 500 sessions and 40,000 rows: a 15.7 s sweep after the launch's other passes, 0.9–1.1 GB peak memory (the existing backfill reached the same peak on that folder; the cause and a denser folder are not measured), and one poll waiting 0.46 s for the write. Every reading is held in memory until the write | Accepted for a one-time import; revisit if a real launch shows more |
 | Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
@@ -1030,6 +1052,26 @@ Part B, step 2, what is kept:
 - Tests: `CodexSavedResetsTests`, `ReadingRunsTests` (saved resets and monthly units),
   `SQLiteStoreSavedResetsMigrationTests`, `ClaudeReadingProvenanceTests.testTheMonthlyUnitsAreKeptAsSent`,
   `PollCoordinatorSavedResetsTests`, `ShippedPlanTableTests`, `PlanTableTests`.
+
+Part B, step 2, the rules (Core, no screen):
+
+- `PlanCheck/PlanCheckRules.swift`: every threshold, in one place.
+- `PlanCheck/PlanOnRecord.swift`: the plan from all its fields, disputed hours, changes that settle
+  after 24 hours, the account's limits by width, where counting starts.
+- `PlanCheck/LimitWeeks.swift`: each limit's weeks, steps (rise, reset, correction), both sums,
+  proven and possible marks, early resets, saved resets and rescues, the gaps behind coverage.
+- `PlanCheck/MonthlyRecord.swift`: months, two in a row, rises and a schedule, the amount, this
+  month's credit spend.
+- `PlanCheck/PlanCheck.swift`: rules 1 to 16 and 13a, the evidence, the block
+  (`StopReader.Closing.closedProvenUntil`), the line's key, when to look again;
+  `PlanCheck+Suggestion.swift`: the one action, the comparison and the request.
+- `PlanCheck/PlanCheckState.swift`, `Storage/SQLiteStore+PlanCheck.swift`: what the developer said,
+  how each part ends, the sensitive `plan_check.` setting; `PlanCheck/PlanCheckReader.swift`: one
+  account in one transaction, the early sign from past readings.
+- Tests: `PlanOnRecordTests`, `LimitWeeksTests`, `MonthlyRecordTests`, `PlanCheckTests` (each rule
+  matching and just missing), `PlanCheckCollisionTests`, `PlanCheckSuggestionTests`,
+  `PlanCheckStateTests`, `PlanCheckReaderTests` (the early sign, one account, a failed read, the
+  cost of a full read).
 
 Part A1:
 

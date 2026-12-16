@@ -111,6 +111,7 @@ queue.
 | What a diagnostics bundle contains | `DiagnosticsBundle` |
 | Prices for the estimated token value | `Resources/pricing.json`, read by `EstimatedValueEngine` |
 | Plans, their list prices and neighbours, for the plan check | `Resources/plans.json`, beside the price table, read by `PlanTable.load` (Core); the plan check's reader holds it once loaded |
+| The plan check's conclusion and its one action | `PlanCheck` and `PlanCheck+Suggestion` (Core), with the thresholds in `PlanCheckRules`; the evidence in `PlanOnRecord`, `LimitWeeks` and `MonthlyRecord`; `PlanCheckReader` reads one account and stores what ended in `PlanCheckState` |
 | Logging | `Logger` (Core); the privacy boundary is kept at each call site |
 
 ## Logging
