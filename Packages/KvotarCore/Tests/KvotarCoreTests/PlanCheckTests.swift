@@ -449,10 +449,11 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
 
     // MARK: 13 and often tight
 
-    /// The weekly at 95 % for the last three days before each of `deadlines`.
+    /// The weekly at 95 % for the last three days before each of `deadlines`, from the first
+    /// reading after the week's start, so each tight week is the week of its deadline.
     private func tightHistory(_ account: AccountKey? = nil, deadlines: [TimeInterval]) async throws {
         try await history(to: end, account: account, weekly: { t in
-            deadlines.contains { t >= $0 - 3 * self.day && t < $0 } ? 95 : 10
+            deadlines.contains { t > $0 - 3 * self.day && t < $0 } ? 95 : 10
         })
     }
 

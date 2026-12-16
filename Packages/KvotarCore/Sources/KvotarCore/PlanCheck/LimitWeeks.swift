@@ -47,7 +47,8 @@ public struct LimitWeeks: Sendable, Equatable {
         case unknown
     }
 
-    /// A week: `[start, end)`, unix seconds.
+    /// A week: `[start, end)`, unix seconds. Weeks counted back from the time of asking end one
+    /// second after it, so a reading taken at that second counts, in the newest week.
     public struct Week: Sendable, Equatable, Hashable {
         public let start: Int
         public let end: Int
@@ -118,8 +119,10 @@ public struct LimitWeeks: Sendable, Equatable {
         /// The same limit on the account's weeks, for coverage: equal to `weeks` where the two
         /// agree.
         public let onAccountWeeks: [LimitWeek]
+        /// Each run-out's first reading: its run and its time.
+        public let runOutPoints: [Point]
         /// Unix seconds: when each run-out began.
-        public let runOuts: [Int]
+        public var runOuts: [Int] { runOutPoints.map(\.at) }
         /// The limit's points, in run order.
         public let points: [Point]
     }
@@ -168,7 +171,7 @@ public struct LimitWeeks: Sendable, Equatable {
         let now = Int(asOf.timeIntervalSince1970)
         guard let start = record.countingStart else { return [] }
         return accountWeeks.filter { week in
-            guard !week.isOpen, week.end <= now, week.start >= start else { return false }
+            guard !week.isOpen, week.end <= now + 1, week.start >= start else { return false }
             if let pending = record.pending, week.end > pending.since { return false }
             return true
         }
@@ -237,7 +240,7 @@ public struct LimitWeeks: Sendable, Equatable {
             let weeks = cut(own)
             return Limit(id: id, weeks: weeks,
                          onAccountWeeks: own == accountWeeks ? weeks : cut(accountWeeks),
-                         runOuts: s.runOuts, points: s.points)
+                         runOutPoints: s.runOuts, points: s.points)
         }
         return LimitWeeks(limits: limits, earlyResets: early, accountWeeks: accountWeeks)
     }
@@ -255,8 +258,9 @@ public struct LimitWeeks: Sendable, Equatable {
                 Week(start: end - w * (k + 1), end: end - w * k, isOpen: k == 0)
             }
         }
+        let edge = now + 1
         return (0..<weeksRead).map { k in
-            Week(start: now - w * (k + 1), end: now - w * k, isOpen: false)
+            Week(start: edge - w * (k + 1), end: edge - w * k, isOpen: false)
         }
     }
 
@@ -366,8 +370,8 @@ public struct LimitWeeks: Sendable, Equatable {
         let usable: Set<Int>
         /// The periods between resets, as ranges of `withPercent`.
         let periods: [Range<Int>]
-        /// Each run-out's start.
-        let runOuts: [Int]
+        /// Each run-out's first point.
+        let runOuts: [Point]
         /// Each tight window's first proven reading.
         let tightEvents: [Int]
 
@@ -384,19 +388,28 @@ public struct LimitWeeks: Sendable, Equatable {
             return .rise
         }
 
-        /// Each run-out's start: a full meter stays one event until a reset, or a reading below
-        /// 100 % that is not a correction, whatever its slot and also without a reset time.
-        static func runOuts(_ withPercent: [Point], kinds: [Step?]) -> [Int] {
-            var events: [Int] = []
+        /// Each run-out's first point: a full meter stays one event until a reset, or a reading
+        /// below 100 % that is not a correction, whatever its slot and also without a reset time.
+        /// A reading unchanged after a correction is still the corrected one, so 100, 99, 99, 100
+        /// is one event; a rise below 100 % is a reading of its own.
+        static func runOuts(_ withPercent: [Point], kinds: [Step?]) -> [Point] {
+            var events: [Point] = []
             var ongoing = false
+            var corrected = false
             for (i, p) in withPercent.enumerated() {
                 let kind = kinds[i]
                 if kind == .reset || kind == .unknown { ongoing = false }
                 if p.spent {
-                    if !ongoing { events.append(p.at) }
+                    if !ongoing { events.append(p) }
                     ongoing = true
-                } else if kind != .correction {
+                    corrected = false
+                } else if kind == .correction {
+                    corrected = ongoing
+                } else if corrected, kind == .rise, p.percent == withPercent[i - 1].percent {
+                    continue
+                } else {
                     ongoing = false
+                    corrected = false
                 }
             }
             return events
@@ -425,13 +438,19 @@ public struct LimitWeeks: Sendable, Equatable {
             }
         }
 
-        /// Possibly tight: a run that began with over a day to go and ended at 90 % or more.
+        /// Possibly tight: a run that began with over a day to go and ended at 90 % or more. Not
+        /// in a window already proven tight: that window is one event, marking the week it began.
         func possiblyTightRuns(runs: [ReadingRun]) -> [Int] {
             guard id.isWeekly else { return [] }
+            var covered = Set<Int>()
+            for range in periods
+            where withPercent[range].contains(where: { tightEvents.contains($0.at) }) {
+                covered.formUnion(withPercent[range].map(\.run))
+            }
             var out: [Int] = []
             var byRun: [Int: [Point]] = [:]
             for p in points { byRun[p.run, default: []].append(p) }
-            for (run, ends) in byRun {
+            for (run, ends) in byRun where !covered.contains(run) {
                 guard let first = ends.first, let last = ends.last, first.isUsable,
                       let reset = first.reset, reset - first.at > PlanCheckRules.dayToGoSeconds,
                       (last.percent ?? 0) >= PlanCheckRules.tightPercent else { continue }
@@ -496,12 +515,17 @@ public struct LimitWeeks: Sendable, Equatable {
 
             // The high sum: for each reset period that touches the week, its highest percent less
             // the last point at or before the week's start, plus every correction. A run or a step
-            // that crosses an edge counts whole.
+            // that crosses an edge counts whole: at the far end, the first point after it, whose
+            // rise may all lie inside, also when a reset lies in the step.
             var highSum = 0.0
             var highPeak: Double?
+            let beyond = withPercent.indices.dropFirst().first { i in
+                withPercent[i].at >= e && withPercent[i - 1].at < e
+            }
             for range in periods {
                 let period = withPercent[range]
                 let relevant = period.filter { touches($0.run) }
+                    + (beyond.map { range.contains($0) ? [withPercent[$0]] : [] } ?? [])
                 guard let top = relevant.compactMap(\.percent).max() else { continue }
                 let baseline = period.last { $0.at <= s }?.percent ?? 0
                 highSum += max(0, top - baseline)
@@ -519,7 +543,7 @@ public struct LimitWeeks: Sendable, Equatable {
             let highestUsable = usableInside.compactMap(\.percent).max()
 
             // Marks: one event marks one week, the one where it began.
-            let runOutCount = runOuts.filter(inside).count
+            let runOutCount = runOuts.filter { inside($0.at) }.count
             let ownEarly = early.filter { inside($0.at) }
             let provenRescues = ownEarly.filter { $0.rescue == .proven }
             var mark: Mark?
@@ -561,11 +585,13 @@ public struct LimitWeeks: Sendable, Equatable {
             var gaps: [Gap] = []
             let usable = points.filter(\.isUsable)
             // Before a reset, only a reading of the window that ends there: one taken at the
-            // deadline in the next window says nothing about the old window's last hours.
+            // deadline in the next window says nothing about the old window's last hours. Before
+            // the end, only a reading inside the week: a poll at a Claude week's reset is the next
+            // week's.
             func gap(_ kind: Gap.Before, _ at: Int) -> Gap {
                 let last = usable.last { p in
-                    p.at <= at && (kind == .end
-                        || p.reset.map { abs($0 - at) <= StopReader.tolerance } ?? true)
+                    p.at <= at && (kind == .end ? p.at < week.end
+                        : p.reset.map { abs($0 - at) <= StopReader.tolerance } ?? true)
                 }
                 let seconds = last.map { at - $0.at }
                 return Gap(kind: kind, at: at, seconds: seconds,

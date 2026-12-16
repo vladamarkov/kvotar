@@ -136,6 +136,89 @@ final class LimitWeeksTests: PlanCheckTestCase {
         XCTAssertFalse(week.isLow(below: PlanCheckRules.roomPercent))
     }
 
+    /// A rise that crosses the far end of a week, between two runs, may lie wholly inside it: the
+    /// high sum takes it; the low sum does not.
+    func testARiseAcrossTheFarEndCountsInTheHighSum() async throws {
+        let asOf = 28 * day + 30 * minute
+        let edge = asOf - 7 * day
+        let start = edge - 7 * day
+        let firstReset = edge - 3 * hour
+        let secondReset = firstReset + 7 * day
+        // 0 → 14 % in the first window, then 0 % in a new one two hours before the edge, and
+        // 14 % two hours after it; low readings every two hours in between.
+        var readings: [(TimeInterval, Double, TimeInterval)] = [(start + hour, 0, firstReset),
+                                                               (start + 3 * hour, 14, firstReset)]
+        var at = start + 5 * hour
+        while at < firstReset { readings.append((at, 14, firstReset)); at += 2 * hour }
+        readings += [(edge - 2 * hour, 0, secondReset), (edge + 2 * hour, 14, secondReset)]
+        for (at, used, reset) in readings {
+            try await write(codex(weekly: L(used, reset), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: asOf)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks[1])
+        XCTAssertEqual(week.lowSum, 14)
+        XCTAssertEqual(week.highSum, 28, "the second rise may all lie before the edge")
+        XCTAssertEqual(week.highPeak, 14)
+    }
+
+    /// 100, 99, 99, 100 with one deadline, cut between the two 99s: one run-out. The flat step
+    /// keeps the correction.
+    func testACorrectionHeldFlatAcrossAnEdgeIsOneRunOut() async throws {
+        let asOf = 28 * day + 30 * minute
+        let edge = asOf - 7 * day
+        let deadline = edge + 3 * day
+        for (at, used) in [(edge - 3 * minute, 100.0), (edge - minute, 99), (edge + minute, 99),
+                           (edge + 3 * minute, 100)] {
+            try await write(codex(weekly: L(used, deadline), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: asOf)
+        XCTAssertEqual(found.limit(weekly)?.runOuts, [time(edge - 3 * minute)])
+        let weeks = try XCTUnwrap(found.limit(weekly)?.weeks)
+        XCTAssertEqual(weeks.prefix(2).map(\.runOuts), [0, 1])
+
+        // A rise below 100 % after the correction is a reading of its own: a second run-out.
+        let a = key("rose")
+        for (at, used) in [(edge - 3 * minute, 100.0), (edge - minute, 97), (edge + minute, 98),
+                           (edge + 3 * minute, 100)] {
+            try await write(codex(weekly: L(used, deadline), account: a, at: at), at: at)
+        }
+        let (_, rose) = try await read(.codex, a, asOf: asOf)
+        XCTAssertEqual(rose.limit(weekly)?.runOuts.count, 2)
+    }
+
+    /// A window proven tight in one week is one event: its later runs at 90 % with over a day to
+    /// go, in the next week, are no possible mark there.
+    func testAWindowProvenTightIsNoPossibleMarkInTheNextWeek() async throws {
+        let asOf = 28 * day + 30 * minute
+        let edge = asOf - 7 * day
+        let deadline = edge + 2 * day
+        for at in [edge - day, edge + 2 * hour] {
+            try await write(codex(weekly: L(95, deadline), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: asOf)
+        let weeks = try XCTUnwrap(found.limit(weekly)?.weeks)
+        XCTAssertEqual(weeks[1].mark, .tight)
+        XCTAssertNil(weeks[0].mark)
+        XCTAssertFalse(weeks[0].possiblyTight)
+    }
+
+    /// A poll exactly at a Claude reset reads the new window: the week that ended there was last
+    /// read 16 hours before its end, not at it.
+    func testAPollAtTheResetBelongsToTheNewWeek() async throws {
+        let reset = 10 * day
+        var at = 3 * day
+        while at <= reset - 16 * hour {
+            try await write(claude(weekly: L(10, reset), at: at), at: at)
+            at += 2 * hour
+        }
+        try await write(claude(weekly: L(0, reset + 7 * day), at: reset), at: reset)
+        let (_, found) = try await read(.claude, asOf: reset + hour)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first { !$0.week.isOpen })
+        XCTAssertEqual(week.week.end, time(reset))
+        XCTAssertEqual(week.gaps.last?.seconds, Int(16 * hour))
+        XCTAssertFalse(week.isWatched)
+    }
+
     func testOneRunOutAcrossAnEdgeMarksOneWeek() async throws {
         // 100, 99, 100: the 99 is a correction, so the run-out is one event, in the week it began.
         try await write(codex(weekly: L(100, 25 * day), at: 20 * day), at: 20 * day)

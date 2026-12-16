@@ -238,4 +238,24 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(after.evidence.weeks, before.evidence.weeks)
         XCTAssertEqual(after.conclusion, before.conclusion)
     }
+
+    /// A reading taken at the very second of asking counts, once: a 45 % 5-hour reading leaves no
+    /// room to spare, and a weekly run-out then is a second run-out week.
+    func testAReadingAtTheTimeOfAskingCounts() async throws {
+        try await history(to: end - 4 * hour)
+        try await write(codex(five: L(45, end + 5 * hour), weekly: L(10, weeklyReset(end)), at: end),
+                        at: end)
+        var found = try await check()
+        XCTAssertEqual(found.conclusion, .fits)
+        let five = found.evidence.weeks.limits.first { $0.id.isFiveHour }
+        XCTAssertEqual(five?.weeks.first?.highestUsable, 45)
+
+        let other = AccountKey(rawValue: "codex:synthetic-at-asking")
+        try await history(to: end - 4 * hour, account: other)
+        try await weeklyRunOut(before: deadline(week: 2), account: other)
+        try await write(codex(five: L(5, end + 5 * hour), weekly: L(100, weeklyReset(end)),
+                              account: other, at: end), at: end)
+        found = try await check(other)
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+    }
 }
