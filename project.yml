@@ -94,6 +94,10 @@ targets:
       - path: App/QuitEventWrite.swift
       # The Plan check's reads: when they run, and that a hidden window asks for none.
       - path: App/PlanCheckRefresher.swift
+      # The Plan check window: one window, hidden on close, read on open and focus, shown through a
+      # seam that puts nothing on screen; and the rule for its keys.
+      - path: App/PlanCheckWindowController.swift
+      - path: App/PlanCheckKeyRule.swift
       - path: AppTests
     dependencies:
       - package: KvotarCore

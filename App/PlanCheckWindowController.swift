@@ -13,21 +13,28 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
     private let refresher: PlanCheckRefresher
     private var window: NSWindow?
     private var keyMonitor: Any?
+    /// Brings the window forward; tests pass one that shows nothing on screen.
+    private let present: (NSWindow) -> Void
 
-    init(viewModel: PlanCheckViewModel, refresher: PlanCheckRefresher) {
+    init(viewModel: PlanCheckViewModel, refresher: PlanCheckRefresher,
+         present: @escaping (NSWindow) -> Void = { window in
+             NSApp.activate(ignoringOtherApps: true)
+             window.makeKeyAndOrderFront(nil)
+         }) {
         self.viewModel = viewModel
         self.refresher = refresher
+        self.present = present
         super.init()
     }
 
     var isVisible: Bool { window?.isVisible == true }
+    var windowForTesting: NSWindow? { window }
 
     func show(tool: Tool? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window
         if let tool { viewModel.select(tool) }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        present(window)
         refresher.windowOpened()
     }
 
@@ -46,30 +53,28 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         return window
     }
 
-    /// ⌘W closes (not while a sheet is up), ⌘Q quits; ⌘C, ⌘V, ⌘X and ⌘A go to the focused text,
-    /// because an accessory app may have no Edit menu. Esc closes a sheet (its cancel button). A
-    /// key pressed in another window passes through.
+    /// The keys `PlanCheckKeyRule` names, for this window and its sheet only.
     private func installKeyMonitor(for window: NSWindow) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
-            guard let window, let target = event.window,
-                  target === window || target.sheetParent === window else { return event }
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                  let key = event.charactersIgnoringModifiers?.lowercased() else { return event }
-            let action: Selector?
-            switch key {
-            case "q": NSApp.terminate(nil); return nil
-            case "w":
-                guard target === window, window.attachedSheet == nil else { return nil }
-                window.performClose(nil)
-                return nil
-            case "c": action = #selector(NSText.copy(_:))
-            case "v": action = #selector(NSText.paste(_:))
-            case "x": action = #selector(NSText.cut(_:))
-            case "a": action = #selector(NSText.selectAll(_:))
-            default: action = nil
+            guard let window else { return event }
+            let place: PlanCheckKeyRule.Place = event.window === window ? .window
+                : event.window?.sheetParent === window ? .sheet : .elsewhere
+            let action = PlanCheckKeyRule.action(
+                key: event.charactersIgnoringModifiers,
+                commandOnly: event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                place: place, sheetAttached: window.attachedSheet != nil)
+            let selector: Selector
+            switch action {
+            case .pass: return event
+            case .swallow: return nil
+            case .quit: NSApp.terminate(nil); return nil
+            case .close: window.performClose(nil); return nil
+            case .copy: selector = #selector(NSText.copy(_:))
+            case .paste: selector = #selector(NSText.paste(_:))
+            case .cut: selector = #selector(NSText.cut(_:))
+            case .selectAll: selector = #selector(NSText.selectAll(_:))
             }
-            guard let action else { return event }
-            return NSApp.sendAction(action, to: nil, from: target) ? nil : event
+            return NSApp.sendAction(selector, to: nil, from: event.window) ? nil : event
         }
     }
 

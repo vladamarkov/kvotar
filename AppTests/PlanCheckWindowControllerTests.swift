@@ -1,0 +1,78 @@
+import XCTest
+import AppKit
+import KvotarCore
+import KvotarUI
+
+/// The Plan check window: one window, kept when closed, read on every open and every focus; and
+/// keys that act only in it or its sheet. The window is never put on screen: `present` records.
+@MainActor
+final class PlanCheckWindowControllerTests: XCTestCase {
+
+    private func make() -> (PlanCheckWindowController, LoadScript, () -> Int) {
+        let script = LoadScript(.noReadings)
+        let vm = PlanCheckViewModel(tools: [.claude, .codex], load: { _, _ in try await script.load() },
+                                    save: { _, _, _ in }, copy: { _ in })
+        vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-window"))
+        vm.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-window"))
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        var presented = 0
+        let controller = PlanCheckWindowController(viewModel: vm, refresher: refresher,
+                                                   present: { _ in presented += 1 })
+        refresher.isVisible = { true }
+        return (controller, script, { presented })
+    }
+
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    func testOneWindowKeptWhenClosed() async throws {
+        let (controller, _, presented) = make()
+        controller.show(tool: .codex)
+        let window = try XCTUnwrap(controller.windowForTesting)
+        XCTAssertEqual(window.title, "Plan check")
+        XCTAssertEqual(window.minSize, NSSize(width: 460, height: 420))
+        XCTAssertFalse(window.isReleasedWhenClosed, "closing hides it")
+        XCTAssertEqual(controller.viewModel.selected, .codex)
+        window.close()
+        controller.show(tool: .claude)
+        XCTAssertTrue(controller.windowForTesting === window, "the same window comes back")
+        XCTAssertEqual(controller.viewModel.selected, .claude)
+        XCTAssertEqual(presented(), 2)
+        window.close()
+    }
+
+    func testReadOnOpenAndFocus() async throws {
+        let (controller, script, _) = make()
+        controller.show()
+        await settle()
+        var count = await script.count
+        XCTAssertEqual(count, 2, "each tool once on open")
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        await settle()
+        count = await script.count
+        XCTAssertEqual(count, 4, "and again on focus")
+        controller.windowForTesting?.close()
+    }
+
+    func testKeysActOnlyInThisWindow() {
+        typealias Rule = PlanCheckKeyRule
+        XCTAssertEqual(Rule.action(key: "w", commandOnly: true, place: .window, sheetAttached: false), .close)
+        XCTAssertEqual(Rule.action(key: "w", commandOnly: true, place: .window, sheetAttached: true), .swallow,
+                       "not while a sheet is up")
+        XCTAssertEqual(Rule.action(key: "w", commandOnly: true, place: .sheet, sheetAttached: true), .swallow)
+        XCTAssertEqual(Rule.action(key: "q", commandOnly: true, place: .sheet, sheetAttached: true), .quit)
+        XCTAssertEqual(Rule.action(key: "c", commandOnly: true, place: .sheet, sheetAttached: true), .copy)
+        XCTAssertEqual(Rule.action(key: "V", commandOnly: true, place: .window, sheetAttached: false), .paste)
+        XCTAssertEqual(Rule.action(key: "x", commandOnly: true, place: .window, sheetAttached: false), .cut)
+        XCTAssertEqual(Rule.action(key: "a", commandOnly: true, place: .window, sheetAttached: false), .selectAll)
+        for key in ["w", "q", "c", "v"] {
+            XCTAssertEqual(Rule.action(key: key, commandOnly: true, place: .elsewhere, sheetAttached: false), .pass,
+                           "another window keeps ⌘\(key)")
+            XCTAssertEqual(Rule.action(key: key, commandOnly: false, place: .window, sheetAttached: false), .pass,
+                           "⌘ with another modifier passes")
+        }
+        XCTAssertEqual(Rule.action(key: "k", commandOnly: true, place: .window, sheetAttached: false), .pass)
+    }
+}

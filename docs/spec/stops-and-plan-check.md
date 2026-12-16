@@ -1139,15 +1139,16 @@ Part B, step 3, the window:
   `Views/PlanCheck/PlanCheckView.swift`, `PlanCheckCharts.swift`, `PlanCheckSheets.swift`;
   `Previews/PlanCheckFixtures.swift` (histories run through `ReadingRun` and `PlanCheck.evaluate`,
   never a hand-made result) and `PlanCheckPreviews.swift`.
-- App: `PlanCheckWindowController.swift`, `PlanCheckRefresher.swift` (reads after a committed run
-  write, on open and focus, after an account change, a past-readings import and a wake; one timer a
-  second past the earliest `recheckAt`; a failed read again after a minute, then every ten). One
+- App: `PlanCheckWindowController.swift`, `PlanCheckKeyRule.swift`, `PlanCheckRefresher.swift` (reads after a committed run
+  write, on open and focus, after an account change, a past-readings import and a wake; one timer at
+  the earliest `recheckAt`, itself a second past each edge; a failed read again after a minute, then every ten). One
   full read of about 6,700 runs took 0.23 s in a release build, so reads after poll writes are
   limited to one a minute for each tool, the last one always made, except while a request preview
   is open. `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window on a synthetic state.
 - Tests: `PlanCheckWindowNeedsTests`, `PlanCheckChoiceTests`, `DiagnosticsConsentTests` (Core);
   `PlanCheckDisplayTests`, `PlanCheckRequestTests`, `PlanCheckViewModelTests`,
-  `PlanCheckAmountTests`, `PlanCheckSnapshots` (UI); `PlanCheckRefreshTests` (App).
+  `PlanCheckAmountTests`, `PlanCheckSnapshots` (UI); `PlanCheckRefreshTests`,
+  `PollCoordinatorPlanCheckTests`, `PlanCheckWindowControllerTests` (App).
 
 Part B, step 2, what is kept:
 
