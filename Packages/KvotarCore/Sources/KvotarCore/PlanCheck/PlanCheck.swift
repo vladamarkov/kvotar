@@ -782,10 +782,15 @@ public enum PlanCheck {
                 monthlyMeter: monthlyMeter)
         }
 
-        /// The latest run's monthly meter, where that run counts on this plan.
+        /// The latest run's monthly meter, where that run counts on this plan. Money only in the
+        /// currency and exponent the reply sent: an adapter's default is no unit to show.
         var monthlyMeter: PlanCheckResult.MonthlyMeter? {
             guard let last = runs.last, record.counts(last.firstAt),
                   let used = last.monthlyUsedLast, let cap = last.monthlyCap else { return nil }
+            if last.monthlyCurrency != nil {
+                guard let sent = last.monthlyUnitsLast, sent.currency == last.monthlyCurrency,
+                      sent.exponent == last.monthlyExponent else { return nil }
+            }
             return .init(at: last.lastAt, used: used, cap: cap, currency: last.monthlyCurrency,
                          exponent: last.monthlyExponent)
         }

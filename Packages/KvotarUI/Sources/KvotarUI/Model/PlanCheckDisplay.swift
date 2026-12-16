@@ -227,8 +227,8 @@ public enum PlanCheckDisplay {
             case .blocking:
                 guard let block = result.block else { return (blockedTitle, []) }
                 var s: [String] = []
-                if block.creditMeterFull, let cap = block.creditCap {
-                    s.append("The credit meter has reached its limit of \(money(cap)).")
+                if block.creditMeterFull, let cap = block.creditCap, let figure = money(cap) {
+                    s.append("The credit meter has reached its limit of \(figure).")
                 }
                 s.append(resetSentence)
                 if !block.creditMeterFull, let limit = holdingLongest {
@@ -393,7 +393,9 @@ public enum PlanCheckDisplay {
         var risesSentence: String? {
             let rises = evidence.monthly.rises
             guard let first = rises.first, rises.allSatisfy({ $0.by == first.by }) else { return nil }
-            let amount = evidence.monthlyMeter.map { monthly(first.by, $0) } ?? PlanCheckDisplay.credits(first.by)
+            // Without a meter the unit is known only for Codex, whose monthly limit is in credits.
+            guard let amount = evidence.monthlyMeter.map({ monthly(first.by, $0) })
+                    ?? (tool == .codex ? PlanCheckDisplay.credits(first.by) : nil) else { return nil }
             return "It went up by \(amount) on \(joined(rises.map { day($0.at) }))."
         }
 
@@ -816,7 +818,10 @@ public enum PlanCheckDisplay {
             return money(Decimal(raw / pow(10, exponent)), currency: currency)
         }
 
-        func money(_ m: PlanCheckResult.Money) -> String { PlanCheckDisplay.money(m.amount, currency: m.currency) }
+        /// Money only with the currency it was sent in; nil without one.
+        func money(_ m: PlanCheckResult.Money) -> String? {
+            m.currency.map { PlanCheckDisplay.money(m.amount, currency: $0) }
+        }
         func money(_ amount: Decimal, currency: String?) -> String { PlanCheckDisplay.money(amount, currency: currency) }
     }
 

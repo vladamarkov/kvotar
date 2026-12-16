@@ -107,6 +107,7 @@ public enum PlanCheckFixtures {
 
         func claude(five: L? = L(0), weekly: L? = nil, credential: String? = "pro",
                     organizationType: String? = nil, extra: ExtraUsage? = nil,
+                    monthly: MonthlyLimit? = nil, unitsSent: MonthlyUnitsSent? = nil,
                     at: TimeInterval) -> QuotaSnapshot {
             var plans: [PlanReading] = []
             if let organizationType {
@@ -123,8 +124,8 @@ public enum PlanCheckFixtures {
                 primaryWindowSeconds: five == nil ? nil : 18_000,
                 secondaryUsedPct: weekly?.used, secondaryResetsAt: weekly?.reset.map { base + $0 },
                 secondaryWindowSeconds: nil, rateLimitReached: spent, extraUsage: extra,
-                accountKey: account,
-                provenance: ReadingProvenance(plans: plans))
+                monthlyLimit: monthly, accountKey: account,
+                provenance: ReadingProvenance(plans: plans, monthlyUnitsSent: monthly == nil ? nil : unitsSent))
         }
 
         /// The weekly deadline in force at `t`: every 7 days from day 3.

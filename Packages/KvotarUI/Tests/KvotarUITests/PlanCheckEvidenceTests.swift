@@ -487,4 +487,54 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertTrue(readings.contains("Mar 20: the credit meter was at its limit."), readings.description)
         XCTAssertFalse(readings.contains("Mar 19: the credit meter was at its limit."), readings.description)
     }
+
+    /// A full credit meter sent without a currency: no figure is given one.
+    func testACapWithoutACurrencyIsLeftOut() throws {
+        let r = claude()
+        r.history(plan: "team", organizationType: "claude_team")
+        let capped = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 5_000, currency: nil,
+                                managedByOrganization: true, currencyExponent: 2)
+        var t = end + hour
+        while t <= end + 2 * hour {
+            r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, end + 4 * day), credential: "team",
+                             organizationType: "claude_team", extra: capped, at: t), at: t)
+            t += 5 * minute
+        }
+        let (result, p) = try panel(r, asOf: end + 2 * hour)
+        guard case .blocking = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        XCTAssertTrue(result.block?.creditMeterFull == true)
+        let all = (words(p) + (p.request?.facts.readings ?? [])).joined(separator: " ")
+        XCTAssertFalse(all.contains("$"), all)
+        XCTAssertFalse(all.contains("reached its limit of"), all)
+    }
+
+    /// A Claude monthly meter whose reply sent no currency carries the adapter's default only:
+    /// it is no meter to show. With the units sent, it is.
+    func testAMonthlyMeterNeedsItsUnitsSent() throws {
+        func record(sent: MonthlyUnitsSent?) throws -> PlanCheckResult { try read(sent: sent).0 }
+        func read(sent: MonthlyUnitsSent?) throws -> (PlanCheckResult, PlanCheckPanel) {
+            let r = claude()
+            var t: TimeInterval = 0
+            while t <= end {
+                let monthly = MonthlyLimit(limitAmount: t < end - 10 * day ? 5_000 : 6_000, usedAmount: 1_000 + t / day * 10, remainingPercent: 70,
+                                           resetsAt: F.base + end + 10 * day,
+                                           unit: .money(currency: "USD", exponent: 2))
+                r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(10, r.weeklyReset(t)), credential: "pro",
+                                 monthly: monthly, unitsSent: sent, at: t), at: t)
+                t += 4 * hour
+            }
+            return try panel(r)
+        }
+        XCTAssertNil(try record(sent: nil).evidence.monthlyMeter)
+        XCTAssertNil(try record(sent: .init(currency: nil, exponent: 2)).evidence.monthlyMeter)
+        XCTAssertEqual(try record(sent: .init(currency: "USD", exponent: 2)).evidence.monthlyMeter?.currency, "USD")
+        // The cap went up from 5,000 to 6,000: with no unit sent, the rise isn't said in credits.
+        let (result, _) = try read(sent: nil)
+        XCTAssertEqual(result.evidence.monthly.rises.count, 1)
+        let context = PlanCheckDisplay.Context(email: nil, identified: true, planBadge: nil, table: nil,
+                                               now: F.base + end)
+        XCTAssertNil(PlanCheckDisplay.Parts(result: result, context: context).risesSentence)
+        let (sent, _) = try read(sent: .init(currency: "USD", exponent: 2))
+        XCTAssertEqual(PlanCheckDisplay.Parts(result: sent, context: context).risesSentence?.hasPrefix("It went up by $10"), true)
+    }
 }
