@@ -718,12 +718,17 @@ add to Explore quota for the account History shows (`ToolReport.pastLimits`, bui
 windows, the recap, the links and Hard blocks are what they were without them.
 (`Model/HistoryDisplay+Quota.swift`; Core `History/PastLimitHistory.swift`)
 
+- **Read together.** The readings and the import's done mark are read in one transaction, so an
+  import committing between two reads never shows the sentence below beside rows it just wrote.
+  (test `PastLimitHistoryTests.testAnImportBetweenReadsShowsNoFalseStart`)
 - **Kvotar's own windows never change.** Only readings from before Kvotar's first record of the
   account, inside the period, with a reset time and a width, for the account limit, are placed. A
   reading joins an own window of its width when it falls within 60 s of one of that window's
   recorded resets and the group stays within 120 s, as the fold joins readings; one that fits two
   own windows is left out. A reading recorded after its own reset, or with no reset or no width,
-  is not placed. (tests `PastLimitHistoryTests.testJoiningFollowsTheFold`,
+  is not placed. The past resets of a width are grouped first by the fold's own rule, and a group
+  joins or stays out whole, so readings the fold would put in one window are never split. (tests
+  `PastLimitHistoryTests.testJoiningFollowsTheFold`, `testResetsAreGroupedBeforeReadingsJoin`,
   `testOwnWindowsNeverChange`, `testOnlyPlaceableReadingsMakeWindows`, `testALaterFirstReadingCuts`,
   `testOnlyTheShownAccount`, `HistoryReportReaderTests.testPastReadingsChangeOnlyPastLimits`)
 - **Past windows.** Codex's readings that join no own window are folded the same way
@@ -734,10 +739,14 @@ windows, the recap, the links and Hard blocks are what they were without them.
   a reset row, local work or a block link, and no block ever links to it. A past window that was
   still open when Kvotar began, with no window of Kvotar's for it, is partly seen: it stands at
   its last reading, reads `Reached at least N% used`, keeps a limit mark if it reached one, is
-  never on a line and is never `So far` or `Ended at`. A past week's reset is a date tick like
-  Kvotar's. (tests `HistoryExperiencePastLimitsTests.testPastWindowsNameTheirSource`,
+  never on a line and is never `So far` or `Ended at`; on the weekly chart such a week's mark is
+  its last reading, not its first at the limit. A past week's reset is a date tick like Kvotar's.
+  A recap link's week pins the first of Kvotar's own windows in it, never a past one; the reader
+  can still select a past window. (tests `HistoryExperiencePastLimitsTests.testPastWindowsNameTheirSource`,
   `testAnOpenPastWindowStandsAtItsLastReading`, `testAPastWeekIsACurveAndItsResetATick`,
+  `testAPartlySeenPastWeekIsMarkedAtItsLastReading`,
   `HistoryExperienceQuotaTests.testLinksUseOwnWindowsOnly`,
+  `HistoryViewModelNavigationTests.testARecapLinkPinsAnOwnWindowNotAPastOne`,
   `PastLimitHistoryTests.testAnOpenPastWindowIsPartlySeen`)
 - **Earlier readings of an own window.** Readings that join an own window extend its weekly
   curve to the left; the week's mark and figure are still worked out from Kvotar's readings only.
@@ -753,8 +762,8 @@ windows, the recap, the links and Hard blocks are what they were without them.
   window and no week: the highest reading of each clock hour, on each chart, is a small faint dot
   in the provider's colour at its own time. The pointer rests on a dot like on a window and the
   card reads `**Fri Sep 18, 2:10 pm**` over `44% used · From the Claude desktop app's records`; a
-  click on a dot selects nothing. VoiceOver hears one line per chart, `Claude · 40 earlier
-  readings · From the Claude desktop app's records`. A chart with dots and no window still shows,
+  click on a dot selects nothing. VoiceOver hears one line per chart, with that chart's count,
+  `Claude · 40 earlier readings · From the Claude desktop app's records` (`1 earlier reading`). A chart with dots and no window still shows,
   under its usual title. (tests `PastLimitHistoryTests.testDotsAreTheHighestOfEachHour`,
   `HistoryExperiencePastLimitsTests.testDotsShowACardAndSelectNothing`,
   `HistoryViewModelSelectionTests.testADotSelectsNothing`)
@@ -765,10 +774,13 @@ windows, the recap, the links and Hard blocks are what they were without them.
   when the app's file could not be read, there is no sentence. (tests
   `PastLimitHistoryTests.testTheClaudeStartSentence`,
   `HistoryExperiencePastLimitsTests.testTheClaudeSentenceStandsUnderItsTitle`)
-- **Each part stands alone.** A section exists when it has a window, a dot or the sentence; its
+- **Each part stands alone.** Imported readings alone are enough to open the window on its pages
+  instead of the whole-report empty state; the recap and Hard blocks keep their own. A section
+  exists when it has a window, a dot or the sentence; its
   factual sentence and each chart appear only when they have something in them. A percent above
   100 is drawn at the 100 line and written as read; a huge one is written short (`1e+30%`). (tests
-  `HistoryExperiencePastLimitsTests.testEachSectionStandsAlone`, `testDrawingStopsAtOneHundred`,
+  `HistoryExperiencePastLimitsTests.testEachSectionStandsAlone`,
+  `testImportedReadingsAloneOpenTheWindow`, `testDrawingStopsAtOneHundred`,
   `DisplayFormatterTests.testHugePercentsAreWrittenSafely`)
 
 ## Explore usage

@@ -446,8 +446,10 @@ early sign under What it feeds is Part B's. The rules each import follows are un
   its rows and its done mark (`past_limits_done_<tool>`) are written in one transaction, so there
   is never a half import and a retry starts clean. A crash, a quit, a cancel, a failed lookup
   or a failed write writes nothing and is not an attempt; the next launch tries again. A cancel
-  is checked as the write begins and again just before it commits, so a quit that arrives while
-  the write waits for the database still writes nothing.
+  is checked as the write begins, every thousand readings and rows, around the sort and again
+  just before it commits, so a quit that arrives while the write waits for the database or works
+  through a large import still writes nothing, and the quit's own event is written inside its
+  two seconds. On quit the cancel is set before that event is queued.
 - **One range for every try.** Before the first try its start is stored
   (`past_limits_started_<tool>`); every retry imports after *start − 90 days*, up to *start*. If
   it cannot be read or stored, nothing runs.
@@ -1035,5 +1037,7 @@ Part B1, the imports:
   `DiagnosticsBundleTests.testThePastReadingsTravelInTheExtendedCopyOnly`,
   `PastLimitHistoryTests`, `HistoryReportReaderTests.testPastReadingsChangeOnlyPastLimits`,
   `HistoryExperiencePastLimitsTests`, `HistoryExperienceQuotaTests.testLinksUseOwnWindowsOnly`,
+  `HistoryViewModelNavigationTests.testARecapLinkPinsAnOwnWindowNotAPastOne`,
+  `PastLimitImportTests.testALargeImportChecksForAQuitAsItGoes`,
   `HistoryViewModelSelectionTests.testADotSelectsNothing`,
   `DisplayFormatterTests.testHugePercentsAreWrittenSafely`.
