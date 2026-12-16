@@ -35,7 +35,7 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         XCTAssertEqual(page.conclusion, "3 recorded blocks · last \(Fmt.monthDay(d14)).",
                        "the stop on usage credits is a row, not a block in the count")
         XCTAssertEqual(page.consequence?.label, "Known consequence")
-        XCTAssertEqual(page.consequence?.figure, "about 1h 26m")
+        XCTAssertEqual(page.consequence?.figure, "closed about 1h 26m")
         XCTAssertEqual(page.consequence?.caption, "Length known for 1 of 3 blocks.")
         XCTAssertEqual(page.rows.map(\.row.label), [
             "\(Fmt.monthDay(d14)) · 5-hour · \(Fmt.clock(d14))",
@@ -83,7 +83,7 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         let new = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 2, hour: 10),
                                                 length: .known(seconds: 1_800))])
         let page = pages([claude([old, new])]).hardBlocks
-        XCTAssertEqual(page.consequence?.figure, "about 30m",
+        XCTAssertEqual(page.consequence?.figure, "closed about 30m",
                        "a lockout and an observed length are never added")
         XCTAssertEqual(page.consequence?.caption, "Length known for 1 of 2 blocks.")
 
@@ -95,7 +95,7 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         let two = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 3, hour: 9),
                                                 length: .known(seconds: 7_200))])
         let all = pages([claude([new, two])]).hardBlocks
-        XCTAssertEqual(all.consequence?.figure, "about 2h 30m")
+        XCTAssertEqual(all.consequence?.figure, "closed about 2h 30m")
         XCTAssertEqual(all.consequence?.caption,
                        "Length known for all 2 blocks. Longest 2h on "
                        + "\(Fmt.monthDay(HXFix.at(daysBack: 3, hour: 9))).")
@@ -143,7 +143,7 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
                                                   length: .stillClosed)])
         let lone = pages([claude([going])]).hardBlocks.consequence
         XCTAssertEqual(lone?.figure, "Still closed")
-        XCTAssertEqual(lone?.caption, "Its length is known once access returns.")
+        XCTAssertEqual(lone?.caption, "Its length is not known yet.")
 
         let unknown = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 3, hour: 9),
                                                     length: .unknown)])
@@ -159,7 +159,7 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         let known = HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 3, hour: 9),
                                                   length: .known(seconds: 1_800))])
         let some = pages([claude([known, going])]).hardBlocks.consequence
-        XCTAssertEqual(some?.figure, "about 30m")
+        XCTAssertEqual(some?.figure, "closed about 30m")
         XCTAssertEqual(some?.caption, "Length known for 1 of 2 blocks.")
     }
 

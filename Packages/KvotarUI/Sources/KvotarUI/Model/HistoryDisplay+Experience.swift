@@ -688,7 +688,7 @@ extension HistoryDisplay {
                 return HistoryExperience.Stat(
                     label: knownConsequenceLabel, figure: stillClosedFigure,
                     caption: blocks.count == 1
-                        ? "Its length is known once access returns."
+                        ? "Its length is not known yet."
                         : "No length is known yet.")
             }
             return HistoryExperience.Stat(label: knownConsequenceLabel, figure: "Unknown",
@@ -709,7 +709,7 @@ extension HistoryDisplay {
             caption += " Longest \(Fmt.span(seconds: seconds)) on \(Fmt.monthDay(longest.firedAt))."
         }
         return HistoryExperience.Stat(label: knownConsequenceLabel,
-                                      figure: "about \(Fmt.span(seconds: total))",
+                                      figure: "closed about \(Fmt.span(seconds: total))",
                                       caption: caption)
     }
 

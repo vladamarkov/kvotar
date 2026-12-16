@@ -843,10 +843,10 @@ counts stops. (tests `HistoryStopRecordTests`)
   With one block: `The reset was recovered.` or `Unknown` with `The reset could not be
   recovered.` No card without blocks. These are the texts while the period holds only old rows.
   **Once it holds a recorded stop,** the card sums observed lengths only (ruled 2026-12-15):
-  `about 1h 26m` with `Length known for 1 of 3 blocks.`, `Length known for all 3 blocks.`, or with
+  `closed about 1h 26m` with `Length known for 1 of 3 blocks.`, `Length known for all 3 blocks.`, or with
   one block `Its length is known.`; then `Longest 2h on Dec 14.` when more than one is known; none
   known: `Unknown` with `No length is known.`, except while the latest counted block is still
-  closed: `Still closed` with `Its length is known once access returns.` (several blocks: `No
+  closed: `Still closed` with `Its length is not known yet.` (several blocks: `No
   length is known yet.`; coordinator's wording, 2026-12-16). An old row and a block still closed
   count as not known, and a lockout is never added to a length. Which kind of time the card uses
   comes from the whole slice: a stop that continued on usage credits throughout switches it,

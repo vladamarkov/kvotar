@@ -212,10 +212,10 @@ final class HistoryExperienceSnapshots: XCTestCase {
 
         // The stop record (docs/spec/stops-and-plan-check.md): the plan's picture of four rows,
         // in both appearances, and a first poll that was already a block, before any summary.
-        // Drawn in the fixtures' own zone, UTC, so a row's clock and its dot's hour agree.
+        // Drawn in the fixtures' own zone, UTC, so a row's clock and its dot's hour agree. Only
+        // the stop pictures: the zone is put back right after the last of them.
         let zone = NSTimeZone.default
         NSTimeZone.default = TimeZone(identifier: "UTC") ?? zone
-        defer { NSTimeZone.default = zone }
         let record = HXFix.experience([
             HXFix.tool(.claude, limitBlocks: HXFix.recordBlocks,
                        watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
@@ -229,6 +229,8 @@ final class HistoryExperienceSnapshots: XCTestCase {
              name: "fixture-hardblocks-record-860-dark", dir: dir)
         snap(record, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
              name: "fixture-hardblocks-record-560-light", dir: dir)
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             dark: true, name: "fixture-hardblocks-record-560-dark", dir: dir)
         let firstPoll = HXFix.now.addingTimeInterval(-600)
         let firstPollBlock = HXFix.experience([
             HXFix.tool(.claude, sessions: 0, totalTokens: 0, modelTotals: [], modelValues: [],
@@ -255,6 +257,10 @@ final class HistoryExperienceSnapshots: XCTestCase {
              name: "fixture-hardblocks-going-on-860-light", dir: dir)
         snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), height: 900, dark: true,
              name: "fixture-hardblocks-going-on-860-dark", dir: dir)
+        snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             name: "fixture-hardblocks-going-on-560-light", dir: dir)
+        snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             dark: true, name: "fixture-hardblocks-going-on-560-dark", dir: dir)
 
         // One block that closed access twice in one hour, with its chart.
         let twice = HXFix.experience([
@@ -314,6 +320,7 @@ final class HistoryExperienceSnapshots: XCTestCase {
              name: "fixture-recap-recorded-block-860-light", dir: dir)
         snap(recapWeek, mode: .weeklyRecap, provider: .tool(.claude), height: 900, dark: true,
              name: "fixture-recap-recorded-block-860-dark", dir: dir)
+        NSTimeZone.default = zone
 
         // A fresh install has no poll evidence and cannot get any back — the quota mode says so
         // rather than drawing an empty axis.
