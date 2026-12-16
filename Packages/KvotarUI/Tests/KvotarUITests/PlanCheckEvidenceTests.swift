@@ -537,4 +537,26 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (sent, _) = try read(sent: .init(currency: "USD", exponent: 2))
         XCTAssertEqual(PlanCheckDisplay.Parts(result: sent, context: context).risesSentence?.hasPrefix("It went up by $10"), true)
     }
+
+    /// The amount's date, its day number and its month come from the cycle's calendar: the same
+    /// in Los Angeles as in Berlin.
+    func testTheCycleCalendarWherever() throws {
+        let previous = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "America/Los_Angeles")!
+        defer { NSTimeZone.default = previous }
+        let fixture = try XCTUnwrap(F.fixture("request-amount", table: PlanCheckTestTable.load()))
+        let amount = try XCTUnwrap(fixture.panel.request?.facts.amount)
+        XCTAssertEqual(amount.basis, "From 2,000 credits on Jan 25, day 25 of 31. Actual use may differ.")
+        XCTAssertTrue(amount.estimate?.hasPrefix("At January’s pace") == true, amount.estimate ?? "")
+    }
+
+    /// The live monthly balance is shown for ten minutes: the window reads again when it stops
+    /// being live, not an hour later.
+    func testTheLiveBalanceSetsTheDeadline() throws {
+        let fixture = try XCTUnwrap(F.fixture("monthly-company", table: PlanCheckTestTable.load()))
+        let meter = try XCTUnwrap(fixture.result.evidence.monthlyMeter)
+        XCTAssertTrue(fixture.panel.sentences.contains { $0.hasSuffix("left this month.") }, fixture.panel.sentences.description)
+        XCTAssertEqual(fixture.result.recheckAt,
+                       Date(timeIntervalSince1970: TimeInterval(meter.at + PlanCheckRules.liveCreditSeconds + 1)))
+    }
 }

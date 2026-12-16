@@ -799,6 +799,14 @@ public enum PlanCheckDisplay {
         // MARK: Formatting
 
         func day(_ t: Int) -> String { Fmt.monthDay(Date(timeIntervalSince1970: TimeInterval(t))) }
+        /// A day of a monthly cycle, in the cycle's own calendar (UTC): `Jan 25`, beside `day 25`.
+        func cycleDay(_ t: Int) -> String {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone(identifier: "UTC")
+            f.dateFormat = "MMM d"
+            return f.string(from: Date(timeIntervalSince1970: TimeInterval(t)))
+        }
         func dateTime(_ t: Int) -> String {
             let date = Date(timeIntervalSince1970: TimeInterval(t))
             return "\(Fmt.monthDay(date)), \(Fmt.clock(date))"
@@ -872,9 +880,12 @@ public enum PlanCheckDisplay {
     /// Floors round down, never to nearest: 120.6 reads 120.
     static func floorPercent(_ value: Double) -> String { "\(Int(value.rounded(.down)))" }
 
+    /// A monthly cycle's month, in the calendar the cycle is counted in (UTC), so its name and
+    /// its day numbers agree wherever the Mac is.
     static func monthName(_ t: Int) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "MMMM"
         return f.string(from: Date(timeIntervalSince1970: TimeInterval(t)))
     }

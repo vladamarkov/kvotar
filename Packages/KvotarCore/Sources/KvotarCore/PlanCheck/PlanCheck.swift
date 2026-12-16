@@ -855,6 +855,9 @@ public enum PlanCheck {
             if let figure = monthly.creditsThisMonth {
                 times.append(figure.at + PlanCheckRules.liveCreditSeconds + 1)
             }
+            // The monthly meter's balance is shown while it is live, with or without a spend
+            // suggestion: look again when it stops being live.
+            if let meter = monthlyMeter { times.append(meter.at + PlanCheckRules.liveCreditSeconds + 1) }
             if let pending = record.pending { times.append(pending.since + PlanCheckRules.settleSeconds) }
             if let first = record.firstOwnReading { times.append(first + PlanCheckRules.settleSeconds) }
             let next = times.filter { $0 > now }.min() ?? now + 3_600
