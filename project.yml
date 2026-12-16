@@ -92,6 +92,8 @@ targets:
       - path: App/PollCoordinator.swift
       # The order of the quit write, run against a real store by the past-limit import tests.
       - path: App/QuitEventWrite.swift
+      # The Plan check's reads: when they run, and that a hidden window asks for none.
+      - path: App/PlanCheckRefresher.swift
       - path: AppTests
     dependencies:
       - package: KvotarCore

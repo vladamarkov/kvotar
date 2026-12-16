@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The plan check saves a choice only once the launch has ended any extended-diagnostics
     /// permission given under an older consent text (docs/spec/diagnostics.md).
     private var planCheckChoicesMaySave = false
+    /// The Plan check window and the one owner of its reads.
+    private var planCheckWindow: PlanCheckWindowController?
+    private var planCheckRefresher: PlanCheckRefresher?
     /// The quota window (REV-99 §2.1, STEP_204) — the popover's content in an `NSWindow`, so the
     /// app is findable when macOS hides the status item. One instance, created on first open.
     private var quotaWindow: QuotaWindowController?
@@ -619,6 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             surfacePresenter?.closeActiveSurface()
             historyWindow?.show(destination: destination)
         }
+        setUpPlanCheck(coordinator: coordinator)
         // Wake-from-sleep → force an immediate re-poll. A suspended `Task.sleep` otherwise leaves
         // the popover on the pre-sleep snapshot (stale % / expired countdown after a mid-sleep
         // window reset) until the next scheduled poll. Delivered on the main queue; the coordinator
@@ -627,6 +631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.coordinator?.wakeRefresh()
+                self?.planCheckRefresher?.wake()
                 self?.recordLifecycle(.wake)
                 self?.refreshNotificationAuthorization()
             }
@@ -1170,4 +1175,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+}
+
+
+// MARK: - Plan check
+
+extension AppDelegate {
+    private struct PlanCheckUnavailable: Error {}
+
+    /// The Plan check (docs/spec/stops-and-plan-check.md): the table is read once here; a read runs
+    /// at utility priority off the main actor, which only builds strings. A choice is saved only
+    /// for the account still live, and only once the launch has settled the consent receipt.
+    fileprivate func setUpPlanCheck(coordinator: PollCoordinator) {
+        let table = PlanTable.load()
+        let store = self.store
+        let reader = store.map { PlanCheckReader(store: $0, table: table) }
+        let refresher = PlanCheckRefresher()
+        // One full read of 93 days (about 6,700 runs, three model limits, 2,000 past readings)
+        // measured 0.23 s in a release build, over the 100 ms line: reads after poll writes wait
+        // for one a minute for each tool, the last one always made.
+        refresher.throttlePollReads = true
+        let viewModel = PlanCheckViewModel(
+            tools: Tool.allCases.filter { coordinator.liveAccount[$0] != nil },
+            load: { tool, account in
+                guard let reader, let store else { throw PlanCheckUnavailable() }
+                return try await Task.detached(priority: .utility) {
+                    let result = try await reader.read(tool: tool, account: account)
+                    let email = ((try? await store.knownAccounts(tool: tool)) ?? [])
+                        .first { $0.key == account }?.email
+                    return .panel(PlanCheckDisplay.panel(result, context: .init(
+                        email: email, identified: !account.isUnidentified, table: table,
+                        now: result.asOf)))
+                }.value
+            },
+            save: { [weak self, weak coordinator] tool, account, choice in
+                let allowed = await MainActor.run {
+                    self?.planCheckChoicesMaySave == true && coordinator?.liveAccount[tool] == account
+                }
+                guard allowed, let reader else { throw PlanCheckUnavailable() }
+                try await reader.save(choice, tool: tool, account: account)
+            },
+            copy: { text in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            })
+        refresher.attach(viewModel)
+        let window = PlanCheckWindowController(viewModel: viewModel, refresher: refresher)
+        refresher.isVisible = { [weak window] in window?.isVisible == true }
+        for tool in Tool.allCases {
+            if let account = coordinator.liveAccount[tool] { viewModel.accountChanged(tool, to: account) }
+        }
+        coordinator.onPlanCheckAccountChanged = { [weak refresher, weak viewModel, weak coordinator] tool, account in
+            viewModel?.setTools(Tool.allCases.filter { coordinator?.liveAccount[$0] != nil || $0 == tool })
+            refresher?.accountChanged(tool, to: account)
+        }
+        coordinator.onPlanCheckRunWritten = { [weak refresher] tool in refresher?.runWritten(tool) }
+        coordinator.onPlanCheckPastReadings = { [weak refresher] tool in refresher?.choicesChanged(tool) }
+        planCheckRefresher = refresher
+        planCheckWindow = window
+    }
+
+    /// Opens the Plan check on `tool`, closing the active quota surface first.
+    func openPlanCheck(tool: Tool?) {
+        surfacePresenter?.closeActiveSurface()
+        planCheckWindow?.show(tool: tool)
+    }
 }

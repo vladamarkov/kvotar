@@ -227,6 +227,12 @@ final class PollCoordinator {
     /// History window drops what it shows and an open one reloads: what it reads and marks
     /// depends on the live account.
     var onAccountActivated: (() -> Void)?
+    /// The Plan check's own hooks, on the main actor and never awaited: the live account changed
+    /// (called in the step that raises `activation[tool]`, before any suspension), a poll
+    /// committed a reading run, and a past-readings import finished.
+    var onPlanCheckAccountChanged: ((Tool, AccountKey?) -> Void)?
+    var onPlanCheckRunWritten: ((Tool) -> Void)?
+    var onPlanCheckPastReadings: ((Tool) -> Void)?
     /// Called on the main actor after past sessions got their accounts, so an open History
     /// window reloads for the same account; what it shows stays until the load lands.
     var onSessionOwnersAssigned: (() -> Void)?
@@ -705,6 +711,7 @@ final class PollCoordinator {
                 // the tool: the new generation drops one still in flight, and one already shown
                 // is taken away, so the launch read below is the first that counts.
                 activation[tool, default: 0] += 1
+                onPlanCheckAccountChanged?(tool, account)
                 if tool == .codex { historyRevocation?.revoke() }
                 viewModel.applyDailyReport(tool: tool, .loading, now: clock())
             }
@@ -2126,6 +2133,7 @@ final class PollCoordinator {
                                                         lastLocalActivityAt: nil, now: writtenAt)
                 // The store's own pointer decides whether this was a switch: it wrote the event.
                 if written.change != .none { change = written.change }
+                if written.runWritten { onPlanCheckRunWritten?(tool) }
             } catch {
                 Logger.warning("Account switch not written — previous account stays live",
                                component: .pollEngine, metadata: ["tool": tool.rawValue])
@@ -2145,6 +2153,7 @@ final class PollCoordinator {
         liveAccount[tool] = incoming
         liveIsFirstAccount[tool] = lookup
         activation[tool, default: 0] += 1
+        onPlanCheckAccountChanged?(tool, incoming)
         if tool == .codex { historyRevocation?.revoke() }
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
@@ -2388,8 +2397,10 @@ final class PollCoordinator {
             // account pointer.
             if let store, arrival == nil {
                 beginPollWrite(tool)
-                readingWritten = (try? await store.writePoll(
-                    snapshot: snapshot, lastLocalActivityAt: localActivityAt, now: now)) != nil
+                let written = try? await store.writePoll(
+                    snapshot: snapshot, lastLocalActivityAt: localActivityAt, now: now)
+                readingWritten = written != nil
+                if written?.runWritten == true { onPlanCheckRunWritten?(tool) }
             }
             if tool == .claude, readingWritten, let owner = snapshot.accountKey {
                 startClaudePastLimitImport(owner: owner)
@@ -2848,6 +2859,7 @@ final class PollCoordinator {
                 metadata["rows"] = "\(rows)"
                 Logger.info("Codex past limit import done", component: .codexLocalAdapter,
                             metadata: metadata)
+                onPlanCheckPastReadings?(.codex)
             case .tryAgain:
                 notDone("files_unreadable", metadata)
             case .cancelled:
@@ -2932,6 +2944,7 @@ final class PollCoordinator {
                 metadata["duration_s"] = Self.seconds(since: begun)
                 Logger.info("Claude past limit import done", component: .pollEngine,
                             metadata: metadata)
+                onPlanCheckPastReadings?(.claude)
             case .ownerChanged:
                 notDone(PastLimitReadFailure.ownerChanged.rawValue)
             case .cancelled:
