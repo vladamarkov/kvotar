@@ -53,6 +53,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     private let fetcher: HTTPFetcher
     /// Local email fallback file (`~/.claude.json`). Overridable for tests.
     private let localConfigURL: URL
+    /// The Claude desktop app's file of past limit readings (`ClaudePastLimits`).
+    private let pastLimitsURL: URL
 
     private var currentHealth: AdapterHealth = .unknown
 
@@ -71,6 +73,10 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         /// The profile's plan fields as sent, with the time that profile was read. A profile
         /// reused from memory keeps its time; nil when the profile refused the token.
         let profilePlan: PlanReading?
+        /// The organization of the same profile, held in memory only, to tell which of the
+        /// Claude desktop app's past readings are this account's. Nil when the profile refused
+        /// the token.
+        var organization: UUID? = nil
     }
     /// One entry, for the last token whose owner was settled; a new token has none until its
     /// profile is read. Memory only: never stored, never logged.
@@ -137,11 +143,14 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         fetcher: HTTPFetcher,
         sourceResolver: ClaudeSourceResolver? = nil,
         localConfigURL: URL? = nil,
+        pastLimitsURL: URL? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.sourceResolver = sourceResolver
         self.tokenProvider = tokenProvider
         self.fetcher = fetcher
+        self.pastLimitsURL = pastLimitsURL ?? ClaudeAppDetector().supportURL
+            .appendingPathComponent(ClaudePastLimits.fileName)
         self.localConfigURL = localConfigURL
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".claude.json")
@@ -891,7 +900,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
                 token: token, owner: owner,
                 email: AccountKey.usableId(profile.account.email) ?? localConfigEmail(for: owner),
                 planType: Self.planType(from: profile),
-                profilePlan: Self.planReading(from: profile, readAt: readAt))
+                profilePlan: Self.planReading(from: profile, readAt: readAt),
+                organization: profile.organization?.uuid.flatMap(UUID.init(uuidString:)))
         }
         cachedOrgId = profile.organization?.uuid
         cachedIsEnterprise = Self.isEnterprise(profile)
@@ -1268,5 +1278,34 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
         return plain.date(from: string)
+    }
+}
+
+// MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "Past limit readings")
+
+extension ClaudeAccountAdapter: PastLimitSource {
+
+    /// The Claude desktop app's past readings of `expected`, when it is still the account this
+    /// adapter's token proved. The file's organizations are compared here, with the organization
+    /// of the same profile, which is in memory already; none of them leaves this call. The file
+    /// is read through `ClaudeAppDetector.readBoundedFile`: no link is followed and no more than
+    /// 8 MB is read.
+    public func pastLimitReadings(expected: AccountKey) async -> PastLimitFileRead {
+        guard let identity = tokenIdentity, identity.owner == expected,
+              let organization = identity.organization else {
+            return .notRead(.ownerChanged)
+        }
+        let data: Data
+        do {
+            data = try ClaudeAppDetector.readBoundedFile(pastLimitsURL,
+                                                         cap: ClaudePastLimits.byteCap)
+        } catch ClaudeAppDetector.ReadError.absent {
+            return .absent
+        } catch ClaudeAppDetector.ReadError.changed {
+            return .notRead(.changedDuringRead)
+        } catch {
+            return .notRead(.unreadable)
+        }
+        return ClaudePastLimits.readings(in: data, organization: organization, account: expected)
     }
 }

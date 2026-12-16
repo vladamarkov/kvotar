@@ -44,6 +44,13 @@ final class PollCoordinator {
     /// untouched); also injected into `AttributionEngine` as protocols.
     private let claudeLocal: ClaudeLocalAdapter
     private let codexLocal: CodexLocalAdapter
+    /// The Claude desktop app's file of past limit readings, reached through the Claude adapter;
+    /// nil when the adapter has none (tests give a fake).
+    private let pastLimitSource: (any PastLimitSource)?
+    /// Whether this launch has tried the Claude import: it is tried at most once per launch.
+    private var claudePastLimitsTried = false
+    /// The Claude import in flight, for tests to wait on.
+    private var claudePastLimitTask: Task<Void, Never>?
     /// Derives the popover's local-session / surface / est-value / tok-min data from the local JSONL
     /// streams (Step 22). Nil only when there is no store to persist/query against.
     private let attribution: AttributionEngine?
@@ -322,8 +329,10 @@ final class PollCoordinator {
          codex: any AccountAdapter,
          codexRPC: CodexRPCClient,
          claudeLocal: ClaudeLocalAdapter,
-         codexLocal: CodexLocalAdapter) {
+         codexLocal: CodexLocalAdapter,
+         pastLimitSource: (any PastLimitSource)? = nil) {
         self.viewModel = viewModel
+        self.pastLimitSource = pastLimitSource ?? (claude as? any PastLimitSource)
         self.store = store
         self.forecast = ForecastEngine()
         self.offMachine = OffMachineEstimator(store: store)
@@ -2268,11 +2277,14 @@ final class PollCoordinator {
             var arrival: SQLiteStore.PollWrite.Change?
             // The poll time this reading was written with, when an arrival wrote it.
             var arrivalWrittenAt: Date?
+            // Whether this reading reached the database, by either write.
+            var readingWritten = false
             if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
                 let activated = try await activateAccount(tool: tool, incoming: incoming,
                                                           snapshot: snapshot)
                 arrival = activated.change
                 arrivalWrittenAt = activated.writtenAt
+                readingWritten = store != nil
             } else if let account = snapshot.accountKey, liveIsFirstAccount[tool] == nil {
                 await lookUpFirstAccountAgain(tool: tool, account: account)
             }
@@ -2366,8 +2378,11 @@ final class PollCoordinator {
             // account pointer.
             if let store, arrival == nil {
                 beginPollWrite(tool)
-                try? await store.writePoll(snapshot: snapshot,
-                                           lastLocalActivityAt: localActivityAt, now: now)
+                readingWritten = (try? await store.writePoll(
+                    snapshot: snapshot, lastLocalActivityAt: localActivityAt, now: now)) != nil
+            }
+            if tool == .claude, readingWritten, let owner = snapshot.accountKey {
+                startClaudePastLimitImport(owner: owner)
             }
             // §11.5 shadow (STEP_190): rebuild the tables when this poll's window is not the one
             // they were built under (launch, then once per rollover), then compute this
@@ -2813,6 +2828,86 @@ final class PollCoordinator {
                 Logger.info("Codex past limit import done", component: .codexLocalAdapter,
                             metadata: metadata)
             case .alreadyDone, .ownerChanged:
+                return
+            }
+        } catch {
+            metadata["error"] = SQLiteStore.errorKindForLog(error)
+            notDone("write_failed", metadata)
+        }
+    }
+
+    /// Starts the one-time import of the Claude desktop app's past readings after a Claude reading
+    /// that proved its owner was written, once per launch, until it is done.
+    private func startClaudePastLimitImport(owner: AccountKey) {
+        guard !owner.isUnidentified, !claudePastLimitsTried, pastLimitSource != nil else { return }
+        claudePastLimitsTried = true
+        claudePastLimitTask = Task(priority: .utility) { [weak self] in
+            await self?.runClaudePastLimitImport(expected: owner)
+        }
+        tasks.append(claudePastLimitTask!)
+    }
+
+    /// Waits for this launch's Claude import, if one started.
+    func waitForClaudePastLimitImportForTesting() async {
+        await claudePastLimitTask?.value
+    }
+
+    /// The one-time import of the Claude desktop app's past readings for `expected`, the live,
+    /// proven account. Its start is stored the first time and fixes the range, as for Codex. A file
+    /// read to its end, or no file, finishes it; a file that could not be read, changed during
+    /// the read, is not JSON or has an unknown version, an owner that changed, or a failed write
+    /// leaves it for the next launch. The write checks that `expected` is still the live account.
+    func runClaudePastLimitImport(expected: AccountKey) async {
+        guard let store, let pastLimitSource else { return }
+        let source = PastLimitReading.Source.claudeApp
+        func notDone(_ reason: String, _ extra: [String: String] = [:]) {
+            Logger.info("Claude past limit import not done", component: .pollEngine,
+                        metadata: extra.merging(["reason": reason]) { current, _ in current })
+        }
+        let start: Int
+        do {
+            guard try await store.readSetting(key: SQLiteStore.pastLimitsDoneKey(source)) == nil
+            else { return }
+            if let stored = try await store.readSetting(
+                key: SQLiteStore.pastLimitsStartedKey(source)) {
+                guard let seconds = Int(stored) else { return notDone("start_unreadable") }
+                start = seconds
+            } else {
+                start = Int(clock().timeIntervalSince1970)
+                try await store.writeSetting(key: SQLiteStore.pastLimitsStartedKey(source),
+                                             value: String(start))
+            }
+        } catch {
+            return notDone("settings_failed")
+        }
+        let readings: [PastLimitReading]
+        var metadata: [String: String] = [:]
+        switch await pastLimitSource.pastLimitReadings(expected: expected) {
+        case .absent:
+            readings = []
+            metadata["file"] = "absent"
+        case .read(let found):
+            readings = found
+            metadata["file"] = "read"
+            metadata["readings"] = "\(found.count)"
+        case .notRead(let failure):
+            return notDone(failure.rawValue)
+        }
+        do {
+            let result = try await store.importPastLimitReadings(.init(
+                source: source, start: start,
+                candidates: readings.map {
+                    .init(sessionId: nil, headerAccount: expected, reading: $0)
+                },
+                expectedLiveAccount: expected))
+            switch result {
+            case .written(let rows):
+                metadata["rows"] = "\(rows)"
+                Logger.info("Claude past limit import done", component: .pollEngine,
+                            metadata: metadata)
+            case .ownerChanged:
+                notDone(PastLimitReadFailure.ownerChanged.rawValue, metadata)
+            case .alreadyDone:
                 return
             }
         } catch {

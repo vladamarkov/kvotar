@@ -8,6 +8,25 @@ final class ClaudeAppPresenceTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
+
+    /// A missing file or folder is told apart from a file that cannot be read: the import of past
+    /// limit readings finishes on the one and tries again on the other.
+    func testABoundedReadTellsAbsentApart() throws {
+        func error(_ url: URL) -> ClaudeAppDetector.ReadError? {
+            do { _ = try ClaudeAppDetector.readBoundedFile(url, cap: 16); return nil }
+            catch { return error as? ClaudeAppDetector.ReadError }
+        }
+        let file = root.appendingPathComponent("file.json")
+        XCTAssertEqual(error(file), .absent)
+        XCTAssertEqual(error(root.appendingPathComponent("missing/file.json")), .absent)
+        try Data(count: 17).write(to: file)
+        XCTAssertEqual(error(file), .unavailable, "over the cap")
+        try Data(count: 3).write(to: file)
+        XCTAssertNil(error(file))
+        let link = root.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertEqual(error(link), .unavailable)
+    }
     private var app: URL { root.appendingPathComponent("Claude.app") }
     private var support: URL { root.appendingPathComponent("Claude") }
     private func seed() throws {

@@ -99,3 +99,28 @@ public struct PastLimitReading: Sendable, Hashable, Comparable {
         }
     }
 }
+/// A source of past limit readings that belongs to a proven account (the Claude desktop app's
+/// file). The coordinator reaches it through this protocol, so tests give it a fake.
+public protocol PastLimitSource: Sendable {
+    /// The readings of `expected`, when it is still the live, proven account of the source.
+    func pastLimitReadings(expected: AccountKey) async -> PastLimitFileRead
+}
+
+/// How reading a past-limit file ended.
+public enum PastLimitFileRead: Sendable, Equatable {
+    /// Read to its end: the readings of the expected account, possibly none.
+    case read([PastLimitReading])
+    /// There is no file, or no folder.
+    case absent
+    /// Not read this time; a later launch tries again.
+    case notRead(PastLimitReadFailure)
+}
+
+/// Why a past-limit file was not read: a fixed kind, never a parser, file or system text.
+public enum PastLimitReadFailure: String, Sendable, Equatable {
+    case unreadable = "unreadable"
+    case changedDuringRead = "changed_during_read"
+    case notJSON = "not_json"
+    case unknownVersion = "unknown_version"
+    case ownerChanged = "owner_changed"
+}

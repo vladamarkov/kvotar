@@ -298,3 +298,218 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
         XCTAssertTrue(watchedRows.isEmpty, "watched time imports nothing")
     }
 }
+
+/// The one-time import of the Claude desktop app's past readings at the coordinator: it waits for
+/// a Claude reading that proved its owner and was written, runs once per launch, and finishes only
+/// on a file read to its end or no file. The file is a fake source.
+@MainActor
+final class ClaudePastLimitImportCoordinatorTests: XCTestCase {
+
+    private actor ScriptedAdapter: AccountAdapter {
+        private var script: [QuotaSnapshot] = []
+        func enqueue(_ snapshot: QuotaSnapshot) { script.append(snapshot) }
+        func fetchQuotaSnapshot() async throws -> QuotaSnapshot {
+            guard !script.isEmpty else { throw AccountAdapterError.setupRequired }
+            return script.removeFirst()
+        }
+        var health: AdapterHealth { get async { .healthy } }
+        func credentialChanged() async -> Bool { false }
+        var claudeAppConnection: ClaudeAppConnection? { nil }
+        func connectClaudeApp() async {}
+    }
+
+    private final class SilentPresenter: NotificationPresenter, @unchecked Sendable {
+        func present(_ decision: NotificationDecision) async {}
+    }
+
+    /// Answers with a scripted state, and records whom it was asked for. `beforeAnswer` runs
+    /// first, so a test can change the live account while the file is being read.
+    private actor FakeSource: PastLimitSource {
+        var answer: PastLimitFileRead = .read([])
+        private(set) var asked: [AccountKey] = []
+        var beforeAnswer: (@Sendable () async -> Void)?
+        func set(_ answer: PastLimitFileRead) { self.answer = answer }
+        func set(beforeAnswer: @escaping @Sendable () async -> Void) { self.beforeAnswer = beforeAnswer }
+        func pastLimitReadings(expected: AccountKey) async -> PastLimitFileRead {
+            asked.append(expected)
+            await beforeAnswer?()
+            return answer
+        }
+    }
+
+    private var directory: URL!
+    private var store: SQLiteStore!
+    private var claude: ScriptedAdapter!
+    private var source: FakeSource!
+    private var coordinator: PollCoordinator!
+
+    private let alice = AccountKey(rawValue: "claude:synthetic-alice")
+    private let bob = AccountKey(rawValue: "claude:synthetic-bob")
+    private let start = Int(Date().timeIntervalSince1970)
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-claude-past-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        store = try SQLiteStore(path: directory.appendingPathComponent("kvotar.sqlite").path)
+        claude = ScriptedAdapter()
+        source = FakeSource()
+        coordinator = makeCoordinator()
+    }
+
+    override func tearDown() async throws {
+        await SyntheticDatabaseTeardown.finish(coordinator: coordinator, store: store,
+                                               directory: directory)
+        coordinator = nil
+        store = nil
+    }
+
+    private func makeCoordinator() -> PollCoordinator {
+        PollCoordinator(
+            viewModel: AppViewModel(), store: store, notificationPresenter: SilentPresenter(),
+            claude: claude, codex: ScriptedAdapter(), codexRPC: CodexRPCClient(),
+            claudeLocal: ClaudeLocalAdapter(root: directory.appendingPathComponent("claude")),
+            codexLocal: CodexLocalAdapter(
+                roots: [directory.appendingPathComponent("codex")],
+                metadataReader: CodexSQLiteMetadataReader(
+                    statePath: directory.appendingPathComponent("state.sqlite"),
+                    goalsPath: directory.appendingPathComponent("goals.sqlite"))),
+            pastLimitSource: source)
+    }
+
+    private func reading(_ account: AccountKey?) -> QuotaSnapshot {
+        QuotaSnapshot(tool: .claude, primaryUsedPct: 12, primaryResetsAt: Date().addingTimeInterval(3_600),
+                      primaryWindowSeconds: 18_000, secondaryUsedPct: 30,
+                      secondaryResetsAt: Date().addingTimeInterval(4 * 86_400),
+                      rateLimitReached: false, accountKey: account)
+    }
+
+    private func poll(_ account: AccountKey?) async {
+        await claude.enqueue(reading(account))
+        _ = await coordinator.pollOnceForTesting(tool: .claude)
+        await coordinator.waitForClaudePastLimitImportForTesting()
+    }
+
+    private func sample(_ at: Int) -> PastLimitReading {
+        PastLimitReading(tool: .claude, source: .claudeApp, account: nil, readAt: at,
+                         slot: .secondary, usedPct: 44, windowSeconds: 604_800)
+    }
+
+    private func done() async throws -> String? {
+        try await store.readSetting(key: "past_limits_done_claude")
+    }
+
+    func testClaudeWaitsForAProvenOwner() async throws {
+        await poll(nil)
+        await poll(.unidentified)
+        let none = await source.asked
+        XCTAssertTrue(none.isEmpty)
+        await source.set(.read([sample(start - 86_400)]))
+        await poll(alice)
+        let asked = await source.asked
+        XCTAssertEqual(asked, [alice])
+        let rows = try await store.readPastLimitReadings(tool: .claude, account: alice)
+        XCTAssertEqual(rows.map(\.readAt), [start - 86_400])
+        let finished = try await done()
+        XCTAssertNotNil(finished)
+    }
+
+    func testClaudeWaitsForAWrittenPoll() async throws {
+        // A first launch proves Alice; her file cannot be read, so the import is not done.
+        await source.set(.notRead(.unreadable))
+        await poll(alice)
+        try await refusePolls(true)
+
+        // A new launch that restores Alice: her ordinary poll write fails.
+        source = FakeSource()
+        coordinator = makeCoordinator()
+        await coordinator.restoreForTesting()
+        await poll(alice)
+        // Another new launch with nothing restored: her arrival write fails.
+        coordinator = makeCoordinator()
+        await poll(alice)
+        let notAsked = await source.asked
+        XCTAssertTrue(notAsked.isEmpty)
+
+        try await refusePolls(false)
+        await poll(alice)
+        let asked = await source.asked
+        XCTAssertEqual(asked, [alice])
+        let finished = try await done()
+        XCTAssertNotNil(finished)
+    }
+
+    private func refusePolls(_ refuse: Bool) async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: refuse ? """
+                    CREATE TRIGGER refuse_poll BEFORE INSERT ON poll_snapshots
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """ : "DROP TRIGGER refuse_poll")
+            }
+        }
+    }
+
+    func testOncePerLaunch() async throws {
+        await source.set(.notRead(.unreadable))
+        await poll(alice)
+        await poll(alice)
+        let asked = await source.asked
+        XCTAssertEqual(asked, [alice], "tried once in this launch")
+        let notFinished = try await done()
+        XCTAssertNil(notFinished)
+    }
+
+    func testAnOwnerChangeWritesNothing() async throws {
+        await source.set(.notRead(.unreadable))
+        await poll(bob)
+        source = FakeSource()
+        coordinator = makeCoordinator()
+        // Alice's reading is written; while her file is read, Bob becomes the live account.
+        let store = store!
+        await source.set(.read([sample(start - 86_400)]))
+        await source.set(beforeAnswer: {
+            try? await store.writePoll(snapshot: QuotaSnapshot(
+                tool: .claude, primaryUsedPct: 1, primaryResetsAt: nil,
+                primaryWindowSeconds: 18_000, secondaryUsedPct: nil, secondaryResetsAt: nil,
+                rateLimitReached: false, accountKey: AccountKey(rawValue: "claude:synthetic-bob")))
+        })
+        await poll(alice)
+        let asked = await source.asked
+        XCTAssertEqual(asked, [alice])
+        let rows = try await store.readPastLimitReadings(tool: .claude, account: alice)
+        XCTAssertTrue(rows.isEmpty)
+        let notFinished = try await done()
+        XCTAssertNil(notFinished)
+    }
+
+    func testEachFileStateAndWhetherItIsDone() async throws {
+        let states: [(PastLimitFileRead, Bool)] = [
+            (.notRead(.unreadable), false), (.notRead(.changedDuringRead), false),
+            (.notRead(.notJSON), false), (.notRead(.unknownVersion), false),
+            (.notRead(.ownerChanged), false),
+            (.read([sample(start + 86_400)]), true),
+        ]
+        for (state, finishes) in states {
+            // Each state at a new launch.
+            coordinator = makeCoordinator()
+            await source.set(state)
+            await poll(alice)
+            let finished = try await done()
+            XCTAssertEqual(finished != nil, finishes, "\(state)")
+        }
+        let asked = await source.asked
+        XCTAssertEqual(asked.count, states.count)
+        let rows = try await store.readPastLimitReadings(tool: .claude, account: alice)
+        XCTAssertTrue(rows.isEmpty, "a sample after the start is not imported")
+    }
+
+    func testNoFileFinishes() async throws {
+        await source.set(.absent)
+        await poll(alice)
+        let finished = try await done()
+        XCTAssertNotNil(finished)
+        let rows = try await store.readPastLimitReadings(tool: .claude, account: alice)
+        XCTAssertTrue(rows.isEmpty)
+    }
+}

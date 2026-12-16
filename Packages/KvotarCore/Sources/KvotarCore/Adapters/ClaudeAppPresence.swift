@@ -122,16 +122,25 @@ public struct ClaudeAppDetector: Sendable {
         return .init(.present, files: files, capped: capped)
     }
 
-    public enum ReadError: Error { case unavailable }
+    public enum ReadError: Error {
+        /// Not read: denied, a link, not a regular file, over the cap, or a failed read.
+        case unavailable
+        /// The file, or its folder, is not there.
+        case absent
+        /// The file changed while it was read.
+        case changed
+    }
 
     /// Opens the final component without following a symlink and caps allocation before reading.
     /// The caller checks its fixed parent directory; no user-supplied paths are accepted in production.
+    /// A missing file or folder throws `absent`, and a file that changed during the read `changed`,
+    /// apart from every other failure.
     public static func readBoundedFile(_ url: URL, cap: Int) throws -> Data {
         let parent = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-        guard parent >= 0 else { throw ReadError.unavailable }
+        guard parent >= 0 else { throw errno == ENOENT ? ReadError.absent : ReadError.unavailable }
         defer { close(parent) }
         let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { throw ReadError.unavailable }
+        guard fd >= 0 else { throw errno == ENOENT ? ReadError.absent : ReadError.unavailable }
         defer { close(fd) }
         var before = stat()
         guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
@@ -142,10 +151,10 @@ public struct ClaudeAppDetector: Sendable {
             Darwin.read(fd, bytes.baseAddress, count)
         }
         var after = stat()
-        guard readCount == count, fstat(fd, &after) == 0,
-              before.st_size == after.st_size,
+        guard readCount == count, fstat(fd, &after) == 0 else { throw ReadError.unavailable }
+        guard before.st_size == after.st_size,
               before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else { throw ReadError.unavailable }
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else { throw ReadError.changed }
         return data
     }
 }
