@@ -142,6 +142,17 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
         XCTAssertEqual(second, first, "a done import does not run again")
     }
 
+    /// A written import tells an open History, once; a done import tells nothing.
+    func testAWrittenImportRefreshesHistory() async throws {
+        var told: [Tool] = []
+        coordinator.onPastReadingsImported = { told.append($0) }
+        try session("rollout-a", [limitLine(at: start - 86_400)])
+        await coordinator.runCodexPastLimitImport()
+        XCTAssertEqual(told, [.codex])
+        await coordinator.runCodexPastLimitImport()
+        XCTAssertEqual(told, [.codex])
+    }
+
     func testNoStoredStartNoRun() async throws {
         try session("rollout-a", [limitLine(at: start - 86_400)])
         try await refuseSetting(startKey, true)

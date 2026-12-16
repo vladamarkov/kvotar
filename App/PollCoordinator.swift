@@ -238,6 +238,9 @@ final class PollCoordinator {
     /// Called on the main actor after past sessions got their accounts, so an open History
     /// window reloads for the same account; what it shows stays until the load lands.
     var onSessionOwnersAssigned: (() -> Void)?
+    /// Called on the main actor after a past-readings import wrote its rows, so an open History
+    /// window shows the weeks the Plan check now reads.
+    var onPastReadingsImported: ((Tool) -> Void)?
 
     /// The switch could not be written, so it did not happen: the previous account stays live
     /// and the poll counts as failed. The next poll tries again.
@@ -2862,6 +2865,7 @@ final class PollCoordinator {
                 Logger.info("Codex past limit import done", component: .codexLocalAdapter,
                             metadata: metadata)
                 onPlanCheckPastReadings?(.codex)
+                onPastReadingsImported?(.codex)
             case .tryAgain:
                 notDone("files_unreadable", metadata)
             case .cancelled:
@@ -2947,6 +2951,7 @@ final class PollCoordinator {
                 Logger.info("Claude past limit import done", component: .pollEngine,
                             metadata: metadata)
                 onPlanCheckPastReadings?(.claude)
+                onPastReadingsImported?(.claude)
             case .ownerChanged:
                 notDone(PastLimitReadFailure.ownerChanged.rawValue)
             case .cancelled:

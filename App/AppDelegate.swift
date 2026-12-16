@@ -611,6 +611,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
             historyWindow?.refreshIfOpen()
         }
+        // The imported weeks are read by the Plan check at once: an open History shows them too.
+        coordinator.onPastReadingsImported = { [weak historyWindow] _ in
+            historyWindow?.refreshIfOpen()
+        }
         // A pass that starts holding local reads takes the window's content away, as an account
         // change does; the load that follows waits for the pass.
         coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in

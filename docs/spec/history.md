@@ -113,7 +113,9 @@ which exist only from the day Kvotar started watching.
   returns nothing, the window stays empty until a later load returns a report. Mode, provider and
   selections are the reader's place and stay. An open window loads again; a closed one loads at
   its next open. It also loads again when the one-time session-owner
-  pass finishes ([local usage](local-usage.md#sessions-by-account)). (`HistoryWindowController.accountChanged`;
+  pass finishes ([local usage](local-usage.md#sessions-by-account)), and when a past-readings
+  import wrote its rows, which the Plan check reads at once
+  ([stops and plan check](stops-and-plan-check.md)). (`HistoryWindowController.accountChanged`;
   tests `HistoryViewModelReloadAfterChangeTests.testAccountChangeClearsTheExperienceAndANilLoadKeepsNothing`,
   `testAccountChangeWhileClosedClearsWithoutLoading`, `testSameAccountRefreshNeverBlanks`,
   `testAsResultReadyAsBClearsNeverReappears`,
