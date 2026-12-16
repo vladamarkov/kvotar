@@ -365,7 +365,7 @@ figure for the month, not a sum Kvotar makes.
 ## Past limit readings
 
 **Built (Part B1): both imports, their table, and what History shows of them.** The plan check's
-early sign under What it feeds is Part B's. The rules each import follows are under
+early look under What it feeds is Part B's. The rules each import follows are under
 [How an import runs](#how-an-import-runs).
 
 ### What is imported from Codex
@@ -407,7 +407,8 @@ early sign under What it feeds is Part B's. The rules each import follows are un
 
 - **Explore quota shows past readings for the time before watching began** (built;
   [History](history.md#past-limit-readings)), so a new install shows earlier windows, and they
-  will give the plan check its [early sign](#the-first-weeks-and-thin-records). Kvotar's own
+  join Kvotar's own older readings in the plan check's
+  [early look](#the-first-weeks-and-thin-records). Kvotar's own
   windows never change: a past reading joins one only where the fold would have joined it, and
   the rest are folded into past windows of their own. A window from Codex's logs is marked
   `From Codex's own records` wherever its detail shows.
@@ -416,7 +417,7 @@ early sign under What it feeds is Part B's. The rules each import follows are un
   window is drawn from what was read and is marked partly seen by the fold's existing rule; no
   reading is invented between two sessions.
 - **A past run-out is shown, not recorded as a stop.** A past window that reached 100 % is a
-  run-out in Explore quota and in the plan check's early sign. It gets no row in the stop record,
+  run-out in Explore quota and in the plan check's early look. It gets no row in the stop record,
   because Kvotar was not there.
 
 ### What is imported from the Claude desktop app
@@ -694,9 +695,10 @@ stopping you`.
 - **The weeks that held, and the weeks rule 4 calls watched, are chosen as the conclusion chooses
   them:** a Claude week still open takes a place once marked, and a possible mark in it withholds a
   claim even when it takes none. Each must be seven full days on the counted plan.
-- **Imported past readings enter no calculation:** no peak, sum, mark, rescue, coverage or
-  eligibility, also in a week that spans the day Kvotar was installed. They give only the
-  [early sign](#the-first-weeks-and-thin-records).
+- **Older readings enter no calculation:** no peak, sum, mark, rescue, coverage or eligibility,
+  also in a week that spans the day Kvotar was installed. Imported past readings, and Kvotar's own
+  readings from before the account's first run, give only the
+  [early look](#the-first-weeks-and-thin-records).
 - **Kvotar's own notifications are not evidence.** Whether one fired depends on switches, caps
   and pace rules ([notifications](notifications.md)).
 
@@ -757,7 +759,7 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
 | 5 | One model's own weekly limit ran out in 2 or more of the last 4 weeks | `Your <Model> weekly limit keeps running out.` |
 | 6 | Blocked now, and the next scheduled reset is more than a day away or not known | `<The limit> is blocking new requests.` Held by a credit limit, or by no named limit: `New requests are blocked.` |
 | 7 | The developer answered `A few times` or `Often` | `This plan is tight for you.` |
-| 8 | Fewer than two watched weeks | `It’s too early to judge your plan.` Where Kvotar has run for two weeks or more: `There are too few readings to judge your plan.` |
+| 8 | Fewer than two watched weeks | `It’s too early to judge your plan.` Where Kvotar has run for two weeks or more: `There are too few readings to judge your plan.` Where older readings show the weekly limit at 100 % in 2 or more of the last 4 weeks: `Early look: your weekly limit may run out often.` ([below](#the-first-weeks-and-thin-records)) |
 | 9 | A monthly limit was reached in two months in a row but rises on a schedule | `Your monthly limit rises on a schedule.` |
 | 10 | Exactly one stop, finished, an hour or longer or of unknown length | `One long interruption in the last 30 days.` or `One interruption of unknown length.` |
 | 11 | [Room to spare](#room-to-spare) | `You have room to spare on this plan.` On a company seat: `You have a lot of room on this seat.` With no smaller plan: `This plan fits.` |
@@ -823,14 +825,56 @@ stretch without fresh readings has an unknown length. A limit with no reset says
   them.
 - **Rules 9 to 16 wait for two watched weeks.** Until then rule 8 applies, also to a long-running
   install with too few readings.
-- **Past readings may give one early sign** under rule 8: `Two earlier Codex weeks reached 100%.
-  Past readings can’t tell us whether you were blocked.` No suggestion and no popover line come
-  from them.
-- **Counting the early sign, proposed for Part B step 2.** One rule for both tools, on the stored
-  readings, not on windows or points: go through the account's 7-day limit readings at 100 % or
-  more in time order, and count one only when it is more than 7 days after the last one counted.
-  Days 0, 6 and 12 are two. A week is 7 days wide, so two counted readings cannot share one. For
-  Claude the words say `At least two earlier Claude weeks reached 100%.`
+- **Rule 8 dates Kvotar's checking, never the readings:** `Kvotar started checking coverage on
+  Dec 16.`, the account's first run's day. Older readings may go back further.
+- **Older readings may give an early look** under rule 8. Built (Part B, step 5):
+  `PlanCheck/EarlyLook.swift`. One principle: when anything about the owner or the plan is unclear,
+  there is no early look and rule 8's own text stays.
+
+  | State | Heading | Sentences |
+  |---|---|---|
+  | 2 or more of the last 4 weeks at 100 % | `Early look: your weekly limit may run out often.` | `It reached 100% in 3 of the last 4 weeks.` `This is based on older readings, so it may change.` |
+  | The same, with the block box above | The same heading | `It reached 100% in 3 of the last 4 weeks, going by older readings.` |
+  | One such week, none, or anything unclear | Rule 8's | Rule 8's. The older readings are not mentioned |
+
+  The number is the count, 2 to 4. An early look has no chart, suggestion, request, price or
+  popover line, and never says the person was blocked. The question about work stays.
+  `Why this conclusion?` shows, in this order: the rule `An early look needs a weekly limit at
+  100% in 2 or more of the last 4 weeks.`; `To say this plan fits, Kvotar needs two weeks that pass
+  the coverage check.` and `Kvotar started checking coverage on Dec 16.` in place of rule 8's two
+  sentences; one row for each week counted, newest first, dated by its run-out (`Dec 12 · Weekly`,
+  `100% used · older reading`, or `100% used` where only a new reading shows it); the coverage
+  total, labelled `New readings only:` (`New readings in the last 4 completed weeks:` when a week
+  still open takes a place); and notes only where they apply to a counted week: always `Older
+  readings can’t show whether you were blocked, and don’t show every plan change.`, for Kvotar's
+  own older rows `Some readings are from before this version of Kvotar.`, for rows with no account
+  `Some are from before Kvotar told accounts apart. They are counted as this account’s.`, and for
+  imports their source note, the Claude desktop app's `matched by organization only`.
+- **The early look's count.** First a clean current reading: the latest run has the account's
+  weekly limit, its hour is not disputed, the plan is identified and no change is open or
+  contested, and the account is identified. Older readings are the account's own weekly limit,
+  taken before its first run and at most 42 days old: from `quota_series` the primary if 7 days
+  wide, else the secondary if 7 days wide (a Claude secondary with no width is the weekly limit; a
+  Codex one is left out), and from `past_limit_readings` the account's own 7-day limit. A reading
+  taken after its own window's known reset is dropped first; one with no reset is kept. The older
+  readings and the new points, in time order, give run-outs by `LimitWeeks.Series.runOuts`; two
+  whose known resets are within 60 seconds are one. A run-out belongs to the week of the normal
+  rules in which it began. A Claude week still open takes a place if the normal rules marked it or
+  an older reading shows it ran out; then the latest closed weeks, up to four. Two or more must
+  have run out, and at least one only by an older reading: new readings alone never give one.
+- **Whose rows.** Rows with this account's key count. Rows with no account count only when this
+  account adopted them, they are from before the adoption time, and no other account key is known
+  for the tool (in `known_accounts`, as a stored session's owner, or in the imports; the fixed
+  `unidentified` key counts as another). Plan events with no account follow the same conditions.
+- **Whose plan.** A run-out counts only if it is later than the last time a different plan word
+  was read for the account, back to the same 42 days: `poll_snapshots` and `history_rollups` by
+  their last poll, both sides of `plan_changed` events, and the plan word on imported Codex
+  readings. No word now (`known_accounts.plan_type`) means no early look. A word can only rule a
+  week out. A settled change in the runs (plan, tier, seat or limits) also cuts off everything
+  before it.
+- **When it ends:** at two watched weeks, at a match of rules 1 to 7, when the owner or plan
+  becomes unclear, or when the older weeks leave the last four. Nothing is stored, and older rows
+  are read only by a full read, while the first run is under 42 days old, in the same transaction.
 
 ### The question about work
 
@@ -1133,6 +1177,10 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
 | OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); it is not proven equal to the week's final percent used | Kept out of the plan check until a fixture proves it equal |
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
+| Two Claude app readings at 100 % over a week apart, with none between | They count as one run-out | Accepted: it only withholds an early look |
+| A Claude week that filled while no 5-hour window was running | It may be missing from the older rows | Accepted: it only withholds an early look |
+| Sources that trade plan names | Two names read in turn in the last 42 days rule the older weeks out | Accepted: no early look |
+| A plan change inside one name | Older data can't show one, such as Max to Ultra, and the Claude app's readings carry no plan | Accepted: the note under `Why this conclusion?` says older readings don't show every plan change |
 | Max and Ultra can't be told apart | Their fields match both rows; one `rate_limit_tier` value is confirmed, for Max | With that tier the account is Max, at its list price, and Ultra is offered at the difference. Any other tier, or none, stays Max or Ultra: neither is the account's own price, and Ultra is offered only if on Max, unpriced. If the tier stops being sent and the person then moves to Ultra, the name stays Max until a tier is read |
 | A reset in the last minute before the deadline | An early reset needs its first reading more than 60 seconds before the old deadline, the tolerance resets share; a real one with 30 seconds left reads as the window ending on time | Accepted: the margin errs towards no rescue |
 | A profile that contradicts later credentials | A Claude profile votes only in the hour its answer came back, so `neither Pro nor Max` disputes that hour and not the credential's later hours | Accepted: the profile is read again when it is fetched again |
@@ -1213,12 +1261,15 @@ Part B, step 2, the rules (Core, no screen):
   (`StopReader.Closing.closedProvenUntil`), the line's key, when to look again;
   `PlanCheck+Suggestion.swift`: the one action, the comparison and the request.
 - `PlanCheck/PlanCheckState.swift`, `Storage/SQLiteStore+PlanCheck.swift`: what the developer said,
-  how each part ends, the sensitive `plan_check.` setting; `PlanCheck/PlanCheckReader.swift`: one
-  account in one transaction, the early sign from past readings.
+  how each part ends, the sensitive `plan_check.` setting, and for a full read the early look's
+  older rows and plan words (`olderEvidence`); `PlanCheck/PlanCheckReader.swift`: one account in
+  one transaction. `PlanCheck/EarlyLook.swift`: the early look behind rule 8.
 - Tests: `PlanOnRecordTests`, `LimitWeeksTests`, `MonthlyRecordTests`, `PlanCheckTests` (each rule
   matching and just missing), `PlanCheckCollisionTests`, `PlanCheckSuggestionTests`,
-  `PlanCheckStateTests`, `PlanCheckReaderTests` (the early sign, one account, a failed read, the
-  cost of a full read).
+  `PlanCheckStateTests`, `PlanCheckReaderTests` (one account, a failed read, the cost of a full
+  read), `EarlyLookTests`, `EarlyLookStoreTests` (whose rows, whose plan, widths, an answer saved
+  when the older tables can't be read), `PlanOnRecordTierTests`; in KvotarUI
+  `PlanCheckEarlyLookDisplayTests` (the words, and nothing else moved by older readings).
 
 Part A1:
 

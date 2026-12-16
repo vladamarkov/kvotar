@@ -255,6 +255,10 @@ it at launch ([notifications](notifications.md)).
   History is not empty on the day of the update). Those rows are shown as the account's own,
   with no mark. Only the History window uses it ([History](history.md)). When the owner cannot be
   read, History reads no quota row at all.
+- *Early look*: the plan check's early look also reads the rows with no account, under stricter
+  conditions: only for the adopting account, only rows from before the adoption time, and only
+  while no other account key is known for the tool, the unidentified one included
+  ([plan check](stops-and-plan-check.md#the-first-weeks-and-thin-records)).
 
 (`SQLiteStore+Accounts.swift`, `SQLiteStore+HistoryOwner.swift`; tests
 `testExactOwnerReadsNeverReturnNullRows`, `testHistoryReadersGivenAnOwnerReturnOnlyItsRows`,

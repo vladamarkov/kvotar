@@ -8,7 +8,8 @@ the line of their change.
 - A new Plan check window looks at your own readings for each tool and gives one conclusion, such as
   "Your 5-hour limit keeps running out", with the readings and the rule behind it and at most one
   suggestion. If your company pays, it writes a request you can copy. It never says a plan would be
-  enough, and it sends nothing.
+  enough, and it sends nothing. In the first weeks, older readings can give an early look when the
+  weekly limit reached 100% in two or more of the last four weeks.
 - An extended diagnostics file can now include your Plan check choices, and Kvotar asks once before
   it saves one.
 - Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period
