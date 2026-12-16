@@ -669,3 +669,45 @@ final class PlanCheckModelLimitTests: XCTestCase {
         XCTAssertTrue(panel.sentences.contains { $0.hasPrefix("It reached 100% on ") }, panel.sentences.description)
     }
 }
+
+/// Bounds say no more than the readings prove.
+final class PlanCheckBoundTests: XCTestCase {
+    typealias F = PlanCheckFixtures
+    typealias L = F.L
+
+    private func parts(_ r: F.Recorder) throws -> PlanCheckDisplay.Parts {
+        let table = try PlanCheckTestTable.load()
+        return PlanCheckDisplay.Parts(result: r.evaluate(table: table),
+                                      context: .init(email: nil, identified: true, planBadge: nil, table: table,
+                                                     now: F.base + F.end))
+    }
+
+    /// A recorded high of 24.9 % is at most 25 % used, never at most 24 %.
+    func testAnUpperBoundRoundsUp() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        r.history(weekly: { _ in 24.9 })
+        let lines = try parts(r).eachLimitsHighest
+        XCTAssertTrue(lines.contains("Weekly limit: at most 25% used."), lines.description)
+    }
+
+    /// 94 % with 48 hours to go, then reset with six hours to go: the day to go belongs to the
+    /// earlier reading, not to the reset.
+    func testMoreThanADayBelongsToItsReading() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let d = F.deadline(week: 1)
+        r.history(skip: { $0 > d - 50 * F.hour && $0 < d + F.hour })
+        r.write(r.codex(five: L(5, d - 43 * F.hour), weekly: L(94, d), at: d - 48 * F.hour), at: d - 48 * F.hour)
+        r.write(r.codex(five: L(5, d - F.hour), weekly: L(94, d), at: d - 6 * F.hour), at: d - 6 * F.hour)
+        r.write(r.codex(five: L(5, d - F.hour), weekly: L(0, d), at: d - 6 * F.hour + 2 * F.minute),
+                at: d - 6 * F.hour + 2 * F.minute)
+        let p = try parts(r)
+        let reset = try XCTUnwrap(p.evidence.weeks.earlyResets.first { $0.limit.isWeekly && $0.limit.isAccount })
+        XCTAssertEqual(reset.usedAt, 94)
+        let weekly = try XCTUnwrap(p.weekly)
+        let week = try XCTUnwrap(weekly.weeks.first { $0.week.start <= reset.at && reset.at < $0.week.end })
+        let sentence = p.tightSentence(week)
+        XCTAssertFalse(sentence.hasPrefix("The weekly limit was reset at"), sentence)
+    }
+}

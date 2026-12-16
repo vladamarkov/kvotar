@@ -443,9 +443,10 @@ public enum PlanCheckDisplay {
         }
 
         func tightSentence(_ week: LimitWeeks.LimitWeek) -> String {
+            // The reset's own deadline: the reading at that percent had more than a day to go.
             if let reset = evidence.weeks.earlyResets.first(where: {
                 $0.limit.isAccount && $0.limit.isWeekly && $0.at >= week.week.start && $0.at < week.week.end
-                    && $0.usedAt >= PlanCheckRules.tightPercent
+                    && $0.usedAt >= PlanCheckRules.tightPercent && $0.oldDeadline - $0.before > 86_400
             }) {
                 return "The weekly limit was reset at \(floorPercent(reset.usedAt))% on \(day(reset.at)), with more than a day to go."
             }
@@ -684,7 +685,7 @@ public enum PlanCheckDisplay {
                 guard let top = limit.weeks.filter({ $0.week.end > start }).compactMap(\.highestUsable).max()
                 else { return nil }
                 let name = limitName(limit.id)
-                return "\(name.prefix(1).uppercased() + name.dropFirst()) limit: at most \(floorPercent(top))% used."
+                return "\(name.prefix(1).uppercased() + name.dropFirst()) limit: at most \(ceilPercent(top))% used."
             }
         }
 
@@ -900,6 +901,9 @@ public enum PlanCheckDisplay {
 
     /// Floors round down, never to nearest: 120.6 reads 120.
     static func floorPercent(_ value: Double) -> String { "\(Int(value.rounded(.down)))" }
+
+    /// An upper bound rounds up, so it stays a bound: 24.9 reads 25.
+    static func ceilPercent(_ value: Double) -> String { "\(Int(value.rounded(.up)))" }
 
     /// A monthly cycle's month, in the calendar the cycle is counted in (UTC), so its name and
     /// its day numbers agree wherever the Mac is.
