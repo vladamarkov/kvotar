@@ -42,7 +42,7 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(try PlanCheckTestTable.fixture("monthly-company").result.conclusion.rule, 2)
         XCTAssertEqual(try words("monthly-company"),
                        ["Your monthly limit keeps running out.", "It was reached in January and February.",
-                        "861 of 1,300 credits is left this month."])
+                        "861 of 1,300 credits are left this month."])
     }
 
     func testRule03() throws {
@@ -96,7 +96,7 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(try words("too-few"),
                        ["There are too few readings to judge your plan.",
                         "Kvotar needs two weeks of readings to tell whether this plan fits.",
-                        "0 of the last 4 weeks have enough readings."])
+                        "None of the last 4 weeks has enough readings."])
         // The early sign takes both places; the two sentences move to Why.
         let sign = try PlanCheckTestTable.fixture("early-sign").panel
         XCTAssertEqual(sign.sentences, ["At least two earlier Codex weeks reached 100%.",

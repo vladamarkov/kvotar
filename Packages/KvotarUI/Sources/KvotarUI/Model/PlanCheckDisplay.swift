@@ -247,7 +247,8 @@ public enum PlanCheckDisplay {
                 var s = ["Kvotar needs two weeks of readings to tell whether this plan fits."]
                 if tooFew {
                     let count = watchedInLastFour
-                    s.append("\(count) of the last 4 weeks \(count == 1 ? "has" : "have") enough readings.")
+                    s.append(count == 0 ? "None of the last 4 weeks has enough readings."
+                             : "\(count) of the last 4 weeks \(count == 1 ? "has" : "have") enough readings.")
                 } else if let first = result.plan.firstOwnReading {
                     s.append("Its readings of this account start on \(day(first)).")
                 }
@@ -383,7 +384,8 @@ public enum PlanCheckDisplay {
             else { return nil }
             let left = max(0, meter.cap - meter.used)
             let leftWords = meter.currency == nil ? Fmt.credits(left) : monthly(left, meter)
-            return "\(leftWords) of \(monthly(meter.cap, meter)) is left this month."
+            // Credits are counted, so they `are` left; an amount of money `is`.
+            return "\(leftWords) of \(monthly(meter.cap, meter)) \(meter.currency == nil ? "are" : "is") left this month."
         }
 
         var risesSentence: String? {

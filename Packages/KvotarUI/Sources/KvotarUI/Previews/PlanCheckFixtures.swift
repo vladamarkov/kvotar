@@ -251,7 +251,7 @@ public enum PlanCheckFixtures {
             var t: TimeInterval = 0
             let caps: (TimeInterval) -> Double = name == "schedule"
                 ? { $0 < feb1 ? 1_000 : $0 < mar1 ? 1_100 : 1_200 }
-                : name == "request-amount" ? { _ in 1_000 }
+                : name == "request-amount" ? { _ in 2_000 }
                 : { $0 < feb1 ? 1_000 : $0 < mar1 ? 1_100 : 1_300 }
             while t <= until {
                 let reset = t < feb1 ? feb1 : t < mar1 ? mar1 : apr1

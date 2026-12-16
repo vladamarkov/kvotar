@@ -378,7 +378,7 @@ extension PlanCheckDisplay {
             let paceText = figure(roundedDown(pace))
             return .init(
                 estimate: "At \(month)’s pace, a full month would be about \(paceText). Rounded up to \(figure(value)).",
-                basis: "From \(figure(roundedDown(Decimal(amount.basis.used)))) on \(p.day(amount.basis.readingAt)), day \(Int(amount.basis.elapsedDays.rounded(.down))) of \(Int(amount.basis.daysInMonth)). Actual use may differ.",
+                basis: "From \(figure(roundedDown(Decimal(amount.basis.used)))) on \(p.day(amount.basis.readingAt)), day \(Int(amount.basis.elapsedDays.rounded(.down)) + 1) of \(Int(amount.basis.daysInMonth)). Actual use may differ.",
                 suggested: value, use: "Use \(figure(value))",
                 currentLimit: Decimal(amount.currentLimit), currency: currency, noEstimate: nil,
                 tooLow: "Enter more than \(figure(Decimal(amount.currentLimit))).")

@@ -261,22 +261,40 @@ final class PlanCheckAmountTests: XCTestCase {
     func testTheEstimate() throws {
         let vm = try model("request-amount")
         let amount = try XCTUnwrap(vm.draftFacts?.amount)
-        XCTAssertEqual(amount.estimate, "At January’s pace, a full month would be about 1,291 credits. Rounded up to 1,300 credits.")
+        XCTAssertEqual(amount.estimate, "At January’s pace, a full month would be about 2,583 credits. Rounded up to 2,600 credits.")
+        // The day a person counts: Jan 25 is day 25, though 24 days and some hours had passed.
+        XCTAssertEqual(amount.basis, "From 2,000 credits on Jan 25, day 25 of 31. Actual use may differ.")
         vm.useSuggestedAmount()
         XCTAssertEqual(vm.message?.components(separatedBy: "\n").first,
-                       "Hi, could you raise the monthly limit on Codex to 1,300 credits?")
+                       "Hi, could you raise the monthly limit on Codex to 2,600 credits?")
+    }
+
+    /// A suggested amount is always above the limit the account has now, in every fixture.
+    func testASuggestedAmountIsAboveTheCurrentLimit() throws {
+        FixtureTimeZone.pin(self)
+        var seen = 0
+        for f in PlanCheckFixtures.all(table: try PlanCheckTestTable.load()) {
+            guard let amount = f.panel.request?.facts.amount, let suggested = amount.suggested else { continue }
+            seen += 1
+            XCTAssertGreaterThan(suggested, amount.currentLimit, f.name)
+        }
+        XCTAssertGreaterThan(seen, 0)
+        // monthly-company already has 1,300 credits and is offered no amount at that figure.
+        let company = try XCTUnwrap(PlanCheckFixtures.fixture("monthly-company", table: PlanCheckTestTable.load()))
+        XCTAssertNil(company.panel.request?.facts.amount?.suggested)
+        XCTAssertEqual(company.panel.request?.facts.amount?.currentLimit, 1_300)
     }
 
     func testATypedAmountMustBeAboveTheLimit() throws {
         let vm = try model("request-amount")
-        vm.editAmount("900")
+        vm.editAmount("1,900")
         vm.useTypedAmount()
-        XCTAssertNotNil(vm.amountError)
+        XCTAssertEqual(vm.amountError, "Enter more than 2,000 credits.")
         XCTAssertNil(vm.draft?.usedAmount)
-        vm.editAmount("1,500")
+        vm.editAmount("2,500")
         vm.useTypedAmount()
-        XCTAssertEqual(vm.draft?.usedAmount, 1_500)
-        vm.editAmount("1,600")
+        XCTAssertEqual(vm.draft?.usedAmount, 2_500)
+        vm.editAmount("2,600")
         XCTAssertNil(vm.draft?.usedAmount, "editing drops a used amount")
     }
 

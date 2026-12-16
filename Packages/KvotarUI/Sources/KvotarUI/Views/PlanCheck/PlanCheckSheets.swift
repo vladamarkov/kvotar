@@ -215,7 +215,8 @@ struct PlanCheckRequestSheet: View {
                         Text(basis).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let use = amount.use {
+                    // Once an amount is used, the field, `Use` and `Remove` are enough.
+                    if let use = amount.use, used == nil {
                         Button(use) { viewModel.useSuggestedAmount() }
                     }
                 } else if let none = amount.noEstimate {
