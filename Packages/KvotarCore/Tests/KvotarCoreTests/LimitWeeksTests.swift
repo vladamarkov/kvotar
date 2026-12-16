@@ -212,11 +212,25 @@ final class LimitWeeksTests: PlanCheckTestCase {
             at += 2 * hour
         }
         try await write(claude(weekly: L(0, reset + 7 * day), at: reset), at: reset)
-        let (_, found) = try await read(.claude, asOf: reset + hour)
+        var (_, found) = try await read(.claude, asOf: reset + hour)
         let week = try XCTUnwrap(found.limit(weekly)?.weeks.first { !$0.week.isOpen })
         XCTAssertEqual(week.week.end, time(reset))
         XCTAssertEqual(week.gaps.last?.seconds, Int(16 * hour))
         XCTAssertFalse(week.isWatched)
+
+        // The next week, read every 2 hours from the reset to its end, is watched: the 16 hours
+        // count once, against the week that ended.
+        at = reset + 2 * hour
+        while at <= reset + 7 * day {
+            let next = at < reset + 7 * day ? reset + 7 * day : reset + 14 * day
+            try await write(claude(weekly: L(at < reset + 7 * day ? 10 : 0, next), at: at), at: at)
+            at += 2 * hour
+        }
+        (_, found) = try await read(.claude, asOf: reset + 7 * day + hour)
+        let weeks = try XCTUnwrap(found.limit(weekly)?.weeks.filter { !$0.week.isOpen })
+        XCTAssertEqual(weeks[0].week.start, time(reset))
+        XCTAssertTrue(weeks[0].isWatched)
+        XCTAssertFalse(weeks[1].isWatched)
     }
 
     func testOneRunOutAcrossAnEdgeMarksOneWeek() async throws {

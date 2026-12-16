@@ -594,8 +594,9 @@ public struct LimitWeeks: Sendable, Equatable {
         func longGaps(week: Week, now: Int, early: [EarlyReset]) -> [Gap] {
             let end = min(week.end, now)
             var deadlines: [Int] = []
-            for reset in Set(points.compactMap(\.reset)).sorted()
-            where reset >= week.start && reset < end {
+            // A reset on the week's start ends the window before it: it is that week's end gap.
+        for reset in Set(points.compactMap(\.reset)).sorted()
+            where reset > week.start + StopReader.tolerance && reset < end {
                 if let last = deadlines.last, reset - last <= StopReader.tolerance { continue }
                 deadlines.append(reset)
             }

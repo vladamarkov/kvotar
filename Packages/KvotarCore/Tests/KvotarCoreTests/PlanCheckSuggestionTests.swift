@@ -237,6 +237,97 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.action, .none(nil))
     }
 
+    // MARK: Ordinary accounts
+
+    /// Nine weeks read every 4 hours, quiet and then with weekly hits just before days 45 and
+    /// 59: Plus, Pro with its own word beside the profile, Max by its flag, and a Team seat.
+    func testFourOrdinaryAccounts() async throws {
+        func ordinary(_ name: String, _ tool: Tool, credential: String?,
+                      profile: ((TimeInterval) -> PlanReading)?, hits: Bool) async throws -> PlanCheckResult {
+            let a = account("ordinary-\(name)-\(hits)", tool)
+            var t: TimeInterval = 0
+            while t <= end {
+                let snapshot = tool == .codex
+                    ? codex(five: L(5, t + 5 * hour), weekly: L(10, weeklyReset(t)), account: a, at: t)
+                    : claude(five: L(5, t + 5 * hour), weekly: L(10, weeklyReset(t)), profile: profile?(t),
+                             credential: credential, account: a, at: t)
+                try await write(snapshot, at: t)
+                t += 4 * hour
+            }
+            if hits {
+                for d in [45 * day, 59 * day] {
+                    var r = d - 30 * minute
+                    while r < d {
+                        let snapshot = tool == .codex
+                            ? codex(five: L(5, r + 5 * hour), weekly: L(100, d), account: a, at: r)
+                            : claude(five: L(5, r + 5 * hour), weekly: L(100, d), profile: profile?(r),
+                                     credential: credential, account: a, at: r)
+                        try await write(snapshot, at: r)
+                        r += 5 * minute
+                    }
+                }
+            }
+            return try await check(a, tool: tool)
+        }
+        let pro = { (t: TimeInterval) in self.profile(pro: true, max: false, organizationType: "personal", readAt: t) }
+        let max = { (t: TimeInterval) in self.profile(pro: false, max: true, readAt: t) }
+        let team = { (t: TimeInterval) in
+            self.profile(pro: false, max: false, organizationType: "claude_team", readAt: t)
+        }
+
+        // Quiet.
+        var found = try await ordinary("plus", .codex, credential: nil, profile: nil, hits: false)
+        XCTAssertEqual(found.conclusion, .roomToSpare(.toSpare))
+        XCTAssertEqual(try compare(found).options, [.smaller(plan("codex-go"), difference: 12), .keep(plan("codex-plus"))])
+        found = try await ordinary("pro", .claude, credential: "claude_pro_monthly", profile: pro, hits: false)
+        XCTAssertEqual(found.plan.rows.map(\.id), ["claude-pro"])
+        XCTAssertEqual(found.conclusion, .roomToSpare(.fits))
+        XCTAssertEqual(found.action, .none(nil))
+        found = try await ordinary("max", .claude, credential: nil, profile: max, hits: false)
+        XCTAssertEqual(found.conclusion.rule, 11)
+        XCTAssertEqual(found.action, .none(nil))
+        found = try await ordinary("team", .claude, credential: "team", profile: team, hits: false)
+        XCTAssertEqual(found.conclusion, .roomToSpare(.companySeat))
+        XCTAssertEqual(found.action, .none(nil))
+
+        // Two weekly hits.
+        found = try await ordinary("plus", .codex, credential: nil, profile: nil, hits: true)
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        XCTAssertEqual(try compare(found).options,
+                       [.larger(plan("codex-pro-100"), statedLarger: [], ifOn: nil), .credits, .keep(plan("codex-plus"))])
+        found = try await ordinary("pro", .claude, credential: "claude_pro_monthly", profile: pro, hits: true)
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        XCTAssertEqual(try compare(found).options,
+                       [.larger(plan("claude-max"), statedLarger: ["weekly"], ifOn: nil), .credits,
+                        .keep(plan("claude-pro"))])
+        found = try await ordinary("max", .claude, credential: nil, profile: max, hits: true)
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        XCTAssertEqual(try compare(found).options,
+                       [.larger(.init(rowID: "claude-ultra", price: nil, entered: nil), statedLarger: [],
+                                ifOn: "claude-max"),
+                        .credits, .keep(.init(rowID: nil, price: nil, entered: nil))])
+        found = try await ordinary("team", .claude, credential: "team", profile: team, hits: true)
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        XCTAssertEqual(found.action, .request(.init(
+            asks: [.largerSeat(rowID: "claude-team-premium", ifOnRowID: "claude-team-standard")],
+            amount: nil, noAmount: nil, assumedAlone: false)))
+    }
+
+    /// Pro read every 4 hours for nine weeks, the Mac asleep for the 16 hours before every other
+    /// reset and polling again at it: the weeks between are watched, and the check answers.
+    func testAMacAsleepBeforeEveryOtherReset() async throws {
+        let a = account("asleep", .claude)
+        try await history(.claude, to: end, plan: "pro", account: a, skip: { t in
+            (0...8).contains { k in
+                let reset = 3 * self.day + TimeInterval(k) * 7 * self.day
+                return k % 2 == 0 && t >= reset - 16 * self.hour && t < reset
+            }
+        })
+        let found = try await check(a, tool: .claude)
+        XCTAssertGreaterThanOrEqual(found.evidence.watchedWeeks.count, 2)
+        XCTAssertNotEqual(found.conclusion.rule, 8)
+    }
+
     // MARK: A company pays
 
     func testTheCompanyTable() async throws {
