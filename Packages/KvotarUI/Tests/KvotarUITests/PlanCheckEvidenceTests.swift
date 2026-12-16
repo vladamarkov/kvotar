@@ -414,9 +414,66 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let all = ([p.heading] + p.sentences + [p.blockBox?.sentence ?? ""]).joined(separator: " ")
         XCTAssertTrue(all.contains("The 5-hour limit’s scheduled reset is"), all)
         XCTAssertFalse(all.contains("weekly limit’s scheduled reset"), all)
-        for row in p.comparison?.options ?? [] where row.title == "Wait for the reset" {
-            XCTAssertTrue(row.lines.first?.hasPrefix("The 5-hour limit’s scheduled reset is") == true, row.lines.description)
+    }
+
+    /// The same block in a company request about the 5-hour limit: its reset line is the 5-hour
+    /// limit's, not the weekly's.
+    func testTheRequestNamesItsReset() throws {
+        let r = codex()
+        r.history()
+        for d in [50.0, 53, 56] { r.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
+        var t = end + hour
+        while t <= end + hour + 30 * minute {
+            r.write(r.codex(five: L(100, end + 6 * hour), weekly: L(100, end + 3 * hour), at: t), at: t)
+            t += 5 * minute
         }
+        let (result, p) = try panel(r, asOf: end + hour + 30 * minute, state: .init(payer: .init(.company, at: at)))
+        guard case .fiveHourKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        let resets = readings.filter { $0.contains("scheduled reset") }
+        XCTAssertEqual(resets.count, 1, readings.description)
+        XCTAssertTrue(resets.first?.hasPrefix("The 5-hour limit’s scheduled reset is") == true, readings.description)
+    }
+
+    /// A block now, with both limits full and the weekly's reset the later: the Wait row is there,
+    /// and names the limit whose reset ends the block, at the time it ends.
+    func testTheWaitRowNamesItsLimit() throws {
+        let r = codex()
+        r.history()
+        var t = end + hour
+        while t <= end + hour + 30 * minute {
+            r.write(r.codex(five: L(100, end + 5 * hour), weekly: L(100, end + 3 * day), at: t), at: t)
+            t += 5 * minute
+        }
+        let (result, p) = try panel(r, asOf: end + hour + 30 * minute)
+        guard case .blocking = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        XCTAssertTrue(result.block?.returnsWith?.isWeekly == true)
+        let rows = (p.comparison?.options ?? []).filter { $0.title == "Wait for the reset" }
+        XCTAssertEqual(rows.count, 1, p.comparison?.options.map(\.title).description ?? "no comparison")
+        XCTAssertEqual(rows.first?.lines.first?.hasPrefix("The weekly limit’s scheduled reset is"), true,
+                       rows.first?.lines.description ?? "")
+        XCTAssertFalse(rows.first?.lines.joined().contains("5-hour") ?? true)
+    }
+
+    /// Three 5-hour closings; on the last the weekly limit was full too, resetting later. The
+    /// request is about the 5-hour limit, so that day's line names it, not the weekly.
+    func testTheMatchingCauseIsNamed() throws {
+        let r = codex()
+        r.history()
+        for d in [50.0, 53] { r.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
+        let s = 56 * day + 9 * hour
+        var t = s
+        while t < s + 58 * minute {
+            r.write(r.codex(five: L(100, s + 58 * minute), weekly: L(100, s + 2 * day), at: t), at: t)
+            t += 5 * minute
+        }
+        r.write(r.codex(five: L(0, s + 59 * minute + 5 * hour), weekly: L(10, s + 9 * day), at: s + 59 * minute),
+                at: s + 59 * minute)
+        let (result, p) = try panel(r, state: .init(payer: .init(.company, at: at)))
+        guard case .fiveHourKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        XCTAssertFalse(readings.contains { $0.contains("weekly limit read 100%") }, readings.description)
+        XCTAssertEqual(readings.filter { $0.hasSuffix(": the 5-hour limit read 100%.") }.count, 3, readings.description)
     }
 
     /// A Team account whose weekly limit ran out in two weeks while work went on with credits.
@@ -536,6 +593,32 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertNil(PlanCheckDisplay.Parts(result: result, context: context).risesSentence)
         let (sent, _) = try read(sent: .init(currency: "USD", exponent: 2))
         XCTAssertEqual(PlanCheckDisplay.Parts(result: sent, context: context).risesSentence?.hasPrefix("It went up by $10"), true)
+    }
+
+    /// The cap went 5,000 → 6,000 → 7,000, with the units sent only from the last reading: the
+    /// rises were read without them, so no figure is given. Sent throughout, it is.
+    func testARiseNeedsItsUnitsAtBothEnds() throws {
+        func rises(sentFrom: TimeInterval) throws -> String? {
+            let r = claude()
+            var t: TimeInterval = 0
+            while t <= end {
+                let cap: Double = t < end - 20 * day ? 5_000 : t < end - 4 * hour ? 6_000 : 7_000
+                let monthly = MonthlyLimit(limitAmount: cap, usedAmount: 1_000, remainingPercent: 70,
+                                           resetsAt: F.base + end + 10 * day,
+                                           unit: .money(currency: "USD", exponent: 2))
+                r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(10, r.weeklyReset(t)), credential: "pro",
+                                 monthly: monthly, unitsSent: t >= sentFrom ? .init(currency: "USD", exponent: 2) : nil,
+                                 at: t), at: t)
+                t += 4 * hour
+            }
+            let (result, _) = try panel(r)
+            XCTAssertEqual(result.evidence.monthly.rises.count, 2)
+            let context = PlanCheckDisplay.Context(email: nil, identified: true, planBadge: nil, table: nil,
+                                                   now: F.base + end)
+            return PlanCheckDisplay.Parts(result: result, context: context).risesSentence
+        }
+        XCTAssertNil(try rises(sentFrom: end))
+        XCTAssertEqual(try rises(sentFrom: 0)?.hasPrefix("It went up by $10 on"), true)
     }
 
     /// The amount's date, its day number and its month come from the cycle's calendar: the same
@@ -709,5 +792,24 @@ final class PlanCheckBoundTests: XCTestCase {
         let week = try XCTUnwrap(weekly.weeks.first { $0.week.start <= reset.at && reset.at < $0.week.end })
         let sentence = p.tightSentence(week)
         XCTAssertFalse(sentence.hasPrefix("The weekly limit was reset at"), sentence)
+    }
+
+    /// The Mac asleep overnight: 94 % with 26 hours to go, next read at 0 % with six hours to go.
+    /// Only the first reading proves a day remained; the reset may have come later.
+    func testAGapDoesNotLendTheResetADay() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let d = F.deadline(week: 1)
+        r.history(skip: { $0 > d - 50 * F.hour && $0 < d + F.hour })
+        r.write(r.codex(five: L(5, d - 21 * F.hour), weekly: L(94, d), at: d - 26 * F.hour), at: d - 26 * F.hour)
+        r.write(r.codex(five: L(5, d - F.hour), weekly: L(0, d), at: d - 6 * F.hour), at: d - 6 * F.hour)
+        let p = try parts(r)
+        let reset = try XCTUnwrap(p.evidence.weeks.earlyResets.first { $0.limit.isWeekly && $0.limit.isAccount })
+        XCTAssertEqual(reset.usedAt, 94)
+        let weekly = try XCTUnwrap(p.weekly)
+        let week = try XCTUnwrap(weekly.weeks.first { $0.week.start <= reset.at && reset.at < $0.week.end })
+        let sentence = p.tightSentence(week)
+        XCTAssertFalse(sentence.contains("with more than a day to go") && sentence.hasPrefix("The weekly limit was reset at"),
+                       sentence)
     }
 }

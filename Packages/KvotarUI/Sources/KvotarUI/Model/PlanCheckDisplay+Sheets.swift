@@ -312,10 +312,12 @@ extension PlanCheckDisplay {
     static func readings(_ p: Parts) -> [String] {
         var lines: [(Int, String)] = []
         var fixed: [String] = []
-        func closingLines(_ closings: [StopReader.Closing]) {
+        /// `about` picks the limit this request is about from a closing's cause, before any other
+        /// full limit the row would name.
+        func closingLines(_ closings: [StopReader.Closing], about: (StopReader.Limit) -> Bool = { _ in false }) {
             for closing in closings where !closing.cause.isEmpty {
                 let t = p.dateTime(closing.startAt)
-                if let limit = closing.named {
+                if let limit = closing.cause.first(where: about) ?? closing.named {
                     lines.append((closing.startAt, "\(t): the \(stopLimitName(limit)) limit read 100%."))
                 }
                 if closing.alreadyUnderWay {
@@ -339,10 +341,10 @@ extension PlanCheckDisplay {
                 if let at = month.reachedAt { lines.append((at, "\(monthName(at)): the monthly limit was reached.")) }
             }
         case .weeklyKeepsRunningOut:
-            closingLines(p.weeklyClosings)
+            closingLines(p.weeklyClosings, about: \.isSevenDay)
             let start = p.weeklyRecent.last?.week.start ?? 0
             // Run-outs that went on with credits close nothing: their own first reading at 100%.
-            let closed = p.weeklyClosings.filter { $0.named != nil }.map(\.startAt)
+            let closed = p.weeklyClosings.map(\.startAt)
             for at in p.weekly?.runOuts ?? [] where at >= start
                 && !closed.contains(where: { abs($0 - at) <= Int(QuotaSnapshot.resetJitterTolerance) }) {
                 lines.append((at, "\(p.dateTime(at)): the weekly limit read 100%."))
@@ -352,7 +354,7 @@ extension PlanCheckDisplay {
                 lines.append((reset.at, "\(p.day(reset.at)): a saved reset was used."))
             }
         case .fiveHourKeepsRunningOut:
-            closingLines(p.fiveHourClosings)
+            closingLines(p.fiveHourClosings, about: \.isFiveHour)
         case .modelKeepsRunningOut(let model, _):
             for at in p.modelRunOutDates(model) {
                 lines.append((at, "\(p.dateTime(at)): the \(model) weekly limit read 100%."))

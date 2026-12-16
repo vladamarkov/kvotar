@@ -31,6 +31,10 @@ public struct MonthlyRecord: Sendable, Equatable {
         public let from: Double
         public let to: Double
         public var by: Double { to - from }
+        /// The units both readings sent as sent, where they are the same; nil otherwise (and on
+        /// Codex, whose monthly limit is in credits).
+        public var currency: String? = nil
+        public var exponent: Int? = nil
     }
 
     /// What an amount rests on: the month, the reading and the days.
@@ -158,7 +162,12 @@ public struct MonthlyRecord: Sendable, Equatable {
         // Rises of the limit, and whether they keep a schedule.
         var rises: [Rise] = []
         for (a, b) in zip(readings, readings.dropFirst()) {
-            if let from = a.cap, let to = b.cap, to > from { rises.append(Rise(at: b.at, from: from, to: to)) }
+            if let from = a.cap, let to = b.cap, to > from {
+                let same = a.units?.currency != nil && a.units?.exponent != nil
+                    && a.units?.currency == b.units?.currency && a.units?.exponent == b.units?.exponent
+                rises.append(Rise(at: b.at, from: from, to: to, currency: same ? a.units?.currency : nil,
+                                  exponent: same ? a.units?.exponent : nil))
+            }
         }
         let onSchedule = schedule(rises)
 

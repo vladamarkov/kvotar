@@ -393,9 +393,16 @@ public enum PlanCheckDisplay {
         var risesSentence: String? {
             let rises = evidence.monthly.rises
             guard let first = rises.first, rises.allSatisfy({ $0.by == first.by }) else { return nil }
-            // Without a meter the unit is known only for Codex, whose monthly limit is in credits.
-            guard let amount = evidence.monthlyMeter.map({ monthly(first.by, $0) })
-                    ?? (tool == .codex ? PlanCheckDisplay.credits(first.by) : nil) else { return nil }
+            // Codex's monthly limit is in credits. Claude's needs the same units, sent at both ends
+            // of every rise; otherwise no figure is given.
+            let amount: String
+            if tool == .codex {
+                amount = PlanCheckDisplay.credits(first.by)
+            } else {
+                guard let currency = first.currency, let exponent = first.exponent,
+                      rises.allSatisfy({ $0.currency == currency && $0.exponent == exponent }) else { return nil }
+                amount = money(Decimal(first.by / pow(10, Double(exponent))), currency: currency)
+            }
             return "It went up by \(amount) on \(joined(rises.map { day($0.at) }))."
         }
 
@@ -443,10 +450,11 @@ public enum PlanCheckDisplay {
         }
 
         func tightSentence(_ week: LimitWeeks.LimitWeek) -> String {
-            // The reset's own deadline: the reading at that percent had more than a day to go.
+            // The reset's own deadline: the readings on both sides of it had more than a day to go,
+            // so the reset itself did. Otherwise the earlier tight reading is what is proven.
             if let reset = evidence.weeks.earlyResets.first(where: {
                 $0.limit.isAccount && $0.limit.isWeekly && $0.at >= week.week.start && $0.at < week.week.end
-                    && $0.usedAt >= PlanCheckRules.tightPercent && $0.oldDeadline - $0.before > 86_400
+                    && $0.usedAt >= PlanCheckRules.tightPercent && $0.oldDeadline - $0.at > 86_400
             }) {
                 return "The weekly limit was reset at \(floorPercent(reset.usedAt))% on \(day(reset.at)), with more than a day to go."
             }
