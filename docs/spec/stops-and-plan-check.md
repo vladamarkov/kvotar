@@ -570,7 +570,9 @@ As built:
 - **The list of stops** under `Why this conclusion?` reads as in History, newest first, ten at a
   time. A block the rules leave out says why after its value: `earlier plan`, `plan unclear` (an
   hour whose answers named two plans) or `plan changing` (a change not yet settled).
-- **States with little to show:** `Reading local records…`; `No readings of Codex yet.`; a failed
+- **States with little to show:** `Reading local records…`; `No readings of Codex yet.`, also for
+  an account with no run yet (one restored from before the update, until its first poll is
+  written: older readings alone make no conclusion); a failed
   read keeps the last panel with `Couldn’t update just now. This is from 3:12 pm.` until its own
   time to look again passes, and is then history only (no block box, no suggestion, no copy); rule
   6 is never kept. With nothing to keep: `Kvotar couldn’t read its own records just now.` and `Try

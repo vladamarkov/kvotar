@@ -53,4 +53,26 @@ final class PlanCheckLoadingTests: XCTestCase {
             XCTAssertEqual(panel.identity.title, "Codex · \(name)", word)
         }
     }
+
+    /// An account with no run yet, its older readings stored before the update: no readings,
+    /// not a judgement with no coverage date. Its first run brings the panel.
+    func testNoRunYetIsNoReadings() async throws {
+        let store = try SQLiteStore(path: directory.appendingPathComponent("restored.sqlite").path)
+        let account = AccountKey.identified(tool: .codex, userId: "user-synthetic-0001",
+                                            workspaceId: "00000000-0000-4000-8000-0000000000a1")
+        let reader = PlanCheckReader(store: store, table: try shippedTable())
+        let before = try await PlanCheckLoading.panel(reader: reader, store: store, table: reader.table,
+                                                      tool: .codex, account: account)
+        XCTAssertEqual(before, .noReadings)
+
+        let now = Date()
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 5, primaryResetsAt: now.addingTimeInterval(18_000),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 10,
+            secondaryResetsAt: now.addingTimeInterval(4 * 86_400), secondaryWindowSeconds: 604_800,
+            rateLimitReached: false, planType: "plus", accountKey: account), now: now.addingTimeInterval(-60))
+        let after = try await PlanCheckLoading.panel(reader: reader, store: store, table: reader.table,
+                                                     tool: .codex, account: account)
+        guard case .panel = after else { return XCTFail("\(after)") }
+    }
 }
