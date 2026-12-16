@@ -843,13 +843,15 @@ stretch without fresh readings has an unknown length. A limit with no reset says
   100% in 2 or more of the last 4 weeks.`; `To say this plan fits, Kvotar needs two weeks that pass
   the coverage check.` and `Kvotar started checking coverage on Dec 16.` in place of rule 8's two
   sentences; one row for each week counted, newest first, dated by its run-out (`Dec 12 · Weekly`,
-  `100% used · older reading`, or `100% used` where only a new reading shows it); the coverage
-  total, labelled `New readings only:` (`New readings in the last 4 completed weeks:` when a week
-  still open takes a place); and notes only where they apply to a counted week: always `Older
-  readings can’t show whether you were blocked, and don’t show every plan change.`, for Kvotar's
-  own older rows `Some readings are from before this version of Kvotar.`, for rows with no account
-  `Some are from before Kvotar told accounts apart. They are counted as this account’s.`, and for
-  imports their source note, the Claude desktop app's `matched by organization only`.
+  `100% used · older reading`, or `100% used` where only a new reading shows it); `Older readings
+  can’t show whether you were blocked, and don’t show every plan change.`; at most one line on
+  where the older readings of the counted weeks come from, joining what applies (`Some readings are
+  from before this version of Kvotar, some from Codex’s own records on this Mac.`; the Claude
+  desktop app's `matched by organization only`); and, only where rows with no account were
+  counted, `Some are from before Kvotar told accounts apart. They are counted as this account’s.`
+  Nothing else: no stops, coverage totals or week lines, how a week passes, the 5-hour gap, what a
+  Codex week is, or the plan prices. The new readings' own counts are left out, so a run-out
+  already full when Kvotar was updated is not named in a second week.
 - **The early look's count.** First a clean current reading: the latest run has the account's
   weekly limit, its hour is not disputed, the plan is identified and no change is open or
   contested, and the account is identified. Older readings are the account's own weekly limit,
@@ -866,12 +868,16 @@ stretch without fresh readings has an unknown length. A limit with no reset says
   account adopted them, they are from before the adoption time, and no other account key is known
   for the tool (in `known_accounts`, as a stored session's owner, or in the imports; the fixed
   `unidentified` key counts as another). Plan events with no account follow the same conditions.
-- **Whose plan.** A run-out counts only if it is later than the last time a different plan word
-  was read for the account, back to the same 42 days: `poll_snapshots` and `history_rollups` by
-  their last poll, both sides of `plan_changed` events, and the plan word on imported Codex
-  readings. No word now (`known_accounts.plan_type`) means no early look. A word can only rule a
-  week out. A settled change in the runs (plan, tier, seat or limits) also cuts off everything
-  before it.
+- **Whose plan.** Any plan word read for the account in the last 42 days that differs from the
+  word now leaves no early look at all, also when the weeks after it would count: Plus 23 days ago
+  and two full Pro weeks since give none. The words: `poll_snapshots` and `history_rollups` by their
+  last poll, both sides of `plan_changed` events, and the plan word on imported Codex readings. Two
+  words are the same when they are equal, case ignored, or when the plan table puts them on the
+  same rows; so Codex's workspace words, which share one row, are one here, though the normal rules
+  tell them apart as plan changes. A word the table doesn't know differs from every other. No word
+  now (`known_accounts.plan_type`) means no early look. A word, also on a row with no account, can
+  only rule out. A settled change in the runs (plan, tier, seat or limits) also cuts off every
+  run-out before it.
 - **When it ends:** at two watched weeks, at a match of rules 1 to 7, when the owner or plan
   becomes unclear, or when the older weeks leave the last four. Nothing is stored, and older rows
   are read only by a full read, while the first run is under 42 days old, in the same transaction.
@@ -1078,9 +1084,11 @@ names its pages and the day.
 - **A missing tier changes nothing:** an answer without one casts no vote, so the settled tier and
   the name stay. A first tier after none is not a change. A different tier settles after 24 hours,
   as any plan field does, and restarts the count; a tier last read before a settled plan change
-  describes nothing, also while a new one is pending. A price the developer entered stays across a
-  first tier and answers without one, and ends for good at a settled change between the confirmed
-  tier and another value, either way.
+  describes nothing, also while a new one is pending. A price the developer enters keeps the
+  settled tier of that moment (none, if none was known; a price stored before this was kept counts
+  as entered with none). It applies while the account's settled tier is that same one, or while
+  either is unknown; with a different known tier it does not apply, and the list price is used.
+  It is kept, not deleted, so away and back to the same tier it applies again.
 - **`larger_limits`** holds exact pairs only: Pro → Max for the 5-hour and weekly limits, Pro →
   Ultra weekly, Pro 100 → Pro 200 and Pro 200 → Pro 500 weekly. OpenAI compares Plus with Pro only
   as a family, so that pair is out.
@@ -1179,7 +1187,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
 | Two Claude app readings at 100 % over a week apart, with none between | They count as one run-out | Accepted: it only withholds an early look |
 | A Claude week that filled while no 5-hour window was running | It may be missing from the older rows | Accepted: it only withholds an early look |
-| Sources that trade plan names | Two names read in turn in the last 42 days rule the older weeks out | Accepted: no early look |
+| Sources that trade plan names | Two names read in turn in the last 42 days leave no early look | Accepted |
 | A plan change inside one name | Older data can't show one, such as Max to Ultra, and the Claude app's readings carry no plan | Accepted: the note under `Why this conclusion?` says older readings don't show every plan change |
 | Max and Ultra can't be told apart | Their fields match both rows; one `rate_limit_tier` value is confirmed, for Max | With that tier the account is Max, at its list price, and Ultra is offered at the difference. Any other tier, or none, stays Max or Ultra: neither is the account's own price, and Ultra is offered only if on Max, unpriced. If the tier stops being sent and the person then moves to Ultra, the name stays Max until a tier is read |
 | A reset in the last minute before the deadline | An early reset needs its first reading more than 60 seconds before the old deadline, the tolerance resets share; a real one with 30 seconds left reads as the window ending on time | Accepted: the margin errs towards no rescue |
