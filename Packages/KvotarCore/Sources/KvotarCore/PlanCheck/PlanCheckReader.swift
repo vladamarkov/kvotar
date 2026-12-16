@@ -1,7 +1,9 @@
 import Foundation
 
 /// Reads one account's plan check (docs/spec/stops-and-plan-check.md, "The plan check"): one
-/// transaction for the runs, what the developer said and the past readings, then the pure rules.
+/// transaction for the runs, what the developer said, the past readings and, for a full read
+/// only, the early look's older evidence, then the pure rules. Saving an answer reads no older
+/// evidence, so it works when those tables can't be read.
 /// It holds the plan table its owner loaded once. What ended is stored back, so an ended part
 /// cannot return; nothing else is written. A failed read is an error, never an empty result.
 public struct PlanCheckReader: Sendable {
@@ -25,12 +27,13 @@ public struct PlanCheckReader: Sendable {
                      calendar: Calendar = .current) async throws -> PlanCheckResult {
         let since = asOf.addingTimeInterval(-TimeInterval(PlanCheckRules.lookBackDays * 86_400))
         for _ in 0..<3 {
-            let record = try await store.readPlanCheckRecord(tool: tool, account: account, since: since)
+            let record = try await store.readPlanCheckRecord(tool: tool, account: account, since: since,
+                                                             olderAsOf: asOf)
             let stored = record.state ?? .init()
             let result = PlanCheck.evaluate(.init(
                 tool: tool, account: account, runs: record.runs, table: table, asOf: asOf,
                 calendar: calendar, state: stored, pastReadings: record.pastReadings,
-                firstOwnReading: record.firstOwnReading))
+                firstOwnReading: record.firstOwnReading, older: record.older))
             if result.state == stored { return result }
             try await beforeWrite?()
             if try await store.replacePlanCheckState(result.state, tool: tool, account: account,
