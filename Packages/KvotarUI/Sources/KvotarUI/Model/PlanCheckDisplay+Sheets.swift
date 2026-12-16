@@ -115,10 +115,6 @@ extension PlanCheckDisplay {
         }
     }
 
-    static func isSeat(_ p: Parts) -> Bool {
-        !p.result.plan.rows.isEmpty && p.result.plan.rows.allSatisfy { $0.payer == .company }
-    }
-
     // MARK: The comparison
 
     static func comparison(_ p: Parts) -> PlanCheckComparison? {

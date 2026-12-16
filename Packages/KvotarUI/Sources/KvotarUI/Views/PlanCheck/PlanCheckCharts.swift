@@ -1,7 +1,8 @@
 import SwiftUI
 import KvotarCore
 
-/// Rule 4's 30 days: one mark for each local day with a counted closing, oldest first. Nothing is
+/// Rule 4's 30 days: one mark for each local day they touch, raised where a counted closing
+/// began, oldest first. Nothing is
 /// clickable; VoiceOver reads the panel's own sentence.
 struct PlanCheckDaysChart: View {
     let chart: PlanCheckPanel.DaysChart

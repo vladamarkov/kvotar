@@ -583,3 +583,43 @@ final class PlanCheckConditionTests: XCTestCase {
         XCTAssertEqual(same.line, "Kvotar can’t tell whether you have Max or Ultra.")
     }
 }
+
+/// One count across the window: the 30-day chart draws every closing the count holds, and the
+/// heading counts coverage on the four weeks Why lists.
+final class PlanCheckOneCountTests: XCTestCase {
+    typealias F = PlanCheckFixtures
+    typealias L = F.L
+
+    private func parts(_ r: F.Recorder) throws -> PlanCheckDisplay.Parts {
+        let table = try PlanCheckTestTable.load()
+        let result = r.evaluate(table: table)
+        return PlanCheckDisplay.Parts(result: result, context: .init(email: nil, identified: true, planBadge: nil,
+                                                                     table: table, now: F.base + F.end))
+    }
+
+    func testTheChartDrawsEveryCountedClosing() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        r.history()
+        for ago in [29 * F.day + 23 * F.hour, 18 * F.day, 8 * F.day] {
+            r.fiveHourStop(at: F.end - ago, minutes: 58)
+        }
+        let p = try parts(r)
+        XCTAssertEqual(p.fiveHourClosings.count, 3)
+        let chart = p.daysChart()
+        XCTAssertEqual(chart.marks.filter { $0 }.count, 3, "each counted closing has its mark")
+        XCTAssertTrue(chart.spoken.hasPrefix("5-hour limit closed Codex on 3 of the last 30 days: "),
+                      chart.spoken)
+        XCTAssertEqual(chart.spoken.components(separatedBy: ", ").count, 3, chart.spoken)
+    }
+
+    func testCoverageIsCountedOnTheWeeksWhyLists() throws {
+        FixtureTimeZone.pin(self)
+        let r = F.Recorder(tool: .claude, account: F.claudeKey)
+        r.history(from: F.end - 32 * F.day, to: F.end - 25 * F.day)
+        let p = try parts(r)
+        let why = try XCTUnwrap(p.coverage().first)
+        let met = Int(why.prefix { $0.isNumber }) ?? -1
+        XCTAssertEqual(p.watchedInLastFour, met, why)
+    }
+}

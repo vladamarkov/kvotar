@@ -178,7 +178,7 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(chart.marks.filter { $0 }.count, 4)
         XCTAssertTrue(fiveHour.sentences[0].contains("4 of the last 30 days"))
         XCTAssertEqual(fiveHour.why.stops.count, 4)
-        XCTAssertTrue(chart.spoken.hasPrefix("5-hour limit closed Codex on 4 of 30 days"))
+        XCTAssertTrue(chart.spoken.hasPrefix("5-hour limit closed Codex on 4 of the last 30 days"))
 
         let weekly = try PlanCheckTestTable.fixture("max-or-ultra").panel
         guard case .weeks(let bars, _)? = weekly.chart else { return XCTFail("rule 3 draws the weeks") }

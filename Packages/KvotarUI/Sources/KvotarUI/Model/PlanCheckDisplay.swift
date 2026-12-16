@@ -460,9 +460,17 @@ public enum PlanCheckDisplay {
             return "A saved reset was used on \(day(reset.at)), at \(floorPercent(reset.usedAt))% used."
         }
 
+        /// The weeks that met the coverage check among the four Why lists: the weekly limit's
+        /// last four closed weeks, on the account's weeks. With no weekly limit, the weeks begun
+        /// in the last 28 days.
         var watchedInLastFour: Int {
-            let start = now - 4 * PlanCheckRules.weekSeconds
-            return evidence.watchedWeeks.filter { $0.start >= start }.count
+            let watched = Set(evidence.watchedWeeks.map(\.start))
+            guard let weekly else {
+                let start = now - 4 * PlanCheckRules.weekSeconds
+                return evidence.watchedWeeks.filter { $0.start >= start }.count
+            }
+            return weekly.onAccountWeeks.filter { !$0.week.isOpen }.prefix(PlanCheckRules.recentWeeks)
+                .filter { watched.contains($0.week.start) }.count
         }
 
         /// The early sign, under rule 8. Nil where there is none.
@@ -539,17 +547,26 @@ public enum PlanCheckDisplay {
             }
         }
 
+        /// Every local day the count's 30 days touch, so each counted closing has its mark: 31
+        /// days unless the 30 begin at midnight.
         func daysChart() -> PlanCheckPanel.DaysChart {
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: result.asOf)
-            let days = (0..<30).reversed().compactMap { calendar.date(byAdding: .day, value: -$0, to: today) }
+            let first = calendar.startOfDay(for: result.asOf.addingTimeInterval(-30 * 86_400))
+            var days: [Date] = []
+            var day = first
+            while day <= today {
+                days.append(day)
+                guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+                day = next
+            }
             let closed = Set(fiveHourClosings.map {
                 calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval($0.startAt)))
             })
             let marks = days.map { closed.contains($0) }
             let range = "\(Fmt.monthDay(days.first ?? today)) – \(Fmt.monthDay(today))"
             let dates = days.filter { closed.contains($0) }.reversed().map(Fmt.monthDay)
-            let spoken = "5-hour limit closed \(toolName) on \(closed.count) of 30 days"
+            let spoken = "5-hour limit closed \(toolName) on \(marks.filter { $0 }.count) of the last 30 days"
                 + (dates.isEmpty ? "." : ": " + dates.joined(separator: ", ") + ".")
             return .init(marks: marks, range: range, spoken: spoken)
         }
