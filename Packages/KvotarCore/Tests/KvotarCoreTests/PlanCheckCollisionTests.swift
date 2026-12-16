@@ -360,6 +360,25 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.action, .none(.pendingChange))
     }
 
+    /// B was full beside A's first counted hit and gone later that day; on day 65 that hit is
+    /// older than 30 days, but still counted, so B still says there was no room.
+    func testAModelGoneBeforeTheThirtyDaysStillCountsAtAnOlderHit() async throws {
+        try await history(.claude, to: 65 * day, plan: "pro", models: { t in
+            [M(key: "m1", used: 10, reset: self.weeklyReset(t))]
+                + (t < 34 * self.day + 6 * self.hour ? [M(key: "m2", used: 10, reset: self.weeklyReset(t))] : [])
+        })
+        for (at, both) in [(34 * day + hour, true), (51 * day + hour, false)] {
+            let r = weeklyReset(at)
+            try await write(claude(five: L(5, at + 5 * hour), weekly: L(10, r),
+                                   models: [M(key: "m1", used: 100, reset: r)]
+                                       + (both ? [M(key: "m2", used: 100, reset: r)] : []),
+                                   at: at), at: at)
+        }
+        let found = try await check(tool: .claude, asOf: 65 * day)
+        XCTAssertEqual(found.conclusion, .modelKeepsRunningOut(model: "m1", weeks: 2))
+        XCTAssertEqual(found.evidence.otherLimitsHadRoom, false)
+    }
+
     /// Minutes after an upgrade, its hour still holds the old plan's answer: no comparison, and
     /// the history does not restart. A clean answer for the old plan ends the hold; one for the
     /// new plan opens the usual change.

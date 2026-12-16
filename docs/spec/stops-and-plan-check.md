@@ -582,6 +582,9 @@ stopping you`.
 - **The plan is its rows and its name.** Two names in one row of the table (`business` and
   `enterprise` in the workspace row) are two plans: one after the other is a change, and both in
   one hour dispute it. A word no row knows is not a name here.
+- **While the latest answers are disputed and name another plan,** as in the minutes after an
+  upgrade, no plan is compared and none is said to fit. The count does not restart on that alone:
+  a clean answer for the settled plan ends it, and one for the other plan opens the usual change.
 - **An unknown tier shows the plan as the provider named it,** with no list price and no price
   difference for it. The conclusion does not depend on the tier and still shows. A price the
   developer enters does not settle the tier.
@@ -597,8 +600,9 @@ stopping you`.
 - **What ends the evidence:** any plan field (the name, the tier or the seat) that changed and held
   for the same 24 hours, or a settled change in which limits the account has. Counting then starts
   again, at the first answer that held the change; an answer to the question given before the
-  answer that confirmed it ends. The answer is saved with the changes already confirmed, so a later
-  reading that moves a confirmation's time cannot end it; a limit change is confirmed at the first
+  answer that confirmed it ends. The answer is saved with the changes already confirmed, and only
+  a change it did not know of, confirmed after it, ends it: a later reading that moves a
+  confirmation's time, or an old gap the 93 days now start inside, cannot; a limit change is confirmed at the first
   reading of its run that is a day on, where the run starts that late. A model's own limit that is
   new or gone restarts that model's own weeks and run-outs only: every other test (resets, coverage,
   room on the other limits, a smaller plan) still reads all its readings on the plan. Until a change

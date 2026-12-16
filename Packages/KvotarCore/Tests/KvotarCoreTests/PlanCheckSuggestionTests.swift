@@ -320,12 +320,13 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         try await history(.claude, to: end, plan: "pro", account: a, skip: { t in
             (0...8).contains { k in
                 let reset = 3 * self.day + TimeInterval(k) * 7 * self.day
-                return k % 2 == 0 && t >= reset - 16 * self.hour && t < reset
+                return k % 2 == 0 && t > reset - 16 * self.hour && t < reset
             }
         })
         let found = try await check(a, tool: .claude)
-        XCTAssertGreaterThanOrEqual(found.evidence.watchedWeeks.count, 2)
-        XCTAssertNotEqual(found.conclusion.rule, 8)
+        XCTAssertEqual(found.evidence.watchedWeeks.count, 4)
+        XCTAssertEqual(found.conclusion, .fits)
+        XCTAssertEqual(found.action, .none(nil))
     }
 
     // MARK: A company pays

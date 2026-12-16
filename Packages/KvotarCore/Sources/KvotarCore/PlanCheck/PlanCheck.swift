@@ -743,14 +743,17 @@ public enum PlanCheck {
             return nil
         }
 
-        /// A usable reading below 100 % of every other limit seen in the period, models included,
+        /// A usable reading below 100 % of every other limit seen in the period or since the first
+        /// hit, models included,
         /// at each hit: at its time, in the runs it lies in (all of them, where the hit names
         /// none). A missing reading is not room; nor is a second full model.
         func otherLimitsHadRoom(at hits: [(at: Int, runs: [Int])],
                                 besides limit: PlanCheckLimit?) -> Bool {
             guard !hits.isEmpty else { return false }
+            // Seen back to the first hit counted, where that is older than the period.
+            let from = min(periodStart, hits.map(\.at).min() ?? periodStart)
             let others = weeks.limits.filter { other in
-                other.id != limit && other.points.contains { $0.at >= periodStart && $0.at <= now }
+                other.id != limit && other.points.contains { $0.at >= from && $0.at <= now }
             }
             for hit in hits {
                 for other in others {
