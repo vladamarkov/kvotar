@@ -1,5 +1,5 @@
 ---
-summary: The agreed rules, mostly built, for three things — Kvotar's own record of each time a limit stopped a tool; the one-time import of the past limit readings that Codex keeps in its session logs and the Claude desktop app keeps in its own file; and the plan check, which gives one conclusion per tool from the developer's own record, shows the rule behind it, and suggests one next step without promising an outcome.
+summary: The agreed rules, built on this branch, for three things — Kvotar's own record of each time a limit stopped a tool; the one-time import of the past limit readings that Codex keeps in its session logs and the Claude desktop app keeps in its own file; and the plan check, which gives one conclusion per tool from the developer's own record, shows the rule behind it, and suggests one next step without promising an outcome.
 read_when: Building or changing the stop record, the list of stops in the Plan check window, the keeping of usage credits spent, the import of past limit readings from Codex's logs or the Claude desktop app's file, the plan fields kept with each reading, the bundled plan table, the Plan check window, its conclusion rules, its question, its request to an administrator or its popover line, how a saved or early reset is counted, or any copy that compares one plan with another.
 ---
 
@@ -18,8 +18,9 @@ read_when: Building or changing the stop record, the list of stops in the Plan c
 The maintainer ruled on items 1 to 5 on 2026-12-04 and on item 8 on 2026-12-06. Items 2, 3, 6 and 7
 were replaced and items 9 to 11 added between 2026-12-12 and 2026-12-15. **Part A is built:** the
 record of runs, the weekly readings, the plan fields and credits kept with them, and the reader that
-works out the stops ([How it lands](#how-it-lands)), and History reads it (A2). Part B is not. The
-remaining code changes are the rows of *Known gaps*; they land together, on one branch and in one
+works out the stops ([How it lands](#how-it-lands)), and History reads it (A2). **Part B is
+built:** the two imports, the plan table, the rules, the early look, the Plan check window and the
+popover line. What is still open is in *Known gaps*; it all lands together, on one branch and in one
 pull request.
 
 1. **Kvotar keeps its own record of stops.** Every fresh reading is kept in the record of runs, and a
@@ -519,9 +520,10 @@ early look under What it feeds is Part B's. The rules each import follows are un
 Built (Part B, step 2): the rules below in Core, from the plan on record to the conclusion, the one
 action and the request as cases and numbers, what the developer said kept with how it ended, and
 the reader. Built (step 3): the window, every word in it, the question, `Not now`, who pays, the
-comparison, the price, the request and its amount. Not built: the link beside History and the
-popover line (step 4). Until then the window opens only through the `KVOTAR_PLAN_CHECK_FIXTURE`
-diagnostics switch of a Debug build, on synthetic states ([Code and tests](#code-and-tests)).
+comparison, the price, the request and its amount. Built (step 4): the `Plan check ›` link beside
+History and the [popover line](#the-popover-line). A Debug build can also open the window on
+synthetic states through the `KVOTAR_PLAN_CHECK_FIXTURE` diagnostics switch
+([Code and tests](#code-and-tests)).
 
 ### Where it lives
 
@@ -1033,17 +1035,38 @@ sends; Kvotar sends nothing.
 
 ### The popover line
 
-- **Where.** Directly under the recommendation's place and above `Usage breakdown`
-  ([popover](popover.md#section-order)), also when there is no recommendation.
-- **When.** Whenever the window shows a suggestion, starting 24 hours after Kvotar's first own
-  reading of the account. The window's conclusion decides it; nothing else does.
-- **Copy.** The conclusion: `Your 5-hour limit keeps running out ›`. During a block it reads
-  `Review access options ›`, because the block is already described above it.
-- **It opens the window on the tool it stood under,** and the window checks the account again, so a
+Built (step 4), as ruled on 2026-12-16 (ruling 5 replaced the return with a new limit window).
+
+- **Where.** Under the recommendation's place and above `Usage breakdown`
+  ([popover](popover.md#section-order)), also when there is no recommendation, on the tab of the
+  tool it is about and only in the content phase. The app window shares it.
+- **When.** `PlanCheckLine.visible(result, now)`, pure, in Core: the window has a suggestion that is
+  not set aside (`Never`, `Not now`), the account's first own reading is at least 24 hours old, and
+  the line is not closed. Nothing else decides. So there is no line under an early look, for room to
+  spare on a company seat, or with only the plain `Compare plans` link. Where the developer pays,
+  room to spare has a comparison, and so a line.
+- **Not drawn** while the popover shows another account than the one the line was read for, after
+  a failed read past the result's own `recheckAt`, or under a forced menu-bar fixture.
+- **Copy.** The heading without its full stop and ` ›`: `Your 5-hour limit keeps running out ›`.
+  While new requests are blocked it reads `Review access options ›`, because the block is already
+  described above it. VoiceOver reads it without the arrow. One line, never a second sentence.
+- **Look.** Plain ink on the card, a hairline below, no status colour and no icon. Two separate
+  buttons: the line opens the window, and the close mark (spoken and on hover `Hide this line`)
+  hides it. It is not tagged for explanations and does not move; a line that arrives while the
+  popover is open moves what is under it.
+- **It opens the window on the tool it stood under,** and the window reads the account again, so a
   switch in between never shows the other account's conclusion.
-- **The close mark hides the line only.** The suggestion stays in the window. The line returns with
-  a new stop, or with a new window of the limit the conclusion is about, if there is still a
-  suggestion. It stays hidden across launches until then.
+- **The close mark hides the line only.** The suggestion and `Not now` stay as they were. It is
+  saved at once, with the latest stop's first run id, in the same `plan_check.…` value
+  ([storage](storage.md)); if the save fails the line comes back. It stays hidden across launches.
+- **It returns** with a stop recorded after the one it knew (the first stop ever, if it knew none),
+  or seven days after it was closed. Nothing else brings it back: not opening the window, not a
+  deadline, not another conclusion and back. Run ids give the order, so two stops in one second or
+  a corrected clock can't confuse it, and the same stop going on or ending keeps it closed. A close
+  mark dated in the future, by a clock set back, hides nothing.
+- **It is read with the window closed.** The window's reader ([Code and tests](#code-and-tests)) runs whether or
+  not the window is open, so the line follows the latest run write without the popover waiting:
+  the line comes from the last finished read.
 - **The existing block advice is separate** and nothing here hides it.
 
 ### The plan table
@@ -1117,7 +1140,7 @@ follows the merge. The main branch is merged into the branch while the work runs
 | Part | Contains | Pages it rewrites |
 |---|---|---|
 | **A. The stop record** | A1 (built): the record of runs and the weekly readings, with the kept usage credits and the plan fields kept as read (one migration, `v32`), written by the poll; the reader that works out the stops; the consent window's copy. A2 (built): Hard blocks, the block count and the blocked days reading the record | This page (the first three parts); [state](state.md), [storage](storage.md), [History window](history.md), [notifications](notifications.md) (the groups' rule on History and the Known-gaps row on the switch), [diagnostics](diagnostics.md) (the extended file and its consent copy) |
-| **B. Past readings and the plan check** | B1 (the imports built): the two imports and their table (one migration, `v33`). B2 (built): the count of saved resets (`v34`), the plan table and its tests, and in Core the conclusion, suggestion, request and the stored answer. Still to build: the fold reading past readings, the Plan check window with its words, question, comparison and request, the popover line | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
+| **B. Past readings and the plan check** | B1 (the imports built): the two imports and their table (one migration, `v33`). B2 (built): the count of saved resets (`v34`), the plan table and its tests, and in Core the conclusion, suggestion, request and the stored answer. B3 (built): the Plan check window with its words, question, comparison and request. B4 (built): the popover line and the `Plan check ›` link. The early look (built): older readings behind rule 8 | This page (the rest); [local usage](local-usage.md), [storage](storage.md), [History window](history.md), [popover](popover.md) (the line and the link), [Codex account](codex-account.md) (saved resets), [diagnostics](diagnostics.md) (the answer about work), [estimated value](estimated-value.md) (the footer) |
 
 A is built first, because B's conclusion reads the stop record and the kept usage credits. The
 record itself only grows from the day the release ships.
@@ -1179,7 +1202,6 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Gap | Today | Proposed |
 |---|---|---|
 | Placing a reading that has no reset time | The Claude desktop app's readings have no reset, so no window follows from them | Accepted: shown as points, placed in no window |
-| No popover line yet | The window is built; nothing leads to it but the diagnostics switch | Part B, step 4 |
 | Readings of an account not identified | Codex did not say whose readings these are, so they may cover more than one sign-in | Accepted: the window says so, and a request leaves the readings unticked |
 | The thresholds are starting values | Synthetic fixtures are built: one for each conclusion, matching and just missing, and one for each collision this page settles (`PlanCheckTests`, `PlanCheckCollisionTests`) | The maintainer settles the values in Questions for owner, item 1, before the branch merges |
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
@@ -1225,7 +1247,7 @@ Part B, step 3, the window:
 - The reader, in `PlanCheckViewModel`: one for each tool. Every reason to read asks through one
   door: a committed run write, open and focus, an account change, a past-readings import, a wake,
   a saved choice, opening a request, a deadline. At most one read runs, with one mark to read once
-  more; a hidden window reads nothing. One timer, set only when reading ends: the panel's
+  more; it reads with the window closed too, for the popover line. One timer, set only when reading ends: the panel's
   `recheckAt` (a second past each edge, and the live monthly balance's ten minutes), used once (a
   panel whose read started after its `recheckAt` sets none; one whose `recheckAt` came during its
   read is read once more at once); after
@@ -1237,6 +1259,13 @@ Part B, step 3, the window:
   app's events, passed to the reader). In a Debug build only, `KVOTAR_PLAN_CHECK_FIXTURE=<name>`
   opens the window on a synthetic state; its choices are kept in memory and each read rebuilds the
   state over them, with only that state's tool offered.
+- Step 4: `PlanCheck/PlanCheck+Line.swift` (`PlanCheckLine.visible`) and the choice
+  `closeLine(stopRunID:)` (Core); `PlanCheckPanel.line`, `PlanCheckPopoverLine`,
+  `PlanCheckViewModel.lines` and `closeLine`, `AppViewModel.planCheckLine(_:)`, `openPlanCheck`,
+  `Views/PlanCheckLineView.swift` and `PopoverFooterView` (UI); the wiring in `AppDelegate`.
+  Tests: `PlanCheckLineTests`, `EarlyLookTests.testAnEarlyLookHasNoPopoverLine` (Core);
+  `PlanCheckLineViewTests`, `PlanCheckViewModelTests` (the line and its close mark),
+  `AppViewModelTests.testPlanCheckOpensTheShownTool`, `PlanCheckSnapshots.testThePopoverLineDraws` (UI).
 - Tests: `PlanCheckWindowNeedsTests`, `PlanCheckChoiceTests`, `DiagnosticsConsentTests` (Core);
   `PlanCheckDisplayTests`, `PlanCheckEvidenceTests`, `PlanCheckRequestTests`,
   `PlanCheckViewModelTests` (on a manual clock), `PlanCheckAmountTests`, `PlanCheckSnapshots` (UI); `PlanCheckRefreshTests`,

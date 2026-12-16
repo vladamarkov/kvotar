@@ -10,6 +10,8 @@ the line of their change.
   suggestion. If your company pays, it writes a request you can copy. It never says a plan would be
   enough, and it sends nothing. In the first weeks, older readings can give an early look when the
   weekly limit reached 100% in two or more of the last four weeks.
+- When the Plan check has a suggestion, the popover shows its conclusion in one line you can close.
+  "Plan check" beside History opens the window.
 - An extended diagnostics file can now include your Plan check choices, and Kvotar asks once before
   it saves one.
 - Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period

@@ -17,6 +17,10 @@ struct CodexPopoverContent: View {
     /// The in-place expansion of the hidden projects, and the click that opens it.
     var projectsExpanded: Bool = false
     var onExpandProjects: () -> Void = {}
+    /// The Plan check's line for this tab's account, and its two buttons.
+    var planCheckLine: PlanCheckPopoverLine? = nil
+    var onOpenPlanCheck: () -> Void = {}
+    var onClosePlanCheckLine: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -67,6 +71,12 @@ struct CodexPopoverContent: View {
                                               severity: state.recommendationSeverity,
                                               linkURL: state.recommendationURL,
                                               linkLabel: "Request limit increase ↗")
+                }
+                // The Plan check's line: under the recommendation's place, also with none, and
+                // above the usage breakdown.
+                if let planCheckLine {
+                    PlanCheckLineView(line: planCheckLine, onOpen: onOpenPlanCheck,
+                                      onClose: onClosePlanCheckLine)
                 }
                 // Other limits are drawn inside the overview since item 14.
                 if let local = state.localActivity {

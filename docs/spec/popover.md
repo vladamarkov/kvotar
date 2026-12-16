@@ -28,7 +28,7 @@ The maintainer ruled on these on 2026-10-04. The code does not follow them yet; 
 1. **The History footer gets a label that matches what it opens.** Today it reads
    `History · last 30 days` but opens History's weekly recap, which is about completed weeks; the
    text predates the recap. Reason: a link must say where it goes.
-   (`PopoverView.historyFooter`)
+   (`PopoverFooterView`)
 2. **Delete the dead builders and the tests that pin them**, beyond those already in
    [display semantics' Dead builders row](display-semantics.md#known-gaps): `offMachineLive`,
    `modelRows`, `modelTokenSum` and `totalTokens` draw nothing since the current section order shipped, and the `PillView`
@@ -248,10 +248,11 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | 1 | Overview: the header, then every other limit as a row, then `Forecast details` / `Reading details` | Always | [account summary](account-summary.md); the compact layout below |
 | 2 | Codex notes card (Codex tab only) | On the low-allowance shape, or a null window without a monthly limit | This page, below |
 | 3 | Recommendation | When the builder returns a sentence | This page, below |
+| 3a | The Plan check line: one line and a close mark | When the plan check has a suggestion for this account ([`PlanCheckLine.visible`](stops-and-plan-check.md#the-popover-line)) | [Stops and plan check](stops-and-plan-check.md#the-popover-line) |
 | 4 | `Usage breakdown` disclosure, open by default | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
 | 5 | `Estimated token value` disclosure, closed by default | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
 | 6 | Credits: `Usage credits` disclosure (Claude) or `Credits / spend` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
-| 8 | `History · last 30 days ›` footer | Always | This page, below |
+| 8 | The footer: `History · last 30 days ›` and `Plan check ›` | Always | This page, below |
 
 (`Packages/KvotarUI/Sources/KvotarUI/Views/ClaudePopoverContent.swift`,
 `Packages/KvotarUI/Sources/KvotarUI/Views/CodexPopoverContent.swift`, `PopoverView`)
@@ -563,10 +564,13 @@ Tests: `DisplayFormatterLocalActivityTests`, `DisplayFormatterElsewhereRowTests`
 Both links close the active surface (popover or app window) before History opens.
 (`App/AppDelegate.swift`: `viewModel.onOpenHistory`)
 
-- **The footer**, `History · last 30 days` with a chevron, on the chrome band in supporting text,
-  darker blue under the pointer. It opens History with no destination, which today is the weekly
-  recap (`AppViewModel.openHistory`; `HistoryViewModel.prepareForOpen`). Its label is to
-  change (Decided 1).
+- **The footer** is one band on the chrome band, in supporting text: `History · last 30 days`
+  with a chevron, a hairline, and `Plan check ›`. Each is its own button with its own hit and hover
+  area, darker blue under the pointer (`PopoverFooterView`). It sits inside the scroll body, also
+  on the loading and idle cards, and not under a setup card or the welcome. `History` opens
+  History with no destination, which today is the weekly recap (`AppViewModel.openHistory`;
+  `HistoryViewModel.prepareForOpen`); its label is to change (Decided 1). `Plan check ›` opens the
+  Plan check window on the tool of the tab shown (`AppViewModel.openPlanCheck`).
 - **`N more projects ›` on `Today`** opens History on this tool's local day, at the project
   breakdown. The day is the one the section's report describes, so the click and the numbers
   above it cannot name different days; with no report it is today.
@@ -647,7 +651,7 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 | Gap | Today | Proposed fix |
 |---|---|---|
 | More dead builders and components | `quotaRows`, `quotaRowLabel` and `windowAccountingRows` are the [display semantics](display-semantics.md#known-gaps) row "Dead builders". Besides those, `offMachineLive` (pinned by `DisplayFormatterTests`), `modelRows`, `modelTokenSum` and `totalTokens` in `DisplayFormatter` have no production caller, and `PillView` and `SectionCard`'s `accent` have none either | Decided 2: delete them with the display-semantics row's builders, and the tests that pin only them, after moving any rule those tests still guard to the current builders |
-| Footer label | `History · last 30 days` opens the weekly recap | Decided 1: a label that matches what it opens, in `PopoverView.historyFooter` |
+| Footer label | `History · last 30 days` opens the weekly recap | Decided 1: a label that matches what it opens, in `PopoverFooterView` |
 | Stale code comments about the History destination | `AppViewModel.onOpenHistory` and the `App/AppDelegate.swift` wiring say a nil destination opens "Summary · All"; it opens the weekly recap | Fix with the next change to either file |
 | Codex content comment | `CodexPopoverContent` says the recommendation sits directly under the header; on Codex the notes card can sit between | Fix with Question 1's answer |
 | Two recommendation arms ignore staleness | The monthly near-cap box and the Claude credits-paying box are checked before the state and read the stale reading as if current; every other state-driven box goes, because a stale reading is Idle unless a block survives ([state](state.md#what-is-not-inferred-from-incomplete-evidence)) | Decide whether a stale reading may show them; if not, skip both arms while stale, with a test |
@@ -660,7 +664,7 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 ## Code and tests
 
 - Frame: `Packages/KvotarUI/Sources/KvotarUI/Views/PopoverView.swift` (`PopoverView`, `width`,
-  `scrollingBody`, `tabBar`, `historyFooter`); `ClaudePopoverContent.swift`,
+  `scrollingBody`, `tabBar`, `PopoverFooterView`); `PlanCheckLineView.swift`; `ClaudePopoverContent.swift`,
   `CodexPopoverContent.swift`; `StatusCards.swift`; `WelcomeView.swift`.
 - State and tabs: `Packages/KvotarUI/Sources/KvotarUI/ViewModel/AppViewModel.swift`
   (`detectedTools`, `bothUndetected`, `transientSetupTool`, `selectDefaultTab`, `selectTab`,

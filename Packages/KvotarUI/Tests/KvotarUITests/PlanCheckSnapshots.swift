@@ -105,4 +105,121 @@ final class PlanCheckSnapshots: XCTestCase {
             }
         }
     }
+
+    // MARK: The popover line (step 4)
+
+    private let popoverNow = Date(timeIntervalSince1970: 1_789_000_000)
+
+    private func claudeState(_ appState: AppState, used: Double, blocked: Bool = false,
+                             runway: Double = 400) -> ClaudeDisplayState {
+        let snapshot = QuotaSnapshot(
+            tool: .claude, primaryUsedPct: used, primaryResetsAt: popoverNow.addingTimeInterval(2 * 3600),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 40,
+            secondaryResetsAt: popoverNow.addingTimeInterval(5 * 86_400), rateLimitReached: blocked,
+            extraUsage: .disabled, source: .oauth, planType: "max")
+        let forecast = Forecast(tool: .claude, tier: .fullRunway, runwayMinutes: runway, burnRatePerMin: 0.6,
+                                isEstimate: false, pollCount: 10)
+        let base = DisplayFormatter.claude(state: appState, snapshot: snapshot, forecast: forecast,
+                                           pollAsOf: popoverNow.addingTimeInterval(-35), now: popoverNow)
+        return ClaudeDisplayState(dot: base.dot, phase: .content, header: base.header,
+                                  recommendation: base.recommendation,
+                                  recommendationSeverity: base.recommendationSeverity,
+                                  otherLimits: base.otherLimits,
+                                  localActivity: Stub.local(tool: .claude, tokens: "1.2M", sessions: "3 sessions"))
+    }
+
+    private func sparkState() -> CodexDisplayState {
+        let spark = AdditionalRateLimit(
+            id: "spark", name: "GPT-5.3-Codex-Spark", usedPercent: 0,
+            resetsAt: popoverNow.addingTimeInterval(2 * 3600), primaryWindowSeconds: 18_000,
+            secondary: .init(usedPercent: 97, resetsAt: popoverNow.addingTimeInterval(5 * 86_400),
+                             windowSeconds: 604_800))
+        let snapshot = QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 2, primaryResetsAt: popoverNow.addingTimeInterval(5 * 86_400),
+            primaryWindowSeconds: 604_800, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: false, additionalRateLimits: [spark], source: .appServerRPC, planType: "pro")
+        let forecast = Forecast(tool: .codex, tier: .fullRunway, runwayMinutes: 1_000, burnRatePerMin: 0.005,
+                                isEstimate: false, pollCount: 10)
+        let base = DisplayFormatter.codex(state: .healthy, snapshot: snapshot, forecast: forecast,
+                                          pollAsOf: popoverNow.addingTimeInterval(-35), now: popoverNow)
+        return CodexDisplayState(dot: base.dot, phase: .content, header: base.header,
+                                 windowGrain: base.windowGrain, otherLimits: base.otherLimits,
+                                 localActivity: Stub.local(tool: .codex, tokens: "14.4M", sessions: "4 threads"))
+    }
+
+    /// The popover with a Plan check line taken from a fixture's own panel, so its words are the
+    /// rules' words.
+    private func popover(_ name: String) throws -> (AppViewModel, CGFloat?) {
+        let table = try PlanCheckTestTable.load()
+        let claude = AccountKey(rawValue: "claude:synthetic-pictures")
+        let codex = AccountKey(rawValue: "codex:synthetic-pictures")
+        let vm = AppViewModel()
+        vm.forcedFixtures = [:]
+        vm.setAccount(tool: .claude, account: claude)
+        vm.setAccount(tool: .codex, account: codex)
+        func line(_ fixture: String, _ tool: Tool, _ account: AccountKey) throws -> PlanCheckPopoverLine {
+            let l = try XCTUnwrap(PlanCheckFixtures.fixture(fixture, table: table)?.panel.line, fixture)
+            return .init(tool: tool, account: account, text: l.text, spoken: l.spoken)
+        }
+        var maxHeight: CGFloat?
+        vm.activeTab = .claude
+        switch name {
+        case "line-claude":
+            vm.claudeState = claudeState(.healthy, used: 45)
+            vm.setPlanCheckLines([.claude: try line("max", .claude, claude)])
+        case "line-under-advice":
+            vm.claudeState = claudeState(.atRisk, used: 82, runway: 30)
+            XCTAssertNotNil(vm.claudeState.recommendation, "advice above the line")
+            vm.setPlanCheckLines([.claude: try line("max", .claude, claude)])
+        case "line-block":
+            vm.claudeState = claudeState(.overQuota, used: 100, blocked: true)
+            vm.setPlanCheckLines([.claude: try line("weekly-company-blocked", .claude, claude)])
+        case "line-long-model-name":
+            vm.activeTab = .codex
+            vm.codexState = sparkState()
+            vm.setPlanCheckLines([.codex: .init(
+                tool: .codex, account: codex, text: "Your GPT-5.3-Codex-Spark weekly limit keeps running out ›",
+                spoken: "Your GPT-5.3-Codex-Spark weekly limit keeps running out")])
+            if let header = vm.codexState.header { vm.togglePinnedCard(ExplanationTarget(header.heroExplanation)) }
+            maxHeight = 420
+        case "no-line-footer":
+            vm.claudeState = claudeState(.healthy, used: 45)
+        default:
+            XCTFail(name)
+        }
+        return (vm, maxHeight)
+    }
+
+    static let popoverPictures = ["line-claude", "line-under-advice", "line-block", "line-long-model-name",
+                                  "no-line-footer"]
+
+    func testThePopoverLineDraws() throws {
+        for name in Self.popoverPictures {
+            for dark in [false, true] {
+                let (vm, maxHeight) = try popover(name)
+                vm.popoverMaxHeight = maxHeight
+                let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
+                hosting.frame = NSRect(x: 0, y: 0, width: 340, height: 900)
+                let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered,
+                                      defer: false)
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                window.contentView = hosting
+                window.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+                hosting.frame.size.height = max(hosting.fittingSize.height, 200)
+                window.setContentSize(hosting.frame.size)
+                window.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+                defer { window.contentView = nil }
+                let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds), name)
+                hosting.cacheDisplay(in: hosting.bounds, to: rep)
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]), name)
+                XCTAssertGreaterThan(png.count, 1_000, name)
+                if let outDir {
+                    try png.write(to: URL(fileURLWithPath: outDir)
+                        .appendingPathComponent("popover-\(name)-\(dark ? "dark" : "light").png"))
+                }
+            }
+        }
+    }
 }

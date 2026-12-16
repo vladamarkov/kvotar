@@ -229,6 +229,10 @@ the panel comes to the front. (`MenuBarController.showAbout`)
 - **A popover footer** with a Settings gear, a pause switch and a Quit button. Never built; pausing
   was cut, and Quit stayed in this menu. For the Settings window it would have opened, see
   [product scope, Decided 1](product-scope.md#decided).
+- **A Plan check item in this menu** (ruled 2026-12-16). The window opens from `Plan check ›`
+  beside History in the popover's footer and from the popover line
+  ([stops and plan check](stops-and-plan-check.md#the-popover-line)); a menu item would be a third
+  way to the same window in a menu kept short.
 - **The notification switches in a Settings window, or only in the first-run window.** See the
   [first-run window's rejected list](first-run-window.md#why-it-exists).
 - **Other names for Save Diagnostics….** *Report a Problem…* would be clicked at the moment
