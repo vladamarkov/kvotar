@@ -43,7 +43,7 @@ final class SQLiteStoreReadingRunsMigrationTests: XCTestCase {
 
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "32")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "33")
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_runs"), 0)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM weekly_series"), 0)
             let row = try XCTUnwrap(Row.fetchOne(db, sql: "SELECT * FROM notification_events"))

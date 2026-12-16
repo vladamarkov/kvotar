@@ -1499,6 +1499,37 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "32", Int(Date().timeIntervalSince1970)])
         }
+
+        // v33: the limit readings a tool recorded before Kvotar watched it
+        // (docs/spec/stops-and-plan-check.md, "Past limit readings"): from Codex's session logs
+        // and from the Claude desktop app's own file, each imported once. Permanent, kept apart
+        // from every table that holds what Kvotar polled, and empty at creation: nothing existing
+        // is filled in. An older build ignores the table.
+        //
+        // No unique index: two rows are the same reading only when every column but `id` is
+        // equal, and the import collapses those before its one write.
+        migrator.registerMigration("v33_past_limit_readings") { db in
+            try db.execute(sql: """
+                CREATE TABLE past_limit_readings (
+                    id INTEGER PRIMARY KEY,
+                    tool TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    account_key TEXT,
+                    read_at INTEGER NOT NULL,
+                    limit_key TEXT NOT NULL,
+                    limit_name TEXT,
+                    slot TEXT NOT NULL,
+                    used_pct REAL NOT NULL,
+                    resets_at INTEGER,
+                    window_seconds INTEGER,
+                    plan_type TEXT);
+                CREATE INDEX past_limit_readings_account
+                    ON past_limit_readings (tool, account_key, read_at);
+                """)
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "33", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

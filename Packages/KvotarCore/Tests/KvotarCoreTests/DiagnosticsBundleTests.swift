@@ -95,7 +95,7 @@ final class DiagnosticsBundleTests: XCTestCase {
             XCTAssertFalse(path.hasSuffix(".db"), path)
             let text = (try? String(contentsOf: ordinary.appendingPathComponent(path),
                                     encoding: .utf8)) ?? ""
-            // The summary names the newest migration, `v32_reading_runs`, and nothing of a run.
+            // The summary names the newest migration, `v33_past_limit_readings`, and nothing of a run.
             XCTAssertFalse(text.contains("\"slot\":"), path)
             XCTAssertFalse(text.contains("\"first\":["), path)
             XCTAssertFalse(text.contains("codex:synthetic"), path)
@@ -166,7 +166,7 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertEqual(manifest.appVersion, "0.2.0 (5)")
         XCTAssertEqual(manifest.database?.capturedPayloadsWindow, 1)
         XCTAssertEqual(manifest.database?.capturedPayloadsShapeKeeps, 0)
-        XCTAssertEqual(manifest.database?.schemaMigration, "v32_reading_runs")
+        XCTAssertEqual(manifest.database?.schemaMigration, "v33_past_limit_readings")
         XCTAssertTrue(manifest.contents.contains("extended-payloads.json"))
     }
 
