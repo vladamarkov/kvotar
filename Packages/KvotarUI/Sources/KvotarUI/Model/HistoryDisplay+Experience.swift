@@ -123,7 +123,11 @@ extension HistoryDisplay {
             pages: pages,
             footer: experienceFooter(report),
             pricingNote: HistoryDisplay.pricingNote,
-            emptyMessage: report.tools.allSatisfy { isBlank($0) } ? emptyReportMessage : nil)
+            // Imported past readings are enough to open the pages: on a first launch they can be
+            // all there is, and Explore quota shows them. The recap and Hard blocks keep their
+            // own empty states.
+            emptyMessage: report.tools.allSatisfy { isBlank($0) && $0.pastLimits.isEmpty }
+                ? emptyReportMessage : nil)
     }
 
     static func providerPages(_ provider: HistoryExperience.Provider,

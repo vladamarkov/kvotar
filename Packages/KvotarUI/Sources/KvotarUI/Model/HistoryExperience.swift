@@ -419,10 +419,15 @@ public struct HistoryExperience: Sendable {
         /// result — in the day strip's register. Pre-formatted here; the view renders it and
         /// parses nothing.
         public let hoverBody: String
+        /// A window from a tool's own records, from before Kvotar watched: never counted, never
+        /// pinned by a recap link.
+        public let isPast: Bool
 
         public init(id: String, provider: Tool, at: Date, kind: Kind, hitLimit: Bool,
                     fraction: Double, x: Double, label: String, accessibilityValue: String,
-                    detail: QuotaDetail, hoverBody: String = "", inPlaceLabel: String? = nil) {
+                    detail: QuotaDetail, hoverBody: String = "", inPlaceLabel: String? = nil,
+                    isPast: Bool = false) {
+            self.isPast = isPast
             self.id = id
             self.provider = provider
             self.at = at
@@ -794,8 +799,9 @@ public struct HistoryExperience: Sendable {
         public let dots: [QuotaDot]
         /// Earlier run-outs in own windows, oldest first, on either chart.
         public let earlierHits: [QuotaEarlierHit]
-        /// The one line VoiceOver reads for the dots: their count and source. Nil without dots.
-        public let dotsAccessibilityLabel: String?
+        /// The one line VoiceOver reads for each chart's dots: that chart's count and the source.
+        /// No entry for a chart without dots.
+        public let dotsAccessibilityLabels: [QuotaChart: String]
         /// The date axis, by x. Labelled ticks at the provider's weekly resets (or Mondays),
         /// unlabelled ones at every other local midnight.
         public let ticks: [QuotaAxisTick]
@@ -813,6 +819,10 @@ public struct HistoryExperience: Sendable {
 
         /// The dots one chart draws.
         public func dots(on chart: QuotaChart) -> [QuotaDot] { dots.filter { $0.chart == chart } }
+        /// What VoiceOver reads for one chart's dots; nil when it has none.
+        public func dotsAccessibilityLabel(on chart: QuotaChart) -> String? {
+            dotsAccessibilityLabels[chart]
+        }
         /// The earlier run-outs one chart draws.
         public func earlierHits(on chart: QuotaChart) -> [QuotaEarlierHit] {
             earlierHits.filter { $0.chart == chart }
@@ -917,12 +927,12 @@ public struct HistoryExperience: Sendable {
                     weeklyChartLabel: String? = nil, stripChartLabel: String? = nil,
                     caption: String? = nil, historyNote: String? = nil,
                     dots: [QuotaDot] = [], earlierHits: [QuotaEarlierHit] = [],
-                    dotsAccessibilityLabel: String? = nil) {
+                    dotsAccessibilityLabels: [QuotaChart: String] = [:]) {
             self.provider = provider
             self.historyNote = historyNote
             self.dots = dots
             self.earlierHits = earlierHits
-            self.dotsAccessibilityLabel = dotsAccessibilityLabel
+            self.dotsAccessibilityLabels = dotsAccessibilityLabels
             self.caption = caption
             self.title = title
             self.weeklyChartLabel = weeklyChartLabel ?? "\(title) weekly chart"

@@ -99,6 +99,44 @@ final class HistoryExperiencePastLimitsTests: XCTestCase {
         XCTAssertNil(section.stripTitle)
     }
 
+    /// A past week open when Kvotar began, read at 100 % on Monday and 105 % on Tuesday: its mark
+    /// stands on the last reading, as on the strip, with its figure and the diamond. A week seen
+    /// to its end still marks the first reading at the limit.
+    func testAPartlySeenPastWeekIsMarkedAtItsLastReading() throws {
+        func week(open: Bool) -> PastLimitHistory.Window {
+            let base = HXFix.pastWindow(daysBack: 12, width: 604_800, used: 105,
+                                        openWhenWatchingBegan: open, hitLimit: true)
+            let o = base.outcome
+            let monday = o.resetsAt.addingTimeInterval(-4 * 86_400)
+            let readings: [QuotaWindowOutcome.Reading] = [
+                .init(at: monday.addingTimeInterval(-86_400), usedPct: 60),
+                .init(at: monday, usedPct: 100),
+                .init(at: monday.addingTimeInterval(86_400), usedPct: 105),
+            ]
+            let outcome = QuotaWindowOutcome(
+                id: o.id, tool: o.tool, resetsAt: o.resetsAt, windowSeconds: o.windowSeconds,
+                widthEvidence: o.widthEvidence, start: o.start,
+                firstObservedAt: readings[0].at, lastObservedAt: readings[2].at,
+                observationCount: 3, highWaterPct: 105, hitLimitAt: monday,
+                completion: open ? .completedPartial : .completedFull, ending: o.ending,
+                endedAt: o.endedAt, readings: readings)
+            return .init(outcome: outcome, source: .codexLog, openWhenWatchingBegan: open)
+        }
+        let open = try section(HXFix.tool(.codex, pastLimits: .init(windows: [week(open: true)])))
+        let curve = try XCTUnwrap(open.curves.first)
+        XCTAssertEqual(curve.markIndex, curve.samples.count - 1)
+        XCTAssertEqual(curve.endLabel, "105%")
+        let mark = try XCTUnwrap(open.weeklyPoints.first)
+        XCTAssertEqual(mark.x, curve.samples.last?.x)
+        XCTAssertTrue(mark.hitLimit)
+        XCTAssertEqual(mark.label, "Reached at least 105% used")
+
+        let ended = try section(HXFix.tool(.codex, pastLimits: .init(windows: [week(open: false)])))
+        let endedCurve = try XCTUnwrap(ended.curves.first)
+        XCTAssertEqual(endedCurve.samples[endedCurve.markIndex].fraction, 1)
+        XCTAssertEqual(endedCurve.endLabel, "100%")
+    }
+
     // MARK: Earlier readings of own windows
 
     /// An earlier 100 % in an own window is a diamond at its own time and the detail's last row;
@@ -175,7 +213,13 @@ final class HistoryExperiencePastLimitsTests: XCTestCase {
         XCTAssertTrue(strip.hoverBody.hasSuffix("44% used · \(claudeSource)"), strip.hoverBody)
         XCTAssertNil(HistoryDisplay.quotaNearestPoint(section, atX: strip.x))
         XCTAssertNil(HistoryDisplay.quotaNearestPoint(section, atX: 0.5, chart: .weekly))
-        XCTAssertEqual(section.dotsAccessibilityLabel, "Claude · 3 earlier readings · \(claudeSource)")
+        // Each chart says its own count, singular or plural, with the source.
+        XCTAssertEqual(section.dotsAccessibilityLabel(on: .strip),
+                       "Claude · 1 earlier reading · \(claudeSource)")
+        XCTAssertEqual(section.dotsAccessibilityLabel(on: .weekly),
+                       "Claude · 2 earlier readings · \(claudeSource)")
+        let stripOnly = try self.section(HXFix.tool(.claude, pastLimits: .init(dots: [dot(20, pct: 44)])))
+        XCTAssertNil(stripOnly.dotsAccessibilityLabel(on: .weekly))
     }
 
     // MARK: Sections
@@ -215,6 +259,28 @@ final class HistoryExperiencePastLimitsTests: XCTestCase {
         XCTAssertTrue(none.sections.isEmpty)
         XCTAssertEqual(none.emptyMessage,
                        "Quota history starts as Kvotar observes provider windows on this Mac.")
+    }
+
+    /// On a first launch, imported readings alone open the window on its pages rather than on
+    /// the whole-report empty state: Explore quota shows them, and the recap and Hard blocks are
+    /// what they would be without them.
+    func testImportedReadingsAloneOpenTheWindow() throws {
+        func blank(_ past: PastLimitHistory) -> HistoryReport.ToolReport {
+            HXFix.tool(.claude, sessions: 0, totalTokens: 0, modelTotals: [], cacheHit: nil,
+                       value: 0, pastLimits: past)
+        }
+        let without = HXFix.experience([blank(.empty)])
+        XCTAssertNotNil(without.emptyMessage, "the fixture is blank without the import")
+        let with = HXFix.experience([blank(.init(dots: [dot(10, pct: 44)]))])
+        XCTAssertNil(with.emptyMessage)
+        XCTAssertEqual(with.pages(.all).quota.sections.first?.dots.count, 1)
+        XCTAssertEqual(with.recap, without.recap)
+        for provider: HistoryExperience.Provider in [.all, .tool(.claude)] {
+            let blocks = with.pages(provider).hardBlocks, before = without.pages(provider).hardBlocks
+            XCTAssertEqual(blocks.emptyMessage, before.emptyMessage)
+            XCTAssertEqual(blocks.conclusion, before.conclusion)
+            XCTAssertEqual(blocks.rows.count, before.rows.count)
+        }
     }
 
     /// The sentence stands under the Claude title; Codex never has one.

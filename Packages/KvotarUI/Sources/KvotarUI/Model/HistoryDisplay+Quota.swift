@@ -146,7 +146,8 @@ extension HistoryDisplay {
         let drawn = weekly.compactMap { window in
             quotaCurve(window, period: report, calendar: calendar,
                        earlier: past.earlier(for: window.id),
-                       source: sources[window.id])
+                       source: sources[window.id],
+                       atLastReading: atLastReading.contains(window.id))
                 .map { (window, $0.curve, $0.sample) }
         }
         let weeklyPoints = drawn.map { window, _, sample in
@@ -191,7 +192,13 @@ extension HistoryDisplay {
             historyNote: historyNote,
             dots: dots,
             earlierHits: hits,
-            dotsAccessibilityLabel: quotaDotsAccessibility(past, tool: t.tool, count: dots.count))
+            dotsAccessibilityLabels: Dictionary(uniqueKeysWithValues: [
+                HistoryExperience.QuotaChart.strip, .weekly,
+            ].compactMap { chart in
+                quotaDotsAccessibility(past, tool: t.tool,
+                                       count: dots.filter { $0.chart == chart }.count)
+                    .map { (chart, $0) }
+            }))
     }
 
     // MARK: - Past readings
@@ -402,7 +409,8 @@ extension HistoryDisplay {
                 ?? quotaDetail(window, tool: tool, report: t, period: period),
             hoverBody: quotaHoverBody(window, label: label, calendar: calendar)
                 + (pastSource.map { " · \(quotaPastSource($0))" } ?? ""),
-            inPlaceLabel: inPlaceLabel)
+            inPlaceLabel: inPlaceLabel,
+            isPast: pastSource != nil)
     }
 
     /// The instant a window stands at, on the strip and in the day lens alike. The open window
@@ -789,7 +797,8 @@ extension HistoryDisplay {
     static func quotaCurve(_ window: QuotaWindowOutcome, period: HistoryReport,
                            calendar: Calendar,
                            earlier: PastLimitHistory.EarlierReadings? = nil,
-                           source: PastLimitReading.Source? = nil)
+                           source: PastLimitReading.Source? = nil,
+                           atLastReading: Bool = false)
         -> (curve: HistoryExperience.QuotaCurve, sample: HistoryExperience.QuotaSample)? {
         var readings = quotaThinned(window.readings, period: period)
         if readings.isEmpty,
@@ -822,8 +831,11 @@ extension HistoryDisplay {
         let samples = before.map { sample($0, from: earlier?.source) }
             + readings.map { sample($0, from: source) }
         let hit = window.hitLimitAt != nil
+        // A past week Kvotar began watching while it was open stands at its last reading, as on
+        // the strip: that is the figure its words give, and the diamond still says it hit.
         let markIndex = before.count
-            + ((hit ? readings.firstIndex { $0.usedPct >= 100 } : nil) ?? readings.count - 1)
+            + ((hit && !atLastReading ? readings.firstIndex { $0.usedPct >= 100 } : nil)
+                ?? readings.count - 1)
         // The figure alone: the ring, the fading, the diamond and the boundary already say what
         // kind of week it was, and the hover and the detail say it in words. Only the open week
         // adds `So far`, because its figure is still moving.

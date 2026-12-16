@@ -161,6 +161,43 @@ final class HistoryViewModelNavigationTests: XCTestCase {
                        page.sections.flatMap(\.points).first { scope.contains($0.at) }?.id)
     }
 
+    /// A recap link pins a window Kvotar watched, the one the recap counted: an imported past
+    /// window earlier in the same week does not take its place. The reader can still pick it.
+    func testARecapLinkPinsAnOwnWindowNotAPastOne() throws {
+        let before = model()
+        let link = try firstLink(before, mode: .exploreQuota)
+        before.navigate(to: link.destination)
+        let scope = try XCTUnwrap(before.scope)
+        let beforePage = try XCTUnwrap(before.experience?.pages(before.provider).quota)
+        let own = try XCTUnwrap(before.resolvedQuotaPoint(in: beforePage))
+
+        // A past window of the same tool two hours earlier, still inside the week.
+        let tool = own.provider
+        let resetsAt = own.at.addingTimeInterval(-7_200)
+        XCTAssertTrue(scope.contains(resetsAt))
+        let outcome = QuotaWindowOutcome(
+            id: "past-synthetic", tool: tool, resetsAt: resetsAt, windowSeconds: 18_000,
+            widthEvidence: .recorded, start: resetsAt.addingTimeInterval(-18_000),
+            firstObservedAt: resetsAt.addingTimeInterval(-9_000),
+            lastObservedAt: resetsAt.addingTimeInterval(-60), observationCount: 9,
+            highWaterPct: 70, hitLimitAt: nil, completion: .completedFull, ending: .reachedReset,
+            endedAt: resetsAt, readings: [])
+        let past = PastLimitHistory(windows: [.init(outcome: outcome, source: .codexLog,
+                                                    openWhenWatchingBegan: false)])
+        let tools = tools().map { report -> HistoryReport.ToolReport in
+            guard report.tool == tool else { return report }
+            return HXFix.tool(tool, days: report.days, quotaWindows: report.quotaWindows,
+                              weeklyLimits: report.weeklyLimits, pastLimits: past)
+        }
+        let after = HistoryViewModel(experience: HXFix.experience(tools))
+        after.navigate(to: try firstLink(after, mode: .exploreQuota).destination)
+        let page = try XCTUnwrap(after.experience?.pages(after.provider).quota)
+        XCTAssertTrue(page.sections.flatMap(\.points).contains { $0.id == outcome.id })
+        XCTAssertEqual(after.resolvedQuotaPoint(in: page)?.id, own.id)
+        after.selectQuotaPoint(outcome.id)
+        XCTAssertEqual(after.resolvedQuotaPoint(in: page)?.id, outcome.id)
+    }
+
     func testTheReadersOwnSelectionOutranksTheScope() throws {
         let vm = model()
         let link = try firstLink(vm, mode: .exploreQuota)

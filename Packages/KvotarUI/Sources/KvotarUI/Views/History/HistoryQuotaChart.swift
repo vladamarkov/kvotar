@@ -177,8 +177,7 @@ private struct QuotaPlot: View {
             }
         }
         .accessibilityLabel(chart == .weekly ? section.weeklyChartLabel : section.stripChartLabel)
-        .accessibilityValue(section.dots(on: chart).isEmpty ? ""
-                                : (section.dotsAccessibilityLabel ?? ""))
+        .accessibilityValue(section.dotsAccessibilityLabel(on: chart) ?? "")
     }
 
     /// The inverse of `gutter + width × x`: where the pointer is across the period, 0…1.
