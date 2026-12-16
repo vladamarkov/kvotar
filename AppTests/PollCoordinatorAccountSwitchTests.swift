@@ -1010,6 +1010,33 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertEqual(switches, 0, "no account changed: History keeps what it shows meanwhile")
     }
 
+    /// Owners stored for past sessions can name another account, which takes older rows out of
+    /// the Plan check's early look: the pass asks for a read through the refresher, with no
+    /// poll, and a pass that stores no owner asks for none.
+    func testStoredOwnersReadThePlanCheckAgain() async throws {
+        let script = LoadScript(.noReadings)
+        let vm = PlanCheckViewModel(tools: [.codex], load: { _, _ in try await script.load() },
+                                    save: { _, _, _ in }, copy: { _ in true })
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        refresher.listen(to: coordinator)
+        refresher.accountChanged(.codex, to: personal)
+        for _ in 0..<20 { await Task.yield() }
+        let before = await script.count
+
+        try await pastSession("rollout-business", workspace: businessWorkspace)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        for _ in 0..<20 { await Task.yield() }
+        let after = await script.count
+        XCTAssertEqual(after, before + 1, "one read, with no poll")
+
+        try await store.writeSetting(key: "jsonl_account_tag_done_codex_v2", value: nil)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        for _ in 0..<20 { await Task.yield() }
+        let again = await script.count
+        XCTAssertEqual(again, after, "nothing new stored, nothing to read")
+    }
+
     /// A pass whose write fails records no completion, so the next launch runs it again; the
     /// second run finishes the job and records it.
     func testPassWithAFailedWriteRunsAgain() async throws {

@@ -1257,7 +1257,8 @@ Part B, step 3, the window:
   `Previews/PlanCheckFixtures.swift` (histories run through `ReadingRun` and `PlanCheck.evaluate`,
   never a hand-made result) and `PlanCheckPreviews.swift`.
 - The reader, in `PlanCheckViewModel`: one for each tool. Every reason to read asks through one
-  door: a committed run write, open and focus, an account change, a past-readings import, a wake,
+  door: a committed run write, open and focus, an account change, a past-readings import, owners
+  stored for past sessions (one can name another account, which the early look reads), a wake,
   the clock or time zone being changed,
   a saved choice, opening a request, a deadline. At most one read runs, with one mark to read once
   more; it reads with the window closed too, for the popover line. One timer, set only when reading ends: the panel's

@@ -1240,16 +1240,12 @@ extension AppDelegate {
         }
         // Every tool's account, offered or not: a tab that comes back already has it.
         for tool in Tool.allCases { viewModel.accountChanged(tool, to: coordinator.liveAccount[tool]) }
-        coordinator.onPlanCheckAccountChanged = { [weak refresher] tool, account in
-            refresher?.accountChanged(tool, to: account)
-        }
+        refresher.listen(to: coordinator)
         // A tab that appears or goes in the popover does the same in the window.
         planCheckToolsWatch = self.viewModel.$detectedTools.dropFirst()
             .sink { [weak viewModel] detected in
                 viewModel?.setTools(PlanCheckWindowController.tools(detected: detected))
             }
-        coordinator.onPlanCheckRunWritten = { [weak refresher] tool in refresher?.runWritten(tool) }
-        coordinator.onPlanCheckPastReadings = { [weak refresher] tool in refresher?.choicesChanged(tool) }
         planCheckRefresher = refresher
         planCheckWindow = window
     }

@@ -229,10 +229,12 @@ final class PollCoordinator {
     var onAccountActivated: (() -> Void)?
     /// The Plan check's own hooks, on the main actor and never awaited: the live account changed
     /// (called in the step that raises `activation[tool]`, before any suspension), a poll
-    /// committed a reading run, and a past-readings import finished.
+    /// committed a reading run, a past-readings import finished, and past sessions got owners
+    /// (the early look reads which other accounts are known).
     var onPlanCheckAccountChanged: ((Tool, AccountKey?) -> Void)?
     var onPlanCheckRunWritten: ((Tool) -> Void)?
     var onPlanCheckPastReadings: ((Tool) -> Void)?
+    var onPlanCheckOwnersChanged: ((Tool) -> Void)?
     /// Called on the main actor after past sessions got their accounts, so an open History
     /// window reloads for the same account; what it shows stays until the load lands.
     var onSessionOwnersAssigned: (() -> Void)?
@@ -3388,6 +3390,9 @@ final class PollCoordinator {
         }
         ownerPassRunning.remove(tool)
         localReadEpoch[tool, default: 0] += 1
+        // A stored owner can name another account, which takes older rows out of the early
+        // look: read again now, also while polling is on hold.
+        if assigned.withLock({ $0 }) > 0 { onPlanCheckOwnersChanged?(tool) }
         guard summary.complete else {
             // Ended incomplete: the section shows what the existing rule gives, and a History
             // load that waited reads now.
