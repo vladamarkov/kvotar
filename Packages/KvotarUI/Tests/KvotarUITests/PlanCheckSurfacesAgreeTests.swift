@@ -1,0 +1,174 @@
+import XCTest
+import KvotarCore
+@testable import KvotarUI
+
+/// One fact, one answer on every surface. A few ordinary accounts are written through the real
+/// poll writer into a store; History's report and the Plan check then read that store, and the
+/// window, the popover line and the request are drawn from the Plan check's result. Weekly hits,
+/// blocks, plan names and the dates each surface prints must agree. Every reading is invented.
+final class PlanCheckSurfacesAgreeTests: XCTestCase {
+    typealias F = PlanCheckFixtures
+    typealias L = PlanCheckFixtures.L
+    let day = F.day, hour = F.hour, minute = F.minute, end = F.end
+
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        FixtureTimeZone.pin(self)
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-surfaces-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = FixtureTimeZone.zone
+        return calendar
+    }
+
+    /// An ordinary account: its readings, its plan word and who pays.
+    private struct Account {
+        let name: String
+        let recorder: F.Recorder
+        let word: String
+        var state = PlanCheckState()
+    }
+
+    private func accounts() -> [Account] {
+        var out: [Account] = []
+
+        // Codex Plus: the weekly limit closed access in two of the last four weeks.
+        let codexWeekly = F.Recorder(tool: .codex, account: F.codexKey)
+        codexWeekly.history()
+        codexWeekly.weeklyRunOut(before: F.deadline(week: 0))
+        codexWeekly.weeklyRunOut(before: F.deadline(week: 2))
+        out.append(Account(name: "codex weekly", recorder: codexWeekly, word: "plus"))
+
+        // Codex Plus: the 5-hour limit closed access on four days.
+        let codexFive = F.Recorder(tool: .codex, account: F.codexKey)
+        codexFive.history()
+        for d in [44.0, 50, 53, 56] { codexFive.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
+        out.append(Account(name: "codex 5-hour", recorder: codexFive, word: "plus"))
+
+        // Claude Pro: the weekly limit read 100 % once while work went on with usage credits.
+        let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
+                            currencyExponent: 2)
+        let claudeOnce = F.Recorder(tool: .claude, account: F.claudeKey)
+        claudeOnce.history(plan: "pro", extra: on)
+        let d = F.deadline(week: 1)
+        var t = d - 30 * minute
+        while t < d {
+            claudeOnce.write(claudeOnce.claude(five: L(5, t + 5 * hour), weekly: L(100, d), credential: "pro",
+                                               extra: on, at: t), at: t)
+            t += 5 * minute
+        }
+        out.append(Account(name: "claude once on credits", recorder: claudeOnce, word: "pro"))
+
+        // Claude Team, the company pays: the weekly limit closed access in two weeks.
+        let team = F.Recorder(tool: .claude, account: F.claudeKey)
+        team.history(plan: "team", organizationType: "claude_team")
+        team.weeklyRunOut(before: F.deadline(week: 1), plan: "team", organizationType: "claude_team")
+        team.weeklyRunOut(before: F.deadline(week: 3), plan: "team", organizationType: "claude_team")
+        out.append(Account(name: "claude team", recorder: team, word: "team",
+                           state: .init(payer: .init(.company, at: Int(F.base.timeIntervalSince1970 + end)))))
+
+        // Claude Pro, quiet: nothing ran out.
+        let quiet = F.Recorder(tool: .claude, account: F.claudeKey)
+        quiet.history(plan: "pro")
+        out.append(Account(name: "claude quiet", recorder: quiet, word: "pro"))
+        return out
+    }
+
+    private func history(_ store: SQLiteStore, tool: Tool, now: Date) async throws
+        -> (from: Date, report: HistoryReport.ToolReport) {
+        let table = PricingTable(
+            version: "1.0.0", updated: "2026-06-08", models: [:],
+            fallback: Dictionary(uniqueKeysWithValues: Tool.allCases.map {
+                ($0.rawValue, ModelPricing(inputPerMtok: 2.00, outputPerMtok: 8.00,
+                                           cacheCreationPerMtok: 0.50, cacheReadPerMtok: 0.50))
+            }))
+        let bundle = directory.appendingPathComponent("pricing-\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try JSONEncoder().encode(table).write(to: bundle.appendingPathComponent("pricing.json"))
+        let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: bundle)))
+        let report = await HistoryReportReader(store: store, valueEngine: engine).report(now: now, calendar: calendar)
+        return (report.periodStart, try XCTUnwrap(report.tools.first { $0.tool == tool }))
+    }
+
+    func testEverySurfaceTellsTheSameFacts() async throws {
+        let table = try PlanCheckTestTable.load()
+        let now = F.base + end
+        var compared = (lines: 0, requests: 0, blocks: 0, hits: 0)
+        for account in accounts() {
+            let r = account.recorder
+            let name = account.name
+            let store = try SQLiteStore(path: directory.appendingPathComponent("\(UUID().uuidString).sqlite").path)
+            let ordered = r.readings.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
+            for (_, reading) in ordered { try await store.writePoll(snapshot: reading.snapshot, now: F.base + reading.at) }
+
+            let runs = try await store.readReadingRuns(tool: r.tool, account: r.account)
+            let result = PlanCheck.evaluate(.init(tool: r.tool, account: r.account, runs: runs, table: table,
+                                                  asOf: now, calendar: calendar, state: account.state))
+            let badge = DisplayFormatter.planDisplayName(account.word, tool: r.tool)
+            let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true,
+                                                                      planBadge: badge, table: table, now: now))
+            let (from, report) = try await history(store, tool: r.tool, now: now)
+
+            // Blocks: the same list, the same rows.
+            XCTAssertEqual(result.evidence.blocks.map(\.firedAt), report.limitBlocks.map(\.firedAt), name)
+            XCTAssertEqual(panel.why.allStops.isEmpty ? panel.why.stops : panel.why.allStops,
+                           report.limitBlocks.sorted { $0.firedAt > $1.firedAt }.map(HistoryDisplay.blockRow), name)
+
+            // Weekly hits: the first reading at 100 % of each window, where History's period
+            // and the Plan check's weeks both reach.
+            let weekly = try XCTUnwrap(result.evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly }, name)
+            let planHits = weekly.runOuts.map { Date(timeIntervalSince1970: TimeInterval($0)) }.filter { $0 >= from }
+            let historyHits = report.weeklyLimits.filter { $0.limit == .overall }
+                .compactMap(\.outcome.hitLimitAt).filter { $0 >= from }.sorted()
+            XCTAssertEqual(planHits, historyHits, name)
+
+            // Each week the chart and the conclusion mark as run out holds a hit History has.
+            for week in weekly.weeks where week.mark == .ranOut {
+                let start = Date(timeIntervalSince1970: TimeInterval(week.week.start))
+                let stop = Date(timeIntervalSince1970: TimeInterval(week.week.end))
+                guard stop > from else { continue }
+                XCTAssertTrue(historyHits.contains { $0 >= start && $0 < stop }, "\(name): week to \(stop)")
+            }
+
+            // Plan names: the window's title takes the popover's name for this plan; where the
+            // seat's tier is unknown it names each row the plan can be, each under that name.
+            let toolName = r.tool == .codex ? "Codex" : "Claude"
+            if result.plan.rows.count > 1 {
+                let names = result.plan.rows.compactMap(\.name)
+                XCTAssertEqual(panel.identity.title, "\(toolName) · " + names.joined(separator: " or "), name)
+                XCTAssertTrue(names.allSatisfy { $0.hasPrefix(badge) }, "\(name): \(names)")
+            } else {
+                XCTAssertEqual(panel.identity.title, "\(toolName) · \(badge)", name)
+            }
+
+            // The popover line is the heading, word for word.
+            if let line = panel.line {
+                compared.lines += 1
+                XCTAssertEqual(line.text, String(panel.heading.dropLast()) + " ›", name)
+            }
+
+            // Dates: every date the request prints is a day History has a block or a hit on.
+            compared.blocks += report.limitBlocks.count
+            compared.hits += historyHits.count
+            if panel.request != nil { compared.requests += 1 }
+            let days = Set((report.limitBlocks.map(\.firedAt) + historyHits).map(Fmt.monthDay))
+            for reading in panel.request?.facts.readings ?? [] {
+                let printed = String(reading.prefix { $0 != "," && $0 != ":" })
+                XCTAssertTrue(days.contains(printed), "\(name): \(reading) not in \(days.sorted())")
+            }
+        }
+        XCTAssertGreaterThan(compared.lines, 0, "a line was compared")
+        XCTAssertGreaterThan(compared.requests, 0, "a request was compared")
+        XCTAssertGreaterThan(compared.blocks, 0)
+        XCTAssertGreaterThan(compared.hits, 0)
+    }
+}
