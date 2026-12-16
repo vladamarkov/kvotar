@@ -90,6 +90,10 @@ public struct LimitWeeks: Sendable, Equatable {
         public let runOuts: Int
         /// The percent at which the week's first proven rescue was used.
         public let rescueUsedAt: Double?
+        /// The first proven tight reading inside the week (90 % or more with more than a day to
+        /// go): its time and percent. Nil where the week is tight by its sum alone, or not tight.
+        public let tightAt: Int?
+        public let tightPercent: Double?
         /// The highest usable reading inside the week: what the window may show.
         public let highestUsable: Double?
         /// The high bounds: they only qualify a rule.
@@ -577,6 +581,9 @@ public struct LimitWeeks: Sendable, Equatable {
                       tightEvents.contains(where: inside) || lowSum > PlanCheckRules.fullPercent {
                 mark = .tight
             }
+            let tightEvent = id.isWeekly
+                ? tightEvents.first(where: inside).flatMap { at in withPercent.first { $0.at == at } }
+                : nil
             let possiblyTight = id.isWeekly
                 && (possiblyTightRuns.contains(where: inside)
                     || highSum > PlanCheckRules.fullPercent)
@@ -590,6 +597,7 @@ public struct LimitWeeks: Sendable, Equatable {
                 week: week, mark: mark, possiblyTight: possiblyTight,
                 possiblyRescued: possiblyRescued, hits: runOutCount + provenRescues.count,
                 runOuts: runOutCount, rescueUsedAt: provenRescues.first?.usedAt,
+                tightAt: tightEvent?.at, tightPercent: tightEvent?.percent,
                 highestUsable: highestUsable, highPeak: highPeak, lowSum: lowSum, highSum: highSum,
                 isRead: isRead, isWatched: isRead && gaps.allSatisfy(\.isWatched), gaps: gaps)
         }

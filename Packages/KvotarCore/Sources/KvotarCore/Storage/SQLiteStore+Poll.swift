@@ -227,7 +227,7 @@ extension SQLiteStore {
                 // of its own: a failure there is logged and rolls back only its own part.
                 Self.writeWeeklySeries(db, snapshot: snapshot, now: now,
                                        leftQuotaSeriesRow: leftQuotaSeriesRow)
-                Self.writeReadingRun(db, snapshot: snapshot, now: nowDate)
+                outcome.runWritten = Self.writeReadingRun(db, snapshot: snapshot, now: nowDate)
                 return outcome
             }
             }

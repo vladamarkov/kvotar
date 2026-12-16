@@ -37,6 +37,33 @@ public struct PlanCheckResult: Sendable, Equatable {
         /// The last reading's credits were at their cap.
         public let creditMeterFull: Bool
         public let closedProvenUntil: Int?
+        /// The credit meter's cap as the last reading sent it, while it is full.
+        public let creditCap: Money?
+    }
+
+    /// An amount as the provider sent it: exact decimal text in major units, with its currency
+    /// and exponent when sent.
+    public struct Money: Sendable, Equatable {
+        public let amount: Decimal
+        public let currency: String?
+        public let exponent: Int?
+
+        public init(amount: Decimal, currency: String?, exponent: Int?) {
+            self.amount = amount
+            self.currency = currency
+            self.exponent = exponent
+        }
+    }
+
+    /// The monthly meter at the latest reading: what is used of the cap. Nil currency: Codex's
+    /// credits.
+    public struct MonthlyMeter: Sendable, Equatable {
+        /// Unix seconds.
+        public let at: Int
+        public let used: Double
+        public let cap: Double
+        public let currency: String?
+        public let exponent: Int?
     }
 
     public enum Room: Sendable, Equatable {
@@ -182,6 +209,8 @@ public struct PlanCheckResult: Sendable, Equatable {
         public let modelLimit: PlanCheckLimit?
         /// Rule 1's proof; nil under any other rule.
         public let creditsLeft: CreditsLeft?
+        /// The monthly meter at the account's latest reading, counted on this plan.
+        public let monthlyMeter: MonthlyMeter?
     }
 
     /// The popover line's key: the latest stop, by its first run id.
@@ -385,13 +414,18 @@ public enum PlanCheck {
             let returnsAt = holding.isEmpty || resets.contains(where: { $0 == nil })
                 ? nil : resets.compactMap { $0 }.max()
             var meterFull = false
-            if let used = last.creditsLast.flatMap(decimal), let cap = last.creditsCap.flatMap(decimal) {
-                meterFull = used >= cap
+            var cap: PlanCheckResult.Money?
+            if let used = last.creditsLast.flatMap(decimal), let capValue = last.creditsCap.flatMap(decimal) {
+                meterFull = used >= capValue
+                if meterFull {
+                    cap = .init(amount: capValue, currency: last.creditsCurrency,
+                                exponent: last.creditsExponent)
+                }
             }
             return .init(since: closing.startAt, holding: holding.map(PlanCheckLimit.init).sorted(),
                          returnsAt: returnsAt, changesAt: resets.compactMap { $0 }.min(),
                          creditMeterFull: meterFull,
-                         closedProvenUntil: closing.closedProvenUntil)
+                         closedProvenUntil: closing.closedProvenUntil, creditCap: cap)
         }
 
         static func decimal(_ text: String) -> Decimal? {
@@ -718,7 +752,16 @@ public enum PlanCheck {
                 fiveHourDays: fiveHourDays,
                 watchedWeeks: weeks.watchedWeeks(record: record, asOf: input.asOf),
                 held: held(), otherLimitsHadRoom: hadRoom, modelLimit: modelLimit,
-                creditsLeft: { if case .stoppedWithCreditsLeft = conclusion { return creditsLeft() }; return nil }())
+                creditsLeft: { if case .stoppedWithCreditsLeft = conclusion { return creditsLeft() }; return nil }(),
+                monthlyMeter: monthlyMeter)
+        }
+
+        /// The latest run's monthly meter, where that run counts on this plan.
+        var monthlyMeter: PlanCheckResult.MonthlyMeter? {
+            guard let last = runs.last, record.counts(last.firstAt),
+                  let used = last.monthlyUsedLast, let cap = last.monthlyCap else { return nil }
+            return .init(at: last.lastAt, used: used, cap: cap, currency: last.monthlyCurrency,
+                         exponent: last.monthlyExponent)
         }
 
         /// The weekly limit's four weeks, chosen as the conclusion chooses them: each counted (seven

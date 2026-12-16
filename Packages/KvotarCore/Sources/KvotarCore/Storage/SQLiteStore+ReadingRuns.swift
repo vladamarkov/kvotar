@@ -14,9 +14,11 @@ extension SQLiteStore {
 
     /// One fresh reading into the account's runs: the latest run is extended by one `UPDATE`, or a
     /// new one starts by one `INSERT`. A reading with no account key writes nothing. A latest run
-    /// that cannot be decoded is left as it is and a new one starts.
-    static func writeReadingRun(_ db: Database, snapshot: QuotaSnapshot, now: Date) {
-        guard let observation = RunObservation(snapshot: snapshot, now: now) else { return }
+    /// that cannot be decoded is left as it is and a new one starts. Returns whether a run was
+    /// started or extended: the plan check reads again after each one.
+    @discardableResult
+    static func writeReadingRun(_ db: Database, snapshot: QuotaSnapshot, now: Date) -> Bool {
+        guard let observation = RunObservation(snapshot: snapshot, now: now) else { return false }
         let tool = snapshot.tool.rawValue
         do {
             try db.inSavepoint {
@@ -40,9 +42,11 @@ extension SQLiteStore {
                 }
                 return .commit
             }
+            return true
         } catch {
             Logger.error("Reading run not written — the poll is kept", component: .sqliteStore,
                          metadata: ["tool": tool, "error": Self.errorKind(error)])
+            return false
         }
     }
 
