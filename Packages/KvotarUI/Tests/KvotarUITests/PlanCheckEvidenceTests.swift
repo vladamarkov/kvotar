@@ -418,4 +418,73 @@ final class PlanCheckEvidenceTests: XCTestCase {
             XCTAssertTrue(row.lines.first?.hasPrefix("The 5-hour limit’s scheduled reset is") == true, row.lines.description)
         }
     }
+
+    /// A Team account whose weekly limit ran out in two weeks while work went on with credits.
+    private func runOutsOnCredits() -> F.Recorder {
+        let r = claude()
+        let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
+                            currencyExponent: 2)
+        r.history(plan: "team", organizationType: "claude_team", extra: on)
+        for k in [0, 2] {
+            let d = F.deadline(week: k) + 4 * hour
+            var t = d - 30 * minute
+            while t < d {
+                r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), credential: "team",
+                                 organizationType: "claude_team", extra: on, at: t), at: t)
+                t += 5 * minute
+            }
+        }
+        return r
+    }
+
+    /// Run-outs that closed nothing are still the cause: each is a line the request may carry.
+    func testRunOutsOnCreditsAreReadings() throws {
+        let (result, p) = try panel(runOutsOnCredits())
+        guard case .weeklyKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        XCTAssertEqual(readings.count, 2, readings.description)
+        XCTAssertTrue(readings.allSatisfy { $0.hasSuffix(": the weekly limit read 100%.") }, readings.description)
+    }
+
+    /// A 5-hour block now has nothing to do with a weekly request: its reset isn't carried.
+    func testAnUnrelatedResetIsLeftOut() throws {
+        let r = runOutsOnCredits()
+        var t = end + hour
+        while t <= end + hour + 30 * minute {
+            r.write(r.claude(five: L(100, end + 3 * hour), weekly: L(40, F.deadline(week: 0) + 7 * day + 4 * hour),
+                             credential: "team", organizationType: "claude_team", at: t), at: t)
+            t += 5 * minute
+        }
+        let (result, p) = try panel(r, asOf: end + hour + 30 * minute)
+        guard case .weeklyKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        XCTAssertNotNil(result.block, "the 5-hour block is current")
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        XCTAssertFalse(readings.contains { $0.contains("scheduled reset") }, readings.description)
+    }
+
+    /// A block from 23:55, with no meter read until the cap is seen after midnight: the cap is
+    /// dated from its own reading, not from the block's start.
+    func testTheCapIsDatedFromItsOwnReading() throws {
+        let r = claude()
+        r.history(plan: "team", organizationType: "claude_team")
+        let since = end + 14 * hour + 55 * minute
+        let capped = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 5_000, currency: "USD",
+                                managedByOrganization: true, currencyExponent: 2)
+        var t = since
+        while t <= since + 60 * minute {
+            r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, end + 4 * day), credential: "team",
+                             organizationType: "claude_team", extra: t < since + 15 * minute ? nil : capped,
+                             at: t), at: t)
+            t += 5 * minute
+        }
+        let asOf = since + 60 * minute
+        let (result, p) = try panel(r, asOf: asOf)
+        guard case .blocking = result.conclusion else { return XCTFail("\(result.conclusion)") }
+        let block = try XCTUnwrap(result.block)
+        XCTAssertTrue(block.creditMeterFull)
+        XCTAssertEqual(block.creditCapSeenAt, Int(F.base.timeIntervalSince1970 + since + 15 * minute))
+        let readings = try XCTUnwrap(p.request?.facts.readings)
+        XCTAssertTrue(readings.contains("Mar 20: the credit meter was at its limit."), readings.description)
+        XCTAssertFalse(readings.contains("Mar 19: the credit meter was at its limit."), readings.description)
+    }
 }

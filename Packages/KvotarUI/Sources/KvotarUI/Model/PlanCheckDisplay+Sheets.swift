@@ -342,6 +342,12 @@ extension PlanCheckDisplay {
         case .weeklyKeepsRunningOut:
             closingLines(p.weeklyClosings)
             let start = p.weeklyRecent.last?.week.start ?? 0
+            // Run-outs that went on with credits close nothing: their own first reading at 100%.
+            let closed = p.weeklyClosings.filter { $0.named != nil }.map(\.startAt)
+            for at in p.weekly?.runOuts ?? [] where at >= start
+                && !closed.contains(where: { abs($0 - at) <= Int(QuotaSnapshot.resetJitterTolerance) }) {
+                lines.append((at, "\(p.dateTime(at)): the weekly limit read 100%."))
+            }
             for reset in p.evidence.weeks.earlyResets where reset.limit.isAccount && reset.limit.isWeekly
                 && reset.rescue == .proven && reset.at >= start {
                 lines.append((reset.at, "\(p.day(reset.at)): a saved reset was used."))
@@ -355,15 +361,24 @@ extension PlanCheckDisplay {
         case .blocking:
             if let block = p.result.block {
                 closingLines(p.evidence.closings.filter { $0.startAt == block.since })
-                if block.creditMeterFull {
-                    lines.append((block.since, "\(p.day(block.since)): the credit meter was at its limit."))
+                if block.creditMeterFull, let seen = block.creditCapSeenAt {
+                    lines.append((seen, "\(p.day(seen)): the credit meter was at its limit."))
                 }
             }
         default:
             break
         }
-        if p.result.block != nil, !p.resetSentence.isEmpty, p.result.block?.returnsAt != nil {
-            fixed.append(p.resetSentence)
+        // The reset only where its limit is the one this request is about.
+        if let block = p.result.block, block.returnsAt != nil, let owner = block.returnsWith {
+            let related: Bool
+            switch p.result.conclusion {
+            case .blocking: related = true
+            case .weeklyKeepsRunningOut: related = owner.isAccount && owner.isWeekly
+            case .fiveHourKeepsRunningOut: related = owner.isFiveHour
+            case .monthlyKeepsRunningOut: related = owner.isMonthly
+            default: related = false
+            }
+            if related { fixed.append(p.resetSentence) }
         }
         let dated = lines.sorted { $0.0 > $1.0 }.map(\.1)
         return Array((fixed + dated).prefix(6))

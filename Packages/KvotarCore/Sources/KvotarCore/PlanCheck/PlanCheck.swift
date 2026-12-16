@@ -42,6 +42,10 @@ public struct PlanCheckResult: Sendable, Equatable {
         public let closedProvenUntil: Int?
         /// The credit meter's cap as the last reading sent it, while it is full.
         public let creditCap: Money?
+        /// Unix seconds: the first reading seen with the meter at that cap, through the runs that
+        /// stayed at it; nil where none is known. Never the block's own start, which may come
+        /// before any meter was read.
+        public let creditCapSeenAt: Int?
     }
 
     /// An amount as the provider sent it: exact decimal text in major units, with its currency
@@ -423,17 +427,31 @@ public enum PlanCheck {
             }
             var meterFull = false
             var cap: PlanCheckResult.Money?
+            var seenAt: Int?
             if let used = last.creditsLast.flatMap(decimal), let capValue = last.creditsCap.flatMap(decimal) {
                 meterFull = used >= capValue
                 if meterFull {
                     cap = .init(amount: capValue, currency: last.creditsCurrency,
                                 exponent: last.creditsExponent)
+                    // Back through the runs that ended at the same cap: a run that began below
+                    // it reached it inside, seen at its last figure.
+                    for run in runs.reversed() {
+                        guard let u = run.creditsLast.flatMap(decimal), let c = run.creditsCap.flatMap(decimal),
+                              c == capValue, u >= c, run.creditsCurrency == last.creditsCurrency else { break }
+                        if let f = run.creditsFirst.flatMap(decimal), f >= c, let at = run.creditsFirstAt {
+                            seenAt = at
+                        } else {
+                            seenAt = run.creditsLastAt
+                            break
+                        }
+                    }
                 }
             }
             return .init(since: closing.startAt, holding: holding.map(PlanCheckLimit.init).sorted(),
                          returnsAt: returnsAt, returnsWith: returnsWith, changesAt: resets.compactMap { $0 }.min(),
                          creditMeterFull: meterFull,
-                         closedProvenUntil: closing.closedProvenUntil, creditCap: cap)
+                         closedProvenUntil: closing.closedProvenUntil, creditCap: cap,
+                         creditCapSeenAt: seenAt)
         }
 
         static func decimal(_ text: String) -> Decimal? {
