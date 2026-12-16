@@ -104,7 +104,7 @@ public enum PlanCheckDisplay {
                 adviceWarning: !context.identified && request != nil ? notIdentifiedNote : nil,
                 why: why(moved: moved), question: question(),
                 comparison: PlanCheckDisplay.comparison(self), request: request,
-                conclusionKey: result.conclusion.key, recheckAt: result.recheckAt)
+                conclusionKey: result.conclusion.key, stopRunID: result.lineKey.stopRunID, recheckAt: result.recheckAt)
         }
 
         var notIdentifiedNote: String {

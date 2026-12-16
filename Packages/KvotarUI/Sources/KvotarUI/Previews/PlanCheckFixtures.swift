@@ -32,6 +32,7 @@ public enum PlanCheckFixtures {
         "blocked-now", "blocked-credit-limit", "tight-for-you", "schedule", "one-long",
         "model-once", "tight-week", "often-tight", "ran-out-once", "no-pattern", "too-few",
         "early-sign", "no-table", "not-identified", "max-or-ultra",
+        "set-aside", "compare-own-price", "request-amount", "request-shared",
     ]
 
     public static func all(table: PlanTable?) -> [Fixture] {
@@ -215,9 +216,19 @@ public enum PlanCheckFixtures {
         }
         let at = Int(base.timeIntervalSince1970 + end)
         switch name {
-        case "five-hour-you-pay", "no-table":
+        case "five-hour-you-pay", "no-table", "set-aside", "compare-own-price":
             codex.history()
             for d in [44.0, 50, 53, 56] { codex.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
+            if name == "set-aside" {
+                let first = codex.evaluate(table: table)
+                return make(codex, state: .init(notNow: .init(conclusion: first.conclusion.key,
+                                                              stopRunID: first.lineKey.stopRunID, at: at - 600)))
+            }
+            if name == "compare-own-price" {
+                return make(codex, state: .init(enteredPrice: .init(amount: "18", currency: "USD",
+                                                                    rows: ["codex-plus"], word: "plus",
+                                                                    at: at - 600)))
+            }
             return make(codex, table: name == "no-table" ? .some(nil) : nil)
         case "not-identified":
             codex.history()
@@ -234,12 +245,13 @@ public enum PlanCheckFixtures {
                 t += 5 * minute
             }
             return make(claude, asOf: end + hour + 30 * minute)
-        case "monthly-company", "schedule":
+        case "monthly-company", "schedule", "request-amount", "request-shared":
             let feb1 = offset(2, 1), mar1 = offset(3, 1), apr1 = offset(4, 1)
             let until = mar1 + 9 * day
             var t: TimeInterval = 0
             let caps: (TimeInterval) -> Double = name == "schedule"
                 ? { $0 < feb1 ? 1_000 : $0 < mar1 ? 1_100 : 1_200 }
+                : name == "request-amount" ? { _ in 1_000 }
                 : { $0 < feb1 ? 1_000 : $0 < mar1 ? 1_100 : 1_300 }
             while t <= until {
                 let reset = t < feb1 ? feb1 : t < mar1 ? mar1 : apr1
@@ -252,7 +264,8 @@ public enum PlanCheckFixtures {
                 codex.write(codex.codex(plan: "business", monthly: limit, at: t), at: t)
                 t += 4 * hour
             }
-            return make(codex, asOf: until)
+            return make(codex, asOf: until,
+                        state: name == "request-shared" ? .init(shared: .init(true, at: at)) : .init())
         case "too-early", "early-sign":
             codex.history(from: 50 * day, to: 60 * day)
             var past: [PastLimitReading] = []

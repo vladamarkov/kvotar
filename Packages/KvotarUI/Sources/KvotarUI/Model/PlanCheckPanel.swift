@@ -132,6 +132,8 @@ public struct PlanCheckPanel: Sendable, Equatable {
     public let request: PlanCheckRequest?
     /// Changes with the conclusion: an open window announces a new one once.
     public let conclusionKey: String
+    /// The latest stop's run, which `Not now` is tied to with the conclusion.
+    public let stopRunID: Int64?
     /// The result's own `recheckAt`: past it, a panel kept after a failed read is history only.
     public let recheckAt: Date
 }
