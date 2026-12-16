@@ -76,7 +76,7 @@ public struct ReadingRun: Sendable, Equatable {
 
         /// The fields as kept: a value over `maximumValueLength` characters is left out and named
         /// in `omitted`; nothing is cut.
-        public struct Fields: Sendable, Equatable {
+        public struct Fields: Sendable, Hashable {
             public let word: String?
             public let pro: Bool?
             public let max: Bool?
