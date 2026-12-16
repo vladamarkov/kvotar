@@ -199,8 +199,10 @@ public enum PlanCheckFixtures {
 
     // MARK: The fixtures
 
-    /// `later` reads the same history that many seconds after the fixture's own time.
-    public static func fixture(_ name: String, table: PlanTable?, later: TimeInterval = 0) -> Fixture? {
+    /// `later` reads the same history that many seconds after the fixture's own time; `choices`
+    /// are made over the fixture's own state, as the window's synthetic fixture saves them.
+    public static func fixture(_ name: String, table: PlanTable?, later: TimeInterval = 0,
+                               choices: [PlanCheckChoice] = []) -> Fixture? {
         let codex = Recorder(tool: .codex, account: codexKey)
         let claude = Recorder(tool: .claude, account: claudeKey)
         let email = "ana@example.com"
@@ -209,6 +211,7 @@ public enum PlanCheckFixtures {
                   table t: PlanTable?? = nil) -> Fixture {
             let chosen = t ?? table
             let asOf = asOf + later
+            let state = choices.reduce(state) { $0.applying($1, at: Int(base.timeIntervalSince1970 + asOf)) }
             let result = r.evaluate(asOf: asOf, table: chosen, state: state, past: past)
             return Fixture(name: name, result: result,
                            context: .init(email: identified ? email : nil, identified: identified,

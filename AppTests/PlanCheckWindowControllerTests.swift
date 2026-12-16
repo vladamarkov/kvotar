@@ -11,15 +11,17 @@ final class PlanCheckWindowControllerTests: XCTestCase {
     private func make() -> (PlanCheckWindowController, LoadScript, () -> Int) {
         let script = LoadScript(.noReadings)
         let vm = PlanCheckViewModel(tools: [.claude, .codex], load: { _, _ in try await script.load() },
-                                    save: { _, _, _ in }, copy: { _ in })
+                                    save: { _, _, _ in }, copy: { _ in true })
+        // Hidden until shown: the accounts arrive before the window opens and read nothing.
+        var shown = false
+        vm.isVisible = { shown }
         vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-window"))
         vm.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-window"))
         let refresher = PlanCheckRefresher()
         refresher.attach(vm)
         var presented = 0
         let controller = PlanCheckWindowController(viewModel: vm, refresher: refresher,
-                                                   present: { _ in presented += 1 })
-        refresher.isVisible = { true }
+                                                   present: { _ in presented += 1; shown = true })
         return (controller, script, { presented })
     }
 

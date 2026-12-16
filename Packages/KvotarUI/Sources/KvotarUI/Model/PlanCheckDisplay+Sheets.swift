@@ -406,6 +406,34 @@ extension PlanCheckDisplay {
         return out
     }
 
+    /// A typed amount, the whole field: digits, or digits grouped by commas in threes; for money,
+    /// then at most two decimals after a point. Nil for anything else, so `2300,50`, `2000.1` in
+    /// credits and `2200.2.2` are refused rather than read as another number.
+    public static func parseAmount(_ text: String, money: Bool) -> Decimal? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let whole = #"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)"#
+        let pattern = "^" + whole + (money ? #"(?:\.[0-9]{1,2})?"# : "") + "$"
+        guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return Decimal(string: trimmed.replacingOccurrences(of: ",", with: ""),
+                       locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    /// The amount field holds the number alone: `2,600`, `700.50`.
+    public static func amountField(_ value: Decimal, money: Bool) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.usesGroupingSeparator = true
+        f.groupingSeparator = ","
+        var whole = Decimal()
+        var v = value
+        NSDecimalRound(&whole, &v, 0, .plain)
+        let cents = money && whole != value
+        f.minimumFractionDigits = cents ? 2 : 0
+        f.maximumFractionDigits = cents ? 2 : 0
+        return f.string(from: NSDecimalNumber(decimal: value)) ?? "\(value)"
+    }
+
     /// The figure an amount is written as: money in its currency, or Codex's credits.
     public static func amountText(_ value: Decimal, currency: String?) -> String {
         currency == nil ? credits(NSDecimalNumber(decimal: value).doubleValue) : money(value, currency: currency)

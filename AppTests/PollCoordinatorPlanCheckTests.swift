@@ -92,10 +92,9 @@ final class PollCoordinatorPlanCheckTests: XCTestCase {
     func testThePollDoesNotWait() async throws {
         let script = LoadScript(.noReadings)
         let vm = PlanCheckViewModel(tools: [.codex], load: { _, _ in try await script.load() },
-                                    save: { _, _, _ in }, copy: { _ in })
+                                    save: { _, _, _ in }, copy: { _ in true })
         let refresher = PlanCheckRefresher()
         refresher.attach(vm)
-        refresher.isVisible = { true }
         coordinator.onPlanCheckRunWritten = { refresher.runWritten($0) }
         coordinator.onPlanCheckAccountChanged = { refresher.accountChanged($0, to: $1) }
         await poll(reading(first))

@@ -20,7 +20,7 @@ public enum PlanCheckPreviews {
         "too-few", "early-sign", "no-table", "failed-read", "kept-and-expired", "not-identified",
         "max-or-ultra", "one-tool", "no-readings",
         "why-open", "question-open", "set-aside", "compare", "compare-own-price", "price", "request",
-        "request-no-readings", "request-amount", "request-shared", "request-changed",
+        "request-no-readings", "request-amount", "request-shared", "request-changed", "request-gone",
     ]
 
     /// The fixture each picture draws, where it isn't its own name.
@@ -29,7 +29,7 @@ public enum PlanCheckPreviews {
         case "failed-read", "no-readings": return nil
         case "kept-and-expired", "one-tool", "why-open", "compare", "price": return "five-hour-you-pay"
         case "question-open": return "room-to-spare"
-        case "request", "request-changed": return "weekly-company-blocked"
+        case "request", "request-changed", "request-gone": return "weekly-company-blocked"
         case "request-no-readings": return "not-identified"
         default: return picture
         }
@@ -37,7 +37,7 @@ public enum PlanCheckPreviews {
 
     @MainActor
     public static func state(_ picture: String, table: PlanTable?,
-                             copy: @escaping @MainActor (String) -> Void = { _ in }) -> State? {
+                             copy: @escaping PlanCheckViewModel.Copy = { _ in true }) -> State? {
         let fixture = fixtureName(picture).flatMap { PlanCheckFixtures.fixture($0, table: table) }
         if fixtureName(picture) != nil, fixture == nil { return nil }
         let tool = fixture?.result.tool ?? .codex
@@ -52,7 +52,7 @@ public enum PlanCheckPreviews {
             },
             save: { _, _, _ in },
             copy: copy,
-            now: { fixture?.context.now ?? PlanCheckFixtures.base })
+            clock: .fixed(fixture?.context.now ?? PlanCheckFixtures.base))
         let content: PlanCheckViewModel.Content
         switch picture {
         case "failed-read": content = .failed
@@ -73,7 +73,14 @@ public enum PlanCheckPreviews {
             vm.draft?.includeReadings = false
         case "request-changed":
             vm.open(.request)
-            vm.draftChanged = true
+            vm.markDraftChanged()
+        case "request-gone":
+            // The request went while it was open: the payer is now the developer.
+            vm.open(.request)
+            if let gone = PlanCheckFixtures.fixture("weekly-company-blocked", table: table,
+                                                    choices: [.payer(.developer)]) {
+                vm.show(tool, content: .available(gone.panel))
+            }
         default: break
         }
         if picture == "request-amount" {
@@ -81,6 +88,36 @@ public enum PlanCheckPreviews {
             vm.useSuggestedAmount()
         }
         return State(viewModel: vm, whyOpen: picture == "why-open", questionOpen: picture == "question-open")
+    }
+
+    /// The app's `KVOTAR_PLAN_CHECK_FIXTURE`: the picture's state with working choices. They are
+    /// kept in memory, and each read rebuilds the fixture over them; only the fixture's own tool
+    /// is offered.
+    @MainActor
+    public static func interactive(_ picture: String, table: PlanTable?,
+                                   copy: @escaping PlanCheckViewModel.Copy) -> State? {
+        guard let shown = state(picture, table: table, copy: copy) else { return nil }
+        guard let name = fixtureName(picture) else { return shown }
+        let choices = ChoiceList()
+        let tool = shown.viewModel.selected
+        let account = shown.viewModel.token(tool).account
+        let vm = PlanCheckViewModel(
+            tools: [tool], selected: tool,
+            load: { _, _ in
+                let made = await choices.all
+                guard let f = PlanCheckFixtures.fixture(name, table: table, choices: made) else { return .noReadings }
+                return .panel(f.panel)
+            },
+            save: { _, _, choice in await choices.add(choice) },
+            copy: copy,
+            clock: .system)
+        vm.seed(tool, account: account, content: shown.viewModel.content)
+        return State(viewModel: vm, whyOpen: shown.whyOpen, questionOpen: shown.questionOpen)
+    }
+
+    private actor ChoiceList {
+        var all: [PlanCheckChoice] = []
+        func add(_ choice: PlanCheckChoice) { all.append(choice) }
     }
 
     /// The window with its sheet drawn over it, as the pictures show it.

@@ -2,18 +2,28 @@ import SwiftUI
 import KvotarCore
 
 /// The window's sheet: the comparison, the price form, or the request preview. Esc closes it.
+/// The view model closes a comparison or a price form whose panel no longer has one, and turns a
+/// request whose facts went into the changed state, so a sheet is never blank.
 struct PlanCheckSheet: View {
     @ObservedObject var viewModel: PlanCheckViewModel
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
+            if let notice = viewModel.notice {
+                Text(notice)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+            }
             switch viewModel.sheet {
             case .comparison?:
                 if let c = viewModel.panel?.comparison { PlanCheckComparisonSheet(comparison: c, viewModel: viewModel) }
             case .price?:
                 if let form = viewModel.panel?.comparison?.priceForm { PlanCheckPriceSheet(form: form, viewModel: viewModel) }
             case .request?:
-                if let request = viewModel.panel?.request { PlanCheckRequestSheet(request: request, viewModel: viewModel) }
+                PlanCheckRequestSheet(viewModel: viewModel)
             case nil:
                 EmptyView()
             }
@@ -118,7 +128,6 @@ struct PlanCheckPriceSheet: View {
 
 struct PlanCheckRequestSheet: View {
     typealias Words = PlanCheckDisplay.Sheet
-    let request: PlanCheckRequest
     @ObservedObject var viewModel: PlanCheckViewModel
 
     var body: some View {
@@ -126,10 +135,10 @@ struct PlanCheckRequestSheet: View {
             Text(Words.title)
                 .font(.system(size: 15, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-            if viewModel.draftChanged {
+            if viewModel.draftChanged || viewModel.draftFacts == nil {
                 Text(Words.changed).font(.system(size: 13)).foregroundStyle(Theme.textPrimary)
                 HStack {
-                    if viewModel.panel?.request != nil {
+                    if viewModel.canStartAgain {
                         Button(Words.startAgain) { viewModel.startAgain() }
                     }
                     Spacer()

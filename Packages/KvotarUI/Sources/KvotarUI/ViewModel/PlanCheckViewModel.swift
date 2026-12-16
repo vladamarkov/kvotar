@@ -1,13 +1,44 @@
 import Foundation
 import KvotarCore
 
+/// The time the Plan check reads by: the system's in the app, a manual one in tests.
+public struct PlanCheckClock: Sendable {
+    public let now: @Sendable () -> Date
+    /// Waits the given seconds, or until the waiting task is cancelled.
+    public let sleep: @Sendable (TimeInterval) async -> Void
+
+    public init(now: @escaping @Sendable () -> Date,
+                sleep: @escaping @Sendable (TimeInterval) async -> Void) {
+        self.now = now
+        self.sleep = sleep
+    }
+
+    public static let system = PlanCheckClock(now: Date.init, sleep: { seconds in
+        try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+    })
+
+    /// A clock stopped at `date` whose waits last until cancelled: previews and pictures.
+    public static func fixed(_ date: Date) -> PlanCheckClock {
+        PlanCheckClock(now: { date }, sleep: { _ in
+            while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000_000) }
+        })
+    }
+}
+
 /// The Plan check window's state (docs/spec/stops-and-plan-check.md, "What the window shows").
-/// Main actor, no store: `load`, `save` and `copy` come from the app. For each tool it holds what
-/// is shown; it also holds the open sheet and the request's draft, which are never stored.
+/// Main actor, no store: `load`, `save` and `copy` come from the app.
 ///
-/// One flag for each tool, "facts not confirmed since the last change", keeps `Copy message` off:
-/// a committed run write, a saved choice, a passed deadline, a wake and an account change raise
-/// it, and only a successful read that started after the latest change clears it.
+/// **One reader for each tool.** Every reason to read comes through `ask`: a committed run write,
+/// a wake, the window opening or taking focus, an account change, a saved choice, opening a
+/// request, a deadline. At most one read runs, and requests during it leave one mark to read once
+/// more. When reading really ends, one timer is set: the panel's own `recheckAt`, or after a failed
+/// read a retry (a minute, then ten). A hidden window reads nothing; the next open reads.
+///
+/// **Copy waits for confirmed facts.** Each change (a write, a wake, a deadline, an account change,
+/// a click on a choice and its commit) counts; a read confirms only when no change came after it
+/// started and no save is waiting. **Saves run one after another, in the order clicked.** A choice
+/// belongs to the account shown when it was clicked; after a switch it is still written there, and
+/// the screen no longer acts on it.
 @MainActor
 public final class PlanCheckViewModel: ObservableObject {
 
@@ -34,6 +65,16 @@ public final class PlanCheckViewModel: ObservableObject {
         case request
     }
 
+    /// Why a read is asked for.
+    public enum Reason: Equatable {
+        /// A committed run write: the facts changed, and slow reads wait a minute between them.
+        case runWritten
+        /// The facts may have changed: a wake, a past-readings import, a deadline.
+        case changed
+        /// The window opened or took focus: nothing changed, but what is shown is read again.
+        case opened
+    }
+
     /// The account a load, a save or a copy belongs to: its key and the number of the activation
     /// that made it live, so A → B → A drops what was started for the first A.
     public struct Token: Sendable, Equatable {
@@ -43,18 +84,23 @@ public final class PlanCheckViewModel: ObservableObject {
 
     public typealias Load = @Sendable (Tool, AccountKey) async throws -> Loaded
     public typealias Save = @Sendable (Tool, AccountKey, PlanCheckChoice) async throws -> Void
+    /// Puts the text on the pasteboard; false when it didn't take.
+    public typealias Copy = @MainActor (String) -> Bool
 
     @Published public private(set) var tools: [Tool]
     @Published public var selected: Tool
     @Published public private(set) var contents: [Tool: Content] = [:]
-    @Published public var sheet: Sheet?
+    @Published public private(set) var sheet: Sheet?
     @Published public var draft: PlanCheckDraft?
     /// The facts the open draft was written from.
     @Published public private(set) var draftFacts: PlanCheckRequest.Facts?
-    /// The facts changed from outside: the sheet shows `The readings behind this message changed.`
-    @Published public internal(set) var draftChanged = false
-    @Published public private(set) var copied = false
-    /// `Couldn’t save that. Nothing changed.` or `Saved, but this page couldn’t update.`
+    /// The facts changed, or the request went: the sheet shows `The readings behind this message
+    /// changed.` with `Done`, and `Start again` only if there is still a request.
+    @Published public private(set) var draftChanged = false
+    /// The exact text the last copy put on the pasteboard.
+    @Published private var copiedText: String?
+    /// `Couldn’t save that. Nothing changed.` or `Saved, but this page couldn’t update.`, shown in
+    /// the open sheet, else on the panel.
     @Published public private(set) var notice: String?
     /// The request sheet's two closed parts, open or not; reset with each new draft.
     @Published public var workOpen = false
@@ -62,34 +108,59 @@ public final class PlanCheckViewModel: ObservableObject {
     @Published public var priceText = ""
     @Published public private(set) var priceError: String?
     @Published public private(set) var amountError: String?
-    /// A new conclusion, said once to VoiceOver.
+    /// A new conclusion for the tool shown, said once to VoiceOver.
     @Published public private(set) var announcement: String?
+
+    /// Whether the window is on screen; a hidden window reads nothing.
+    public var isVisible: () -> Bool = { true }
+    /// Reads after run writes at most once a minute for each tool, the last one always made,
+    /// except while a request preview is open: one full read is slower than 100 ms.
+    public var throttleRunWrites = false
 
     private let load: Load
     private let save: Save
-    private let copy: @MainActor (String) -> Void
-    private let now: () -> Date
+    private let copy: Copy
+    private let clock: PlanCheckClock
 
+    private struct Reader {
+        var running = false
+        /// Asked for during a read: one more read after it.
+        var again = false
+        var changes = 0
+        var confirmed = 0
+        /// Saves clicked and not yet written or refused.
+        var savesWaiting = 0
+        /// The change count a save's commit raised: the read after it must succeed.
+        var saveToConfirm: Int?
+        /// The one deadline: the panel's `recheckAt`, or a retry after a failed read.
+        var timer: Task<Void, Never>?
+        var failures = 0
+        /// A read after a run write held back by the one-a-minute rule.
+        var waiting: Task<Void, Never>?
+        var lastRunWriteRead: Date?
+        var readAt: Date?
+        var idle: [CheckedContinuation<Void, Never>] = []
+    }
+
+    @Published private var readers: [Tool: Reader] = [:]
     private var accounts: [Tool: AccountKey] = [:]
     private var activation: [Tool: Int] = [:]
-    private var changes: [Tool: Int] = [:]
-    private var confirmed: [Tool: Int] = [:]
-    private var reading: Set<Tool> = []
-    private var again: Set<Tool> = []
-    /// A change made here to the draft's own facts (`It’s shared`): the next read rebuilds the
-    /// draft in place instead of ending it.
-    private var ownChange: Tool?
-    private var expiry: [Tool: Task<Void, Never>] = [:]
+    /// The sharing change made here while the request was open: once confirmed, the draft is
+    /// rebuilt in place if nothing else changed.
+    private var expectedShared: (tool: Tool, shared: Bool)?
+    private var saves: Task<Void, Never>?
 
     public init(tools: [Tool], selected: Tool? = nil, load: @escaping Load, save: @escaping Save,
-                copy: @escaping @MainActor (String) -> Void, now: @escaping () -> Date = Date.init) {
+                copy: @escaping Copy, clock: PlanCheckClock = .system) {
         self.tools = tools
         self.selected = selected ?? tools.first ?? .claude
         self.load = load
         self.save = save
         self.copy = copy
-        self.now = now
+        self.clock = clock
     }
+
+    private func now() -> Date { clock.now() }
 
     // MARK: What the view reads
 
@@ -101,100 +172,171 @@ public final class PlanCheckViewModel: ObservableObject {
     }
 
     /// The panel shown, kept or live.
-    public var panel: PlanCheckPanel? {
-        switch content {
-        case .available(let p), .kept(let p, _, _): return p
-        default: return nil
-        }
-    }
+    public var panel: PlanCheckPanel? { panel(of: selected) }
 
     /// Whether the panel may offer a suggestion, a block box and a copy: live, or kept but not
     /// yet past its own `recheckAt`.
-    public var isCurrent: Bool {
-        switch content {
-        case .available: return true
-        case .kept(_, _, let expired): return !expired
-        default: return false
-        }
-    }
+    public var isCurrent: Bool { isCurrent(selected) }
 
-    public var isConfirmed: Bool { (confirmed[selected] ?? 0) == (changes[selected] ?? 0) }
+    public var isConfirmed: Bool {
+        let r = readers[selected] ?? Reader()
+        return r.confirmed == r.changes && r.savesWaiting == 0
+    }
 
     public var canCopy: Bool {
         guard case .available(let p) = content, sheet == .request, !draftChanged, isConfirmed,
-              let facts = draftFacts, p.request?.facts == facts else { return false }
+              now() < p.recheckAt, let facts = draftFacts, p.request?.facts == facts else { return false }
         return true
     }
+
+    /// `Copied. Nothing was sent.` stands only while the preview is the text copied.
+    public var copied: Bool { copiedText != nil && copiedText == message }
 
     public var message: String? {
         guard let facts = draftFacts, let draft else { return nil }
         return PlanCheckDisplay.message(facts, draft: draft)
     }
 
+    /// `Start again` is offered in the changed state only while there is a request to start.
+    public var canStartAgain: Bool { isCurrent && panel?.request != nil }
+
     /// Shows `content` for `tool` without a read: previews, pictures and the app's fixture.
     func seed(_ tool: Tool, account: AccountKey?, content: Content) {
         accounts[tool] = account
         contents[tool] = content
-        if case .available = content { readAt[tool] = now() }
+        if case .available = content { readers[tool, default: Reader()].readAt = now() }
+    }
+
+    /// `content` as a read would leave it, sheet and draft included: the `request-gone` picture.
+    func show(_ tool: Tool, content: Content) {
+        contents[tool] = content
+        reconcileSheet(tool, confirmedRead: true)
+    }
+
+    /// The changed state without a read: the `request-changed` picture.
+    func markDraftChanged() { endDraft() }
+
+    /// Ends after every read asked for `tool` so far is done.
+    public func idle(_ tool: Tool) async {
+        guard readers[tool]?.running == true else { return }
+        await withCheckedContinuation { readers[tool, default: Reader()].idle.append($0) }
     }
 
     // MARK: Tools and accounts
 
     public func setTools(_ tools: [Tool]) {
         self.tools = tools
-        if !tools.contains(selected), let first = tools.first { selected = first }
+        if !tools.contains(selected), let first = tools.first { select(first) }
     }
 
     public func select(_ tool: Tool) {
-        guard tool != selected else { return }
-        closeSheet()
+        guard tool != selected, tools.contains(tool) else { return }
+        closeAllSheets()
+        notice = nil
         selected = tool
     }
 
-    /// The account that is live for `tool` changed: its panel, sheet and draft go now, before
-    /// any await, and anything started for the old account is dropped when it lands.
+    /// The account live for `tool` changed: its panel, sheet and draft go now, before any await,
+    /// and anything started for the old account lands nowhere. Then it is read.
     public func accountChanged(_ tool: Tool, to account: AccountKey?) {
         activation[tool, default: 0] += 1
         accounts[tool] = account
         contents[tool] = nil
-        changes[tool, default: 0] += 1
-        expiry[tool]?.cancel()
-        if tool == selected { closeSheet() }
+        var r = readers[tool] ?? Reader()
+        r.changes += 1
+        r.timer?.cancel()
+        r.timer = nil
+        r.waiting?.cancel()
+        r.waiting = nil
+        r.failures = 0
+        r.saveToConfirm = nil
+        // Saves still waiting belong to the account they were clicked for.
+        r.savesWaiting = 0
+        readers[tool] = r
+        if tool == selected {
+            closeAllSheets()
+            notice = nil
+        }
+        startRead(tool)
     }
 
     public func token(_ tool: Tool) -> Token {
         Token(account: accounts[tool], activation: activation[tool] ?? 0)
     }
 
-    /// Something the facts depend on changed: a run write, a deadline, a wake.
-    public func markChanged(_ tool: Tool) {
-        changes[tool, default: 0] += 1
-    }
-
     // MARK: Reading
 
-    /// Reads `tool` again. One read at a time: requests during a read give one more after it.
-    public func reload(_ tool: Tool) async {
-        guard !reading.contains(tool) else {
-            again.insert(tool)
+    /// The one door for every read.
+    public func ask(_ tool: Tool, _ reason: Reason) {
+        if reason != .opened { readers[tool, default: Reader()].changes += 1 }
+        guard isVisible() else { return }
+        if reason == .runWritten, throttleRunWrites, !(tool == selected && sheet == .request),
+           let last = readers[tool]?.lastRunWriteRead, now().timeIntervalSince(last) < 60 {
+            guard readers[tool]?.waiting == nil else { return }
+            let delay = 60 - now().timeIntervalSince(last)
+            let sleep = clock.sleep
+            readers[tool]?.waiting = Task { [weak self] in
+                await sleep(delay)
+                guard !Task.isCancelled, let self else { return }
+                self.readers[tool]?.waiting = nil
+                self.startRead(tool, afterRunWrite: true)
+            }
             return
         }
-        reading.insert(tool)
-        defer { reading.remove(tool) }
+        startRead(tool, afterRunWrite: reason == .runWritten)
+    }
+
+    /// Every tool, for the window opening or taking focus.
+    public func windowOpened() {
+        for tool in tools { ask(tool, .opened) }
+    }
+
+    /// Back from sleep: every tool's facts may have changed.
+    public func wake() {
+        for tool in tools { ask(tool, .changed) }
+    }
+
+    /// A read now, unless one is running: then one more after it. A read held back by the
+    /// one-a-minute rule is replaced by this one.
+    private func startRead(_ tool: Tool, afterRunWrite: Bool = false) {
+        guard isVisible() else { return }
+        var r = readers[tool] ?? Reader()
+        r.waiting?.cancel()
+        r.waiting = nil
+        if afterRunWrite { r.lastRunWriteRead = now() }
+        if r.running {
+            r.again = true
+            readers[tool] = r
+            return
+        }
+        r.running = true
+        r.timer?.cancel()
+        r.timer = nil
+        readers[tool] = r
+        Task { [weak self] in await self?.runReads(tool) }
+    }
+
+    private func runReads(_ tool: Tool) async {
+        var ok = false
         repeat {
-            again.remove(tool)
-            _ = await readOnce(tool)
-        } while again.contains(tool)
+            readers[tool]?.again = false
+            ok = await readOnce(tool)
+        } while readers[tool]?.again == true && isVisible()
+        readers[tool]?.running = false
+        readers[tool]?.again = false
+        arm(tool, afterSuccess: ok)
+        let waiting = readers[tool]?.idle ?? []
+        readers[tool]?.idle = []
+        waiting.forEach { $0.resume() }
     }
 
     /// One read; true when it succeeded and still belongs to the live account.
-    @discardableResult
     private func readOnce(_ tool: Tool) async -> Bool {
         let token = token(tool)
-        let started = changes[tool] ?? 0
+        let started = readers[tool]?.changes ?? 0
         guard let account = token.account else {
             contents[tool] = .noReadings(PlanCheckDisplay.noReadings(tool))
-            confirmed[tool] = started
+            confirm(tool, started: started)
             return true
         }
         if contents[tool] == nil { contents[tool] = .loading }
@@ -207,18 +349,70 @@ public final class PlanCheckViewModel: ObservableObject {
             case .panel(let panel):
                 let before = self.panel(of: tool)
                 contents[tool] = .available(panel)
-                readAt[tool] = now()
-                if let before, before.conclusionKey != panel.conclusionKey { announcement = panel.heading }
-                expiry[tool]?.cancel()
+                readers[tool]?.readAt = now()
+                if tool == selected, let before, before.conclusionKey != panel.conclusionKey {
+                    announcement = panel.heading
+                }
             }
-            if started == (changes[tool] ?? 0) { confirmed[tool] = started }
-            settleDraft(tool)
+            let confirmedNow = confirm(tool, started: started)
+            if let mark = readers[tool]?.saveToConfirm, started >= mark { readers[tool]?.saveToConfirm = nil }
+            reconcileSheet(tool, confirmedRead: confirmedNow)
             return true
         } catch {
             guard self.token(tool) == token else { return false }
             keepAfterFailure(tool)
+            if let mark = readers[tool]?.saveToConfirm, started >= mark {
+                readers[tool]?.saveToConfirm = nil
+                if tool == selected { notice = PlanCheckDisplay.savedNotRead }
+            }
+            reconcileSheet(tool, confirmedRead: false)
             return false
         }
+    }
+
+    /// The read that started at `started` confirms the facts if nothing changed since and no save
+    /// is waiting.
+    @discardableResult
+    private func confirm(_ tool: Tool, started: Int) -> Bool {
+        guard let r = readers[tool], started == r.changes, r.savesWaiting == 0 else { return false }
+        readers[tool]?.confirmed = started
+        return true
+    }
+
+    /// Sets the one timer once reading has ended: the panel's `recheckAt`, or a retry after a
+    /// failure, whichever is sooner while a kept panel can still expire. A panel read already
+    /// past its `recheckAt` sets none: its deadline was used, and reading again at once would
+    /// only read it again.
+    private func arm(_ tool: Tool, afterSuccess ok: Bool) {
+        readers[tool]?.timer?.cancel()
+        readers[tool]?.timer = nil
+        var target: Date?
+        if ok {
+            readers[tool]?.failures = 0
+            if case .available(let p)? = contents[tool], p.recheckAt > now() { target = p.recheckAt }
+        } else if token(tool).account != nil {
+            let failures = (readers[tool]?.failures ?? 0) + 1
+            readers[tool]?.failures = failures
+            target = now().addingTimeInterval(failures == 1 ? 60 : 600)
+            if case .kept(let p, _, false)? = contents[tool], let t = target { target = min(t, p.recheckAt) }
+        }
+        guard let target else { return }
+        let delay = max(0, target.timeIntervalSince(now()))
+        let sleep = clock.sleep
+        readers[tool]?.timer = Task { [weak self] in
+            await sleep(delay)
+            guard !Task.isCancelled, let self else { return }
+            self.readers[tool]?.timer = nil
+            self.deadlinePassed(tool)
+        }
+    }
+
+    private func deadlinePassed(_ tool: Tool) {
+        if case .kept(let p, let note, false)? = contents[tool], now() >= p.recheckAt {
+            contents[tool] = .kept(p, note: note, expired: true)
+            reconcileSheet(tool, confirmedRead: false)
+        }
+        ask(tool, .changed)
     }
 
     private func panel(of tool: Tool) -> PlanCheckPanel? {
@@ -228,73 +422,106 @@ public final class PlanCheckViewModel: ObservableObject {
         }
     }
 
+    private func isCurrent(_ tool: Tool) -> Bool {
+        switch contents[tool] {
+        case .available?: return true
+        case .kept(_, _, let expired)?: return !expired
+        default: return false
+        }
+    }
+
     /// Rule 6 can't be kept as history: it gives way to the plain failed state.
     private func keepAfterFailure(_ tool: Tool) {
         guard let kept = panel(of: tool), kept.conclusionKey != "rule_6" else {
             contents[tool] = .failed
             return
         }
-        let at = readAt[tool] ?? now()
-        let expired = now() >= kept.recheckAt
-        contents[tool] = .kept(kept, note: PlanCheckDisplay.keptFrom(at), expired: expired)
-        if !expired { scheduleExpiry(tool, at: kept.recheckAt) }
+        let at = readers[tool]?.readAt ?? now()
+        contents[tool] = .kept(kept, note: PlanCheckDisplay.keptFrom(at), expired: now() >= kept.recheckAt)
     }
 
-    /// When the panel shown for each tool was read.
-    private var readAt: [Tool: Date] = [:]
+    // MARK: The sheet
 
-    private func scheduleExpiry(_ tool: Tool, at: Date) {
-        expiry[tool]?.cancel()
-        let delay = max(0, at.timeIntervalSince(now()))
-        expiry[tool] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.expireKept(tool)
+    /// The sheet shows its content, or the changed state, or it closes; never nothing. Called
+    /// after every change of what `tool` shows.
+    private func reconcileSheet(_ tool: Tool, confirmedRead: Bool) {
+        guard tool == selected, let sheet else { return }
+        switch sheet {
+        case .comparison:
+            if !isCurrent || panel?.comparison == nil { closeAllSheets() }
+        case .price:
+            if !isCurrent || panel?.comparison?.priceForm == nil { closeAllSheets() }
+        case .request:
+            guard !draftChanged, let open = draftFacts else { return }
+            guard isCurrent, let facts = panel?.request?.facts else {
+                endDraft()
+                return
+            }
+            guard confirmedRead, facts != open else { return }
+            if let expected = expectedShared, expected.tool == tool, facts.shared == expected.shared,
+               Self.onlySharingDiffers(open, facts) {
+                // Rebuilt in place: the ask changes, the amount goes, the ticks stay.
+                draftFacts = facts
+                draft?.usedAmount = nil
+                draft?.amountText = ""
+                expectedShared = nil
+                return
+            }
+            endDraft()
         }
     }
 
-    /// The kept panel's own `recheckAt` passed: history only.
-    public func expireKept(_ tool: Tool) {
-        guard case .kept(let p, let note, false)? = contents[tool] else { return }
-        contents[tool] = .kept(p, note: note, expired: true)
-        if tool == selected, sheet != nil { closeSheet() }
+    private func endDraft() {
+        draftChanged = true
+        expectedShared = nil
+    }
+
+    static func onlySharingDiffers(_ a: PlanCheckRequest.Facts, _ b: PlanCheckRequest.Facts) -> Bool {
+        a.readingsHeading == b.readingsHeading && a.readings == b.readings && a.notIdentified == b.notIdentified
+            && a.answer == b.answer && a.answerAt == b.answerAt && a.payer == b.payer && a.monthly == b.monthly
     }
 
     // MARK: Choices
 
-    /// Saves one choice for the selected tool, then reads again.
-    public func choose(_ choice: PlanCheckChoice) async {
+    /// Saves one choice for the tool shown, after every earlier one. True when it was written and
+    /// the window still shows the account it was clicked for.
+    @discardableResult
+    public func choose(_ choice: PlanCheckChoice) async -> Bool {
         let tool = selected
         let token = token(tool)
-        guard let account = token.account else { return }
+        guard let account = token.account else { return false }
         notice = nil
-        markChanged(tool)
-        do {
-            try await save(tool, account, choice)
-        } catch {
-            guard self.token(tool) == token else { return }
-            notice = PlanCheckDisplay.couldNotSave
-            return
+        var r = readers[tool] ?? Reader()
+        r.changes += 1
+        r.savesWaiting += 1
+        let clicked = r.changes
+        let wasConfirmed = r.confirmed == clicked - 1 && r.savesWaiting == 1
+        readers[tool] = r
+        let sharing: Bool? = { if case .shared(let s) = choice { return s } else { return nil } }()
+        let previous = saves
+        let save = self.save
+        let task = Task { [weak self] () -> Bool in
+            await previous?.value
+            var failed = false
+            do { try await save(tool, account, choice) } catch { failed = true }
+            guard let self, self.token(tool) == token else { return false }
+            self.readers[tool]?.savesWaiting -= 1
+            if failed {
+                if self.readers[tool]?.changes == clicked, wasConfirmed { self.readers[tool]?.confirmed = clicked }
+                if tool == self.selected { self.notice = PlanCheckDisplay.couldNotSave }
+                return false
+            }
+            self.readers[tool]?.changes += 1
+            self.readers[tool]?.saveToConfirm = self.readers[tool]?.changes
+            if let sharing, tool == self.selected, self.sheet == .request {
+                self.expectedShared = (tool, sharing)
+            }
+            self.startRead(tool)
+            await self.idle(tool)
+            return self.token(tool) == token
         }
-        guard self.token(tool) == token else { return }
-        if case .shared = choice, sheet == .request { ownChange = tool }
-        if !(await readAfterSave(tool)) { notice = PlanCheckDisplay.savedNotRead }
-    }
-
-    private func readAfterSave(_ tool: Tool) async -> Bool {
-        if reading.contains(tool) {
-            again.insert(tool)
-            await reload(tool)
-            return isConfirmed
-        }
-        reading.insert(tool)
-        defer { reading.remove(tool) }
-        let ok = await readOnce(tool)
-        while again.contains(tool) {
-            again.remove(tool)
-            _ = await readOnce(tool)
-        }
-        return ok
+        saves = Task { _ = await task.value }
+        return await task.value
     }
 
     public func notNow() async {
@@ -321,19 +548,23 @@ public final class PlanCheckViewModel: ObservableObject {
 
     public func open(_ opens: PlanCheckPanel.Opens) {
         guard let p = panel, isCurrent else { return }
-        copied = false
+        notice = nil
         switch opens {
         case .comparison:
-            sheet = p.comparison == nil ? nil : .comparison
+            guard p.comparison != nil else { return }
+            sheet = .comparison
         case .request:
             guard let request = p.request else { return }
             draftFacts = request.facts
             draft = PlanCheckDraft(facts: request.facts)
             draftChanged = false
+            copiedText = nil
             amountError = nil
             workOpen = false
             amountOpen = false
             sheet = .request
+            // Copy waits for a confirmed read: read now rather than after a held-back one.
+            if !isConfirmed || readers[selected]?.waiting != nil { startRead(selected) }
         }
     }
 
@@ -344,17 +575,13 @@ public final class PlanCheckViewModel: ObservableObject {
         sheet = .price
     }
 
+    /// Esc or Cancel: the price form goes back to the comparison; anything else closes.
     public func closeSheet() {
-        if sheet == .price, panel?.comparison != nil {
+        if sheet == .price, isCurrent, panel?.comparison != nil {
             sheet = .comparison
             return
         }
-        sheet = nil
-        draft = nil
-        draftFacts = nil
-        draftChanged = false
-        copied = false
-        ownChange = nil
+        closeAllSheets()
     }
 
     public func closeAllSheets() {
@@ -362,37 +589,39 @@ public final class PlanCheckViewModel: ObservableObject {
         draft = nil
         draftFacts = nil
         draftChanged = false
-        copied = false
-        ownChange = nil
+        copiedText = nil
+        expectedShared = nil
     }
 
-    /// `Use my price`: above 0, in US dollars, for the plan on record.
+    /// `Use my price`: an amount of money above zero for the plan on record.
     public func useMyPrice() async {
         guard let form = panel?.comparison?.priceForm else { return }
-        guard let value = Self.decimal(priceText), value > 0 else {
+        guard let value = PlanCheckDisplay.parseAmount(priceText, money: true), value > 0 else {
             priceError = form.error
             return
         }
         priceError = nil
-        await choose(.price(amount: "\(value)", currency: form.currency, rows: form.rows, word: form.word))
-        if notice == nil { sheet = .comparison }
+        let saved = await choose(.price(amount: "\(value)", currency: form.currency, rows: form.rows,
+                                        word: form.word))
+        if saved, sheet == .price, panel?.comparison != nil { sheet = .comparison }
     }
 
     public func clearPrice() async {
-        await choose(.clearPrice)
-        if notice == nil { sheet = .comparison }
+        let saved = await choose(.clearPrice)
+        if saved, sheet == .price, panel?.comparison != nil { sheet = .comparison }
     }
 
     /// `Start again`: a new draft from the facts now shown, if there is still a request.
     public func startAgain() {
-        guard let request = panel?.request else {
+        guard canStartAgain, let request = panel?.request else {
             closeAllSheets()
             return
         }
         draftFacts = request.facts
         draft = PlanCheckDraft(facts: request.facts)
         draftChanged = false
-        copied = false
+        copiedText = nil
+        amountError = nil
     }
 
     // MARK: The amount
@@ -400,18 +629,17 @@ public final class PlanCheckViewModel: ObservableObject {
     public func useSuggestedAmount() {
         guard var draft, let amount = draftFacts?.amount, let value = amount.suggested else { return }
         draft.usedAmount = value
-        draft.amountText = PlanCheckDisplay.amountText(value, currency: amount.currency)
+        draft.amountText = PlanCheckDisplay.amountField(value, money: amount.currency != nil)
         amountError = nil
         self.draft = draft
     }
 
-    /// `Use`: a typed amount above the current limit.
+    /// `Use`: a typed amount above the current limit. Digits, thousands commas where they belong,
+    /// and for money at most two decimals; anything else is the error.
     public func useTypedAmount() {
         guard var draft, let amount = draftFacts?.amount else { return }
-        let text = draft.amountText.replacingOccurrences(of: "$", with: "")
-            .replacingOccurrences(of: "€", with: "").replacingOccurrences(of: ",", with: "")
-            .trimmingCharacters(in: .whitespaces)
-        guard let value = Self.decimal(text), value > amount.currentLimit else {
+        guard let value = PlanCheckDisplay.parseAmount(draft.amountText, money: amount.currency != nil),
+              value > amount.currentLimit else {
             amountError = amount.tooLow
             return
         }
@@ -436,37 +664,9 @@ public final class PlanCheckViewModel: ObservableObject {
 
     // MARK: Copy
 
-    /// Copies exactly the preview's string, after checking the flag again.
+    /// Copies exactly the preview's string, after checking the facts and the clock again.
     public func copyMessage() {
         guard canCopy, let text = message else { return }
-        copy(text)
-        copied = true
-    }
-
-    // MARK: The draft and its facts
-
-    private func settleDraft(_ tool: Tool) {
-        guard tool == selected, let open = draftFacts else {
-            if ownChange == tool { ownChange = nil }
-            return
-        }
-        let facts = panel(of: tool)?.request?.facts
-        if facts == open { return }
-        if ownChange == tool, let facts, isConfirmed {
-            // Rebuilt in place: the ask changes, the amount goes, the ticks stay.
-            draftFacts = facts
-            draft?.usedAmount = nil
-            draft?.amountText = ""
-            ownChange = nil
-            return
-        }
-        draftChanged = true
-        copied = false
-    }
-
-    static func decimal(_ text: String) -> Decimal? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
-        return Decimal(string: trimmed, locale: Locale(identifier: "en_US_POSIX"))
+        copiedText = copy(text) ? text : nil
     }
 }

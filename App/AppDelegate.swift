@@ -1195,7 +1195,6 @@ extension AppDelegate {
         // One full read of 93 days (about 6,700 runs, three model limits, 2,000 past readings)
         // measured 0.23 s in a release build, over the 100 ms line: reads after poll writes wait
         // for one a minute for each tool, the last one always made.
-        refresher.throttlePollReads = true
         let viewModel = PlanCheckViewModel(
             tools: Tool.allCases.filter { coordinator.liveAccount[$0] != nil },
             load: { tool, account in
@@ -1216,13 +1215,11 @@ extension AppDelegate {
                 guard allowed, let reader else { throw PlanCheckUnavailable() }
                 try await reader.save(choice, tool: tool, account: account)
             },
-            copy: { text in
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            })
+            copy: Self.copyToPasteboard)
+        viewModel.throttleRunWrites = true
         refresher.attach(viewModel)
         let window = PlanCheckWindowController(viewModel: viewModel, refresher: refresher)
-        refresher.isVisible = { [weak window] in window?.isVisible == true }
+        viewModel.isVisible = { [weak window] in window?.isVisible == true }
         for tool in Tool.allCases {
             if let account = coordinator.liveAccount[tool] { viewModel.accountChanged(tool, to: account) }
         }
@@ -1236,26 +1233,36 @@ extension AppDelegate {
         planCheckWindow = window
     }
 
-    /// Diagnostics only: `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window by itself on one of
+    /// Puts `text` on the general pasteboard; false when it didn't take.
+    static func copyToPasteboard(_ text: String) -> Bool {
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+            && NSPasteboard.general.string(forType: .string) == text
+    }
+
+    /// Debug builds only: `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window by itself on one of
     /// the synthetic states the pictures draw (`PlanCheckPreviews.pictures`), so the window can be
-    /// tried before any link leads to it. Nothing reads or writes the database: the refresher is
-    /// attached to nothing and a choice is not saved. Only `Copy message` is real, so a paste can
-    /// be tried. Read once at launch, never persisted.
+    /// tried before any link leads to it. Nothing reads or writes the database: choices are kept
+    /// in memory and the panel is rebuilt from them. Only `Copy message` is real, so a paste can
+    /// be tried. Read once at launch, never persisted. A release build ignores the variable.
     private func showPlanCheckFixture(table: PlanTable?) -> Bool {
+        #if DEBUG
         guard let name = ProcessInfo.processInfo.environment["KVOTAR_PLAN_CHECK_FIXTURE"] else { return false }
-        guard let state = PlanCheckPreviews.state(name, table: table, copy: { text in
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-        }) else {
+        guard let state = PlanCheckPreviews.interactive(name, table: table, copy: Self.copyToPasteboard) else {
             Logger.warning("Unknown plan check fixture", component: .appLifecycle)
             return false
         }
         let refresher = PlanCheckRefresher()
+        refresher.attach(state.viewModel)
         let window = PlanCheckWindowController(viewModel: state.viewModel, refresher: refresher)
+        state.viewModel.isVisible = { [weak window] in window?.isVisible == true }
         planCheckRefresher = refresher
         planCheckWindow = window
         DispatchQueue.main.async { window.show() }
         return true
+        #else
+        return false
+        #endif
     }
 
     /// Opens the Plan check on `tool`, closing the active quota surface first.

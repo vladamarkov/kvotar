@@ -29,7 +29,7 @@ public struct PlanCheckView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if viewModel.showsToolSwitch { toolSwitch }
                 content
-                if let notice = viewModel.notice {
+                if let notice = viewModel.notice, viewModel.sheet == nil {
                     Text(notice)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.red)
