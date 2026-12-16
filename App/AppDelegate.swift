@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     /// The History window (STEP_109) — one instance, created on first open.
     private var historyWindow: HistoryWindowController?
+    /// The plan check saves a choice only once the launch has ended any extended-diagnostics
+    /// permission given under an older consent text (docs/spec/diagnostics.md).
+    private var planCheckChoicesMaySave = false
     /// The quota window (REV-99 §2.1, STEP_204) — the popover's content in an `NSWindow`, so the
     /// app is findable when macOS hides the status item. One instance, created on first open.
     private var quotaWindow: QuotaWindowController?
@@ -354,22 +357,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let debugRaw = (try? await store.readSetting(key: DebugMode.settingsKey)) ?? nil
                 Logger.setDebugModeEnabled(DebugMode.isEnabled(debugRaw))
-                let captureRaw =
-                    (try? await store.readSetting(key: DiagnosticsCapture.settingsKey)) ?? nil
-                let expiryRaw =
-                    (try? await store.readSetting(key: DiagnosticsCapture.expiresAtSettingsKey)) ?? nil
-                let authorized = DiagnosticsCapture.isAuthorized(
-                    storedValue: captureRaw, expiresAtValue: expiryRaw)
-                let expiry = expiryRaw.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
-                DiagnosticsCapture.setEnabled(authorized, expiresAt: expiry)
-                if authorized, let expiry {
+                // A permission agreed to under an older consent text ends here, on the off path
+                // (docs/spec/diagnostics.md). The plan check saves no choice until the settings
+                // read back show no older permission.
+                let settled = await DiagnosticsCapture.settleAtLaunch(store: store)
+                DiagnosticsCapture.setEnabled(settled.authorized, expiresAt: settled.expiresAt)
+                if settled.authorized, let expiry = settled.expiresAt {
                     self?.scheduleDiagnosticsExpiry(at: expiry)
-                } else {
-                    try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
-                    try? await store.writeSetting(
-                        key: DiagnosticsCapture.expiresAtSettingsKey, value: nil)
-                    try? await store.deleteCapturedPayloads()
                 }
+                self?.planCheckChoicesMaySave = settled.choicesMaySave
                 // The run's identity line (STEP_135). Emitted here rather than at the top of
                 // launch because this is the first moment the debug/capture flags and the schema
                 // are known — and rotation no longer marks a launch, so the banner is what tells a
@@ -812,20 +808,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reloadCaptureSetting() {
         guard let store else { return }
         Task { [weak self] in
-            let raw = (try? await store.readSetting(key: DiagnosticsCapture.settingsKey)) ?? nil
-            let expiryRaw =
-                (try? await store.readSetting(key: DiagnosticsCapture.expiresAtSettingsKey)) ?? nil
-            let enabled = DiagnosticsCapture.isAuthorized(
-                storedValue: raw, expiresAtValue: expiryRaw)
-            let expiry = expiryRaw.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
-            DiagnosticsCapture.setEnabled(enabled, expiresAt: expiry)
-            if enabled, let expiry {
+            // The same check as at launch: a permission written by an older build, under its
+            // older words, takes the off path here too.
+            let settled = await DiagnosticsCapture.settleAtLaunch(store: store)
+            let enabled = settled.authorized
+            DiagnosticsCapture.setEnabled(enabled, expiresAt: settled.expiresAt)
+            if enabled, let expiry = settled.expiresAt {
                 self?.scheduleDiagnosticsExpiry(at: expiry)
-            } else {
-                try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
-                try? await store.writeSetting(
-                    key: DiagnosticsCapture.expiresAtSettingsKey, value: nil)
-                try? await store.deleteCapturedPayloads()
             }
             Logger.info("Diagnostics capture reloaded from settings", component: .appLifecycle,
                         metadata: ["enabled": "\(enabled)"])
@@ -848,13 +837,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expiry = Date().addingTimeInterval(DiagnosticsCapture.maximumDuration)
         let expiryValue = String(Int(expiry.timeIntervalSince1970))
         Task { [weak self] in
+            // The receipt first: the consent given with this text, in this version, for this
+            // permission. A save asks again only for a permission this text was not shown for,
+            // and a launch ends one agreed to under another version.
+            try? await store.writeSetting(
+                key: DiagnosticsCapture.consentExpirySettingsKey,
+                value: DiagnosticsCapture.consentReceipt(forExpiry: expiryValue))
             try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
             try? await store.writeSetting(
                 key: DiagnosticsCapture.expiresAtSettingsKey, value: expiryValue)
-            // The consent given with this text, for this permission: a save asks again only for a
-            // permission this text was not shown for.
-            try? await store.writeSetting(
-                key: DiagnosticsCapture.consentExpirySettingsKey, value: expiryValue)
             DiagnosticsCapture.setEnabled(true, expiresAt: expiry)
             self?.scheduleDiagnosticsExpiry(at: expiry)
             Logger.info("Extended diagnostics authorized", component: .appLifecycle,

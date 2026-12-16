@@ -10,17 +10,30 @@ public enum DiagnosticsCapture {
     public static let expiresAtSettingsKey = "diagnostics_capture_expires_at"
     public static let maximumDuration: TimeInterval = 24 * 60 * 60
 
-    /// The permission's expiry (`expiresAtSettingsKey`) at the moment the developer last agreed to
-    /// `consentText`. Enabling writes it beside the permission; a save that asks again writes it
-    /// when the developer chooses Save. Leaves the permission's own expiry alone.
+    /// The receipt of the developer's last agreement: the permission's expiry
+    /// (`expiresAtSettingsKey`) at that moment and the version of `consentText` they saw,
+    /// `<expiry>|<version>` (`consentReceipt(forExpiry:)`). Enabling writes it beside the
+    /// permission; a save that asks again writes it when the developer chooses Save. Leaves the
+    /// permission's own expiry alone. A receipt from before versions is the expiry alone.
     public static let consentExpirySettingsKey = "diagnostics_consent_expiry"
+
+    /// The version of `consentText`. It moves with every change of the text: a permission agreed
+    /// to under another version ends when this build first starts.
+    public static let consentVersion = 2
+
+    /// The receipt this build writes for a permission with `expiry`.
+    public static func consentReceipt(forExpiry expiry: String) -> String {
+        "\(expiry)|\(consentVersion)"
+    }
 
     /// What the developer agrees to, word for word (docs/spec/diagnostics.md). Shown when extended
     /// diagnostics are enabled, and again before a save under a permission given to another text.
     public static let consentText = "Kvotar will temporarily retain safety-filtered quota and "
         + "account response details. A diagnostics bundle saved while it is on also includes an "
         + "unredacted copy of Kvotar's database, with your account email, your project folder "
-        + "names and the record of each time a limit stopped a tool. It never retains prompts, "
+        + "names, the record of each time a limit stopped a tool, the count of your saved "
+        + "resets, and what you told the plan check: your answer about work, who pays and the "
+        + "price you entered. It never retains prompts, "
         + "code, transcripts, tool output, credentials, or local session files. Only the retained "
         + "responses are deleted when the window expires, or immediately if you turn it off. "
         + "Kvotar keeps its own database."
@@ -65,10 +78,82 @@ public enum DiagnosticsCapture {
             return .askFirst(bindTo: nil)
         }
         guard expiry > now.timeIntervalSince1970 else { return .ordinary }
-        if case .value(let consent) = consentExpiry, consent == raw {
+        if case .value(let consent) = consentExpiry, consent == consentReceipt(forExpiry: raw) {
             return .extended(permission: raw)
         }
         return .askFirst(bindTo: raw)
+    }
+
+    /// Whether a permission stands at this build's start: authorized, and agreed to under this
+    /// version of the text for this very expiry. Anything else takes the off path.
+    public static func holdsAtLaunch(storedValue: String?, expiresAtValue: String?,
+                                     consentValue: String?, now: Date = Date()) -> Bool {
+        guard isAuthorized(storedValue: storedValue, expiresAtValue: expiresAtValue, now: now),
+              let expiry = expiresAtValue else { return false }
+        return consentValue == consentReceipt(forExpiry: expiry)
+    }
+
+    /// The settings as read back after the launch's off path: the plan check may save a choice
+    /// only once no permission from an older text is left. Off (no permission) is fine, and so is
+    /// one that holds under this text.
+    public static func noOlderPermission(storedValue: String?, expiresAtValue: String?,
+                                         consentValue: String?, now: Date = Date()) -> Bool {
+        guard storedValue == "1" || expiresAtValue != nil else { return true }
+        return holdsAtLaunch(storedValue: storedValue, expiresAtValue: expiresAtValue,
+                             consentValue: consentValue, now: now)
+    }
+
+    /// What the launch settled: whether the permission stands, its expiry, and whether the plan
+    /// check may save choices.
+    public struct LaunchSettlement: Equatable, Sendable {
+        public let authorized: Bool
+        public let expiresAt: Date?
+        public let choicesMaySave: Bool
+    }
+
+    /// The launch's check (docs/spec/diagnostics.md): a permission that does not hold under this
+    /// text takes the off path (flag `0`, no expiry, retained replies deleted), then the settings
+    /// are read back. Choices may be saved only when the read-back shows no older permission; a
+    /// failed read or write refuses them.
+    public static func settleAtLaunch(
+        read: (String) async throws -> String?,
+        write: (String, String?) async throws -> Void,
+        deletePayloads: () async throws -> Void,
+        now: Date = Date()
+    ) async -> LaunchSettlement {
+        let stored = (try? await read(settingsKey)) ?? nil
+        let expiry = (try? await read(expiresAtSettingsKey)) ?? nil
+        let consent = (try? await read(consentExpirySettingsKey)) ?? nil
+        let holds = holdsAtLaunch(storedValue: stored, expiresAtValue: expiry,
+                                  consentValue: consent, now: now)
+        if holds {
+            let date = expiry.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+            return .init(authorized: true, expiresAt: date, choicesMaySave: true)
+        }
+        var failed = false
+        do { try await write(settingsKey, "0") } catch { failed = true }
+        do { try await write(expiresAtSettingsKey, nil) } catch { failed = true }
+        do { try await deletePayloads() } catch { failed = true }
+        guard !failed else { return .init(authorized: false, expiresAt: nil, choicesMaySave: false) }
+        do {
+            let backStored = try await read(settingsKey)
+            let backExpiry = try await read(expiresAtSettingsKey)
+            let backConsent = try await read(consentExpirySettingsKey)
+            let clean = noOlderPermission(storedValue: backStored, expiresAtValue: backExpiry,
+                                          consentValue: backConsent, now: now)
+            return .init(authorized: false, expiresAt: nil, choicesMaySave: clean)
+        } catch {
+            return .init(authorized: false, expiresAt: nil, choicesMaySave: false)
+        }
+    }
+
+    /// The same, against `store`.
+    public static func settleAtLaunch(store: SQLiteStore, now: Date = Date()) async -> LaunchSettlement {
+        await settleAtLaunch(
+            read: { try await store.readSetting(key: $0) },
+            write: { try await store.writeSetting(key: $0, value: $1) },
+            deletePayloads: { try await store.deleteCapturedPayloads() },
+            now: now)
     }
 
     /// Called after Save in the prompt. A decision with no expiry to bind to reads it once more:
@@ -109,7 +194,9 @@ public enum DiagnosticsCapture {
                 self.init(save: true, extended: true, consentToStore: nil, permission: permission)
             case .askFirst(let bindTo):
                 if confirmed == true, let bindTo {
-                    self.init(save: true, extended: true, consentToStore: bindTo, permission: bindTo)
+                    self.init(save: true, extended: true,
+                              consentToStore: DiagnosticsCapture.consentReceipt(forExpiry: bindTo),
+                              permission: bindTo)
                 } else if confirmed == true {
                     // Nothing to bind to, even after `rebind`: an ordinary save.
                     self.init(save: true, extended: false, consentToStore: nil, permission: nil)
