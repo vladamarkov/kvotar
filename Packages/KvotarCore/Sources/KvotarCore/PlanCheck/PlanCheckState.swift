@@ -14,11 +14,16 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         /// Unix seconds.
         public var at: Int
         public var ended: Bool
+        /// The plan changes already confirmed when it was given (`PlanOnRecord.Change.key`): a
+        /// later reading can move a confirmation's time, never make it new. Nil in a value saved
+        /// without them.
+        public var knownChanges: [String]?
 
-        public init(_ value: Value, at: Int, ended: Bool = false) {
+        public init(_ value: Value, at: Int, ended: Bool = false, knownChanges: [String]? = nil) {
             self.value = value
             self.at = at
             self.ended = ended
+            self.knownChanges = knownChanges
         }
     }
 
@@ -108,13 +113,14 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     // MARK: Ending
 
     /// Ends what no longer holds at `asOf`: an answer after 30 days, or once a change was confirmed
-    /// after it was given; nothing else about the plan record ends the rest.
+    /// after it was given (one it did not know of, where it was saved with those it knew); nothing else about the plan record ends the rest.
     public func endingAnswer(asOf: Int, record: PlanOnRecord) -> PlanCheckState {
         var next = self
         if var answer, !answer.ended {
             let expired = asOf - answer.at >= PlanCheckRules.answerSeconds
-            let changed = record.settled.contains {
-                ($0.confirmedAt ?? $0.since + PlanCheckRules.settleSeconds) > answer.at
+            let changed = record.settled.contains { change in
+                if let known = answer.knownChanges { return !known.contains(change.key) }
+                return (change.confirmedAt ?? change.since + PlanCheckRules.settleSeconds) > answer.at
             }
             if expired || changed {
                 answer.ended = true

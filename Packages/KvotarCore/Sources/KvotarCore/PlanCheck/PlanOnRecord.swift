@@ -116,6 +116,9 @@ public struct PlanOnRecord: Sendable, Equatable {
             self.since = since
             self.confirmedAt = confirmedAt
         }
+
+        /// The change, as an answer remembers it: its field and its first answer.
+        public var key: String { "\(field.rawValue)@\(since)" }
     }
 
     public let identity: Identity?
@@ -385,16 +388,20 @@ public struct PlanOnRecord: Sendable, Equatable {
             }
             for limit in here where !now.contains(limit) && new[limit] == nil { new[limit] = firstAt }
             for limit in new.keys where !here.contains(limit) { new[limit] = nil }
-            // A difference that held in every reading for 24 hours settles.
+            // A difference that held in every reading for 24 hours settles, confirmed by the run's
+            // first reading where that one is late enough: its last moves on as the run grows.
+            let confirmed = { (since: Int) in
+                firstAt - since >= PlanCheckRules.settleSeconds ? firstAt : lastAt
+            }
             for (limit, since) in gone where lastAt - since >= PlanCheckRules.settleSeconds {
                 now.remove(limit)
                 gone[limit] = nil
-                settled.append((limit, since, lastAt))
+                settled.append((limit, since, confirmed(since)))
             }
             for (limit, since) in new where lastAt - since >= PlanCheckRules.settleSeconds {
                 now.insert(limit)
                 new[limit] = nil
-                settled.append((limit, since, lastAt))
+                settled.append((limit, since, confirmed(since)))
             }
             settled.sort { ($0.since, $0.limit) < ($1.since, $1.limit) }
             current = now

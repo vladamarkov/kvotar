@@ -183,6 +183,58 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
 
     /// The whole read on about 6,500 runs over 93 days, with three model limits and 2,000 past
     /// readings: a generous bound here; the release figure is measured separately.
+    /// An answer given just after a change was confirmed holds when the next unchanged poll
+    /// extends the run that confirmed it: for a limit gone a day, and for a new plan whose run
+    /// crossed the day.
+    func testAnAnswerAfterTheConfirmationHolds() async throws {
+        let gone = end + hour + 30 * minute
+        let confirmed = gone + day
+        for (name, plan, first) in [("limit", "plus", confirmed), ("plan", "prolite", confirmed - 2 * minute)] {
+            let a = AccountKey(rawValue: "codex:synthetic-answer-\(name)")
+            try await history(to: end, account: a)
+            let reading = { (t: TimeInterval) in
+                name == "limit"
+                    ? self.codex(weekly: L(10, self.weeklyReset(t)), account: a, at: t)
+                    : self.codex(five: L(5, (t >= first ? first : t) + 5 * self.hour),
+                                 weekly: L(10, self.weeklyReset(t)),
+                                 plan: plan, account: a, at: t)
+            }
+            try await write(reading(gone), at: gone)
+            try await write(reading(first), at: first)
+            if first < confirmed { try await write(reading(confirmed), at: confirmed) }
+            _ = try await read(a, asOf: confirmed)
+            let given = confirmed + minute
+            try await reader.saveAnswer(.often, tool: .codex, account: a, asOf: date(given))
+            var found = try await read(a, asOf: given)
+            XCTAssertEqual(found.conclusion, .tightForYou, name)
+            try await write(reading(confirmed + 2 * minute), at: confirmed + 2 * minute)
+            found = try await read(a, asOf: confirmed + 3 * minute)
+            if name == "limit" {
+                // The run's first reading confirmed it; the poll that extended it moves nothing.
+                XCTAssertEqual(found.plan.settled.first { $0.field == .limits }?.confirmedAt, time(confirmed))
+            }
+            XCTAssertEqual(found.answer, .often, name)
+            XCTAssertEqual(found.conclusion, .tightForYou, name)
+        }
+    }
+
+    /// An answer saved while a change was still open ends once the change is confirmed.
+    func testAnAnswerSavedWhileAChangeIsOpenEnds() async throws {
+        try await history(to: end)
+        let since = end + hour + 30 * minute
+        for t in [since, since + day] {
+            try await write(codex(five: L(5, t + 5 * hour), weekly: L(10, weeklyReset(t)), plan: "prolite",
+                                  at: t), at: t)
+        }
+        try await flush()
+        held = []
+        try await reader.saveAnswer(.often, tool: .codex, account: codexKey, asOf: date(since + hour))
+        let found = try await read(asOf: since + day + minute)
+        XCTAssertNotNil(found.plan.settled.first { $0.field == .plan })
+        XCTAssertNil(found.answer)
+        XCTAssertEqual(found.state.answer?.ended, true)
+    }
+
     func testTheCostOfAFullRead() async throws {
         held = nil
         let from = end - 93 * day

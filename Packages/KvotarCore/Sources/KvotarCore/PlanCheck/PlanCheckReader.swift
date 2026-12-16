@@ -40,4 +40,25 @@ public struct PlanCheckReader: Sendable {
         }
         throw Conflict()
     }
+
+    /// Saves the answer to the question about work (nil clears it), with the plan changes
+    /// already confirmed at `asOf`, so a later reading of the same change cannot end it.
+    public func saveAnswer(_ value: WorkAnswer?, tool: Tool, account: AccountKey,
+                           asOf: Date = Date()) async throws {
+        let since = asOf.addingTimeInterval(-TimeInterval(PlanCheckRules.lookBackDays * 86_400))
+        let at = Int(asOf.timeIntervalSince1970)
+        for _ in 0..<3 {
+            let record = try await store.readPlanCheckRecord(tool: tool, account: account, since: since)
+            var state = record.state ?? .init()
+            let plan = PlanOnRecord.read(runs: record.runs, tool: tool, table: table, asOf: asOf,
+                                         firstOwnReading: record.firstOwnReading)
+            state.answer = value.map { .init($0, at: at, knownChanges: plan.settled.map(\.key)) }
+            try await beforeWrite?()
+            if try await store.replacePlanCheckState(state, tool: tool, account: account,
+                                                     expected: record.stateText) {
+                return
+            }
+        }
+        throw Conflict()
+    }
 }
