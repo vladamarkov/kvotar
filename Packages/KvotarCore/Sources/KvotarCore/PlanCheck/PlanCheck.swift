@@ -252,6 +252,9 @@ public struct PlanCheckResult: Sendable, Equatable {
     /// The answer that held when this was worked out.
     public let answer: WorkAnswer?
     public let earlySign: EarlySign?
+    /// Under rule 8 only: what the older readings suggest. No suggestion, chart, request or
+    /// popover line comes from it.
+    public let earlyLook: EarlyLook.Result?
     /// What the developer said, with what ended now marked ended. The reader stores it when it
     /// differs from what it read, so an ended part cannot come back.
     public let state: PlanCheckState
@@ -283,11 +286,16 @@ public enum PlanCheck {
         /// Unix seconds: the account's first run ever, where `runs` start later. Nil: the first
         /// of `runs`.
         public let firstOwnReading: Int?
+        /// The older readings and plan words: they give the early look and nothing else. Nil
+        /// where they were not read.
+        public let older: EarlyLook.Older?
 
         public init(tool: Tool, account: AccountKey, runs: [ReadingRun], table: PlanTable?,
                     asOf: Date, calendar: Calendar = .current, state: PlanCheckState = .init(),
-                    pastReadings: [PastLimitReading] = [], firstOwnReading: Int? = nil) {
+                    pastReadings: [PastLimitReading] = [], firstOwnReading: Int? = nil,
+                    older: EarlyLook.Older? = nil) {
             self.pastReadings = pastReadings
+            self.older = older
             self.firstOwnReading = firstOwnReading
             self.tool = tool
             self.account = account
@@ -318,7 +326,7 @@ public enum PlanCheck {
         var state = input.state.endingAnswer(asOf: now, record: record).endingPrice(record: record)
         let held = Input(tool: input.tool, account: input.account, runs: input.runs,
                          table: input.table, asOf: input.asOf, calendar: input.calendar, state: state,
-                         firstOwnReading: input.firstOwnReading)
+                         firstOwnReading: input.firstOwnReading, older: input.older)
         let facts = Facts(input: held, runs: runs, now: now, record: record, weeks: weeks,
                           monthly: monthly)
         let conclusion = facts.conclusion()
@@ -338,6 +346,12 @@ public enum PlanCheck {
             action: actions.action(), hidden: actions.hidden(notNow: state.heldNotNow != nil),
             answer: held.answer,
             earlySign: { if case .tooEarly = conclusion { return earlySign(input) }; return nil }(),
+            earlyLook: {
+                guard case .tooEarly = conclusion else { return nil }
+                return EarlyLook.read(account: input.account, tool: input.tool, runs: runs,
+                                      record: record, weeks: weeks, older: input.older,
+                                      table: input.table, asOf: input.asOf)
+            }(),
             state: state, lineKey: lineKey,
             recheckAt: facts.recheckAt(state: state),
             table: input.table.map { .init(version: $0.version, checked: $0.checked) })

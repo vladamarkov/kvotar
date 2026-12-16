@@ -50,6 +50,10 @@ public enum PlanCheckRules {
     /// How far back the reader goes: two months in a row, the later one last month, and any block
     /// under way before it.
     public static let lookBackDays = 93
+    /// The early look reads older readings this far back: four weeks, a Claude week still open,
+    /// and one week more, so a meter already full is not taken for a new run-out. The 2 and the 4
+    /// are rule 3's.
+    public static let earlyLookBackDays = 42
     /// A week.
     public static let weekSeconds = 7 * 86_400
 }
