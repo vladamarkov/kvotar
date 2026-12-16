@@ -1,0 +1,396 @@
+import XCTest
+import KvotarCore
+@testable import KvotarUI
+
+/// The evidence the plan's test table names case by case, each from a synthetic history run
+/// through the real rules (docs/spec/stops-and-plan-check.md, "The conclusion").
+final class PlanCheckEvidenceTests: XCTestCase {
+    typealias F = PlanCheckFixtures
+    typealias L = PlanCheckFixtures.L
+    let day = F.day, hour = F.hour, minute = F.minute, end = F.end
+
+    override func setUp() {
+        super.setUp()
+        FixtureTimeZone.pin(self)
+    }
+
+    private func codex() -> F.Recorder { F.Recorder(tool: .codex, account: F.codexKey) }
+    private func claude() -> F.Recorder { F.Recorder(tool: .claude, account: F.claudeKey) }
+    private var at: Int { Int(F.base.timeIntervalSince1970 + end) }
+
+    private func panel(_ r: F.Recorder, asOf: TimeInterval? = nil, state: PlanCheckState = .init(),
+                       table: PlanTable?? = nil) throws -> (PlanCheckResult, PlanCheckPanel) {
+        let t = try table ?? PlanCheckTestTable.load()
+        let asOf = asOf ?? end
+        let result = r.evaluate(asOf: asOf, table: t, state: state)
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: "ana@example.com", identified: true,
+                                                                  planBadge: nil, table: t, now: F.base + asOf))
+        return (result, panel)
+    }
+
+    private func words(_ p: PlanCheckPanel) -> [String] { [p.heading] + p.sentences }
+
+    /// A saved reset used at `used` % `days` before the deadline, the weekly at 5 % after it.
+    private func rescue(_ r: F.Recorder, before d: TimeInterval, used: Double = 92, count: Int = 3,
+                        counted: Bool = true, at offset: TimeInterval? = nil) {
+        let a = offset ?? d - 3 * day + 2 * hour
+        r.write(r.codex(five: L(5, a + 5 * hour), weekly: L(used, d),
+                        saved: counted ? SavedResets(count: count, complete: true) : nil, at: a), at: a)
+        r.write(r.codex(five: L(5, a + 5 * hour), weekly: L(0, d),
+                        saved: counted ? SavedResets(count: count - 1, complete: true) : nil, at: a + 2 * minute),
+                at: a + 2 * minute)
+    }
+
+    private func rescued(_ d: TimeInterval) -> (TimeInterval) -> Bool {
+        let a = d - 3 * day + 2 * hour
+        return { t in t > a && t < d }
+    }
+
+    /// Weekly resets on the boundaries of the weeks counted back from `end`, two run-outs in the
+    /// two oldest of the last four weeks, and around the boundary a week ago: 10 % four minutes
+    /// before it and 24 % four minutes after. `unread` leaves the week before that boundary unread.
+    private func boundaryHistory(unread: Bool) -> F.Recorder {
+        let r = codex()
+        let week = 7 * day
+        let b = end - week
+        func reset(_ t: TimeInterval) -> TimeInterval { end - week * ((end - t) / week).rounded(.down) + (t.truncatingRemainder(dividingBy: week) == end.truncatingRemainder(dividingBy: week) ? week : 0) }
+        var t: TimeInterval = 0
+        while t <= end {
+            defer { t += 4 * hour }
+            if abs(t - b) < 4 * hour { continue }
+            if unread && t > b - week && t < b { continue }
+            let full = [end - 2 * week, end - 3 * week].contains { t > $0 - 30 * minute && t < $0 }
+            r.write(r.codex(five: L(5, t + 5 * hour), weekly: L(full ? 100 : t > b ? 24 : 5, reset(t)), at: t), at: t)
+        }
+        for d in [end - 2 * week, end - 3 * week] {
+            var u = d - 30 * minute
+            while u < d {
+                r.write(r.codex(five: L(5, u + 5 * hour), weekly: L(100, d), at: u), at: u)
+                u += 5 * minute
+            }
+        }
+        if !unread {
+            r.write(r.codex(five: L(5, b), weekly: L(10, b), at: b - 4 * minute), at: b - 4 * minute)
+        }
+        r.write(r.codex(five: L(5, b + 5 * hour), weekly: L(24, b + week), at: b + 4 * minute), at: b + 4 * minute)
+        return r
+    }
+
+    /// Claude's weekly limit full from day 50, 10 pm UTC, to its reset on day 52: closed 30
+    /// minutes, then on usage credits, then closed 40 minutes the next local day, then on credits.
+    private func twoClosings() -> F.Recorder {
+        let r = claude()
+        let start = 50 * day + 14 * hour, d = F.deadline(week: 1)
+        r.history(plan: "pro", skip: { t in t >= start && t < d + hour })
+        let off = ExtraUsage(isEnabled: false, currency: "USD", currencyExponent: 2)
+        let on = ExtraUsage(isEnabled: true, monthlyLimit: 20_000, usedCredits: 5, currency: "USD", currencyExponent: 2)
+        let closed: [(TimeInterval, TimeInterval)] = [(start, start + 30 * minute),
+                                                      (start + 20 * hour, start + 20 * hour + 40 * minute)]
+        var t = start
+        while t < d {
+            let isClosed = closed.contains { t >= $0.0 && t < $0.1 }
+            r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), extra: isClosed ? off : on, at: t), at: t)
+            t += isClosed ? 5 * minute : (closed.contains { t + 30 * minute > $0.0 && t < $0.1 } ? 5 * minute : 30 * minute)
+        }
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(0, d + 7 * day), at: d + minute), at: d + minute)
+        return r
+    }
+
+    /// Five-hour stops on four days, with the weekly limit run out `weeklyHits` times in one week.
+    private func fiveHourDays(weeklyHits: Int) -> F.Recorder {
+        let r = codex()
+        let w = F.deadline(week: 1), first = w - 2 * day + 10 * hour
+        r.history(skip: { t in t > first - hour && t < w })
+        for d in [44.0, 50, 53, 56] { r.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
+        if weeklyHits == 2 {
+            var t = first
+            while t < first + 30 * minute {
+                r.write(r.codex(five: L(5, t + 5 * hour), weekly: L(100, w), at: t), at: t)
+                t += 5 * minute
+            }
+            r.write(r.codex(five: L(5, t + 5 * hour), weekly: L(0, w), at: first + 35 * minute), at: first + 35 * minute)
+        }
+        var t = first + hour
+        while t < w - hour {
+            r.write(r.codex(five: L(5, t + 5 * hour), weekly: L(10, w), at: t), at: t)
+            t += 4 * hour
+        }
+        r.weeklyRunOut(before: w)
+        return r
+    }
+
+    /// Claude Pro with its weekly limit out in two weeks and $90 of usage credits spent, the
+    /// figure read at the end; `managed` makes it an organization's meter.
+    private func spendHistory(managed: Bool) -> F.Recorder {
+        let r = claude()
+        let extra = ExtraUsage(isEnabled: true, monthlyLimit: 20_000, usedCredits: 90, currency: "USD",
+                               managedByOrganization: managed, currencyExponent: 2)
+        r.history(plan: "pro", extra: extra)
+        for d in [F.deadline(week: 0), F.deadline(week: 1)] {
+            var t = d - 30 * minute
+            while t < d {
+                r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), extra: extra, at: t), at: t)
+                t += 5 * minute
+            }
+        }
+        return r
+    }
+
+    /// The monthly history of the `schedule` fixture with its rises moved to the 20th: the
+    /// reaches are named by month, the rises by their own days.
+    private func midMonthSchedule() -> F.Recorder {
+        let r = codex()
+        let jan20 = F.offset(1, 20), feb1 = F.offset(2, 1), feb20 = F.offset(2, 20), mar1 = F.offset(3, 1)
+        let apr1 = F.offset(4, 1), until = mar1 + 9 * day
+        var t: TimeInterval = 0
+        while t <= until {
+            let reset = t < feb1 ? feb1 : t < mar1 ? mar1 : apr1
+            let monthStart = reset == feb1 ? F.offset(1, 1) : reset == mar1 ? feb1 : mar1
+            let cap: Double = t < jan20 ? 1_000 : t < feb20 ? 1_100 : 1_200
+            let reach = monthStart + 24 * day
+            let used = t >= reach ? cap : cap * 0.9 * min(1, (t - monthStart) / (24 * day))
+            r.write(r.codex(plan: "business", monthly: MonthlyLimit(limitAmount: cap, usedAmount: used,
+                                                                    remainingPercent: 0, resetsAt: F.base + reset),
+                            at: t), at: t)
+            t += 4 * hour
+        }
+        return r
+    }
+
+    private func comparisonLines(_ p: PlanCheckPanel, _ title: String) -> [String] {
+        let rows = p.comparison.map { [$0.current] + $0.options + [$0.keep] } ?? []
+        return rows.first { $0.title.hasPrefix(title) }?.lines ?? []
+    }
+
+    // MARK: Weeks
+
+    func testEachWeekCountsOnce() throws {
+        let r = codex()
+        let w1 = F.deadline(week: 1), w2 = F.deadline(week: 2)
+        r.history(skip: { t in self.rescued(w1)(t) || self.rescued(w2)(t) })
+        rescue(r, before: w1, count: 3)
+        rescue(r, before: w2, count: 5)
+        r.weeklyRunOut(before: F.deadline(week: 0))
+        let (result, p) = try panel(r)
+        XCTAssertEqual(result.conclusion, .weeklyKeepsRunningOut(weeks: 3, ranOutWeeks: 1))
+        XCTAssertEqual(words(p), ["Your weekly limit keeps getting tight.",
+                                  "In the last 4 weeks, it ran out in 1 and a saved reset kept it open in 2.",
+                                  "Codex was closed for about 30m in total."])
+    }
+
+    func testTwoHitsInOneWeek() throws {
+        let r = codex()
+        let w1 = F.deadline(week: 1), first = w1 - 3 * day + 2 * hour
+        r.history(skip: { t in t > first && t < w1 })
+        rescue(r, before: w1, count: 3, at: first)
+        rescue(r, before: w1, count: 2, at: first + day)
+        r.weeklyRunOut(before: F.deadline(week: 0))
+        let (_, p) = try panel(r)
+        XCTAssertEqual(p.sentences.first, "In the last 4 weeks, it ran out in 1 and a saved reset kept it open in 1.",
+                       "two saved resets in one week are one week")
+        XCTAssertEqual(p.why.dated.map(\.value), ["saved reset used at 92%", "saved reset used at 92%"])
+    }
+
+    func testARescueAloneClaimsNothingMore() throws {
+        let r = codex()
+        let w1 = F.deadline(week: 1), w2 = F.deadline(week: 2)
+        r.history(skip: { t in self.rescued(w1)(t) || self.rescued(w2)(t) })
+        rescue(r, before: w1, count: 3)
+        rescue(r, before: w2, count: 5)
+        let (_, p) = try panel(r)
+        XCTAssertEqual(words(p), ["Your weekly limit keeps getting tight.",
+                                  "A saved reset kept it open in 2 of the last 4 weeks."])
+        let all = (words(p) + p.why.facts).joined(separator: " ")
+        XCTAssertFalse(all.contains("closed"), "no closed time")
+        XCTAssertFalse(all.contains("credits"), "and no credits")
+        XCTAssertTrue(p.why.stops.isEmpty)
+    }
+
+    func testNoTotalWithoutEveryLength() throws {
+        let r = codex()
+        r.history()
+        r.fiveHourStop(at: 50 * day + 9 * hour, minutes: 58)
+        // Full, then no reading for 8 hours: its length is not known.
+        let u = 54 * day + 9 * hour
+        r.write(r.codex(five: L(100, u + 2 * hour), weekly: L(10, r.weeklyReset(u)), at: u), at: u)
+        r.write(r.codex(five: L(0, u + 13 * hour), weekly: L(10, r.weeklyReset(u)), at: u + 8 * hour), at: u + 8 * hour)
+        // Still closed at the end.
+        var t = end + 10 * minute
+        while t <= end + 40 * minute {
+            r.write(r.codex(five: L(100, end + 2 * hour), weekly: L(10, r.weeklyReset(t)), at: t), at: t)
+            t += 5 * minute
+        }
+        let (_, p) = try panel(r, asOf: end + 40 * minute)
+        XCTAssertEqual(words(p), ["Your 5-hour limit keeps running out.", "It closed Codex on 3 of the last 30 days."])
+        XCTAssertEqual(p.why.stops.map(\.value), ["still closed", "length unknown", "closed about 59m"])
+        XCTAssertTrue(p.why.facts.contains("Kvotar recorded 3 blocks in the last 30 days."))
+    }
+
+    /// A day on usage credits is a row of its own and no closed day.
+    func testACreditsOnlyRowAddsNoDay() throws {
+        let r = claude()
+        r.history(plan: "pro")
+        let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD", currencyExponent: 2)
+        for (d, extra) in [(44.0, nil), (50, nil), (53, nil), (56, on)] as [(TimeInterval, ExtraUsage?)] {
+            let a = d * day + 9 * hour
+            var t = a
+            while t < a + hour {
+                r.write(r.claude(five: L(100, a + hour), weekly: L(10, r.weeklyReset(t)), extra: extra, at: t), at: t)
+                t += 5 * minute
+            }
+            r.write(r.claude(five: L(0, a + 6 * hour), weekly: L(10, r.weeklyReset(t)), at: a + hour + minute),
+                    at: a + hour + minute)
+        }
+        let (result, p) = try panel(r)
+        XCTAssertEqual(result.conclusion, .fiveHourKeepsRunningOut(days: 3))
+        XCTAssertEqual(p.sentences.first, "It closed Claude on 3 of the last 30 days, for about 3h 3m in total.")
+        XCTAssertEqual(p.why.stops.first?.value, "limit spent · continued on usage credits")
+    }
+
+    func testBarsUseReadingsInsideTheWeek() throws {
+        let (_, p) = try panel(boundaryHistory(unread: false))
+        guard case .weeks(let bars, _)? = p.chart else { return XCTFail("rule 3 draws the weeks") }
+        XCTAssertEqual(bars.map(\.value), ["100% used", "100% used", "10% used", "24% used"],
+                       "the week before the reset keeps its own 10 %, not the 24 % read after it")
+        let (_, unread) = try panel(boundaryHistory(unread: true))
+        guard case .weeks(let empty, _)? = unread.chart else { return XCTFail("rule 3 draws the weeks") }
+        XCTAssertEqual(empty[2].value, "No readings")
+        XCTAssertNil(empty[2].percent, "no bar, never zero")
+    }
+
+    // MARK: Words of single rules
+
+    /// A reset at 92 % that Kvotar can't place as a saved reset: the week is proven tight, and
+    /// nothing says it may have got tight.
+    func testPossibleRescueWords() throws {
+        let r = codex()
+        let w1 = F.deadline(week: 1)
+        r.history(skip: rescued(w1))
+        rescue(r, before: w1, counted: false)
+        let (_, p) = try panel(r)
+        XCTAssertEqual(words(p), ["No recurring pattern yet.", "1 of the last 4 weeks got tight.",
+                                  "The weekly limit was reset early, and Kvotar couldn’t tell whether a saved reset was used."])
+    }
+
+    func testRule7KeepsTheFact() throws {
+        let r = codex()
+        let d = F.deadline(week: 2)
+        r.history(models: { t in [("Fable", L(10, r.weeklyReset(t)))] })
+        r.write(r.codex(five: L(5, d + 4 * hour), weekly: L(10, d), models: [("Fable", L(100, d))], at: d - hour),
+                at: d - hour)
+        let (result, p) = try panel(r, state: .init(answer: .init(.often, at: at - Int(3 * day))))
+        XCTAssertEqual(result.conclusion.rule, 7)
+        XCTAssertEqual(words(p), ["This plan is tight for you.",
+                                  "On Mar 16 you said limits made you change or delay work often.",
+                                  "Fable reached its weekly limit in 1 of the last 4 weeks."])
+    }
+
+    func testRule9Dates() throws {
+        let (result, p) = try panel(midMonthSchedule(), asOf: F.offset(3, 1) + 9 * day)
+        XCTAssertEqual(result.conclusion.rule, 9)
+        XCTAssertEqual(words(p), ["Your monthly limit rises on a schedule.", "It was reached in January and February.",
+                                  "It went up by 100 credits on Jan 20 and Feb 20."])
+    }
+
+    func testRule10Closings() throws {
+        let (_, p) = try panel(twoClosings())
+        XCTAssertEqual(words(p), ["One long interruption in the last 30 days.",
+                                  "Access was closed twice, for about 1h 10m in total."])
+        XCTAssertEqual(try PlanCheckTestTable.fixture("one-long").panel.sentences,
+                       ["Kvotar first saw access closed on Mar 6."], "one closing already under way")
+    }
+
+    func testRule4WeeklyWords() throws {
+        XCTAssertEqual(try panel(fiveHourDays(weeklyHits: 2)).1.sentences.last,
+                       "Your weekly limit also ran out in one week.")
+        XCTAssertEqual(try panel(fiveHourDays(weeklyHits: 1)).1.sentences.last,
+                       "Your weekly limit also ran out once.")
+    }
+
+    // MARK: Prices and spend
+
+    /// The only plain link to the comparison: after an entered price ended a suggestion.
+    func testThePlainLink() throws {
+        // Room to spare on Plus, entered at $8: Go would not cost less.
+        let r = codex()
+        r.history()
+        let (_, p) = try panel(r, state: .init(enteredPrice: .init(amount: "8", currency: "USD", rows: ["codex-plus"],
+                                                                   word: "plus", at: at - 600)))
+        guard case .link(let note, let label, let opens) = p.advice else { return XCTFail("\(p.advice)") }
+        XCTAssertEqual(note, "At your price, Go would not cost less.")
+        XCTAssertEqual(label, "Compare plans")
+        XCTAssertEqual(opens, .comparison)
+        // Nowhere else, though rules 8 to 10 and 12 to 16 have something to compare.
+        for f in PlanCheckFixtures.all(table: try PlanCheckTestTable.load()) {
+            if case .link = f.panel.advice { XCTFail("\(f.name) has a plain link") }
+        }
+    }
+
+    func testAPriceBelongsToItsPlan() throws {
+        let own = try PlanCheckTestTable.fixture("compare-own-price").panel
+        XCTAssertEqual(comparisonLines(own, "Plus · Current plan"), ["$18 a month, your price"])
+        // The same price, entered for Plus, on an account now on Pro 100: list prices again.
+        let r = codex()
+        r.history(plan: "prolite")
+        for d in [44.0, 50, 53, 56] { r.fiveHourStop(at: d * day + 9 * hour, minutes: 58, plan: "prolite") }
+        let (_, p) = try panel(r, state: .init(enteredPrice: .init(amount: "18", currency: "USD",
+                                                                   rows: ["codex-plus"], word: "plus", at: at - 600)))
+        XCTAssertEqual(comparisonLines(p, "Pro 100 · Current plan"), ["$100 a month, list price"])
+    }
+
+    func testSpendAfterAnEditedPrice() throws {
+        let r = spendHistory(managed: false)
+        guard case .shown(let list) = try panel(r).1.advice else { return XCTFail("a suggestion") }
+        XCTAssertEqual(list.title, "Compare your credit spend with Max.")
+        XCTAssertEqual(list.line, "You have spent $90 on credits this month; Max lists at $80 more than Pro.")
+
+        let price = PlanCheckState(enteredPrice: .init(amount: "18", currency: "USD", rows: ["claude-pro"],
+                                                       word: "pro", at: at - 600))
+        let priced = try panel(r, state: price).1
+        guard case .shown(let ordinary) = priced.advice else { return XCTFail("a suggestion") }
+        XCTAssertEqual(ordinary.title, "A larger plan could help.", "an entered price brings the ordinary row back")
+        XCTAssertEqual(comparisonLines(priced, "Usage credits"),
+                       ["Pay for extra usage after a limit runs out.", "Credit spend reported on Mar 19 was $90."],
+                       "the spend stands beside the list price, with no difference worked out")
+
+        let old = try panel(r, asOf: end + 11 * minute).1
+        guard case .shown(let aged) = old.advice else { return XCTFail("a suggestion") }
+        XCTAssertEqual(aged.title, "A larger plan could help.", "a figure 10 minutes old")
+
+        // March's figure stays a dated fact, and is no spend of April's.
+        let april = try panel(r, asOf: F.offset(4, 1) + hour).1
+        guard case .shown(let next) = april.advice else { return XCTFail("a suggestion") }
+        XCTAssertEqual(next.title, "A larger plan could help.")
+        XCTAssertFalse((comparisonLines(april, "Usage credits") + [next.line ?? ""]).contains { $0.contains("this month") })
+    }
+
+    func testOrganizationSpend() throws {
+        let p = try panel(spendHistory(managed: true)).1
+        guard case .shown(let s) = p.advice else { return XCTFail("a suggestion") }
+        XCTAssertEqual(s.title, "A larger plan could help.")
+        let all = [s.title, s.line ?? ""] + p.why.facts + comparisonLines(p, "Usage credits")
+        XCTAssertFalse(all.contains { $0.contains("$90") }, "an organization's meter stays apart")
+    }
+
+    // MARK: The answer
+
+    func testTheAnswerIsDated() throws {
+        let r = codex()
+        r.history()
+        let p = try panel(r, state: .init(answer: .init(.often, at: at - Int(29 * day)))).1
+        XCTAssertEqual(words(p), ["This plan is tight for you.",
+                                  "On Feb 18 you said limits made you change or delay work often.",
+                                  "Kvotar recorded no blocks."])
+    }
+
+    func testAnEndedAnswer() throws {
+        let r = codex()
+        r.history()
+        let p = try panel(r, state: .init(answer: .init(.often, at: at - Int(31 * day)))).1
+        XCTAssertEqual(p.heading, "You have room to spare on this plan.")
+        XCTAssertNil(p.question.chosen, "the question is open again")
+        let text = (words(p) + p.why.facts + [String(describing: p.request)]).joined(separator: " ")
+        XCTAssertFalse(text.contains("you said"))
+        XCTAssertFalse(text.contains("Feb 16"))
+    }
+}

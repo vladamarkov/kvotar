@@ -499,7 +499,10 @@ public enum PlanCheckDisplay {
             if rescued > 0 { out.append("A saved reset kept the weekly limit open in \(rescued) of the last 4 weeks.") }
             let tight = weeklyRecent.filter { $0.mark == .tight }.count
             if tight > 0 { out.append("\(tight) of the last 4 weeks got tight.") }
-            if weeklyRecent.contains(where: \.isPossible) || weekly?.weeks.first(where: { $0.week.isOpen })?.isPossible == true {
+            // Only a week that may have got tight with no mark; a possible rescue has its own
+            // sentence below, and its week may already be proven tight.
+            let mayBeTight = { (w: LimitWeeks.LimitWeek) in w.possiblyTight && w.mark == nil }
+            if weeklyRecent.contains(where: mayBeTight) || weekly?.weeks.first(where: { $0.week.isOpen }).map(mayBeTight) == true {
                 out.append("One week may have got tight between readings.")
             }
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
