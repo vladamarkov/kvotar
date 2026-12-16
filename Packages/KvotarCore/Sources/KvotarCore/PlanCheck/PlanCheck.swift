@@ -32,6 +32,9 @@ public struct PlanCheckResult: Sendable, Equatable {
         public let holding: [PlanCheckLimit]
         /// The latest of their resets; nil when one is unknown, or none holds it.
         public let returnsAt: Int?
+        /// The limit whose reset is `returnsAt`, the one that holds the block longest; the widest
+        /// where two reset together. Nil with `returnsAt`.
+        public let returnsWith: PlanCheckLimit?
         /// The earliest of their known resets: the holding set changes then.
         public let changesAt: Int?
         /// The last reading's credits were at their cap.
@@ -413,6 +416,11 @@ public enum PlanCheck {
             let resets = holding.map(\.last.reset)
             let returnsAt = holding.isEmpty || resets.contains(where: { $0 == nil })
                 ? nil : resets.compactMap { $0 }.max()
+            let returnsWith = returnsAt.flatMap { at in
+                holding.filter { $0.last.reset == at }.map(PlanCheckLimit.init).max {
+                    ($0.isMonthly ? Int.max : $0.seconds ?? 0) < ($1.isMonthly ? Int.max : $1.seconds ?? 0)
+                }
+            }
             var meterFull = false
             var cap: PlanCheckResult.Money?
             if let used = last.creditsLast.flatMap(decimal), let capValue = last.creditsCap.flatMap(decimal) {
@@ -423,7 +431,7 @@ public enum PlanCheck {
                 }
             }
             return .init(since: closing.startAt, holding: holding.map(PlanCheckLimit.init).sorted(),
-                         returnsAt: returnsAt, changesAt: resets.compactMap { $0 }.min(),
+                         returnsAt: returnsAt, returnsWith: returnsWith, changesAt: resets.compactMap { $0 }.min(),
                          creditMeterFull: meterFull,
                          closedProvenUntil: closing.closedProvenUntil, creditCap: cap)
         }

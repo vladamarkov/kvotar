@@ -152,17 +152,19 @@ public enum PlanCheckDisplay {
 
         // MARK: The block
 
-        /// The limit that holds the block longest: the one whose reset is the latest, a monthly
-        /// limit before a weekly one before a 5-hour one.
+        /// The limit that holds the block longest: the one whose reset is the latest. With a reset
+        /// not known, the widest holding limit, a monthly one before a weekly before a 5-hour one.
         var holdingLongest: PlanCheckLimit? {
-            result.block?.holding.max { a, b in
+            guard let block = result.block else { return nil }
+            if let owner = block.returnsWith { return owner }
+            return block.holding.max { a, b in
                 (a.isMonthly ? Int.max : a.seconds ?? 0) < (b.isMonthly ? Int.max : b.seconds ?? 0)
             }
         }
 
         var resetSentence: String {
             guard let block = result.block else { return "" }
-            if let at = block.returnsAt, let limit = holdingLongest {
+            if let at = block.returnsAt, let limit = block.returnsWith {
                 return "The \(limitName(limit)) limit’s scheduled reset is \(dateTime(at))."
             }
             return "The reset is not known."

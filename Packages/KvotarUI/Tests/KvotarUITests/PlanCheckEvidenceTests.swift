@@ -393,4 +393,29 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertFalse(text.contains("you said"))
         XCTAssertFalse(text.contains("Feb 16"))
     }
+
+    /// Both limits full, the weekly resetting at 03:00 and the 5-hour at 06:00: the block lasts
+    /// until 06:00, and it is the 5-hour limit's reset, in the box, the sentences and the wait
+    /// option.
+    func testTheResetIsNamedForItsOwnLimit() throws {
+        let r = codex()
+        r.history()
+        var t = end + hour
+        while t <= end + hour + 30 * minute {
+            r.write(r.codex(five: L(100, end + 6 * hour), weekly: L(100, end + 3 * hour), at: t), at: t)
+            t += 5 * minute
+        }
+        let (result, p) = try panel(r, asOf: end + hour + 30 * minute)
+        let block = try XCTUnwrap(result.block)
+        XCTAssertEqual(block.returnsAt, at + Int(6 * hour))
+        XCTAssertTrue(block.returnsWith?.isFiveHour == true)
+        XCTAssertTrue(p.blockBox?.sentence.hasPrefix("The 5-hour limit’s scheduled reset is") == true,
+                      p.blockBox?.sentence ?? "no box")
+        let all = ([p.heading] + p.sentences + [p.blockBox?.sentence ?? ""]).joined(separator: " ")
+        XCTAssertTrue(all.contains("The 5-hour limit’s scheduled reset is"), all)
+        XCTAssertFalse(all.contains("weekly limit’s scheduled reset"), all)
+        for row in p.comparison?.options ?? [] where row.title == "Wait for the reset" {
+            XCTAssertTrue(row.lines.first?.hasPrefix("The 5-hour limit’s scheduled reset is") == true, row.lines.description)
+        }
+    }
 }

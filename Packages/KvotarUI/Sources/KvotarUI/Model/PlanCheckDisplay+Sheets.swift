@@ -206,9 +206,11 @@ extension PlanCheckDisplay {
             case .otherModel:
                 rows.append(.init(title: "Another model", lines: ["Your other limits still had room."]))
             case .waitForReset(let at):
-                let name = p.holdingLongest.map(limitName) ?? "weekly"
-                rows.append(.init(title: "Wait for the reset",
-                                  lines: ["The \(name) limit’s scheduled reset is \(p.dateTime(at))."]))
+                // The limit whose reset this is; with none known, no name is guessed.
+                let line = p.result.block?.returnsWith.map {
+                    "The \(limitName($0)) limit’s scheduled reset is \(p.dateTime(at))."
+                } ?? "The scheduled reset is \(p.dateTime(at))."
+                rows.append(.init(title: "Wait for the reset", lines: [line]))
             }
         }
         let keep = PlanCheckComparison.Row(

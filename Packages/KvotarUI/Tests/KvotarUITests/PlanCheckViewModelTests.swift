@@ -617,6 +617,21 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
     }
 
+    /// A new conclusion is said for the tool shown only, never for the other one.
+    func testOnlyTheToolShownIsAnnounced() async {
+        let vm = model()
+        await vm.idle(.claude)
+        vm.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-a"))
+        await vm.idle(.codex)
+        loads.current = "blocked-credit-limit"
+        vm.ask(.codex, .changed)
+        await vm.idle(.codex)
+        XCTAssertNil(vm.announcement, "Codex changed while Claude is shown")
+        vm.ask(.claude, .changed)
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.announcement, loads.panels["blocked-credit-limit"]!.heading)
+    }
+
     func testFailedWrite() async {
         let vm = model()
         await vm.idle(.claude)
