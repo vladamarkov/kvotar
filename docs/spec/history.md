@@ -385,6 +385,12 @@ quota and the recap's weekly lines; the forecast's shadow tables read it to choo
 they learn from ([forecast](forecast.md#shadow-outputs); `ShadowTablesReader`).
 (`History/QuotaWindowOutcomes.swift`)
 
+History's weekly windows (the secondary) also read the weekly samples of polls that left no
+`quota_series` row ([the weekly readings](stops-and-plan-check.md#the-weekly-readings)), for the
+same accounts and slot. At a second both hold, the `quota_series` reading is the one read, so a
+week's last reading before its reset is the one the stop record and the plan check see too.
+(`SQLiteStore.quotaSeriesSecondaryRange`)
+
 - **A window is its reset anchor.** Readings are grouped by the reset time the provider attributed
   them to, not by runs of polls. Two anchors within 60 s are one window, and a group may span at
   most 120 s from its first anchor. Reason: the endpoint wobbles its reset by a second or so, and

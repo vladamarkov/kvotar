@@ -278,7 +278,7 @@ extension SQLiteStore {
         ] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
-                try Row.fetchAll(db, sql: """
+                let main = try Row.fetchAll(db, sql: """
                     SELECT polled_at, secondary_used_pct, secondary_resets_at,
                            last_local_activity_at, secondary_window_seconds
                       FROM quota_series
@@ -298,6 +298,30 @@ extension SQLiteStore {
                             .map { Date(timeIntervalSince1970: TimeInterval($0)) },
                         windowSeconds: row["secondary_window_seconds"] as Int?)
                 }
+                // The weekly samples of polls that left no `quota_series` row (`weekly_series`,
+                // written beside the runs): the same account filter and slot. At a second both
+                // tables hold, the `quota_series` row is kept; of two accounts' samples in one
+                // second, the named account's.
+                let taken = Set(main.map(\.polledAt))
+                var seen = Set<Date>()
+                let samples = try Row.fetchAll(db, sql: """
+                    SELECT polled_at, used_pct, resets_at, window_seconds
+                      FROM weekly_series
+                    WHERE tool = ? AND polled_at >= ? AND polled_at < ? AND slot = 'secondary'
+                      AND used_pct IS NOT NULL AND resets_at IS NOT NULL
+                      \(filter.sql)
+                    ORDER BY polled_at ASC, account_key IS NULL ASC
+                    """, arguments: StatementArguments(arguments))
+                .compactMap { row -> QuotaSeriesPoint? in
+                    let polledAt = Date(timeIntervalSince1970: TimeInterval(row["polled_at"] as Int? ?? 0))
+                    guard !taken.contains(polledAt), seen.insert(polledAt).inserted else { return nil }
+                    return QuotaSeriesPoint(
+                        polledAt: polledAt, usedPct: row["used_pct"] as Double? ?? 0,
+                        resetsAt: Date(timeIntervalSince1970: TimeInterval(row["resets_at"] as Int? ?? 0)),
+                        lastLocalActivityAt: nil, windowSeconds: row["window_seconds"] as Int?)
+                }
+                guard !samples.isEmpty else { return main }
+                return (main + samples).sorted { $0.polledAt < $1.polledAt }
             }
         }
     }

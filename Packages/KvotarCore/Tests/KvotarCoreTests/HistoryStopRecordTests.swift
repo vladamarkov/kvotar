@@ -434,4 +434,68 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertTrue(claude.limitBlocks.isEmpty)
         XCTAssertEqual(claude.firstRunAt, now.addingTimeInterval(-30 * minute))
     }
+
+    // MARK: The weekly samples written beside the runs
+
+    /// In each of two Claude weeks: 98 % three minutes before the reset with the five-hour window
+    /// read, then 100 % a minute before it with no five-hour window, a poll that leaves no
+    /// `quota_series` row. History's weekly fold and the plan check read one store and both see
+    /// the 100 %.
+    func testHistoryWeeklyReadsTheSamplesWithoutAFiveHourRow() async throws {
+        let first = monday
+        let resets = [first, first.addingTimeInterval(7 * 86_400)]
+        for reset in resets {
+            try await poll(claudeReading(weekly: 50, weeklyReset: reset, credits: .off),
+                           from: reset.addingTimeInterval(-2 * 86_400))
+            try await poll(claudeReading(weekly: 98, weeklyReset: reset, credits: .off),
+                           from: reset.addingTimeInterval(-3 * minute))
+            let noFiveHour = QuotaSnapshot(
+                tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil, primaryWindowSeconds: nil,
+                secondaryUsedPct: 100, secondaryResetsAt: reset, secondaryWindowSeconds: nil,
+                rateLimitReached: true,
+                extraUsage: ExtraUsage(isEnabled: false, currency: "USD", currencyExponent: 2),
+                nullWindowSource: .provider, accountKey: claudeKey)
+            try await poll(noFiveHour, from: reset.addingTimeInterval(-minute))
+            try await poll(claudeReading(weekly: 5, weeklyReset: reset.addingTimeInterval(7 * 86_400),
+                                         credits: .off),
+                           from: reset.addingTimeInterval(5 * minute))
+        }
+        let now = resets[1].addingTimeInterval(86_400)
+
+        let history = try await report(.claude, now: now)
+        for reset in resets {
+            let week = try XCTUnwrap(history.weeklyLimits.first { $0.outcome.resetsAt == reset },
+                                     "\(history.weeklyLimits.map(\.outcome.resetsAt))")
+            XCTAssertEqual(week.outcome.highWaterPct, 100)
+            XCTAssertEqual(week.outcome.hitLimitAt, reset.addingTimeInterval(-minute))
+        }
+        XCTAssertEqual(history.limitBlocks.count, 2)
+
+        let runs = try await store.readReadingRuns(tool: .claude, account: claudeKey)
+        let result = PlanCheck.evaluate(.init(tool: .claude, account: claudeKey, runs: runs,
+                                              table: nil, asOf: now, calendar: utc))
+        let weekly = try XCTUnwrap(result.evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly })
+        XCTAssertEqual(weekly.runOuts.count, 2)
+    }
+
+    /// A second both tables hold, for two accounts History reads together: the `quota_series`
+    /// row is the one read, once.
+    func testASecondInBothTablesIsReadOnce() async throws {
+        let reset = monday.addingTimeInterval(3 * 86_400)
+        let at = monday
+        let noAccount = QuotaSnapshot(
+            tool: .claude, primaryUsedPct: 40, primaryResetsAt: reset.addingTimeInterval(-86_400),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: 40, secondaryResetsAt: reset,
+            secondaryWindowSeconds: nil, rateLimitReached: false, accountKey: nil)
+        try await store.writePoll(snapshot: noAccount, now: at)
+        try await store.writePoll(snapshot: claudeReading(weekly: 60, weeklyReset: reset), now: at)
+        let owner = SQLiteStore.HistoryOwner(live: claudeKey, includesRowsWithNoAccount: true)
+        let points = try await store.quotaSeriesSecondaryRange(
+            tool: .claude, since: at.addingTimeInterval(-60), until: at.addingTimeInterval(60), history: owner)
+        XCTAssertEqual(points.map(\.usedPct), [40])
+        let own = try await store.quotaSeriesSecondaryRange(
+            tool: .claude, since: at.addingTimeInterval(-60), until: at.addingTimeInterval(60),
+            history: .init(live: claudeKey, includesRowsWithNoAccount: false))
+        XCTAssertEqual(own.map(\.usedPct), [60], "the live account's own sample, where only its rows are read")
+    }
 }

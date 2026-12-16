@@ -201,6 +201,8 @@ secondary of seven days or with no width (Claude states none). The reset is `sec
 in `quota_series`. Same account, second and slot: the later one replaces. Every poll keeps its own
 reading and time, so a week's sum, peak and last reading before the reset can be read back. The
 weekly row has a savepoint of its own, apart from the run's. (`SQLiteStore.writeWeeklySeries`)
+History's weekly fold reads the secondary rows beside `quota_series`
+([History](history.md#the-quota-window-outcome-fold)).
 
 ### Old rows and an older build
 
