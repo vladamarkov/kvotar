@@ -155,7 +155,7 @@ public struct PlanOnRecord: Sendable, Equatable {
     /// Unix seconds: a model limit's open change: from it, nothing of that model counts.
     public let modelPending: [PlanCheckLimit: Int]
     /// Unix seconds: the latest plan answer, where its hour is disputed and names another plan
-    /// than the settled one. No plan is compared, and none fits, until a clean answer; the
+    /// than the settled one, or rules out every row of it. No plan is compared, and none fits, until a clean answer; the
     /// count does not restart on it.
     public let contested: Int?
 
@@ -273,11 +273,15 @@ public struct PlanOnRecord: Sendable, Equatable {
             if let s = answer.fields.seat { seat.take(s, at: answer.at) }
         }
 
-        // The latest answers disputed, and naming another plan than the settled one.
+        // The latest answers disputed, and naming another plan than the settled one, or ruling
+        // out every row of it.
         var contested: Int?
         if let last = answers.last, disputed.contains(hour(last.at)), let current = plan.value {
             let other = zip(answers, votes).contains { answer, v in
-                guard hour(answer.at) == hour(last.at), let rows = v.rows else { return false }
+                guard hour(answer.at) == hour(last.at) else { return false }
+                if case .rows(let ids) = current.identity, !ids.isEmpty,
+                   ids.allSatisfy(v.excluded.contains) { return true }
+                guard let rows = v.rows else { return false }
                 return !Plan(identity: .rows(rows.sorted()), name: v.name).isCompatible(with: current)
             }
             if other { contested = last.at }

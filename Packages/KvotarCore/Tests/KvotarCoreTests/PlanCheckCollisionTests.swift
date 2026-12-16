@@ -379,6 +379,49 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.evidence.otherLimitsHadRoom, false)
     }
 
+    /// A settled Pro account: in the latest hour the credential still says Pro, but a fresh
+    /// profile says neither Pro nor Max. That rules out the settled plan: no comparison and no
+    /// fit, and the count goes on. A clean Pro answer in the next hour ends the hold.
+    func testAProfileRulingOutTheSettledPlanHoldsIt() async throws {
+        for hits in [true, false] {
+            let a = AccountKey(rawValue: "claude:synthetic-ruled-out-\(hits)")
+            try await history(.claude, to: end, plan: "pro", account: a)
+            if hits {
+                for d in [45 * day, 59 * day] {
+                    var r = d - 30 * minute
+                    while r < d {
+                        try await write(claude(five: L(5, r + 5 * hour), weekly: L(100, d), account: a, at: r), at: r)
+                        r += 5 * minute
+                    }
+                }
+            }
+            let at = end + 10 * minute
+            try await write(claude(five: L(5, end + 5 * hour), weekly: L(10, weeklyReset(at)),
+                                   profile: profile(pro: false, max: false, readAt: at), account: a, at: at), at: at)
+            var found = try await check(a, tool: .claude, asOf: at + minute)
+            XCTAssertNotNil(found.plan.contested, "\(hits)")
+            XCTAssertEqual(found.plan.countingStart, time(0))
+            if hits {
+                XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+                XCTAssertEqual(found.action, .none(.pendingChange))
+            } else {
+                XCTAssertNotEqual(found.conclusion.rule, 11)
+                XCTAssertNotEqual(found.conclusion.rule, 15)
+            }
+
+            let clean = end + hour + 5 * minute
+            try await write(claude(five: L(5, clean + 5 * hour), weekly: L(10, weeklyReset(clean)), account: a,
+                                   at: clean), at: clean)
+            found = try await check(a, tool: .claude, asOf: clean + minute)
+            XCTAssertNil(found.plan.contested)
+            if hits {
+                guard case .compare = found.action else { XCTFail("\(found.action)"); continue }
+            } else {
+                XCTAssertEqual(found.conclusion.rule, 11)
+            }
+        }
+    }
+
     /// Minutes after an upgrade, its hour still holds the old plan's answer: no comparison, and
     /// the history does not restart. A clean answer for the old plan ends the hold; one for the
     /// new plan opens the usual change.

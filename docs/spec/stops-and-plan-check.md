@@ -583,7 +583,8 @@ stopping you`.
   `enterprise` in the workspace row) are two plans: one after the other is a change, and both in
   one hour dispute it. A word no row knows is not a name here.
 - **While the latest answers are disputed and name another plan,** as in the minutes after an
-  upgrade, no plan is compared and none is said to fit. The count does not restart on that alone:
+  upgrade, or rule out every row of the settled plan, as a profile saying neither Pro nor Max
+  does beside a Pro credential, no plan is compared and none is said to fit. The count does not restart on that alone:
   a clean answer for the settled plan ends it, and one for the other plan opens the usual change.
 - **An unknown tier shows the plan as the provider named it,** with no list price and no price
   difference for it. The conclusion does not depend on the tier and still shows. A price the
@@ -1070,6 +1071,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json`. Named as a larger or smaller plan, each carries its list price. On an account that is one of the two, Ultra is offered only if on Max, unpriced |
 | A reset in the last minute before the deadline | An early reset needs its first reading more than 60 seconds before the old deadline, the tolerance resets share; a real one with 30 seconds left reads as the window ending on time | Accepted: the margin errs towards no rescue |
 | A profile that contradicts later credentials | A Claude profile votes only in the hour its answer came back, so `neither Pro nor Max` disputes that hour and not the credential's later hours | Accepted: the profile is read again when it is fetched again |
+| Sources that keep disagreeing | After a settled plan, two sources naming two plans of one row (`enterprise` from the app server, `business` from the web) in every hour keep the plan on hold, with no comparison and no fit, though nothing changed | Accepted: the two names are two plans, and the clock alone cannot clear the last disputed answer |
 | A model's limit gone for good | Its readings still count against room to spare and a smaller plan, and its last weeks are unwatched, until they leave the eight weeks | Accepted: not proven means no smaller plan |
 | A model's limit that comes and goes | Gone from every reading for a few hours opens a change for that model: nothing about it is suggested, and no conclusion says the plan fits, for up to a day | Accepted |
 | Last month's credit spend is always unknown | Nothing the provider sends proves a month's end | So spend never puts the larger plan first; this month's spend only adds a comparison, for rules 3 and 4 |
