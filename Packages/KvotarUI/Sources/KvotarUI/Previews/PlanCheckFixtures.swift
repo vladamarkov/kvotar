@@ -31,7 +31,8 @@ public enum PlanCheckFixtures {
         "room-to-spare", "fits", "stopped-with-credits", "weekly-saved-reset", "model",
         "blocked-now", "blocked-credit-limit", "tight-for-you", "schedule", "one-long",
         "model-once", "tight-week", "often-tight", "ran-out-once", "no-pattern", "too-few",
-        "early-sign", "no-table", "not-identified", "max-or-ultra", "max",
+        "early-look", "early-look-claude", "early-look-blocked", "early-look-why", "no-table",
+        "not-identified", "max-or-ultra", "max",
         "set-aside", "compare-own-price", "request-amount", "request-shared",
     ]
 
@@ -185,17 +186,24 @@ public enum PlanCheckFixtures {
         }
 
         func evaluate(asOf: TimeInterval = end, table: PlanTable?, state: PlanCheckState = .init(),
-                      past: [PastLimitReading] = []) -> PlanCheckResult {
+                      older: EarlyLook.Older? = nil) -> PlanCheckResult {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = .current
             return PlanCheck.evaluate(.init(
                 tool: tool, account: account, runs: runs(), table: table, asOf: base + asOf,
-                calendar: calendar, state: state, pastReadings: past))
+                calendar: calendar, state: state, older: older))
         }
     }
 
     /// The deadlines in the Codex weeks counted back from `end`: week 0 holds day 59.
     static func deadline(week k: Int) -> TimeInterval { (59 - 7 * TimeInterval(k)) * day }
+
+    /// An older reading at `d` days, its weekly reset at `reset` days.
+    static func old(_ d: TimeInterval, _ used: Double = 100, reset: TimeInterval?,
+                    source: EarlyLook.Source = .kvotar, noAccount: Bool = false) -> EarlyLook.Older.Reading {
+        let at = { (offset: TimeInterval) in Int(base.timeIntervalSince1970 + offset * day) }
+        return .init(at: at(d), percent: used, reset: reset.map(at), source: source, noAccount: noAccount)
+    }
 
     static func offset(_ month: Int, _ d: Int) -> TimeInterval {
         var utc = Calendar(identifier: .gregorian)
@@ -207,18 +215,19 @@ public enum PlanCheckFixtures {
 
     /// `later` reads the same history that many seconds after the fixture's own time; `choices`
     /// are made over the fixture's own state, as the window's synthetic fixture saves them.
+    /// `older` replaces the fixture's own older evidence, for tests that add it everywhere.
     public static func fixture(_ name: String, table: PlanTable?, later: TimeInterval = 0,
-                               choices: [PlanCheckChoice] = []) -> Fixture? {
+                               choices: [PlanCheckChoice] = [], older replaced: EarlyLook.Older? = nil) -> Fixture? {
         let codex = Recorder(tool: .codex, account: codexKey)
         let claude = Recorder(tool: .claude, account: claudeKey)
         let email = "ana@example.com"
         func make(_ r: Recorder, asOf: TimeInterval = end, state: PlanCheckState = .init(),
-                  past: [PastLimitReading] = [], identified: Bool = true,
+                  older: EarlyLook.Older? = nil, identified: Bool = true,
                   table t: PlanTable?? = nil) -> Fixture {
             let chosen = t ?? table
             let asOf = asOf + later
             let state = choices.reduce(state) { $0.applying($1, at: Int(base.timeIntervalSince1970 + asOf)) }
-            let result = r.evaluate(asOf: asOf, table: chosen, state: state, past: past)
+            let result = r.evaluate(asOf: asOf, table: chosen, state: state, older: replaced ?? older)
             return Fixture(name: name, result: result,
                            context: .init(email: identified ? email : nil, identified: identified,
                                           planBadge: nil, table: chosen, now: base + asOf))
@@ -275,17 +284,36 @@ public enum PlanCheckFixtures {
             }
             return make(codex, asOf: until,
                         state: name == "request-shared" ? .init(shared: .init(true, at: at)) : .init())
-        case "too-early", "early-sign":
+        case "too-early", "early-look", "early-look-why":
+            // Kvotar's first run on day 50; the older readings before it.
             codex.history(from: 50 * day, to: 60 * day)
-            var past: [PastLimitReading] = []
-            if name == "early-sign" {
-                for d in [20.0, 34] {
-                    past.append(.init(tool: .codex, source: .codexLog, account: codexKey,
-                                      readAt: Int(base.timeIntervalSince1970 + d * day), slot: .secondary,
-                                      usedPct: 100, resetsAt: nil, windowSeconds: 604_800))
-                }
+            let older: [EarlyLook.Older.Reading]
+            switch name {
+            case "early-look":
+                older = [old(34, reset: 38), old(41, reset: 45), old(48, reset: 52)]
+            case "early-look-why":
+                older = [old(34, reset: 38, noAccount: true), old(40, 30, reset: 45, noAccount: true),
+                         old(41, reset: 45, source: .codexLog)]
+            default:
+                older = []
             }
-            return make(codex, asOf: 60 * day, past: past)
+            return make(codex, asOf: 60 * day, older: .init(readings: older, planNow: "plus"))
+        case "early-look-claude":
+            // The Claude desktop app's readings carry no reset.
+            claude.history(from: 50 * day, to: 60 * day, plan: "pro")
+            let older = [old(40, reset: nil, source: .claudeApp), old(43, 30, reset: nil, source: .claudeApp),
+                         old(47, reset: nil, source: .claudeApp)]
+            return make(claude, asOf: 60 * day, older: .init(readings: older, planNow: "pro"))
+        case "early-look-blocked":
+            // Blocked now, the weekly reset within the day: rule 8 still, with the block box.
+            codex.history(from: 50 * day, to: 60 * day)
+            var t = 60 * day + 5 * minute
+            while t <= 60 * day + 30 * minute {
+                codex.write(codex.codex(five: L(20, 61 * day), weekly: L(100, 60 * day + 12 * hour), at: t), at: t)
+                t += 5 * minute
+            }
+            return make(codex, asOf: 60 * day + 30 * minute,
+                        older: .init(readings: [old(41, reset: 45), old(48, reset: 52)], planNow: "plus"))
         case "room-to-spare":
             codex.history()
             return make(codex)

@@ -54,15 +54,14 @@ extension SQLiteStore {
 extension SQLiteStore {
 
     /// Everything the plan check reads for one account, in one transaction: its runs back to the
-    /// clear run before `since`, what the developer said, its imported past readings, and when its
-    /// first run was.
+    /// clear run before `since`, what the developer said, when its first run was and, when asked,
+    /// the early look's older evidence.
     public struct PlanCheckRecord: Sendable {
         public let runs: [ReadingRun]
         /// Nil: nothing stored. An unreadable value reads as nothing said.
         public let state: PlanCheckState?
         /// The stored text, as read: a later write goes through only while it is unchanged.
         public let stateText: String?
-        public let pastReadings: [PastLimitReading]
         /// Unix seconds: the account's first run ever, which the runs read may start well after.
         public let firstOwnReading: Int?
         /// The older readings and plan words for the early look: read only when asked, and only
@@ -74,23 +73,19 @@ extension SQLiteStore {
     public func readPlanCheckRecord(tool: Tool, account: AccountKey, since: Date,
                                     olderAsOf: Date? = nil) throws -> PlanCheckRecord {
         let start = Int(since.timeIntervalSince1970)
-        let (runs, text, past, first, older) = try withPool { pool in
+        let (runs, text, first, older) = try withPool { pool in
             try pool.read { db in
                 let runs = try Self.stopRecordRuns(db, tool: tool, account: account.rawValue,
                                                    start: start)
                 let text = try String.fetchOne(
                     db, sql: "SELECT value FROM settings WHERE key = ?",
                     arguments: [Self.planCheckKey(tool: tool, account: account)])
-                let past = try Row.fetchAll(db, sql: """
-                    SELECT * FROM past_limit_readings WHERE tool = ? AND account_key = ?
-                    """, arguments: [tool.rawValue, account.rawValue])
-                    .compactMap(Self.pastLimitReading(row:)).sorted()
                 let first = try Self.firstRunAt(db, tool: tool, account: account.rawValue)
                 let older = try olderAsOf.flatMap {
                     try Self.olderEvidence(db, tool: tool, account: account, firstRun: first,
                                            asOf: Int($0.timeIntervalSince1970))
                 }
-                return (runs, text, past, first, older)
+                return (runs, text, first, older)
             }
         }
         var state: PlanCheckState?
@@ -98,8 +93,8 @@ extension SQLiteStore {
             state = try? PlanCheckState.decoded(text)
             if state == nil { Logger.warning("Plan check state unreadable", component: .sqliteStore) }
         }
-        return .init(runs: runs, state: state, stateText: text, pastReadings: past,
-                     firstOwnReading: first, older: older)
+        return .init(runs: runs, state: state, stateText: text, firstOwnReading: first,
+                     older: older)
     }
 
     /// The older evidence (docs/spec/stops-and-plan-check.md, "The early look"): this account's

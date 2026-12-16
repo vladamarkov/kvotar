@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reads one account's plan check (docs/spec/stops-and-plan-check.md, "The plan check"): one
-/// transaction for the runs, what the developer said, the past readings and, for a full read
+/// transaction for the runs, what the developer said and, for a full read
 /// only, the early look's older evidence, then the pure rules. Saving an answer reads no older
 /// evidence, so it works when those tables can't be read.
 /// It holds the plan table its owner loaded once. What ended is stored back, so an ended part
@@ -32,8 +32,8 @@ public struct PlanCheckReader: Sendable {
             let stored = record.state ?? .init()
             let result = PlanCheck.evaluate(.init(
                 tool: tool, account: account, runs: record.runs, table: table, asOf: asOf,
-                calendar: calendar, state: stored, pastReadings: record.pastReadings,
-                firstOwnReading: record.firstOwnReading, older: record.older))
+                calendar: calendar, state: stored, firstOwnReading: record.firstOwnReading,
+                older: record.older))
             if result.state == stored { return result }
             try await beforeWrite?()
             if try await store.replacePlanCheckState(result.state, tool: tool, account: account,

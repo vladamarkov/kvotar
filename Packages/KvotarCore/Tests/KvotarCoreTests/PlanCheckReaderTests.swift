@@ -2,77 +2,17 @@ import XCTest
 import GRDB
 @testable import KvotarCore
 
-/// The reader and the early sign (docs/spec/stops-and-plan-check.md, "The first weeks, and thin
-/// records"): one account, one transaction, past readings for the early sign only.
+/// The reader (docs/spec/stops-and-plan-check.md, "The plan check"): one account, one transaction.
+/// The early look's older evidence has its own tests.
 final class PlanCheckReaderTests: PlanCheckRuleTestCase {
 
     var reader: PlanCheckReader { PlanCheckReader(store: store, table: table) }
-
-    func past(_ account: AccountKey?, at: TimeInterval, used: Double = 100, key: String = "",
-              width: Int? = 604_800, tool: Tool = .codex) async throws {
-        let arguments: StatementArguments = [
-            tool.rawValue, tool == .codex ? "codex_log" : "claude_app", account?.rawValue, time(at),
-            key, used, width]
-        try await store.withPool { pool in
-            try pool.write { db in
-                try db.execute(sql: """
-                    INSERT INTO past_limit_readings (tool, source, account_key, read_at, limit_key,
-                        slot, used_pct, window_seconds)
-                    VALUES (?, ?, ?, ?, ?, 'secondary', ?, ?)
-                    """, arguments: arguments)
-            }
-        }
-    }
 
     func read(_ account: AccountKey? = nil, asOf: TimeInterval) async throws -> PlanCheckResult {
         try await flush()
         held = []
         return try await reader.read(tool: .codex, account: account ?? codexKey, asOf: date(asOf),
                                      calendar: utcCalendar)
-    }
-
-    /// Days 0, 6, 7 and 12 at 100 % are two weeks; 7 days and one second apart are two.
-    func testDays0_6_7And12() async throws {
-        try await history(from: 100 * day, to: 110 * day)
-        for d in [0.0, 6, 7, 12] { try await past(codexKey, at: d * day) }
-        var found = try await read(asOf: 110 * day)
-        XCTAssertEqual(found.conclusion, .tooEarly(tooFewReadings: false))
-        XCTAssertEqual(found.earlySign, .init(weeks: 2))
-
-        let b = AccountKey(rawValue: "codex:synthetic-past-b")
-        try await history(from: 100 * day, to: 110 * day, account: b)
-        try await past(b, at: 0)
-        try await past(b, at: 7 * day)
-        found = try await read(b, asOf: 110 * day)
-        XCTAssertEqual(found.earlySign, .init(weeks: 1))
-        try await past(b, at: 14 * day + 1)
-        found = try await read(b, asOf: 110 * day)
-        XCTAssertEqual(found.earlySign, .init(weeks: 2))
-    }
-
-    /// A model's limit, a reading with no owner, another width and another account count nothing.
-    func testModelOnlyNoOwnerAnotherWidthAnotherAccount() async throws {
-        try await history(from: 100 * day, to: 110 * day)
-        try await past(codexKey, at: 0, key: "m1")
-        try await past(nil, at: 10 * day)
-        try await past(codexKey, at: 20 * day, width: 18_000)
-        try await past(AccountKey(rawValue: "codex:synthetic-other"), at: 30 * day)
-        try await past(codexKey, at: 40 * day, used: 99.9)
-        let found = try await read(asOf: 110 * day)
-        XCTAssertEqual(found.conclusion, .tooEarly(tooFewReadings: false))
-        XCTAssertNil(found.earlySign)
-    }
-
-    /// Past readings at 100 % change nothing but the early sign, and none past rule 8.
-    func testPastReadingsChangeNothingElse() async throws {
-        try await history(to: end)
-        let before = try await read(asOf: end)
-        for d in stride(from: 0.0, through: 60, by: 5) { try await past(codexKey, at: d * day) }
-        let after = try await read(asOf: end)
-        XCTAssertEqual(after.conclusion, before.conclusion)
-        XCTAssertEqual(after.evidence, before.evidence)
-        XCTAssertEqual(after.action, before.action)
-        XCTAssertNil(after.earlySign, "not under rule 8")
     }
 
     /// Only the account asked about: another account's runs do not enter.
@@ -104,7 +44,7 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
         try await history(to: end)
         try await flush()
         try await store.withPool { pool in
-            try pool.write { db in try db.execute(sql: "DROP TABLE past_limit_readings") }
+            try pool.write { db in try db.execute(sql: "DROP TABLE reading_runs") }
         }
         do {
             _ = try await reader.read(tool: .codex, account: codexKey, asOf: date(end))

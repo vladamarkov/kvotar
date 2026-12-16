@@ -246,18 +246,20 @@ public enum PlanCheckDisplay {
                 return ("This plan is tight for you.", s)
 
             case .tooEarly(let tooFew):
+                if let look = result.earlyLook {
+                    // Under the block box one sentence says both.
+                    let count = "It reached 100% in \(look.weeks.count) of the last 4 weeks"
+                    return ("Early look: your weekly limit may run out often.", showsBlockBox
+                            ? ["\(count), going by older readings."]
+                            : ["\(count).", "This is based on older readings, so it may change."])
+                }
                 var s = ["Kvotar needs two weeks of readings to tell whether this plan fits."]
                 if tooFew {
                     let count = watchedInLastFour
                     s.append(count == 0 ? "None of the last 4 weeks has enough readings."
                              : "\(count) of the last 4 weeks \(count == 1 ? "has" : "have") enough readings.")
-                } else if let first = result.plan.firstOwnReading {
-                    s.append("Its readings of this account start on \(day(first)).")
-                }
-                if let sign = earlySignSentences, result.block == nil {
-                    // The early sign takes both places; the two sentences move to Why.
-                    return (tooFew ? "There are too few readings to judge your plan."
-                            : "It’s too early to judge your plan.", sign + s)
+                } else if let started = coverageStarted {
+                    s.append(started)
                 }
                 return (tooFew ? "There are too few readings to judge your plan."
                         : "It’s too early to judge your plan.", s)
@@ -489,13 +491,10 @@ public enum PlanCheckDisplay {
                 .filter { watched.contains($0.week.start) }.count
         }
 
-        /// The early sign, under rule 8. Nil where there is none.
-        var earlySignSentences: [String]? {
-            guard let sign = result.earlySign else { return nil }
-            let first = sign.weeks >= 2
-                ? "At least \(numberWord(sign.weeks)) earlier \(toolName) weeks reached 100%."
-                : "An earlier \(toolName) week reached 100%."
-            return [first, "Past readings can’t tell us whether you were blocked."]
+        /// The first run's day: older readings may go back further, so this dates Kvotar's
+        /// checking, never the readings.
+        var coverageStarted: String? {
+            result.plan.firstOwnReading.map { "Kvotar started checking coverage on \(day($0))." }
         }
 
         /// The list of facts, in order, each with its own period, for rules 7 and 16 and Why.
@@ -669,11 +668,10 @@ public enum PlanCheckDisplay {
                let sum = weeklyRecent.first(where: { $0.mark == .tight && $0.tightAt == nil }) {
                 facts.append("At least \(floorPercent(sum.lowSum))% of one weekly allowance, across resets.")
             }
-            if result.block != nil, showsBlockBox == false, let sign = earlySignSentences {
-                facts.append(contentsOf: sign)
-            }
-            if case .tooEarly = result.conclusion, result.block != nil, let sign = earlySignSentences {
-                facts.append(contentsOf: sign)
+            // Under an early look, these two take the place of rule 8's two sentences.
+            if result.earlyLook != nil {
+                facts = ["To say this plan fits, Kvotar needs two weeks that pass the coverage check."]
+                    + [coverageStarted].compactMap { $0 } + facts
             }
             var uniqueFacts: [String] = []
             for fact in facts where !uniqueFacts.contains(fact) { uniqueFacts.append(fact) }
@@ -708,7 +706,11 @@ public enum PlanCheckDisplay {
             case .modelKeepsRunningOut: return "One model’s weekly limit that ran out in 2 or more of the last 4 weeks."
             case .blocking: return "Blocked now, and the reset that ends the block is more than a day away or not known."
             case .tightForYou: return "Your answer says limits affected your work. It doesn’t show which limit."
-            case .tooEarly: return "A conclusion such as “This plan fits” needs two weeks that pass the coverage check."
+            case .tooEarly:
+                if result.earlyLook != nil {
+                    return "An early look needs a weekly limit at 100% in 2 or more of the last 4 weeks."
+                }
+                return "A conclusion such as “This plan fits” needs two weeks that pass the coverage check."
             case .monthlyOnSchedule: return "A limit that rises on a schedule is not counted as running out."
             case .oneLongInterruption: return "One block of an hour or more, or of unknown length. One is not a pattern."
             case .roomToSpare: return "Eight weeks that pass the coverage check, every limit under 25%, and no block."
@@ -746,6 +748,11 @@ public enum PlanCheckDisplay {
                 if day(reset.before) != day(reset.at) { value += ", first seen" }
                 rows.append((reset.at, LabeledRow(label: "\(day(reset.at)) · Weekly", value: value)))
             }
+            // The early look's weeks: the day each run-out began.
+            for week in result.earlyLook?.weeks ?? [] {
+                rows.append((week.at, LabeledRow(label: "\(day(week.at)) · Weekly",
+                                                 value: week.sources.isEmpty ? "100% used" : "100% used · older reading")))
+            }
             for month in evidence.monthly.reached.suffix(2) {
                 if let at = month.reachedAt {
                     rows.append((at, LabeledRow(label: "\(monthName(at)) · Monthly", value: "limit reached")))
@@ -773,6 +780,12 @@ public enum PlanCheckDisplay {
             if partly > 0 { parts.append("\(partly) \(partly == 1 ? "was" : "were") partly covered") }
             if none > 0 { parts.append("\(none) had no readings") }
             var out = [joined(parts) + "."]
+            // Under an early look the count is of new readings: on the last four completed weeks,
+            // which are not the early look's four where a week still open takes a place.
+            if let look = result.earlyLook {
+                out[0] = (look.openWeekCounts ? "New readings in the last 4 completed weeks: "
+                          : "New readings only: ") + out[0]
+            }
             for week in weeks {
                 let gaps = week.gaps.filter { $0.kind != .unprovenIdle }
                 let lines = gaps.compactMap { gap -> String? in
@@ -793,10 +806,18 @@ public enum PlanCheckDisplay {
         func notes() -> [String] {
             var out: [String] = []
             if case .none(.pendingChange?) = result.action { out.append(unsettled) }
-            if result.earlySign != nil {
-                let source = HistoryDisplay.quotaPastSource(tool == .codex ? .codexLog : .claudeApp)
-                out.append(tool == .codex ? "\(source) on this Mac."
-                           : "\(source) on this Mac, matched by organization only.")
+            if let look = result.earlyLook {
+                out.append("Older readings can’t show whether you were blocked, and don’t show every plan change.")
+                if look.sources.contains(.kvotar) { out.append("Some readings are from before this version of Kvotar.") }
+                if look.usesNoAccountRows {
+                    out.append("Some are from before Kvotar told accounts apart. They are counted as this account’s.")
+                }
+                for (imported, past) in [(EarlyLook.Source.codexLog, PastLimitReading.Source.codexLog),
+                                         (.claudeApp, .claudeApp)] where look.sources.contains(imported) {
+                    let source = HistoryDisplay.quotaPastSource(past)
+                    out.append(past == .codexLog ? "\(source) on this Mac."
+                               : "\(source) on this Mac, matched by organization only.")
+                }
             }
             if !evidence.closings.isEmpty { out.append("Closed time measures access only.") }
             if tool == .codex { out.append("A Codex week here is 7 days, counted back from now.") }

@@ -110,18 +110,11 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(try words("too-early"),
                        ["It’s too early to judge your plan.",
                         "Kvotar needs two weeks of readings to tell whether this plan fits.",
-                        "Its readings of this account start on Mar 6."])
+                        "Kvotar started checking coverage on Mar 6."])
         XCTAssertEqual(try words("too-few"),
                        ["There are too few readings to judge your plan.",
                         "Kvotar needs two weeks of readings to tell whether this plan fits.",
                         "None of the last 4 weeks has enough readings."])
-        // The early sign takes both places; the two sentences move to Why.
-        let sign = try PlanCheckTestTable.fixture("early-sign").panel
-        XCTAssertEqual(sign.sentences, ["At least two earlier Codex weeks reached 100%.",
-                                        "Past readings can’t tell us whether you were blocked."])
-        XCTAssertEqual(Array(sign.why.facts.prefix(2)),
-                       ["Kvotar needs two weeks of readings to tell whether this plan fits.",
-                        "Its readings of this account start on Mar 6."])
     }
 
     func testRule09() throws {

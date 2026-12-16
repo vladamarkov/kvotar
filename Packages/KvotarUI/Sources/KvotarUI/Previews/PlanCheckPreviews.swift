@@ -17,7 +17,7 @@ public enum PlanCheckPreviews {
         "stopped-with-credits", "weekly-saved-reset", "model", "blocked-now", "blocked-credit-limit",
         "tight-for-you", "schedule", "one-long", "model-once", "tight-week", "often-tight", "ran-out-once",
         "no-pattern",
-        "too-few", "early-sign", "no-table", "failed-read", "kept-and-expired", "not-identified",
+        "too-few", "early-look", "early-look-claude", "early-look-blocked", "early-look-why", "no-table", "failed-read", "kept-and-expired", "not-identified",
         "max-or-ultra", "max", "one-tool", "no-readings",
         "why-open", "question-open", "set-aside", "compare", "compare-own-price", "price", "request",
         "request-no-readings", "request-amount", "request-shared", "request-changed", "request-gone",
@@ -87,7 +87,8 @@ public enum PlanCheckPreviews {
             vm.amountOpen = true
             vm.useSuggestedAmount()
         }
-        return State(viewModel: vm, whyOpen: picture == "why-open", questionOpen: picture == "question-open")
+        return State(viewModel: vm, whyOpen: picture == "why-open" || picture == "early-look-why",
+                     questionOpen: picture == "question-open")
     }
 
     /// The app's `KVOTAR_PLAN_CHECK_FIXTURE`: the picture's state with working choices. They are
