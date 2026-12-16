@@ -634,8 +634,8 @@ stopping you`.
   upgrade, or rule out every row of the settled plan, as a profile saying neither Pro nor Max
   does beside a Pro credential, no plan is compared and none is said to fit. The count does not restart on that alone:
   a clean answer for the settled plan ends it, and one for the other plan opens the usual change.
-- **An unknown tier shows the plan as the provider named it,** with no list price and no price
-  difference for it. The conclusion does not depend on the tier and still shows. A price the
+- **An unknown tier names every plan it can be,** as the window's title `Claude · Team Standard or
+  Team Premium` while the popover says `Team`, with no list price and no price difference for it. The conclusion does not depend on the tier and still shows. A price the
   developer enters does not settle the tier.
 - **A plan observation dates what was read, not a contract.** The date a plan word first
   appeared is not shown as the day a subscription began.
