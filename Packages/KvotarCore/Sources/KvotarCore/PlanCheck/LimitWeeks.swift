@@ -533,11 +533,16 @@ public struct LimitWeeks: Sendable, Equatable {
             // The high sum: for each reset period that touches the week, its highest percent less
             // the last point at or before the week's start, plus every correction. A run or a step
             // that crosses an edge counts whole: at the far end, the first point after it, whose
-            // rise may all lie inside, also when a reset lies in the step.
+            // rise may all lie inside, also when a reset lies in the step; but not where the old
+            // window's deadline is the week's end, so the new window began after it.
             var highSum = 0.0
             var highPeak: Double?
             let beyond = withPercent.indices.dropFirst().first { i in
                 withPercent[i].at >= e && withPercent[i - 1].at < e
+            }.flatMap { i -> Int? in
+                guard kinds[i] == .reset, let deadline = withPercent[i - 1].reset,
+                      abs(deadline - e) <= StopReader.tolerance else { return i }
+                return nil
             }
             for range in periods {
                 let period = withPercent[range]

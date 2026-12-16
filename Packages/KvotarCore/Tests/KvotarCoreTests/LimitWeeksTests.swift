@@ -204,6 +204,23 @@ final class LimitWeeksTests: PlanCheckTestCase {
 
     /// A poll exactly at a Claude reset reads the new window: the week that ended there was last
     /// read 16 hours before its end, not at it.
+    /// A Claude week ends at its reset: what the first poll after it reads is the new window's
+    /// use, not the old week's. 15 % an hour in, then 88 %, every week: 88, not 103.
+    func testUseReadInTheNextWindowIsNotTheOldWeeks() async throws {
+        for k in 0..<3 {
+            let start = TimeInterval(7 * k) * day
+            var at = start + hour
+            while at < start + 7 * day {
+                try await write(claude(weekly: L(at == start + hour ? 15 : 88, start + 7 * day), at: at), at: at)
+                at += 4 * hour
+            }
+        }
+        let (_, found) = try await read(.claude, asOf: 14 * day + 2 * hour)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first { $0.week.end == time(14 * day) })
+        XCTAssertEqual(week.highSum, 88)
+        XCTAssertFalse(week.possiblyTight)
+    }
+
     func testAPollAtTheResetBelongsToTheNewWeek() async throws {
         let reset = 10 * day
         var at = 3 * day
