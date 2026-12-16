@@ -99,7 +99,11 @@ public struct LimitWeeks: Sendable, Equatable {
         public let isWatched: Bool
         public let gaps: [Gap]
 
-        public var isPossible: Bool { possiblyTight || possiblyRescued }
+        /// A possible mark that no proven mark already covers: possibly tight where nothing is
+        /// proven, possibly rescued where nothing worse than tight is.
+        public var isPossible: Bool {
+            (possiblyTight && mark == nil) || (possiblyRescued && (mark == nil || mark == .tight))
+        }
         /// Low, on the high bounds.
         public func isLow(below percent: Double) -> Bool {
             (highPeak ?? 0) < percent && highSum < percent
@@ -556,8 +560,13 @@ public struct LimitWeeks: Sendable, Equatable {
             }
             var gaps: [Gap] = []
             let usable = points.filter(\.isUsable)
+            // Before a reset, only a reading of the window that ends there: one taken at the
+            // deadline in the next window says nothing about the old window's last hours.
             func gap(_ kind: Gap.Before, _ at: Int) -> Gap {
-                let last = usable.last { $0.at <= at }
+                let last = usable.last { p in
+                    p.at <= at && (kind == .end
+                        || p.reset.map { abs($0 - at) <= StopReader.tolerance } ?? true)
+                }
                 let seconds = last.map { at - $0.at }
                 return Gap(kind: kind, at: at, seconds: seconds,
                            isWatched: seconds.map { $0 <= PlanCheckRules.watchedResetSeconds } ?? false)

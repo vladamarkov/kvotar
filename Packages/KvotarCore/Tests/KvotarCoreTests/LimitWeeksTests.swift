@@ -297,6 +297,20 @@ final class LimitWeeksTests: PlanCheckTestCase {
         XCTAssertEqual(week.gaps.last?.seconds, 43_201)
     }
 
+    /// A reading taken at the deadline already belongs to the next window: the old window's
+    /// last reading, 13 hours before, leaves its last hours unseen.
+    func testAReadingAtTheDeadlineIsNotTheOldWindowsLast() async throws {
+        for (at, used, reset) in [(21 * day + hour, 10.0, 25 * day), (25 * day - 13 * hour, 20, 25 * day),
+                                  (25 * day, 0, 32 * day), (28 * day - hour, 10, 32 * day)] {
+            try await write(codex(weekly: L(used, reset), at: at), at: at)
+        }
+        let (_, found) = try await read(.codex, asOf: 28 * day)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.gaps.first, .init(kind: .reset, at: time(25 * day), seconds: 13 * 3_600,
+                                              isWatched: false))
+        XCTAssertFalse(week.isWatched)
+    }
+
     func testTwoResetsInAWeek() async throws {
         for (at, used, reset) in [(21 * day + hour, 10.0, 23 * day), (23 * day - hour, 20, 23 * day),
                                   (23 * day + hour, 5, 30 * day), (25 * day, 50, 30 * day),
