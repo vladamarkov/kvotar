@@ -1,0 +1,300 @@
+import XCTest
+@testable import KvotarCore
+import ClaudeAdapter
+import CodexAdapter
+import KvotarUI
+
+/// The one-time import of Codex's past limit readings at the coordinator
+/// (docs/spec/stops-and-plan-check.md, "Past limit readings"): once, with a range fixed by its first
+/// start, nothing written on a failure, and a file that cannot be read left out only after three
+/// imports met it. Everything is synthetic: a database and session folders in a temporary folder.
+@MainActor
+final class PastLimitImportCoordinatorTests: XCTestCase {
+
+    // MARK: Doubles
+
+    private actor ScriptedAdapter: AccountAdapter {
+        func fetchQuotaSnapshot() async throws -> QuotaSnapshot {
+            throw AccountAdapterError.setupRequired
+        }
+        var health: AdapterHealth { get async { .healthy } }
+        func credentialChanged() async -> Bool { false }
+        var claudeAppConnection: ClaudeAppConnection? { nil }
+        func connectClaudeApp() async {}
+    }
+
+    private final class SilentPresenter: NotificationPresenter, @unchecked Sendable {
+        func present(_ decision: NotificationDecision) async {}
+    }
+
+    // MARK: Fixture
+
+    private var directory: URL!
+    private var store: SQLiteStore!
+    private var coordinator: PollCoordinator!
+
+    private var sessions: URL { directory.appendingPathComponent("sessions") }
+    private var archived: URL { directory.appendingPathComponent("archived_sessions") }
+
+    /// The import's start on the first launch: now, to the second.
+    private let start = Int(Date().timeIntervalSince1970)
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-past-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: archived, withIntermediateDirectories: true)
+        store = try SQLiteStore(path: directory.appendingPathComponent("kvotar.sqlite").path)
+        coordinator = makeCoordinator()
+    }
+
+    override func tearDown() async throws {
+        // A folder left unreadable by a test must not keep the folder from being removed.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                               ofItemAtPath: sessions.appendingPathComponent("locked").path)
+        await SyntheticDatabaseTeardown.finish(coordinator: coordinator, store: store,
+                                               directory: directory)
+        coordinator = nil
+        store = nil
+    }
+
+    private func makeCoordinator() -> PollCoordinator {
+        let made = PollCoordinator(
+            viewModel: AppViewModel(), store: store, notificationPresenter: SilentPresenter(),
+            claude: ScriptedAdapter(), codex: ScriptedAdapter(), codexRPC: CodexRPCClient(),
+            claudeLocal: ClaudeLocalAdapter(root: directory.appendingPathComponent("claude")),
+            codexLocal: CodexLocalAdapter(
+                roots: [sessions, archived],
+                metadataReader: CodexSQLiteMetadataReader(
+                    statePath: directory.appendingPathComponent("state.sqlite"),
+                    goalsPath: directory.appendingPathComponent("goals.sqlite"))))
+        let start = start
+        made.clock = { Date(timeIntervalSince1970: TimeInterval(start)) }
+        return made
+    }
+
+    // MARK: Session text
+
+    private let user = "user-synthetic-0001"
+    private let workspace = "00000000-0000-4000-8000-0000000000a1"
+    private var owner: AccountKey {
+        .identified(tool: .codex, userId: user, workspaceId: workspace)
+    }
+
+    private var header: String {
+        #"{"timestamp":"2026-07-01T10:00:00.000Z","type":"session_meta","payload":{"originator":"codex_cli_rs","creator_user_id":"\#(user)","creator_account_id":"\#(workspace)"}}"# + "\n"
+    }
+
+    private func iso(_ unix: Int) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
+    }
+
+    /// A limit line read at `at`, unix seconds.
+    private func limitLine(at: Int, pct: Double = 30) -> String {
+        #"{"timestamp":"\#(iso(at))","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":\#(pct),"window_minutes":300,"resets_at":\#(at + 3_000)},"plan_type":"plus"}}}"# + "\n"
+    }
+
+    @discardableResult
+    private func session(_ name: String, _ lines: [String], in folder: URL? = nil) throws -> URL {
+        let url = (folder ?? sessions).appendingPathComponent("\(name).jsonl")
+        try (header + lines.joined()).write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func rows() async throws -> [PastLimitReading] {
+        try await store.readPastLimitReadings(tool: .codex, account: owner)
+    }
+
+    private func setting(_ key: String) async throws -> String? {
+        try await store.readSetting(key: key)
+    }
+
+    private func refuseSetting(_ key: String, _ refuse: Bool) async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: refuse ? """
+                    CREATE TRIGGER refuse_setting BEFORE INSERT ON settings WHEN NEW.key = '\(key)'
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """ : "DROP TRIGGER refuse_setting")
+            }
+        }
+    }
+
+    private let doneKey = "past_limits_done_codex"
+    private let startKey = "past_limits_started_codex"
+    private let unreadableKey = "past_limits_unreadable_codex"
+
+    // MARK: Once
+
+    func testRunsOnce() async throws {
+        try session("rollout-a", [limitLine(at: start - 86_400)])
+        await coordinator.runCodexPastLimitImport()
+        let first = try await rows()
+        XCTAssertEqual(first.map(\.readAt), [start - 86_400])
+        let done = try await setting(doneKey)
+        XCTAssertEqual(done, String(start))
+
+        try session("rollout-b", [limitLine(at: start - 2 * 86_400)])
+        await coordinator.runCodexPastLimitImport()
+        let second = try await rows()
+        XCTAssertEqual(second, first, "a done import does not run again")
+    }
+
+    func testNoStoredStartNoRun() async throws {
+        try session("rollout-a", [limitLine(at: start - 86_400)])
+        try await refuseSetting(startKey, true)
+        await coordinator.runCodexPastLimitImport()
+        let none = try await rows()
+        XCTAssertTrue(none.isEmpty)
+        let done = try await setting(doneKey)
+        XCTAssertNil(done)
+    }
+
+    func testRetriesKeepTheFirstRange() async throws {
+        // The first launch stores its start and fails to write.
+        try session("rollout-a", [limitLine(at: start - 89 * 86_400),
+                                  limitLine(at: start - 90 * 86_400),
+                                  limitLine(at: start + 86_400)])
+        try await refuseSetting(doneKey, true)
+        await coordinator.runCodexPastLimitImport()
+        let stored = try await setting(startKey)
+        XCTAssertEqual(stored, String(start))
+        let none = try await rows()
+        XCTAssertTrue(none.isEmpty)
+        try await refuseSetting(doneKey, false)
+
+        // A month later the range is still the first one: the lower end is excluded, and a
+        // reading after the first start is not imported.
+        let later = start + 30 * 86_400
+        coordinator.clock = { Date(timeIntervalSince1970: TimeInterval(later)) }
+        try session("rollout-b", [limitLine(at: start + 2 * 86_400)])
+        await coordinator.runCodexPastLimitImport()
+        let kept = try await rows()
+        XCTAssertEqual(kept.map(\.readAt), [start - 89 * 86_400])
+        let done = try await setting(doneKey)
+        XCTAssertEqual(done, String(start))
+    }
+
+    // MARK: Files and folders that cannot be read
+
+    func testAFileUnreadableThreeTimesIsLeftOut() async throws {
+        try session("rollout-good", [limitLine(at: start - 86_400)])
+        let bad = try session("rollout-bad", [limitLine(at: start - 2 * 86_400)])
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: bad.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: bad.path)
+        }
+        for attempt in 1...2 {
+            await coordinator.runCodexPastLimitImport()
+            let none = try await rows()
+            XCTAssertTrue(none.isEmpty, "attempt \(attempt)")
+            let noted = try await setting(unreadableKey)
+            XCTAssertEqual(noted, #"{"rollout-bad":\#(attempt)}"#)
+        }
+        await coordinator.runCodexPastLimitImport()
+        let kept = try await rows()
+        XCTAssertEqual(kept.map(\.readAt), [start - 86_400])
+        let done = try await setting(doneKey)
+        XCTAssertNotNil(done)
+        let cleared = try await setting(unreadableKey)
+        XCTAssertNil(cleared)
+    }
+
+    func testAFolderBackOnTheFourthLaunch() async throws {
+        let locked = sessions.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try session("rollout-hidden", [limitLine(at: start - 86_400)], in: locked)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        for _ in 1...3 {
+            await coordinator.runCodexPastLimitImport()
+            let done = try await setting(doneKey)
+            XCTAssertNil(done)
+            let noted = try await setting(unreadableKey)
+            XCTAssertNil(noted, "a folder that cannot be listed is no attempt")
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        await coordinator.runCodexPastLimitImport()
+        let kept = try await rows()
+        XCTAssertEqual(kept.map(\.readAt), [start - 86_400])
+    }
+
+    func testACancelIsNoAttempt() async throws {
+        let bad = try session("rollout-bad", [limitLine(at: start - 2 * 86_400)])
+        try session("rollout-good", [limitLine(at: start - 86_400)])
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: bad.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: bad.path)
+        }
+        let coordinator = coordinator!
+        let task = Task { await coordinator.runCodexPastLimitImport() }
+        task.cancel()
+        await task.value
+        let none = try await rows()
+        XCTAssertTrue(none.isEmpty)
+        let noted = try await setting(unreadableKey)
+        XCTAssertNil(noted)
+        let done = try await setting(doneKey)
+        XCTAssertNil(done)
+    }
+
+    // MARK: Owners
+
+    func testAFailedLookupIsNotNoOwner() async throws {
+        let other = AccountKey.identified(tool: .codex, userId: user, workspaceId: "other-workspace")
+        try session("rollout-a", [limitLine(at: start - 86_400)])
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO local_sessions (session_id, tool, last_seen_at, account_key)
+                    VALUES ('rollout-a', 'codex', 0, ?)
+                    """, arguments: [other.rawValue])
+                try db.execute(sql: "ALTER TABLE local_sessions RENAME TO local_sessions_away")
+            }
+        }
+        await coordinator.runCodexPastLimitImport()
+        let unowned = try await store.readPastLimitReadings(tool: .codex, account: nil)
+        let headers = try await rows()
+        XCTAssertTrue(unowned.isEmpty)
+        XCTAssertTrue(headers.isEmpty)
+        let notDone = try await setting(doneKey)
+        XCTAssertNil(notDone)
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: "ALTER TABLE local_sessions_away RENAME TO local_sessions")
+            }
+        }
+        await coordinator.runCodexPastLimitImport()
+        let stored = try await store.readPastLimitReadings(tool: .codex, account: other)
+        XCTAssertEqual(stored.map(\.readAt), [start - 86_400], "the stored owner wins")
+    }
+
+    func testOnlyAStoredOwnerSkipsAFile() async throws {
+        // The header names an account watched for 100 days; the session's stored owner is not.
+        let watched = owner
+        let newer = AccountKey.identified(tool: .codex, userId: user, workspaceId: "newer-workspace")
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 1, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: false,
+            accountKey: watched), now: Date(timeIntervalSince1970: TimeInterval(start - 100 * 86_400)))
+        try session("rollout-stored-newer", [limitLine(at: start - 86_400)])
+        try session("rollout-header-only", [limitLine(at: start - 86_400, pct: 50)])
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO local_sessions (session_id, tool, last_seen_at, account_key)
+                    VALUES ('rollout-stored-newer', 'codex', 0, ?)
+                    """, arguments: [newer.rawValue])
+            }
+        }
+        await coordinator.runCodexPastLimitImport()
+        let newers = try await store.readPastLimitReadings(tool: .codex, account: newer)
+        XCTAssertEqual(newers.map(\.usedPct), [30])
+        let watchedRows = try await rows()
+        XCTAssertTrue(watchedRows.isEmpty, "watched time imports nothing")
+    }
+}

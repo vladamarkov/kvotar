@@ -11,7 +11,7 @@ import KvotarCore
 ///
 /// A line is decoded only when its bytes hold `"rate_limits"`, and used only when it is a
 /// `token_count` line in an `event_msg` or `response_item` envelope. One bad line loses that line.
-struct CodexPastLimits {
+public struct CodexPastLimits {
 
     /// The id Codex gives the account's own limit. Any other well-formed id is a model's own.
     static let accountLimitId = "codex"
@@ -36,18 +36,22 @@ struct CodexPastLimits {
     }
 
     /// What one read found, beside the readings. Counts only, for the log.
-    struct Counts: Equatable, Sendable {
+    public struct Counts: Equatable, Sendable {
         /// `token_count` lines with a `rate_limits` block that were looked at.
-        var lines = 0
-        var readings = 0
+        public var lines = 0
+        public var readings = 0
         /// Lines whose time could not be read.
-        var linesWithoutTime = 0
+        public var linesWithoutTime = 0
         /// Lines of a fork copied from its parent.
-        var linesInherited = 0
+        public var linesInherited = 0
         /// Lines whose limit id is missing or malformed: their limits are dropped.
-        var limitsWithoutId = 0
+        public var limitsWithoutId = 0
         /// A plan or name that failed the check and was dropped.
-        var textDropped = 0
+        public var textDropped = 0
+        /// Files skipped whole: a fork whose first line has no usable time.
+        public var forksWithoutTime = 0
+
+        public init() {}
 
         mutating func add(_ other: Counts) {
             lines += other.lines
@@ -56,6 +60,7 @@ struct CodexPastLimits {
             linesInherited += other.linesInherited
             limitsWithoutId += other.limitsWithoutId
             textDropped += other.textDropped
+            forksWithoutTime += other.forksWithoutTime
         }
     }
 

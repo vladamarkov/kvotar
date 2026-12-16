@@ -2717,7 +2717,130 @@ final class PollCoordinator {
             await self?.runCodexForkedHistoryCleanup()
             // STEP_177: the enrichment and cleanups above can relabel or remove today's rows.
             await self?.refreshDailyReports(reason: "backfill-repairs")
+            // Last: the one-time import of Codex's past limit readings. It reads the session
+            // owners the passes above stored, and writes only its own table.
+            await self?.runCodexPastLimitImport()
         })
+    }
+
+    // MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "Past limit readings")
+
+    /// The sessions whose files could not be read, each with the number of imports that met it
+    /// unreadable. Cleared when the import is done.
+    static let pastLimitsUnreadableKey = "past_limits_unreadable_codex"
+    /// After this many attempts a file that cannot be read is left out, and the import finishes.
+    static let pastLimitsAttemptsBeforeLeavingOut = 3
+
+    /// The one-time import of Codex's past limit readings: one sweep over the session logs of the
+    /// 90 days before its start, then the readings and the done mark in one transaction. The start
+    /// is stored before the first sweep and fixes the range for every retry; if it cannot be read
+    /// or stored, nothing runs. A crash, a cancel, a folder that cannot be listed, a failed lookup
+    /// or a failed write writes nothing and is no attempt: the next launch runs it again. A file
+    /// that cannot be read stops the import too, and is noted; once every such file has been met
+    /// three times, they are left out and the import finishes.
+    func runCodexPastLimitImport() async {
+        guard let store else { return }
+        let source = PastLimitReading.Source.codexLog
+        let begun = Date()
+        func notDone(_ reason: String, _ extra: [String: String] = [:]) {
+            Logger.info("Codex past limit import not done", component: .codexLocalAdapter,
+                        metadata: extra.merging(["reason": reason]) { current, _ in current })
+        }
+        let start: Int
+        do {
+            guard try await store.readSetting(key: SQLiteStore.pastLimitsDoneKey(source)) == nil
+            else { return }
+            if let stored = try await store.readSetting(
+                key: SQLiteStore.pastLimitsStartedKey(source)) {
+                guard let seconds = Int(stored) else { return notDone("start_unreadable") }
+                start = seconds
+            } else {
+                start = Int(clock().timeIntervalSince1970)
+                try await store.writeSetting(key: SQLiteStore.pastLimitsStartedKey(source),
+                                             value: String(start))
+            }
+        } catch {
+            return notDone("settings_failed")
+        }
+        let lower = start - SQLiteStore.pastLimitsReach
+        let skipped: Set<String>
+        do {
+            skipped = try await store.pastLimitSessionsWatchedBefore(tool: .codex,
+                                                                     lowerBound: lower)
+        } catch {
+            return notDone("lookup_failed")
+        }
+        let sweep = await codexLocal.pastLimitReadings(
+            after: Date(timeIntervalSince1970: TimeInterval(lower)),
+            skip: { skipped.contains($0) })
+        let summary = sweep.summary
+        var metadata = [
+            "files": "\(summary.filesScanned)", "skipped": "\(summary.filesSkipped)",
+            "vanished": "\(summary.filesVanished)", "unreadable": "\(summary.filesUnreadable)",
+            "undecodable": "\(summary.filesUndecodable)",
+            "lines_over_limit": "\(summary.linesOverLimit)",
+            "lines": "\(sweep.counts.lines)", "readings": "\(sweep.counts.readings)",
+            "lines_without_time": "\(sweep.counts.linesWithoutTime)",
+            "lines_inherited": "\(sweep.counts.linesInherited)",
+            "limits_without_id": "\(sweep.counts.limitsWithoutId)",
+            "text_dropped": "\(sweep.counts.textDropped)",
+            "forks_without_time": "\(sweep.counts.forksWithoutTime)",
+            "sweep_s": "\(Int(Date().timeIntervalSince(begun)))",
+        ]
+        guard !summary.listingFailed, !summary.cancelled, !Task.isCancelled else {
+            return notDone(summary.listingFailed ? "listing_failed" : "cancelled", metadata)
+        }
+        let unreadable = Set(summary.files.filter { $0.end == .failed }
+            .map { CodexLocalAdapter.sessionId(forFilePath: $0.path) })
+        if !unreadable.isEmpty {
+            guard let attempts = await notePastLimitAttempts(store: store, sessions: unreadable)
+            else { return notDone("settings_failed", metadata) }
+            guard unreadable.allSatisfy({ attempts[$0, default: 0]
+                >= Self.pastLimitsAttemptsBeforeLeavingOut }) else {
+                return notDone("files_unreadable", metadata)
+            }
+        }
+        let writeStart = Date()
+        do {
+            let result = try await store.importPastLimitReadings(.init(
+                source: source, start: start, candidates: sweep.candidates,
+                clearedKeys: [Self.pastLimitsUnreadableKey]))
+            metadata["write_s"] = "\(Int(Date().timeIntervalSince(writeStart)))"
+            metadata["duration_s"] = "\(Int(Date().timeIntervalSince(begun)))"
+            switch result {
+            case .written(let rows):
+                metadata["rows"] = "\(rows)"
+                Logger.info("Codex past limit import done", component: .codexLocalAdapter,
+                            metadata: metadata)
+            case .alreadyDone, .ownerChanged:
+                return
+            }
+        } catch {
+            metadata["error"] = SQLiteStore.errorKindForLog(error)
+            notDone("write_failed", metadata)
+        }
+    }
+
+    /// Notes one more attempt for each session whose file could not be read; nil when the count
+    /// could not be read or stored.
+    private func notePastLimitAttempts(store: SQLiteStore,
+                                       sessions: Set<String>) async -> [String: Int]? {
+        do {
+            var attempts: [String: Int] = [:]
+            if let stored = try await store.readSetting(key: Self.pastLimitsUnreadableKey) {
+                attempts = (try? JSONDecoder().decode([String: Int].self,
+                                                      from: Data(stored.utf8))) ?? [:]
+            }
+            for session in sessions { attempts[session, default: 0] += 1 }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            try await store.writeSetting(
+                key: Self.pastLimitsUnreadableKey,
+                value: String(decoding: try encoder.encode(attempts), as: UTF8.self))
+            return attempts
+        } catch {
+            return nil
+        }
     }
 
     /// One tool's sweep: read the watermark, sweep files touched after it (or after the 90-day

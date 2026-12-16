@@ -19,6 +19,10 @@ extension SQLiteStore {
         "past_limits_started_\(source.tool.rawValue)"
     }
 
+    /// A fixed kind for a failed write, for a log line: an SQLite result code or an error type,
+    /// never the error's text.
+    public static func errorKindForLog(_ error: Error) -> String { errorKind(error) }
+
     /// How far back an import reaches from its start.
     public static let pastLimitsReach = 90 * 86_400
 
