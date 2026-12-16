@@ -275,7 +275,7 @@ extension SQLiteStore {
         }
     }
 
-    private static func pastLimitReading(row: Row) -> PastLimitReading? {
+    static func pastLimitReading(row: Row) -> PastLimitReading? {
         guard let tool = (row["tool"] as String?).flatMap(Tool.init(rawValue:)),
               let source = (row["source"] as String?).flatMap(PastLimitReading.Source.init),
               let slot = (row["slot"] as String?).flatMap(PastLimitReading.Slot.init),

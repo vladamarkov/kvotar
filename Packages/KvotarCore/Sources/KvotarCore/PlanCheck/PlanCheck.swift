@@ -175,6 +175,12 @@ public struct PlanCheckResult: Sendable, Equatable {
         public let stopRunID: Int64?
     }
 
+    /// Under rule 8 only: earlier weeks the imported past readings show at 100 %. No suggestion
+    /// and no popover line come from it.
+    public struct EarlySign: Sendable, Equatable {
+        public let weeks: Int
+    }
+
     public struct TableStamp: Sendable, Equatable {
         public let version: String
         public let checked: String
@@ -194,6 +200,7 @@ public struct PlanCheckResult: Sendable, Equatable {
     public let hidden: Hidden?
     /// The answer that held when this was worked out.
     public let answer: WorkAnswer?
+    public let earlySign: EarlySign?
     /// What the developer said, with what ended now marked ended. The reader stores it when it
     /// differs from what it read, so an ended part cannot come back.
     public let state: PlanCheckState
@@ -220,9 +227,13 @@ public enum PlanCheck {
         public let calendar: Calendar
         /// What the developer said, as stored.
         public let state: PlanCheckState
+        /// The tool's imported past readings: they give the early sign and nothing else.
+        public let pastReadings: [PastLimitReading]
 
         public init(tool: Tool, account: AccountKey, runs: [ReadingRun], table: PlanTable?,
-                    asOf: Date, calendar: Calendar = .current, state: PlanCheckState = .init()) {
+                    asOf: Date, calendar: Calendar = .current, state: PlanCheckState = .init(),
+                    pastReadings: [PastLimitReading] = []) {
+            self.pastReadings = pastReadings
             self.tool = tool
             self.account = account
             self.runs = runs
@@ -269,9 +280,28 @@ public enum PlanCheck {
             tool: input.tool, account: input.account, asOf: input.asOf, plan: record,
             payer: payer, block: facts.block, conclusion: conclusion, evidence: evidence,
             action: actions.action(), hidden: actions.hidden(notNow: state.heldNotNow != nil),
-            answer: held.answer, state: state, lineKey: lineKey,
+            answer: held.answer,
+            earlySign: { if case .tooEarly = conclusion { return earlySign(input) }; return nil }(),
+            state: state, lineKey: lineKey,
             recheckAt: facts.recheckAt(state: state),
             table: input.table.map { .init(version: $0.version, checked: $0.checked) })
+    }
+
+    /// The early sign: this account's own 7-day readings at 100 % or more, in time order, one
+    /// counted only when it is more than 7 days after the last counted. Days 0, 6 and 12 are two.
+    static func earlySign(_ input: Input) -> PlanCheckResult.EarlySign? {
+        let full = input.pastReadings.filter {
+            $0.tool == input.tool && $0.account == input.account
+                && $0.limitKey == PastLimitReading.accountLimit
+                && $0.windowSeconds == PlanCheckRules.weekSeconds && $0.usedPct >= 100
+        }.map(\.readAt).sorted()
+        var counted: Int?
+        var weeks = 0
+        for at in full where counted.map({ at - $0 > PlanCheckRules.weekSeconds }) ?? true {
+            counted = at
+            weeks += 1
+        }
+        return weeks > 0 ? .init(weeks: weeks) : nil
     }
 
     // MARK: - What the rules read

@@ -1,4 +1,5 @@
 import XCTest
+import GRDB
 @testable import KvotarCore
 
 /// Where two rules, or a rule and a record, meet (docs/spec/stops-and-plan-check.md, "What is
@@ -207,5 +208,34 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(weekly.weeks[1].mark, .rescued)
         XCTAssertEqual(weekly.weeks[1].hits, 2)
         XCTAssertEqual(found.conclusion.rule, 16)
+    }
+
+    /// Past readings at 100 % dated in the week Kvotar began watching enter no mark, peak or
+    /// coverage: the weeks read the same with and without them.
+    func testPastReadingsInTheInstallWeek() async throws {
+        let first = 45 * day
+        try await history(from: first, to: end)
+        try await flush()
+        held = []
+        let reader = PlanCheckReader(store: store, table: table)
+        let before = try await reader.read(tool: .codex, account: codexKey, asOf: date(end),
+                                           calendar: utcCalendar)
+        let key = codexKey.rawValue
+        let times = [first - day, first + hour, first + day].map(time)
+        try await store.withPool { pool in
+            try pool.write { db in
+                for at in times {
+                    try db.execute(sql: """
+                        INSERT INTO past_limit_readings (tool, source, account_key, read_at,
+                            limit_key, slot, used_pct, window_seconds)
+                        VALUES ('codex', 'codex_log', ?, ?, '', 'secondary', 100, 604800)
+                        """, arguments: [key, at])
+                }
+            }
+        }
+        let after = try await reader.read(tool: .codex, account: codexKey, asOf: date(end),
+                                          calendar: utcCalendar)
+        XCTAssertEqual(after.evidence.weeks, before.evidence.weeks)
+        XCTAssertEqual(after.conclusion, before.conclusion)
     }
 }

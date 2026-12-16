@@ -215,23 +215,30 @@ extension SQLiteStore {
                         """, arguments: [tool.rawValue])
                 }
                 return try accounts.map { account in
-                    guard let first = try Int64.fetchOne(db, sql: """
-                        SELECT MIN(id) FROM reading_runs
-                        WHERE tool = ? AND account_key = ? AND last_at >= ?
-                        """, arguments: [tool.rawValue, account, start]) else { return [] }
-                    let anchor = try Int64.fetchOne(db, sql: """
-                        SELECT MAX(id) FROM reading_runs
-                        WHERE tool = ? AND account_key = ? AND id < ? AND blocked = 0
-                        """, arguments: [tool.rawValue, account, first]) ?? 0
-                    return try Row.fetchAll(db, sql: """
-                        SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? AND id >= ?
-                        ORDER BY id
-                        """, arguments: [tool.rawValue, account, anchor])
-                        .compactMap(ReadingRun.init(row:))
+                    try Self.stopRecordRuns(db, tool: tool, account: account, start: start)
                 }
                 .filter { !$0.isEmpty }
             }
         }
+    }
+
+    /// One account's runs for the stop record, inside a transaction the caller holds: in id order
+    /// from the nearest clear run before the first run ending at or after `start`.
+    static func stopRecordRuns(_ db: Database, tool: Tool, account: String,
+                               start: Int) throws -> [ReadingRun] {
+        guard let first = try Int64.fetchOne(db, sql: """
+            SELECT MIN(id) FROM reading_runs
+            WHERE tool = ? AND account_key = ? AND last_at >= ?
+            """, arguments: [tool.rawValue, account, start]) else { return [] }
+        let anchor = try Int64.fetchOne(db, sql: """
+            SELECT MAX(id) FROM reading_runs
+            WHERE tool = ? AND account_key = ? AND id < ? AND blocked = 0
+            """, arguments: [tool.rawValue, account, first]) ?? 0
+        return try Row.fetchAll(db, sql: """
+            SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? AND id >= ?
+            ORDER BY id
+            """, arguments: [tool.rawValue, account, anchor])
+            .compactMap(ReadingRun.init(row:))
     }
 
     /// When the stop record begins: the time of the first run (by id) that can be decoded, of
