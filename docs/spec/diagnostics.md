@@ -234,7 +234,8 @@ needs it is the one with capture off. Nothing of it reaches the UI.
 
 The right-click item **Save Diagnostics…** builds a zip named
 `Kvotar-diagnostics-<yyyyMMdd-HHmm>-<version>-<channel>.zip` on the Desktop and reveals it in
-Finder. The app never sends it anywhere; a failure shows an alert naming what went wrong.
+Finder. A file of that name already there is never replaced: the new one takes `-2`, `-3` and so
+on before `.zip`. The app never sends it anywhere; a failure shows an alert naming what went wrong.
 (`Packages/KvotarCore/Sources/KvotarCore/Diagnostics/DiagnosticsBundle.swift`: `build`;
 `AppDelegate.saveDiagnosticsBundle`)
 
