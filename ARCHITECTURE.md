@@ -110,6 +110,7 @@ queue.
 | What is redacted from captured responses | `DiagnosticsPayloadSanitizer` |
 | What a diagnostics bundle contains | `DiagnosticsBundle` |
 | Prices for the estimated token value | `Resources/pricing.json`, read by `EstimatedValueEngine` |
+| Plans, their list prices and neighbours, for the plan check | `Resources/plans.json`, beside the price table, read by `PlanTable.load` (Core); the plan check's reader holds it once loaded |
 | Logging | `Logger` (Core); the privacy boundary is kept at each call site |
 
 ## Logging

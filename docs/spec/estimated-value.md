@@ -75,6 +75,10 @@ the `KvotarCore` package (`project.yml`, `Kvotar` sources), and loaded once at s
 `EstimatedValueEngine.loadPricingTable` from `AttributionEngine.start`. There is no remote fetch.
 Read the file for the current rates; this page does not copy them.
 
+The plan check's table of plans, `Resources/plans.json`, is bundled the same way beside it, with its
+own checked date and its own test of age
+([stops and plan check](stops-and-plan-check.md#the-plan-table)). The two never feed each other.
+
 ### Schema
 
 Top level (`PricingTable`):

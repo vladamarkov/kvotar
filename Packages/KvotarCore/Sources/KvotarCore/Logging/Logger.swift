@@ -47,6 +47,7 @@ public enum LogComponent: String {
     case sqliteStore = "SQLiteStore"
     case limitsDatabaseAdapter = "LimitsDatabaseAdapter"
     case estimatedValueEngine = "EstimatedValueEngine"
+    case planCheck = "PlanCheck"
     case cli = "CLI"
 }
 

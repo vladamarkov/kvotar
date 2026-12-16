@@ -1,0 +1,818 @@
+{
+  "version": "1.0.0",
+  "checked": "2026-12-16",
+  "plans": [
+    {
+      "id": "codex-free",
+      "tool": "codex",
+      "name": "Free",
+      "match": [
+        {
+          "plan_type": "free"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "0",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "none",
+      "larger": "codex-go",
+      "credits": {
+        "value": "unknown"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        },
+        {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-go",
+      "tool": "codex",
+      "name": "Go",
+      "match": [
+        {
+          "plan_type": "go"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "8",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "none",
+      "larger": "codex-plus",
+      "credits": {
+        "value": "unknown"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        },
+        {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-plus",
+      "tool": "codex",
+      "name": "Plus",
+      "match": [
+        {
+          "plan_type": "plus"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "20",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "codex-go",
+      "larger": "codex-pro-100",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        },
+        {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-pro-100",
+      "tool": "codex",
+      "name": "Pro 100",
+      "match": [
+        {
+          "plan_type": "prolite"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "100",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "codex-plus",
+      "larger": "codex-pro-200",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        },
+        {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price"
+          ]
+        },
+        {
+          "url": "https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers",
+          "read_on": "2026-12-16",
+          "supports": [
+            "larger"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-pro-200",
+      "tool": "codex",
+      "name": "Pro 200",
+      "match": [
+        {
+          "plan_type": "pro"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "200",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "codex-pro-100",
+      "larger": "codex-pro-500",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        },
+        {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price"
+          ]
+        },
+        {
+          "url": "https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers",
+          "read_on": "2026-12-16",
+          "supports": [
+            "larger"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-pro-500",
+      "tool": "codex",
+      "name": "Pro 500",
+      "match": [
+        {
+          "plan_type": "promax"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "500",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "codex-pro-200",
+      "larger": "none",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        },
+        {
+          "url": "https://learn.chatgpt.com/docs/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price"
+          ]
+        },
+        {
+          "url": "https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers",
+          "read_on": "2026-12-16",
+          "supports": [
+            "larger"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-business",
+      "tool": "codex",
+      "name": "Business",
+      "match": [
+        {
+          "plan_type": "team"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": null,
+      "payer": "company",
+      "chosen_by": "administrator",
+      "smaller": "unknown",
+      "larger": "codex-business-premium",
+      "larger_if_seat_confirmed": true,
+      "credits": {
+        "value": "unknown"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-business-premium",
+      "tool": "codex",
+      "name": "Business Premium",
+      "match": [
+        {
+          "plan_type": "self_serve_business_prolite"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": null,
+      "payer": "company",
+      "chosen_by": "administrator",
+      "smaller": "codex-business",
+      "larger": "unknown",
+      "credits": {
+        "value": "unknown"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex-workspace",
+      "tool": "codex",
+      "name": null,
+      "match": [
+        {
+          "plan_type": "business"
+        },
+        {
+          "plan_type": "self_serve_business_usage_based"
+        },
+        {
+          "plan_type": "enterprise"
+        },
+        {
+          "plan_type": "ent26"
+        },
+        {
+          "plan_type": "enterprise_cbp_automation"
+        },
+        {
+          "plan_type": "enterprise_cbp_usage_based"
+        },
+        {
+          "plan_type": "edu"
+        },
+        {
+          "plan_type": "edu_plus"
+        },
+        {
+          "plan_type": "edu_pro"
+        },
+        {
+          "plan_type": "hc_consumption"
+        },
+        {
+          "plan_type": "law"
+        },
+        {
+          "plan_type": "finserv"
+        },
+        {
+          "plan_type": "sci"
+        },
+        {
+          "plan_type": "sci_plus"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": null,
+      "payer": "company",
+      "chosen_by": "administrator",
+      "smaller": "unknown",
+      "larger": "unknown",
+      "credits": {
+        "value": "unknown"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/account.rs",
+          "read_on": "2026-12-16",
+          "supports": [
+            "match"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claude-pro",
+      "tool": "claude",
+      "name": "Pro",
+      "match": [
+        {
+          "has_claude_pro": true
+        },
+        {
+          "subscription_type": "pro"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": {
+        "amount": "20",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "none",
+      "larger": "claude-max",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name",
+            "price"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claude-max",
+      "tool": "claude",
+      "name": "Max",
+      "match": [
+        {
+          "has_claude_max": true
+        },
+        {
+          "subscription_type": "max"
+        }
+      ],
+      "tier_decides_price": true,
+      "price": {
+        "amount": "100",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "claude-pro",
+      "larger": "claude-ultra",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name",
+            "price"
+          ]
+        },
+        {
+          "url": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price",
+            "larger"
+          ]
+        }
+      ],
+      "tiers": []
+    },
+    {
+      "id": "claude-ultra",
+      "tool": "claude",
+      "name": "Ultra",
+      "match": [
+        {
+          "has_claude_max": true
+        },
+        {
+          "subscription_type": "max"
+        }
+      ],
+      "tier_decides_price": true,
+      "price": {
+        "amount": "200",
+        "currency": "USD",
+        "from": "2026-12-16",
+        "until": null
+      },
+      "payer": "developer",
+      "chosen_by": "developer",
+      "smaller": "claude-max",
+      "larger": "none",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name",
+            "price"
+          ]
+        },
+        {
+          "url": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "price",
+            "larger"
+          ]
+        }
+      ],
+      "tiers": []
+    },
+    {
+      "id": "claude-team-standard",
+      "tool": "claude",
+      "name": "Team Standard",
+      "match": [
+        {
+          "organization_type": "claude_team"
+        }
+      ],
+      "tier_decides_price": true,
+      "price": null,
+      "payer": "company",
+      "chosen_by": "administrator",
+      "smaller": "unknown",
+      "larger": "claude-team-premium",
+      "larger_if_seat_confirmed": true,
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        }
+      ],
+      "tiers": []
+    },
+    {
+      "id": "claude-team-premium",
+      "tool": "claude",
+      "name": "Team Premium",
+      "match": [
+        {
+          "organization_type": "claude_team"
+        }
+      ],
+      "tier_decides_price": true,
+      "price": null,
+      "payer": "company",
+      "chosen_by": "administrator",
+      "smaller": "claude-team-standard",
+      "larger": "unknown",
+      "credits": {
+        "value": "yes",
+        "source": {
+          "url": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "credits"
+          ]
+        }
+      },
+      "sources": [
+        {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        },
+        {
+          "url": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        }
+      ],
+      "tiers": []
+    },
+    {
+      "id": "claude-enterprise",
+      "tool": "claude",
+      "name": "Enterprise",
+      "match": [
+        {
+          "organization_type": "claude_enterprise"
+        },
+        {
+          "seat_tier": "enterprise_usage_based"
+        }
+      ],
+      "tier_decides_price": false,
+      "price": null,
+      "payer": "company",
+      "chosen_by": "administrator",
+      "smaller": "unknown",
+      "larger": "unknown",
+      "credits": {
+        "value": "unknown"
+      },
+      "sources": [
+        {
+          "url": "https://claude.com/pricing",
+          "read_on": "2026-12-16",
+          "supports": [
+            "name"
+          ]
+        }
+      ]
+    }
+  ],
+  "larger_limits": [
+    {
+      "from": "claude-pro",
+      "to": "claude-max",
+      "limits": [
+        "five_hour",
+        "weekly"
+      ],
+      "source": {
+        "url": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "larger_limits"
+        ]
+      }
+    },
+    {
+      "from": "claude-pro",
+      "to": "claude-ultra",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "larger_limits"
+        ]
+      }
+    },
+    {
+      "from": "codex-pro-100",
+      "to": "codex-pro-200",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers",
+        "read_on": "2026-12-16",
+        "supports": [
+          "larger_limits"
+        ]
+      }
+    },
+    {
+      "from": "codex-pro-200",
+      "to": "codex-pro-500",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers",
+        "read_on": "2026-12-16",
+        "supports": [
+          "larger_limits"
+        ]
+      }
+    }
+  ],
+  "saved_resets": [
+    {
+      "plan": "codex-plus",
+      "limits": [
+        "five_hour",
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex",
+        "read_on": "2026-12-16",
+        "supports": [
+          "saved_resets"
+        ]
+      }
+    }
+  ]
+}

@@ -891,6 +891,28 @@ sends; Kvotar sends nothing.
 - **The table carries a version and a checked date,** shown under `Why this conclusion?`. A test
   fails when the date is more than 90 days old, as for prices.
 
+Built: `Resources/plans.json`, bundled by `project.yml` beside `pricing.json`, decoded by
+`PlanTable` (`PlanCheck/PlanTable.swift`). Read from the providers' pages on 2026-12-16; each row
+names its pages and the day.
+
+- **A row:** `id`, `tool`, `name` (nil for Codex's other workspace values: the popover badge's name
+  is used), `match` (field sets by the provider's own names: `plan_type`, `subscription_type`,
+  `has_claude_pro`, `has_claude_max`, `rate_limit_tier`, `seat_tier`, `organization_type`; any one
+  set is enough, never a label), `tier_decides_price` with the confirmed `tiers`, `price` (`amount`,
+  `currency`, `from`, the day it was read, and `until`), `payer`, `chosen_by`, `smaller` and
+  `larger` (a plan, `none` or `unknown`; only `none` lets a plan fit), `larger_if_seat_confirmed`,
+  `credits` (whether the plan can buy usage credits: `yes`, `no` or `unknown`, with its page), and
+  `sources` (`url`, `read_on`, `supports`).
+- **Two pairs of rows share their fields:** Max and Ultra, and the two Team seats. The tier would
+  tell them apart, and no tier value is confirmed, so such an account has no price of its own.
+- **`larger_limits`** holds exact pairs only: Pro → Max for the 5-hour and weekly limits, Pro →
+  Ultra weekly, Pro 100 → Pro 200 and Pro 200 → Pro 500 weekly. OpenAI compares Plus with Pro only
+  as a family, so that pair is out.
+- **`saved_resets`** names the plans one saved reset renews several limits for: Plus, 5-hour and
+  weekly. OpenAI also states it for Business Standard, but `team` does not say its seat type.
+- **With no file,** one log line and no table: the provider's own plan word, no prices.
+  (`ShippedPlanTableTests`, `PlanTableTests`)
+
 ### What the plan check never does
 
 - Promise an outcome: that a plan would be enough, or that money would be saved.
@@ -981,7 +1003,8 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
 | OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); whether that total is the week's final percent used is unchecked | Before Part B, check it on fixtures. If it is, a saved week may mark a Codex weekly window seen to the end; if not, it stays out of the plan check |
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
-| The published prices are unverified | The table does not exist | Part B fills it from the providers' pages on the day, with each address and date in the row; a row that cannot be tied to the provider's field values stays empty |
+| Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json` |
+| Codex's other workspace values | `business` and the other workspace plan values share one row with no name, price or neighbour: OpenAI's own client calls `business` `Enterprise` while the popover badge says `Business` | Accepted: the badge's name is used |
 | A block across a switch of builds | A block running exactly while builds are switched can show two rows, once: the notification row of one build and the runs of the other | Accepted |
 | Access that came back unseen | Access that came back inside a gap, or in an older build, without a passed reset to prove it, is not seen: two blocks read as one | Accepted: a reopening needs proof ([The reader](#the-reader)) |
 | Two weekly samples in one second | A weekly-only poll and an anchored poll of the same account in the same second can leave one sample in `weekly_series` and one in `quota_series`, each the later of its own table | Rule proposed ([Counting the early sign](#the-first-weeks-and-thin-records)), settled in Part B step 2 |
@@ -1002,9 +1025,10 @@ Part B, step 2, what is kept:
 - `History/ReadingRun.swift`: `SavedResetsEnd`, `MonthlyUnitsEnd`, set at both ends;
   `Storage/SQLiteStore+ReadingRuns.swift`: the two columns and the rule for an end's time;
   migration `v34_saved_resets_and_units`.
+- `PlanCheck/PlanTable.swift`, `Resources/plans.json` ([The plan table](#the-plan-table)).
 - Tests: `CodexSavedResetsTests`, `ReadingRunsTests` (saved resets and monthly units),
   `SQLiteStoreSavedResetsMigrationTests`, `ClaudeReadingProvenanceTests.testTheMonthlyUnitsAreKeptAsSent`,
-  `PollCoordinatorSavedResetsTests`.
+  `PollCoordinatorSavedResetsTests`, `ShippedPlanTableTests`, `PlanTableTests`.
 
 Part A1:
 

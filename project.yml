@@ -25,6 +25,8 @@ targets:
     sources:
       - path: App
       - path: Resources/pricing.json
+      # The plan check's table of plans, beside the price table.
+      - path: Resources/plans.json
       # D-105f: third-party licence notices ship inside the bundle (Contents/Resources).
       - path: Resources/THIRD_PARTY_NOTICES
         buildPhase: resources
