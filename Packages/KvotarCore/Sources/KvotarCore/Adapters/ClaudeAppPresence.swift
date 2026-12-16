@@ -133,9 +133,14 @@ public struct ClaudeAppDetector: Sendable {
 
     /// Opens the final component without following a symlink and caps allocation before reading.
     /// The caller checks its fixed parent directory; no user-supplied paths are accepted in production.
-    /// A missing file or folder throws `absent`, and a file that changed during the read `changed`,
-    /// apart from every other failure.
+    /// A missing file or folder throws `absent`, and a file that changed during the read, or was
+    /// replaced or removed before it ended, `changed`, apart from every other failure.
     public static func readBoundedFile(_ url: URL, cap: Int) throws -> Data {
+        try readBoundedFile(url, cap: cap, afterRead: nil)
+    }
+
+    /// `afterRead` runs between the read and its checks: tests replace the file there.
+    static func readBoundedFile(_ url: URL, cap: Int, afterRead: (() -> Void)?) throws -> Data {
         let parent = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard parent >= 0 else { throw errno == ENOENT ? ReadError.absent : ReadError.unavailable }
         defer { close(parent) }
@@ -150,11 +155,19 @@ public struct ClaudeAppDetector: Sendable {
         let readCount = data.withUnsafeMutableBytes { bytes in
             Darwin.read(fd, bytes.baseAddress, count)
         }
+        afterRead?()
         var after = stat()
         guard readCount == count, fstat(fd, &after) == 0 else { throw ReadError.unavailable }
         guard before.st_size == after.st_size,
               before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
               before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else { throw ReadError.changed }
+        // A file replaced in one step (written beside it, then renamed over it) leaves the opened
+        // copy unchanged: only the folder's entry shows it. Gone or another file is `changed`.
+        var entry = stat()
+        guard fstatat(parent, url.lastPathComponent, &entry, AT_SYMLINK_NOFOLLOW) == 0,
+              entry.st_dev == after.st_dev, entry.st_ino == after.st_ino else {
+            throw ReadError.changed
+        }
         return data
     }
 }

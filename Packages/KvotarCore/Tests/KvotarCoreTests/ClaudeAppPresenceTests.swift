@@ -9,6 +9,26 @@ final class ClaudeAppPresenceTests: XCTestCase {
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
 
+    /// A file replaced or removed while it is read is `changed`, also when the replacement is
+    /// atomic: the opened copy keeps its size and time, so only the folder's entry shows it.
+    func testAFileReplacedOrRemovedDuringTheReadIsChanged() throws {
+        let file = root.appendingPathComponent("file.json")
+        let replacement = root.appendingPathComponent("replacement.json")
+        func read(_ during: @escaping () -> Void) -> Error? {
+            do { _ = try ClaudeAppDetector.readBoundedFile(file, cap: 64, afterRead: during); return nil }
+            catch { return error }
+        }
+        try Data("{}".utf8).write(to: file)
+        XCTAssertNil(read {})
+        let replaced = read {
+            try? Data("{\"samples\":[1]}".utf8).write(to: replacement)
+            _ = rename(replacement.path, file.path)
+        }
+        XCTAssertEqual(replaced as? ClaudeAppDetector.ReadError, .changed)
+        let removed = read { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(removed as? ClaudeAppDetector.ReadError, .changed)
+    }
+
     /// A missing file or folder is told apart from a file that cannot be read: the import of past
     /// limit readings finishes on the one and tries again on the other.
     func testABoundedReadTellsAbsentApart() throws {
