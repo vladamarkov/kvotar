@@ -99,25 +99,47 @@ public enum PlanCheckPreviews {
         guard let shown = state(picture, table: table, copy: copy) else { return nil }
         guard let name = fixtureName(picture) else { return shown }
         let choices = ChoiceList()
+        // The request that goes: the payer saved as the developer, so the window's first read
+        // takes the request away from under the open sheet.
+        if picture == "request-gone" { choices.add(.payer(.developer)) }
         let tool = shown.viewModel.selected
         let account = shown.viewModel.token(tool).account
         let vm = PlanCheckViewModel(
             tools: [tool], selected: tool,
             load: { _, _ in
-                let made = await choices.all
+                let made = choices.all
                 guard let f = PlanCheckFixtures.fixture(name, table: table, choices: made) else { return .noReadings }
                 return .panel(f.panel)
             },
-            save: { _, _, choice in await choices.add(choice) },
+            save: { _, _, choice in choices.add(choice) },
             copy: copy,
             clock: .system)
-        vm.seed(tool, account: account, content: shown.viewModel.content)
+        var content = shown.viewModel.content
+        if picture == "request-gone", let before = PlanCheckFixtures.fixture(name, table: table) {
+            content = .available(before.panel)
+        }
+        vm.seed(tool, account: account, content: content)
+        // These three keep their sheet when opened, to be looked at that way.
+        switch picture {
+        case "price":
+            vm.open(.comparison)
+            vm.openPriceForm()
+        case "request-amount":
+            vm.open(.request)
+            vm.amountOpen = true
+            vm.useSuggestedAmount()
+        case "request-gone":
+            vm.open(.request)
+        default: break
+        }
         return State(viewModel: vm, whyOpen: shown.whyOpen, questionOpen: shown.questionOpen)
     }
 
-    private actor ChoiceList {
-        var all: [PlanCheckChoice] = []
-        func add(_ choice: PlanCheckChoice) { all.append(choice) }
+    private final class ChoiceList: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [PlanCheckChoice] = []
+        var all: [PlanCheckChoice] { lock.withLock { list } }
+        func add(_ choice: PlanCheckChoice) { lock.withLock { list.append(choice) } }
     }
 
     /// The window with its sheet drawn over it, as the pictures show it.

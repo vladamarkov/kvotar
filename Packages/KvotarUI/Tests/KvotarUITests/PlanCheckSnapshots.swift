@@ -44,6 +44,29 @@ final class PlanCheckSnapshots: XCTestCase {
         }
     }
 
+    /// A picture of a sheet has one, with something in it: never a blank sheet over the window.
+    func testEverySheetHasContent() throws {
+        let sheets = ["compare", "compare-own-price", "price", "request", "request-no-readings",
+                      "request-amount", "request-shared", "request-changed", "request-gone"]
+        for picture in PlanCheckPreviews.pictures {
+            let vm = try XCTUnwrap(PlanCheckPreviews.state(picture, table: PlanCheckTestTable.load()), picture).viewModel
+            guard sheets.contains(picture) else {
+                XCTAssertNil(vm.sheet, picture)
+                continue
+            }
+            switch vm.sheet {
+            case .request?:
+                XCTAssertTrue(vm.draftChanged || (vm.draftFacts != nil && vm.draft != nil), picture)
+            case .comparison?:
+                XCTAssertFalse(vm.panel?.comparison?.options.isEmpty ?? true, picture)
+            case .price?:
+                XCTAssertNotNil(vm.panel?.comparison?.priceForm, picture)
+            case nil:
+                XCTFail("\(picture): no sheet")
+            }
+        }
+    }
+
     func testEveryStateDraws() throws {
         for picture in PlanCheckPreviews.pictures {
             for dark in [false, true] {
@@ -75,6 +98,8 @@ final class PlanCheckSnapshots: XCTestCase {
             XCTAssertGreaterThan(wide.height, 0, picture)
             for width: CGFloat in [460, 340] {
                 let narrow = size(width - 48)
+                XCTAssertGreaterThan(narrow.width, 0, "\(picture) at \(width): nothing drawn")
+                XCTAssertGreaterThan(narrow.height, 0, "\(picture) at \(width): nothing drawn")
                 XCTAssertLessThanOrEqual(narrow.width, width - 48 + 0.5, "\(picture) at \(width): wider than offered")
                 XCTAssertLessThanOrEqual(narrow.height, wide.height * 2.5, "\(picture) at \(width): grew too long")
             }

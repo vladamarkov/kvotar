@@ -569,7 +569,10 @@ As built:
   again`. An account the provider did not name shows `Account not identified`, and its readings
   are unticked in a request.
 - **A choice that fails** says `Couldn’t save that. Nothing changed.`; one saved whose read failed
-  says `Saved, but this page couldn’t update.`
+  says `Saved, but this page couldn’t update.`, until a read confirms the save. A choice is
+  written to the account it was clicked for, even after a switch; only a failed write stops it.
+  When the last save waiting is refused and an earlier one left the facts unconfirmed, they are
+  read again.
 
 ### Four kinds of sentence
 
@@ -1154,7 +1157,9 @@ Part B, step 3, the window:
   door: a committed run write, open and focus, an account change, a past-readings import, a wake,
   a saved choice, opening a request, a deadline. At most one read runs, with one mark to read once
   more; a hidden window reads nothing. One timer, set only when reading ends: the panel's
-  `recheckAt` (a second past each edge, and the live monthly balance's ten minutes), used once; after
+  `recheckAt` (a second past each edge, and the live monthly balance's ten minutes), used once (a
+  panel whose read started after its `recheckAt` sets none; one whose `recheckAt` came during its
+  read is read once more at once); after
   a failed read, again after a minute, then every ten, or sooner where a kept panel expires. One
   full read of about 6,700 runs took 0.23 s in a release build, so reads after run writes are
   limited to one a minute for each tool, the last one always made, except while a request preview

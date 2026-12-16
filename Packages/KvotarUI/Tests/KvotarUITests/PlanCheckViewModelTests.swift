@@ -4,6 +4,7 @@ import KvotarCore
 @testable import KvotarUI
 
 /// A load and a save the test answers by hand: while `holds`, each call waits until released.
+/// A load answers with the panel `current` named when it started.
 @MainActor
 final class ManualLoads {
     var panels: [String: PlanCheckPanel] = [:]
@@ -29,15 +30,22 @@ final class ManualLoads {
 
     func load() async throws -> PlanCheckViewModel.Loaded {
         calls += 1
+        let name = current
         if holds { await withCheckedContinuation { gates.append($0) } }
         if fails { throw CancellationError() }
-        return .panel(panels[current]!)
+        return .panel(panels[name]!)
     }
 
     func releaseAll() {
         let g = gates
         gates = []
         g.forEach { $0.resume() }
+    }
+
+    /// Lets the oldest held load go on.
+    func releaseFirst() {
+        guard !gates.isEmpty else { return }
+        gates.removeFirst().resume()
     }
 
     /// Lets the oldest held save go on.
@@ -257,6 +265,59 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(clock.pending, [60], "the failed read after a save is tried again in a minute")
     }
 
+    /// `Saved, but this page couldn’t update.` goes when a retry reads the saved change, with no
+    /// other click.
+    func testARetryEndsSavedButNotRead() async {
+        loads.current = "monthly-company"
+        let vm = model()
+        await openRequest(vm)
+        loads.fails = true
+        await vm.setShared(true)
+        XCTAssertEqual(vm.notice, PlanCheckDisplay.savedNotRead)
+        loads.fails = false
+        loads.current = "request-shared"
+        clock.advance(60)
+        await settle()
+        await vm.idle(.claude)
+        XCTAssertNil(vm.notice)
+        XCTAssertEqual(vm.draftFacts, loads.panels["request-shared"]!.request!.facts)
+        XCTAssertTrue(vm.canCopy)
+    }
+
+    /// A failed save keeps its own notice through a read that confirms: only `Saved, but…` goes.
+    func testAFailedSaveNoticeStays() async {
+        let vm = model()
+        await vm.idle(.claude)
+        loads.saveFails = true
+        await vm.answer(.often)
+        XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
+        await read(vm)
+        XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
+    }
+
+    /// Two `It’s shared` clicks; the first is written, the second refused. When the queue empties
+    /// with the facts unconfirmed, they are read again: the draft follows what was saved.
+    func testARefusedLastSaveReadsAgain() async {
+        loads.current = "monthly-company"
+        let vm = model()
+        await openRequest(vm)
+        loads.saveHolds = true
+        let first = Task { await vm.setShared(true) }
+        while loads.saveGates.isEmpty { await Task.yield() }
+        let second = Task { await vm.setShared(true) }
+        await settle()
+        loads.current = "request-shared"
+        loads.releaseSave()
+        while loads.saveGates.isEmpty { await Task.yield() }
+        loads.saveFails = true
+        loads.releaseSave()
+        _ = await (first.value, second.value)
+        await vm.idle(.claude)
+        XCTAssertTrue(vm.isConfirmed)
+        XCTAssertEqual(vm.draftFacts, loads.panels["request-shared"]!.request!.facts)
+        XCTAssertTrue(vm.canCopy)
+    }
+
     /// Saves go one after another in the order clicked: an older answer is written before a newer
     /// `Clear`, never over it.
     func testSavesKeepTheirOrder() async {
@@ -440,13 +501,17 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(vm.content, .loading)
         XCTAssertNil(vm.sheet)
         XCTAssertNil(vm.draft)
-        vm.accountChanged(.claude, to: account)
         loads.current = "blocked-credit-limit"
+        vm.accountChanged(.claude, to: account)
+        // One read at a time: the late load for the first A ends, and the next starts.
+        loads.releaseFirst()
+        while loads.gates.isEmpty { await Task.yield() }
+        XCTAssertEqual(vm.content, .loading, "the late load for the first A is dropped")
         loads.holds = false
         loads.releaseAll()
         await vm.idle(.claude)
-        XCTAssertEqual(vm.panel, loads.panels["blocked-credit-limit"], "the late load for the first A is dropped")
-        XCTAssertEqual(loads.calls, 3, "one more read for the live account, not one for each switch")
+        XCTAssertEqual(vm.panel, loads.panels["blocked-credit-limit"])
+        XCTAssertEqual(loads.calls, 3, "the first read, the late one, and one for the live account: not one for each switch")
     }
 
     /// The deadline is the panel's `recheckAt`, used once: at it, one read, then the next panel's.
@@ -469,6 +534,30 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(loads.calls, 2, "no loop of reads on an overdue panel")
     }
 
+    /// A read that starts just before the deadline and ends just after it was made before the
+    /// deadline: it is read once more at once, then not again.
+    func testAReadAcrossItsDeadlineReadsAgain() async throws {
+        loads.current = "blocked-now"
+        let vm = model()
+        await vm.idle(.claude)
+        let p = try XCTUnwrap(vm.panel)
+        clock.advance(p.recheckAt.timeIntervalSince(clock.now) - 0.1)
+        await settle()
+        XCTAssertEqual(loads.calls, 1)
+        loads.holds = true
+        vm.ask(.claude, .opened)
+        while loads.gates.isEmpty { await Task.yield() }
+        clock.jump(0.3)
+        loads.holds = false
+        loads.releaseAll()
+        await settle()
+        await vm.idle(.claude)
+        XCTAssertEqual(loads.calls, 3, "read once more: the deadline came during the read")
+        XCTAssertTrue(clock.pending.isEmpty)
+        await settle()
+        XCTAssertEqual(loads.calls, 3)
+    }
+
     /// A failed read with nothing to keep is tried again after a minute, then every ten.
     func testAFailedReadIsTriedAgain() async {
         loads.fails = true
@@ -485,12 +574,11 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(loads.calls, 2)
         XCTAssertEqual(clock.pending, [600])
         loads.fails = false
-        loads.current = "room-to-spare"
         clock.advance(600)
         await settle()
         await vm.idle(.claude)
         XCTAssertEqual(loads.calls, 3)
-        XCTAssertEqual(vm.panel, loads.panels["room-to-spare"])
+        XCTAssertEqual(vm.panel, loads.panels["weekly-company-blocked"])
     }
 
     /// Many writes during one read give one more read, not one each.
@@ -782,5 +870,27 @@ final class PlanCheckInteractiveFixtureTests: XCTestCase {
         XCTAssertNil(vm.panel?.request, "the developer pays: the panel was rebuilt over the choice")
         await vm.setPayer(.company)
         XCTAssertNotNil(vm.panel?.request)
+    }
+
+    /// request-gone, request-amount and price open with their sheet, and keep it through the
+    /// window's first read.
+    func testThreeKeepTheirSheet() async throws {
+        FixtureTimeZone.pin(self)
+        func opened(_ picture: String) async throws -> PlanCheckViewModel {
+            let state = try XCTUnwrap(PlanCheckPreviews.interactive(picture, table: PlanCheckTestTable.load(),
+                                                                    copy: { _ in true }))
+            state.viewModel.windowOpened()
+            await state.viewModel.idle(state.viewModel.selected)
+            return state.viewModel
+        }
+        let gone = try await opened("request-gone")
+        XCTAssertEqual(gone.sheet, .request)
+        XCTAssertTrue(gone.draftChanged, "the request went: changed, with Done")
+        let amount = try await opened("request-amount")
+        XCTAssertEqual(amount.sheet, .request)
+        XCTAssertFalse(amount.draftChanged)
+        XCTAssertNotNil(amount.draft?.usedAmount)
+        let price = try await opened("price")
+        XCTAssertEqual(price.sheet, .price)
     }
 }

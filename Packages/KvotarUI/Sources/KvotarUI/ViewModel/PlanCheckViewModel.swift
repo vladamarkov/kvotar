@@ -134,6 +134,8 @@ public final class PlanCheckViewModel: ObservableObject {
         var saveToConfirm: Int?
         /// The one deadline: the panel's `recheckAt`, or a retry after a failed read.
         var timer: Task<Void, Never>?
+        /// When the read behind the panel shown started.
+        var panelReadFrom: Date?
         var failures = 0
         /// A read after a run write held back by the one-a-minute rule.
         var waiting: Task<Void, Never>?
@@ -178,8 +180,10 @@ public final class PlanCheckViewModel: ObservableObject {
     /// yet past its own `recheckAt`.
     public var isCurrent: Bool { isCurrent(selected) }
 
-    public var isConfirmed: Bool {
-        let r = readers[selected] ?? Reader()
+    public var isConfirmed: Bool { isConfirmed(selected) }
+
+    private func isConfirmed(_ tool: Tool) -> Bool {
+        let r = readers[tool] ?? Reader()
         return r.confirmed == r.changes && r.savesWaiting == 0
     }
 
@@ -340,6 +344,7 @@ public final class PlanCheckViewModel: ObservableObject {
             return true
         }
         if contents[tool] == nil { contents[tool] = .loading }
+        let from = now()
         do {
             let loaded = try await load(tool, account)
             guard self.token(tool) == token else { return false }
@@ -350,12 +355,15 @@ public final class PlanCheckViewModel: ObservableObject {
                 let before = self.panel(of: tool)
                 contents[tool] = .available(panel)
                 readers[tool]?.readAt = now()
+                readers[tool]?.panelReadFrom = from
                 if tool == selected, let before, before.conclusionKey != panel.conclusionKey {
                     announcement = panel.heading
                 }
             }
             let confirmedNow = confirm(tool, started: started)
             if let mark = readers[tool]?.saveToConfirm, started >= mark { readers[tool]?.saveToConfirm = nil }
+            // A read that confirms the facts ends `Saved, but this page couldn’t update.`
+            if confirmedNow, tool == selected, notice == PlanCheckDisplay.savedNotRead { notice = nil }
             reconcileSheet(tool, confirmedRead: confirmedNow)
             return true
         } catch {
@@ -380,16 +388,19 @@ public final class PlanCheckViewModel: ObservableObject {
     }
 
     /// Sets the one timer once reading has ended: the panel's `recheckAt`, or a retry after a
-    /// failure, whichever is sooner while a kept panel can still expire. A panel read already
-    /// past its `recheckAt` sets none: its deadline was used, and reading again at once would
-    /// only read it again.
+    /// failure, whichever is sooner while a kept panel can still expire. A panel whose read
+    /// started at or after its `recheckAt` sets none: it was read past its deadline, and reading
+    /// again at once would only read it again. One whose `recheckAt` came while it was being read
+    /// is read once more at once.
     private func arm(_ tool: Tool, afterSuccess ok: Bool) {
         readers[tool]?.timer?.cancel()
         readers[tool]?.timer = nil
         var target: Date?
         if ok {
             readers[tool]?.failures = 0
-            if case .available(let p)? = contents[tool], p.recheckAt > now() { target = p.recheckAt }
+            if case .available(let p)? = contents[tool], p.recheckAt > (readers[tool]?.panelReadFrom ?? now()) {
+                target = p.recheckAt
+            }
         } else if token(tool).account != nil {
             let failures = (readers[tool]?.failures ?? 0) + 1
             readers[tool]?.failures = failures
@@ -509,6 +520,9 @@ public final class PlanCheckViewModel: ObservableObject {
             if failed {
                 if self.readers[tool]?.changes == clicked, wasConfirmed { self.readers[tool]?.confirmed = clicked }
                 if tool == self.selected { self.notice = PlanCheckDisplay.couldNotSave }
+                // The last save refused, with facts an earlier one changed still unconfirmed:
+                // read them again.
+                if self.readers[tool]?.savesWaiting == 0, !self.isConfirmed(tool) { self.startRead(tool) }
                 return false
             }
             self.readers[tool]?.changes += 1
