@@ -573,6 +573,14 @@ stopping you`.
 - **The tier is unknown whenever the kept fields fit more than one row of the plan table,** or
   hold a value the table has never seen. So is an hour in which two sources named different plans:
   both names are kept, and neither is chosen.
+- **One hour's answers are read together.** The rows they name must share one row. A flag the
+  provider sends as false rules out every row named by it being true, so a profile that says
+  neither Pro nor Max beside a credential that says Pro makes the hour disputed.
+- **A word no row knows, read in an hour whose other answers name rows, stands for those rows**
+  wherever it appears, unless two hours tie it to different rows. Otherwise it never displaces a
+  plan the table identifies, nor cancels a change to one.
+- **The plan is its rows and its name.** Two names in one row of the table (`business` and
+  `enterprise` in the workspace row) are two plans.
 - **An unknown tier shows the plan as the provider named it,** with no list price and no price
   difference for it. The conclusion does not depend on the tier and still shows. A price the
   developer enters does not settle the tier.
@@ -580,12 +588,16 @@ stopping you`.
   appeared is not shown as the day a subscription began.
 - **A limit missing from one reading is not a change of plan.** The set of limits an account has
   changes only when a limit is gone from, or new in, every reading for 24 hours (a starting
-  value). The existing plan-change rule only recognises two names trading places
+  value). Until then the change is open: readings from its first are left out, and there is no
+  suggestion; the current block is still shown. A model's limit, gone from or new in every reading
+  the account sent, is open for that model alone: its readings are left out, nothing is suggested
+  about it, and no conclusion says the plan fits. The existing plan-change rule only recognises two names trading places
   ([History window](history.md#the-30-day-report)), so this one is new.
 - **What ends the evidence:** any plan field (the name, the tier or the seat) that changed and held
   for the same 24 hours, or a settled change in which limits the account has. Counting then starts
-  again. A model's own limit that is new or gone restarts that model only. Until a change settles,
-  its readings are left out and there is no suggestion.
+  again, at the first answer that held the change; an answer to the question given before the
+  answer that confirmed it ends. A model's own limit that is new or gone restarts that model only.
+  Until a change settles, its readings are left out and there is no suggestion.
 - **What does not end it:** a new amount on the same monthly limit, an unknown price tier under an
   unchanged plan name, or two sources trading names. Hours in which the sources disagree are left
   out, and the time around them still counts.
@@ -627,7 +639,15 @@ stopping you`.
   zero, so a drop of a few points within minutes is the provider correcting itself. After a
   correction the weekly sum waits until the old figure is passed.
 - **One event marks one week,** the one where it began. A full meter stays one event until a reset,
-  or a reading below 100 % that is not a correction, so 100, 99, 100 is one run-out.
+  or a reading below 100 % that is not a correction, so 100, 99, 100 is one run-out. A reading
+  unchanged after a correction is still the corrected one, so 100, 99, 99, 100 is one too, also
+  when a week's edge falls between the two 99s. A window proven tight is one event: its later runs
+  at 90 % are no possible mark in the next week.
+- **The newest Codex week ends one second after the moment shown,** so a reading taken at that
+  second counts once. A Claude week ends at its reset; a poll at that second is the next week's.
+- **The weeks that held, and the weeks rule 4 calls watched, are chosen as the conclusion chooses
+  them:** a Claude week still open takes a place once marked, and a possible mark in it withholds a
+  claim even when it takes none. Each must be seven full days on the counted plan.
 - **Imported past readings enter no calculation:** no peak, sum, mark, rescue, coverage or
   eligibility, also in a week that spans the day Kvotar was installed. They give only the
   [early sign](#the-first-weeks-and-thin-records).
@@ -658,6 +678,8 @@ stopping you`.
 A limit can go back to 0 % early: the provider resets everybody, or the developer uses a *saved
 reset*, one the provider gave them to spend when they choose.
 
+- **Early means more than 60 seconds before the old deadline,** the tolerance resets share. A
+  real reset in the last minute is read as the window ending on time.
 - **A fall of the used percent is a reset also when the deadline stays the same.** Some resets move
   the deadline and some do not.
 - **`A saved reset was used` needs four things:** the count of saved resets read in the last
@@ -717,8 +739,10 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
 
 #### Stopped with credits left
 
-All of these, in one fresh reading: the provider reports the tool as blocked, no limit in it is at
-100 %, and a monthly meter below its limit or a credit balance above zero is present. A block known
+All of these, in one fresh reading: the provider reports the tool as blocked, every limit the
+account has on record is in it, none at 100 %, and a monthly meter below its limit or a credit
+balance above zero is present. The reading must count on the current plan. Kvotar keeps its time
+and which of the two it was, for the request. A block known
 only from Codex's goal database does not qualify: that row carries no time. Room on one limit
 is not enough either, because another may be spent. Where the evidence is incomplete the stop is
 recorded as today, its cause is `unknown`, and the later rules apply.
@@ -802,8 +826,8 @@ no answer, and a request stays reachable as a plain link.
 | 2. Monthly limit | The request below, where an administrator sets the limit; none where the developer set it |
 | 3. Weekly limit | The larger plan first, credits second |
 | 4. 5-hour limit | Usage credits first, the larger plan second |
-| 5. One model's limit | `Use another model when <Model> fills up.` only where the other limits had room; otherwise `Compare your options for <Model>.` |
-| 6. Blocked now | `Compare your options.` Credits, the larger plan, waiting for the reset |
+| 5. One model's limit | `Use another model when <Model> fills up.` only where the other limits had room; otherwise `Compare your options for <Model>.` Another model, credits, the larger plan |
+| 6. Blocked now | `Compare your options.` Credits, the larger plan, waiting for the reset only where the reset is known |
 | 7. Tight for you | `Check which limit fills up next time.` The options are not ranked |
 | 11. Room to spare | `<Smaller plan> costs <difference> less per month than <Plan>.` |
 | 8 to 10, 12 to 16 | None. A plain `Compare plans` link may stand where there is something to compare |
@@ -812,6 +836,10 @@ no answer, and a request stays reachable as a plain link.
   window says where that is done.
 - **An option that is not known is left out.** With an unknown tier or no known next plan, the
   larger plan has no name or price, or is missing. `Keep <Plan>` always stands.
+- **Two rows, one larger than the other** (Max and Ultra; a Team seat's Standard and Premium):
+  the larger is offered only if the person is on the smaller, with no price, and on a seat the
+  request asks for it `if I’m on <Seat>`. A larger seat is asked for only where the plan is a seat;
+  a company paying for an individual plan is asked to compare a larger plan with credits.
 - **Credits are described by what they do:** `Credits let you pay for extra usage when your 5-hour
   limit runs out, without raising your monthly subscription.` Nothing is said about how many busy
   days there are or what credits will cost.
@@ -830,9 +858,11 @@ no answer, and a request stays reachable as a plain link.
 - **This month's spend above the price difference** to the next plan makes the suggestion `Compare
   your credit spend with <Larger plan>.`, with both figures and `Extra usage may still cost more.`
   The order of the options stays.
-- **Last month's above it too** puts the larger plan first.
-- **The provider's figure is a running total,** so a fresh reading is enough for this month. Last
-  month needs a reading from its last day; without one it is unknown and changes nothing.
+- **Last month's spend is never known** ([Known gaps](#known-gaps)), so spend never puts the larger
+  plan first.
+- **The provider's figure is a running total,** so a fresh reading is enough for this month.
+- **For room to spare, any rise of the figure is spend,** compared on the figures as read, before
+  any is dropped as not the last of its day.
 - **Only money charged to this account counts.** A pool the organization pays, a promotional
   balance and metered use that is not a charge are shown as what they are and never compared with
   a plan's price ([credits and monthly limits](credits-and-monthly-limits.md)).
@@ -880,7 +910,9 @@ sends; Kvotar sends nothing.
   higher of the two months is used, and its basis is shown.
 - **Rounded up** to the next 50 below 300, and to the next 100 from there, in the meter's currency.
 - **No amount** for a shared limit, for one that rises on a schedule, where the use was not seen
-  building up on at least two days, or where the rounded figure is not above the current limit. The
+  building up on at least two days up to the reading the pace rests on, or where the rounded figure
+  is not above the current limit. On Claude a rise counts only between two readings that both
+  carry the units as sent, alike. The
   developer may type another amount above the current limit.
 
 ### The popover line
@@ -1024,7 +1056,10 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
 | OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); it is not proven equal to the week's final percent used | Kept out of the plan check until a fixture proves it equal |
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
-| Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json`. Named as a larger or smaller plan, each carries its list price |
+| Max and Ultra can't be told apart | Their fields match both rows, and no `rate_limit_tier` value is confirmed | Neither is an account's own price until a tier is confirmed; confirming one is a change to `plans.json`. Named as a larger or smaller plan, each carries its list price. On an account that is one of the two, Ultra is offered only if on Max, unpriced |
+| A reset in the last minute before the deadline | An early reset needs its first reading more than 60 seconds before the old deadline, the tolerance resets share; a real one with 30 seconds left reads as the window ending on time | Accepted: the margin errs towards no rescue |
+| A profile that contradicts later credentials | A Claude profile votes only in the hour its answer came back, so `neither Pro nor Max` disputes that hour and not the credential's later hours | Accepted: the profile is read again when it is fetched again |
+| A model's limit that comes and goes | Gone from every reading for a few hours opens a change for that model: nothing about it is suggested, and no conclusion says the plan fits, for up to a day | Accepted |
 | Last month's credit spend is always unknown | Nothing the provider sends proves a month's end | So spend never puts the larger plan first; this month's spend only adds a comparison, for rules 3 and 4 |
 | Two equal one-off rises of a monthly limit look like a schedule | Two rises by the same amount are a schedule, as agreed | Accepted: rule 9, and no amount, until a third rise differs |
 | Codex's other workspace values | `business` and the other workspace plan values share one row with no name, price or neighbour: OpenAI's own client calls `business` `Enterprise` while the popover badge says `Business` | Accepted: the badge's name is used |
