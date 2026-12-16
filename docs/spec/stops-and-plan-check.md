@@ -1,5 +1,5 @@
 ---
-summary: The agreed rules for three things that are not built yet — Kvotar's own record of each time a limit stopped a tool; the one-time import of the past limit readings that Codex keeps in its session logs and the Claude desktop app keeps in its own file; and the plan check, which gives one conclusion per tool from the developer's own record, shows the rule behind it, and suggests one next step without promising an outcome.
+summary: The agreed rules, mostly built, for three things — Kvotar's own record of each time a limit stopped a tool; the one-time import of the past limit readings that Codex keeps in its session logs and the Claude desktop app keeps in its own file; and the plan check, which gives one conclusion per tool from the developer's own record, shows the rule behind it, and suggests one next step without promising an outcome.
 read_when: Building or changing the stop record, the list of stops in the Plan check window, the keeping of usage credits spent, the import of past limit readings from Codex's logs or the Claude desktop app's file, the plan fields kept with each reading, the bundled plan table, the Plan check window, its conclusion rules, its question, its request to an administrator or its popover line, how a saved or early reset is counted, or any copy that compares one plan with another.
 ---
 
@@ -517,13 +517,16 @@ early sign under What it feeds is Part B's. The rules each import follows are un
 
 Built (Part B, step 2): the rules below in Core, from the plan on record to the conclusion, the one
 action and the request as cases and numbers, what the developer said kept with how it ended, and
-the reader. Not built: the window, its link and words, the question's controls and the popover
-line, so nothing here shows yet ([Code and tests](#code-and-tests)).
+the reader. Built (step 3): the window, every word in it, the question, `Not now`, who pays, the
+comparison, the price, the request and its amount. Not built: the link beside History and the
+popover line (step 4). Until then the window opens only through the `KVOTAR_PLAN_CHECK_FIXTURE`
+diagnostics switch, on synthetic states ([Code and tests](#code-and-tests)).
 
 ### Where it lives
 
-A window of its own, titled **`Plan check`**. One panel per tool, for the account the popover
-shows. It follows the History window's rules for a window that opens and lives
+A window of its own, titled **`Plan check`**, 640 × 660 points, at least 460 × 420. One tool at a
+time, for the account the popover shows: with two tools a `Claude | Codex` switch (spoken `Tool`)
+picks the panel; with one there is no switch. There is no menu item for it. It follows the History window's rules for a window that opens and lives
 ([History window](history.md#opening-and-living)) and shares none of its modes or layout.
 
 It opens from a `Plan check ›` link beside the popover's History footer, and from the
@@ -542,6 +545,31 @@ In this order:
 6. `Why this conclusion?`, closed: the rule that was applied, the dated readings, the resets and
    the coverage.
 7. [The question about work](#the-question-about-work), closed.
+
+As built:
+
+- **Every word comes from `PlanCheckDisplay`,** from one `PlanCheckResult`: the heading, its
+  sentences, the chart, `Why this conclusion?` and the request read the same evidence once, so
+  their counts cannot disagree. At most two sentences sit under the heading; what does not fit goes
+  to the top of `Why this conclusion?`. A clause whose input is missing is dropped. Floors round
+  down. Codex says `credits` where Claude says `usage credits`.
+- **The block box** (`New requests are blocked.` and the scheduled reset of the limit that holds
+  the block longest, or `The reset is not known.`) shows outside rule 6. While it shows there is one
+  sentence under the heading and no line under the suggestion.
+- **The chart** is drawn for rules 3, 4 and 5 only: rule 4 marks each of 30 local days with a
+  counted closing; rules 3 and 5 draw one bar for each of the last four weeks at the highest usable
+  reading inside the week, never a sum or a bound. A week with no reading says `No readings` and
+  has no bar. `Ran out`, `Saved reset used` and `Partly covered` are written, not only coloured.
+- **The list of stops** under `Why this conclusion?` reads as in History, newest first, ten at a
+  time.
+- **States with little to show:** `Reading local records…`; `No readings of Codex yet.`; a failed
+  read keeps the last panel with `Couldn’t update just now. This is from 3:12 pm.` until its own
+  time to look again passes, and is then history only (no block box, no suggestion, no copy); rule
+  6 is never kept. With nothing to keep: `Kvotar couldn’t read its own records just now.` and `Try
+  again`. An account the provider did not name shows `Account not identified`, and its readings
+  are unticked in a request.
+- **A choice that fails** says `Couldn’t save that. Nothing changed.`; one saved whose read failed
+  says `Saved, but this page couldn’t update.`
 
 ### Four kinds of sentence
 
@@ -721,11 +749,11 @@ The first rule that matches gives the conclusion. Each rule counts only its own 
 | 3 | The weekly limit ran out or was rescued in 2 or more of the last 4 weeks | `Your weekly limit keeps running out.` With fewer than two real run-outs: `Your weekly limit keeps getting tight.` |
 | 4 | The 5-hour limit closed access on 3 or more different days in 30 | `Your 5-hour limit keeps running out.` |
 | 5 | One model's own weekly limit ran out in 2 or more of the last 4 weeks | `Your <Model> weekly limit keeps running out.` |
-| 6 | Blocked now, and the next scheduled reset is more than a day away or not known | `<The limit> is blocking new requests.` |
+| 6 | Blocked now, and the next scheduled reset is more than a day away or not known | `<The limit> is blocking new requests.` Held by a credit limit, or by no named limit: `New requests are blocked.` |
 | 7 | The developer answered `A few times` or `Often` | `This plan is tight for you.` |
 | 8 | Fewer than two watched weeks | `It’s too early to judge your plan.` Where Kvotar has run for two weeks or more: `There are too few readings to judge your plan.` |
 | 9 | A monthly limit was reached in two months in a row but rises on a schedule | `Your monthly limit rises on a schedule.` |
-| 10 | Exactly one stop, finished, an hour or longer or of unknown length | `One long interruption this month.` or `One interruption of unknown length.` |
+| 10 | Exactly one stop, finished, an hour or longer or of unknown length | `One long interruption in the last 30 days.` or `One interruption of unknown length.` |
 | 11 | [Room to spare](#room-to-spare) | `You have room to spare on this plan.` On a company seat: `You have a lot of room on this seat.` With no smaller plan: `This plan fits.` |
 | 12 | One model's limit ran out in one week; no stop, no block now, no weekly run-out or rescue | `<Model> reached its weekly limit once.` For several times in that week: `<Model> reached its weekly limit in one week.` |
 | 13 | Tight weeks only; no stop, block, run-out or rescue | `This plan fits, although one week got tight.` or `… two weeks got tight.` |
@@ -842,7 +870,7 @@ no answer, and a request stays reachable as a plain link.
 | 6. Blocked now | `Compare your options.` Credits, the larger plan, waiting for the reset only where the reset is known |
 | 7. Tight for you | `Check which limit fills up next time.` The options are not ranked |
 | 11. Room to spare | `<Smaller plan> costs <difference> less per month than <Plan>.` |
-| 8 to 10, 12 to 16 | None. A plain `Compare plans` link may stand where there is something to compare |
+| 8 to 10, 12 to 16 | None, and no link |
 
 - **The button opens a comparison** that always includes `Keep <Plan>`. Kvotar changes no plan; the
   window says where that is done.
@@ -862,7 +890,11 @@ no answer, and a request stays reachable as a plain link.
   multiplier is shown and no percentage is scaled to another plan.
 - **The developer can enter their own price.** Calculated differences are then dropped, other plans
   show list prices, and credit spend stays visible. Where the smaller plan's list price is not
-  below the entered price, nothing is suggested.
+  below the entered price, nothing is suggested: the window says `At your price, <Go> would not cost
+  less.` with a plain `Compare plans` link, so the price can be changed. That is the only plain
+  link to the comparison.
+- **A price belongs to its plan.** It is kept with the plan rows and word it was entered for, and
+  stops applying when the plan on record changes.
 
 #### Credit spend changes the advice, it does not create it
 
@@ -901,17 +933,24 @@ sends; Kvotar sends nothing.
 | 11. Room to spare | Nothing. A fact for the developer, with no popover line |
 | 8 to 10, 12 to 16 | Nothing |
 
-- **The message is in the developer's voice:** their ask, then dated readings, which they can
-  leave out. It never says what Kvotar suggests, and holds no project name, no prompt and no
+- **The ask comes first and stands alone:** no date, count, reading or "because", and no claim of
+  whose meter it is; the one exception is an amount the developer added with `Use`. **The message
+  is in the developer's voice:** their ask, then up to six dated readings from this conclusion
+  only, under `Include the readings`, which they can untick. It never says what Kvotar suggests, and holds no project name, no prompt and no
   content. Their answer to the question and how they managed (`put work off`, `switched tools`)
   are added only when they tick them.
 - **A monthly limit is assumed to be the developer's alone.** The assumption stands under the
   message, whether or not an amount is open: `Assuming this limit is yours alone.` with `It’s
-  shared`. The draft itself says `the monthly limit was reached`.
+  shared`. `The monthly limit was reached` is one of the optional readings, not part of the ask.
 - **After `It’s shared`** the message asks which limit applies, an amount already added is removed,
   and `Why this conclusion?` says `You told us this limit is shared.` `It’s only mine` reverses it
   without bringing the amount back. Keyboard focus stays on the replaced link.
 - **`Never` and `Not now` keep the request reachable** while a pattern or a block stands.
+- **`Copy message` copies exactly the preview,** and only once a read that started after the
+  latest change (a run written, a choice saved, a deadline, a wake, an account change) has
+  confirmed the facts; until then it is off with `Checking the latest readings…`. A draft is tied
+  to its facts: when they change from outside, the sheet says `The readings behind this message
+  changed.` with `Start again`.
 
 #### The amount
 
@@ -1063,7 +1102,8 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Gap | Today | Proposed |
 |---|---|---|
 | Placing a reading that has no reset time | The Claude desktop app's readings have no reset, so no window follows from them | Accepted: shown as points, placed in no window |
-| No plan check window yet | The rules, the plan table and the reader are built in Core; nothing shows them, and History makes no claim about plans | Part B, steps 3 and 4 |
+| No popover line yet | The window is built; nothing leads to it but the diagnostics switch | Part B, step 4 |
+| Readings of an account not identified | Codex did not say whose readings these are, so they may cover more than one sign-in | Accepted: the window says so, and a request leaves the readings unticked |
 | The thresholds are starting values | Synthetic fixtures are built: one for each conclusion, matching and just missing, and one for each collision this page settles (`PlanCheckTests`, `PlanCheckCollisionTests`) | The maintainer settles the values in Questions for owner, item 1, before the branch merges |
 | Claude's saved resets are not read | The shape of a filled field is not confirmed by a fixture | Until one is, a Claude reset before the deadline is `was reset` |
 | OpenAI's own report of finished Codex weeks is not used | Each finished week's total is saved for the usage breakdown ([usage breakdown](usage-breakdown.md#what-is-saved)); it is not proven equal to the week's final percent used | Kept out of the plan check until a fixture proves it equal |
@@ -1087,6 +1127,27 @@ Everything on this page that is not marked built is a gap until the branch merge
 | An older build that extends a run in the same second | Its update leaves the saved resets and the monthly units as they were, and an end whose time still matches the run's last reading keeps the old count | Accepted: it needs a downgrade and a poll in the same second as this build's last |
 
 ## Code and tests
+
+Part B, step 3, the window:
+
+- Core: `SQLiteStore.writeReadingRun` says whether it wrote, and `PollWrite.runWritten` carries it;
+  `PlanCheckResult.Evidence.monthlyMeter`, `CurrentBlock.creditCap`, `LimitWeek.tightAt` and
+  `tightPercent`; `PlanCheck/PlanCheckChoice.swift`: each choice saved as one change, only over the
+  value it was worked out from.
+- UI: `Model/PlanCheckDisplay.swift`, `PlanCheckDisplay+Sheets.swift` (every string) and
+  `PlanCheckPanel.swift` (the types); `ViewModel/PlanCheckViewModel.swift`;
+  `Views/PlanCheck/PlanCheckView.swift`, `PlanCheckCharts.swift`, `PlanCheckSheets.swift`;
+  `Previews/PlanCheckFixtures.swift` (histories run through `ReadingRun` and `PlanCheck.evaluate`,
+  never a hand-made result) and `PlanCheckPreviews.swift`.
+- App: `PlanCheckWindowController.swift`, `PlanCheckRefresher.swift` (reads after a committed run
+  write, on open and focus, after an account change, a past-readings import and a wake; one timer a
+  second past the earliest `recheckAt`; a failed read again after a minute, then every ten). One
+  full read of about 6,700 runs took 0.23 s in a release build, so reads after poll writes are
+  limited to one a minute for each tool, the last one always made, except while a request preview
+  is open. `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window on a synthetic state.
+- Tests: `PlanCheckWindowNeedsTests`, `PlanCheckChoiceTests`, `DiagnosticsConsentTests` (Core);
+  `PlanCheckDisplayTests`, `PlanCheckRequestTests`, `PlanCheckViewModelTests`,
+  `PlanCheckAmountTests`, `PlanCheckSnapshots` (UI); `PlanCheckRefreshTests` (App).
 
 Part B, step 2, what is kept:
 

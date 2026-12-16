@@ -5,6 +5,12 @@ the line of their change.
 
 ## Unreleased
 
+- A new Plan check window looks at your own readings for each tool and gives one conclusion, such as
+  "Your 5-hour limit keeps running out", with the readings and the rule behind it and at most one
+  suggestion. If your company pays, it writes a request you can copy. It never says a plan would be
+  enough, and it sends nothing.
+- Extended diagnostics turned on in an earlier version is switched off by this update, because the
+  file now also holds what you tell the plan check. Turn it on again to see the new text.
 - Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period
   figures can rise once after this update. A past session whose compressed file names another
   account now counts for that account, so it can leave the first account's figures.

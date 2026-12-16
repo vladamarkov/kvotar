@@ -1188,6 +1188,7 @@ extension AppDelegate {
     /// for the account still live, and only once the launch has settled the consent receipt.
     fileprivate func setUpPlanCheck(coordinator: PollCoordinator) {
         let table = PlanTable.load()
+        if showPlanCheckFixture(table: table) { return }
         let store = self.store
         let reader = store.map { PlanCheckReader(store: $0, table: table) }
         let refresher = PlanCheckRefresher()
@@ -1233,6 +1234,28 @@ extension AppDelegate {
         coordinator.onPlanCheckPastReadings = { [weak refresher] tool in refresher?.choicesChanged(tool) }
         planCheckRefresher = refresher
         planCheckWindow = window
+    }
+
+    /// Diagnostics only: `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window by itself on one of
+    /// the synthetic states the pictures draw (`PlanCheckPreviews.pictures`), so the window can be
+    /// tried before any link leads to it. Nothing reads or writes the database: the refresher is
+    /// attached to nothing and a choice is not saved. Only `Copy message` is real, so a paste can
+    /// be tried. Read once at launch, never persisted.
+    private func showPlanCheckFixture(table: PlanTable?) -> Bool {
+        guard let name = ProcessInfo.processInfo.environment["KVOTAR_PLAN_CHECK_FIXTURE"] else { return false }
+        guard let state = PlanCheckPreviews.state(name, table: table, copy: { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }) else {
+            Logger.warning("Unknown plan check fixture", component: .appLifecycle)
+            return false
+        }
+        let refresher = PlanCheckRefresher()
+        let window = PlanCheckWindowController(viewModel: state.viewModel, refresher: refresher)
+        planCheckRefresher = refresher
+        planCheckWindow = window
+        DispatchQueue.main.async { window.show() }
+        return true
     }
 
     /// Opens the Plan check on `tool`, closing the active quota surface first.

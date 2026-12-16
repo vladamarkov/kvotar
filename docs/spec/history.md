@@ -31,7 +31,7 @@ redesign (#25).
 
 The maintainer ruled on this on 2026-12-04. Hard blocks follows its first half (the record of
 stops, Part A of [stops, past readings and the plan check](stops-and-plan-check.md#how-it-lands));
-the Plan check window is not built yet.
+the Plan check window is built (step 3) and reached through a link in step 4.
 
 2. **Kvotar keeps its own record of stops, and a plan check is in scope.** A block is recorded
    whenever a tool enters Over quota **or** Spend control, in a record no notification switch

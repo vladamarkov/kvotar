@@ -85,6 +85,11 @@ that. See [decision 0001](decisions/0001-never-refresh-a-token.md).
 The text of your prompts, Claude's replies and tool output is never stored. The session files
 themselves are never copied.
 
+What you tell the Plan check (your answer about work, who pays, whether a monthly limit is shared,
+the price you entered, a suggestion set aside) stays in Kvotar's database on this Mac. It leaves only
+in an extended diagnostics file you choose to share, or in a request message you copy and send
+yourself: Kvotar sends nothing, and a copied message holds no email, project or prompt.
+
 ## The network
 
 Processing is local. Network use is listed here in full.
