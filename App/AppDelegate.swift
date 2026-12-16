@@ -1217,12 +1217,8 @@ extension AppDelegate {
             load: { tool, account in
                 guard let reader, let store else { throw PlanCheckUnavailable() }
                 return try await Task.detached(priority: .utility) {
-                    let result = try await reader.read(tool: tool, account: account)
-                    let email = ((try? await store.knownAccounts(tool: tool)) ?? [])
-                        .first { $0.key == account }?.email
-                    return .panel(PlanCheckDisplay.panel(result, context: .init(
-                        email: email, identified: !account.isUnidentified, table: table,
-                        now: result.asOf)))
+                    try await PlanCheckLoading.panel(reader: reader, store: store, table: table,
+                                                     tool: tool, account: account)
                 }.value
             },
             save: PlanCheckSaving.save(

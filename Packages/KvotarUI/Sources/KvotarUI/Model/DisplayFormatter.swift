@@ -2189,7 +2189,7 @@ public enum DisplayFormatter {
 
     /// The plan's display name. Codex's `team` is its Business plan and reads "Business"; Claude's
     /// `team` stays "Team". The stored value is never changed.
-    static func planDisplayName(_ raw: String, tool: Tool) -> String {
+    public static func planDisplayName(_ raw: String, tool: Tool) -> String {
         switch raw.lowercased() {
         case "plus":                                        return "Plus"
         case "pro", "prolite":                              return "Pro"
