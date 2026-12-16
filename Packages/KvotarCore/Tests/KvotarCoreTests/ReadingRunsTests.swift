@@ -793,10 +793,11 @@ final class ReadingRunsTests: XCTestCase {
 
     private let claudeKey = AccountKey(rawValue: "claude:synthetic")
 
-    private func claudeMonthly(units: MonthlyUnitsSent?) -> QuotaSnapshot {
+    private func claudeMonthly(units: MonthlyUnitsSent?, used: Double = 1_000) -> QuotaSnapshot {
         reading(tool: .claude, account: claudeKey, primary: nil, primaryReset: nil,
                 primaryWidth: nil,
-                monthly: MonthlyLimit(limitAmount: 50_000, usedAmount: 1_000, remainingPercent: 98,
+                monthly: MonthlyLimit(limitAmount: 50_000, usedAmount: used,
+                                      remainingPercent: Int(100 - used / 500),
                                       resetsAt: base + 900_000,
                                       unit: .money(currency: "USD", exponent: 2)),
                 provenance: ReadingProvenance(monthlyUnitsSent: units))
@@ -845,6 +846,43 @@ final class ReadingRunsTests: XCTestCase {
         XCTAssertEqual(stored.count, 1)
         XCTAssertNil(stored[0].monthlyUnitsFirst)
         XCTAssertEqual(stored[0].monthlyUnitsLast?.at, t + 120)
+    }
+
+    /// A monthly reach a `v33` build wrote, extended by this one: the run is blocked on the
+    /// monthly limit, its first units stay unknown, and only the last end is this build's.
+    func testAMonthlyReachFromAnOlderBuildExtendedByThisOne() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        let reach = claudeMonthly(units: .init(currency: "USD", exponent: 2), used: 50_000)
+        try await write(reach, at: 0)
+        try await execute("UPDATE reading_runs SET saved_resets = NULL, monthly_units_sent = NULL")
+        try await write(reach, at: 120)
+        let stored = try await claudeRuns()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].spentAccountLimits.map(\.slot), ["monthly"])
+        XCTAssertNil(stored[0].monthlyUnitsFirst, "the older build's first reading sent nothing kept")
+        XCTAssertEqual(stored[0].monthlyUnitsLast, .init(at: t + 120, currency: "USD", exponent: 2))
+    }
+
+    /// Two readings in one second that extend one run: the second clears the last end and leaves
+    /// the first, for the saved resets and the monthly units alike.
+    func testASameSecondExtensionClearsTheLastEndAndKeepsTheFirst() async throws {
+        let t = Int(base.timeIntervalSince1970)
+        try await write(reading(provenance: saved(3)), at: 0)
+        try await write(reading(), at: 0)
+        var stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored[0].savedResetsFirst, .init(at: t, count: 3, complete: false,
+                                                         nextExpiry: nil))
+        XCTAssertNil(stored[0].savedResetsLast)
+
+        try await write(claudeMonthly(units: .init(currency: "USD", exponent: 2)), at: 0)
+        try await write(claudeMonthly(units: nil), at: 0)
+        let claude = try await claudeRuns()
+        XCTAssertEqual(claude.count, 1)
+        XCTAssertEqual(claude[0].monthlyUnitsFirst?.at, t)
+        XCTAssertNil(claude[0].monthlyUnitsLast)
+        stored = try await runs()
+        XCTAssertEqual(stored.count, 1)
     }
 
     /// After a downgrade an older build extends the run by column name and moves `last_at`

@@ -288,22 +288,35 @@ public struct CodexRateLimits: Decodable, Sendable, Equatable {
             credits = (try? c.decodeIfPresent([Credit].self, forKey: .credits)) ?? nil
         }
 
+        /// The statuses the provider documents for a reset that is not available. Any other
+        /// status, `unknown` and a blank one included, cannot be classified.
+        static let notAvailableStatuses: Set<String> = ["redeeming", "redeemed"]
+
         /// The reading's saved resets, or nil without a usable count. Complete only when the list
-        /// holds exactly `availableCount` available entries, every entry's status was readable,
-        /// and each available one had a readable expiry or an explicit `null`.
+        /// holds exactly `availableCount` available entries, every other entry is a known
+        /// not-available one, and each available one had an explicit `null` or an expiry in
+        /// seconds within the range a run can hold. An odd list keeps the count alone.
         public var savedResets: SavedResets? {
             guard let count = availableCount, count >= 0 else { return nil }
-            guard let credits, credits.allSatisfy({ $0.status != nil }) else {
+            guard let credits, credits.allSatisfy({
+                $0.status == "available" || Self.notAvailableStatuses.contains($0.status ?? "")
+            }) else {
                 return SavedResets(count: count)
             }
             let available = credits.filter { $0.status == "available" }
-            guard available.count == count,
-                  available.allSatisfy({ $0.expiry != .unreadable }) else {
-                return SavedResets(count: count)
-            }
-            let expiries = available.compactMap { credit -> Int? in
-                if case .at(let seconds) = credit.expiry { return seconds }
-                return nil
+            guard available.count == count else { return SavedResets(count: count) }
+            var expiries: [Int] = []
+            for credit in available {
+                switch credit.expiry {
+                case .never: continue
+                case .unreadable: return SavedResets(count: count)
+                case .at(let seconds):
+                    // A value in milliseconds, or any time a run cannot hold, proves nothing.
+                    guard seconds >= 0, seconds <= ReadingRun.latestTime else {
+                        return SavedResets(count: count)
+                    }
+                    expiries.append(seconds)
+                }
             }
             return SavedResets(count: count, complete: true, nextExpiry: expiries.min())
         }

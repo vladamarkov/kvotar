@@ -19,13 +19,35 @@ final class PlanTableTests: XCTestCase {
 
     private var bundle: Bundle { Bundle(url: directory)! }
 
-    func testAMissingFileGivesNoTable() {
-        XCTAssertNil(PlanTable.load(bundle: bundle))
+    /// The lines `body` wrote to a private log file.
+    private func logged(_ body: () -> Void) throws -> [String] {
+        let basename = "plan-table-\(UUID().uuidString.prefix(8))"
+        let url = Logger.logFileURL(basename: basename)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        Logger.useLogFile(basename: basename)
+        defer { Logger.useLogFile(basename: ProductIdentity.logBasename) }
+        body()
+        let drained = expectation(description: "log write drained")
+        Logger.currentFileWriterForTesting.drainForTesting { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map(String.init)
     }
 
-    func testABrokenFileGivesNoTable() throws {
-        try Data("{\"version\": 1}".utf8).write(to: directory.appendingPathComponent("plans.json"))
-        XCTAssertNil(PlanTable.load(bundle: bundle))
+    func testAMissingFileGivesNoTableAndOneLine() throws {
+        let lines = try logged { XCTAssertNil(PlanTable.load(bundle: bundle)) }
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines.first?.contains("plans.json not found") == true, "\(lines)")
+    }
+
+    func testABrokenFileGivesNoTableAndOneLineWithoutItsText() throws {
+        let marker = "BROKEN-PLAN-MARKER"
+        try Data("{\"version\": \"\(marker)\"}".utf8)
+            .write(to: directory.appendingPathComponent("plans.json"))
+        let lines = try logged { XCTAssertNil(PlanTable.load(bundle: bundle)) }
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines.first?.contains("plans.json decode failed") == true, "\(lines)")
+        XCTAssertFalse(lines.joined().contains(marker), "the file's text reached the log")
     }
 
     func testAGoodFileLoads() throws {

@@ -93,6 +93,58 @@ final class CodexSavedResetsTests: XCTestCase {
         XCTAssertNotNil(try rpc(#""odd""#).rateLimits.rateLimits.primary)
     }
 
+    /// An odd entry makes the list prove nothing, also when it is not an available one: a status
+    /// that cannot be classified, or an expiry no run can hold (a value in milliseconds).
+    func testAnUnclassifiableStatusOrAnExpiryOutOfRangeLeavesTheCountAlone() throws {
+        let millis = """
+            {"availableCount": 2, "credits": [\(Self.credit(expiresAt: "1900100000")),
+                                              \(Self.credit(expiresAt: "1900200000000"))]}
+            """
+        XCTAssertEqual(try saved(millis), SavedResets(count: 2))
+        for status in ["", "unknown", "spent"] {
+            let body = """
+                {"availableCount": 1, "credits": [\(Self.credit()),
+                                                  \(Self.credit(status: status))]}
+                """
+            XCTAssertEqual(try saved(body), SavedResets(count: 1), "status '\(status)'")
+        }
+        let known = """
+            {"availableCount": 1, "credits": [\(Self.credit()),
+                                              \(Self.credit(status: "redeeming", expiresAt: "null"))]}
+            """
+        XCTAssertEqual(try saved(known)?.complete, true, "a known reset that is not available")
+    }
+
+    /// The same two lists through the run writer: the run keeps the count and no expiry.
+    func testTheRunKeepsTheCountAloneForAnOddList() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-saved-odd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SQLiteStore(path: dir.appendingPathComponent("kvotar.db").path)
+        let bodies = [
+            """
+            {"availableCount": 2, "credits": [\(Self.credit(expiresAt: "1900100000")),
+                                              \(Self.credit(expiresAt: "1900200000000"))]}
+            """,
+            """
+            {"availableCount": 1, "credits": [\(Self.credit()), \(Self.credit(status: ""))]}
+            """,
+        ]
+        for (i, body) in bodies.enumerated() {
+            let key = AccountKey(rawValue: "codex:odd-\(i)")
+            let snapshot = QuotaSnapshot(
+                tool: .codex, primaryUsedPct: 10, primaryResetsAt: nil, secondaryUsedPct: nil,
+                secondaryResetsAt: nil, rateLimitReached: false, accountKey: key,
+                provenance: ReadingProvenance(
+                    savedResets: try rpc(body).rateLimits.rateLimitResetCredits?.savedResets))
+            try await store.writePoll(snapshot: snapshot, now: Date(timeIntervalSince1970: 1_800_000_000))
+            let run = try await store.readReadingRuns(tool: .codex, account: key).first
+            XCTAssertEqual(run?.savedResetsFirst?.complete, false, "list \(i)")
+            XCTAssertNil(run?.savedResetsFirst?.nextExpiry, "list \(i)")
+        }
+    }
+
     // MARK: Through the adapter
 
     private func adapter(_ rpc: CodexRPCPolling, _ wham: CodexWhamClient) -> CodexAccountAdapter {
@@ -184,6 +236,41 @@ final class CodexSavedResetsTests: XCTestCase {
         let fromWeb = CodexAccountAdapter.mergeWhamSupplement(
             into: countless, usage: usage, headers: .empty, monthly: monthly, now: Date())
         XCTAssertEqual(fromWeb.provenance.savedResets, SavedResets(count: 5))
+    }
+
+    /// The monthly supplement of an owner-proven web reply with no usable monthly limit: nothing
+    /// else is merged, but its count is kept when the app-server sent none. Another owner's reply
+    /// gives nothing.
+    func testTheSupplementKeepsAProvenWebCountWithoutAMonthlyLimit() async throws {
+        let owned: (String) -> String = { json in
+            json.replacingOccurrences(
+                of: "{", with: """
+                {"userId": "user-fixture", "accountId": "acct-fixture",
+                 "workspaceRouting": {"chatgptAccountId": "acct-fixture"},
+                """, range: json.range(of: "{"))
+        }
+        let rpc = try rpcReply("account_read_healthy_enterprise",
+                               "ratelimits_null_window_enterprise", edit: owned)
+        XCTAssertNil(rpc.rateLimits.rateLimitResetCredits)
+        func snapshot(_ edit: @escaping (String) -> String) async throws -> QuotaSnapshot {
+            let wham = try whamReply("wham_monthly_limit_enterprise") { json in
+                edit(json.replacingOccurrences(of: "\"limit\": \"5000\"", with: "\"limit\": \"junk\""))
+            }
+            return try await CodexAccountAdapter(
+                rpc: ScriptedCodexRPC(rpc), wham: FakeWhamClient(result: .success(wham)),
+                auth: ScriptedCodexAuth(ScriptedCodexAuth.present(workspace: "acct-fixture")),
+                metadataReader: Self.noGoals).fetchQuotaSnapshot()
+        }
+        let same = try await snapshot { $0 }
+        XCTAssertNil(same.monthlyLimit, "nothing else was merged")
+        XCTAssertEqual(same.provenance.savedResets, SavedResets(count: 0))
+        XCTAssertNil(same.rateLimitResetCreditsCount, "the snapshot's own count is as before")
+
+        let other = try await snapshot {
+            $0.replacingOccurrences(of: "\"account_id\": \"acct-fixture\"",
+                                    with: "\"account_id\": \"acct-other\"")
+        }
+        XCTAssertNil(other.provenance.savedResets)
     }
 
     // MARK: Nothing descriptive is kept

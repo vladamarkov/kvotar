@@ -597,6 +597,11 @@ public actor CodexAccountAdapter: AccountAdapter {
                 snapshot.provenance.plans.append(
                     PlanReading(source: .codexWeb, readAt: result.receivedAt ?? Date(), word: plan))
             }
+            // So are its saved resets, when the app-server sent no count: the web count alone,
+            // also when nothing else is merged. The snapshot's own count field is left as it was.
+            if snapshot.provenance.savedResets == nil {
+                snapshot.provenance.savedResets = result.usage.rateLimitResetCredits?.savedResets
+            }
             guard let monthly = Self.monthlyLimit(from: result.usage.spendControl?.individualLimit) else {
                 return snapshot
             }

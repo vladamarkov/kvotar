@@ -15,14 +15,6 @@ final class ShippedPlanTableTests: XCTestCase {
         return try JSONDecoder().decode(PlanTable.self, from: try Data(contentsOf: file))
     }
 
-    private static let day: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-
     func testIdsAreUniqueAndEveryNeighbourIsARealRow() throws {
         let table = try shipped()
         let ids = table.plans.map(\.id)
@@ -38,12 +30,15 @@ final class ShippedPlanTableTests: XCTestCase {
                     XCTAssertNotEqual(id, row.id)
                 }
             }
-            // Neighbours agree both ways, except where a plan is never advised (`none`, as
-            // Free below Go).
+            // Neighbours agree both ways. The one exception: Go's smaller plan is `none`, as
+            // Free is never advised.
             if let larger = row.larger.planId {
                 let back = table.row(larger)?.smaller
-                XCTAssertTrue(back == .plan(row.id) || back == PlanTable.Neighbour.none,
-                              "\(row.id) ↔ \(larger)")
+                if row.id == "codex-free" {
+                    XCTAssertEqual(back, PlanTable.Neighbour.none, "Free is never advised")
+                } else {
+                    XCTAssertEqual(back, .plan(row.id), "\(row.id) ↔ \(larger)")
+                }
             }
         }
         for statement in table.largerLimits {
@@ -55,8 +50,9 @@ final class ShippedPlanTableTests: XCTestCase {
         }
     }
 
-    /// Only Max with Ultra, and the two Team seats, share their fields: the tier would tell them
-    /// apart, and no tier value is confirmed. Every other answer fits one row.
+    /// Only Max with Ultra, and the two Team seats, share an identical field set: the tier would
+    /// tell them apart, and no tier value is confirmed. This compares field sets as written; an
+    /// answer whose fields contradict each other is resolved by the plan on record, not here.
     func testOnlyTheTwoKnownPairsOverlap() throws {
         let table = try shipped()
         var pairs: Set<[String]> = []
@@ -76,21 +72,26 @@ final class ShippedPlanTableTests: XCTestCase {
 
     func testEverySourceHasAnAddressAndADateAndTheTableIsAtMost90DaysOld() throws {
         let table = try shipped()
-        let checked = try XCTUnwrap(Self.day.date(from: table.checked), table.checked)
-        XCTAssertLessThanOrEqual(Date().timeIntervalSince(checked), 90 * 86_400,
-                                 "the plan table was last read on \(table.checked): read the pages again")
+        func fresh(_ stamp: String, _ what: String) {
+            guard let age = PlanTable.ageInDays(of: stamp) else {
+                return XCTFail("\(what): '\(stamp)' is not a day")
+            }
+            XCTAssertTrue((0...PlanTable.stalenessLimitDays).contains(age),
+                          "\(what) read on \(stamp), \(age) days ago: read the pages again")
+        }
+        fresh(table.checked, "the plan table")
         var sources = table.plans.flatMap { $0.sources + [$0.credits.source].compactMap { $0 } }
         sources += table.largerLimits.map(\.source) + table.savedResets.map(\.source)
         for source in sources {
             XCTAssertTrue(source.url.hasPrefix("https://"), source.url)
             XCTAssertNotNil(URL(string: source.url), source.url)
-            XCTAssertNotNil(Self.day.date(from: source.readOn), source.readOn)
+            fresh(source.readOn, source.url)
             XCTAssertFalse(source.supports.isEmpty, source.url)
         }
         for row in table.plans {
             XCTAssertFalse(row.sources.isEmpty, "\(row.id) has no source")
             if let price = row.price {
-                XCTAssertNotNil(Self.day.date(from: price.from), row.id)
+                fresh(price.from, "\(row.id)'s price")
                 XCTAssertTrue(row.sources.contains { $0.supports.contains("price") },
                               "\(row.id) has a price and no page for it")
             }
@@ -161,5 +162,20 @@ final class ShippedPlanTableTests: XCTestCase {
         XCTAssertEqual(table.savedResets.map(\.plan), ["codex-plus"])
         XCTAssertEqual(table.savedResets.first?.limits, ["five_hour", "weekly"])
         XCTAssertFalse(table.savedResets.contains { $0.plan == "codex-business" })
+    }
+
+    /// Whole UTC days, 0 to 90: a stamp in the future fails, day 90 passes to its last second,
+    /// day 91 fails from its first.
+    func testTheAgeRuleCountsWholeUTCDays() throws {
+        let stamp = "2026-12-16"
+        func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+        XCTAssertEqual(PlanTable.ageInDays(of: stamp, asOf: at("2026-12-15T23:59:59Z")), -1)
+        XCTAssertEqual(PlanTable.ageInDays(of: stamp, asOf: at("2026-12-16T00:00:00Z")), 0)
+        XCTAssertEqual(PlanTable.ageInDays(of: stamp, asOf: at("2027-03-16T00:00:01Z")), 90)
+        XCTAssertEqual(PlanTable.ageInDays(of: stamp, asOf: at("2027-03-16T23:59:59Z")), 90)
+        XCTAssertEqual(PlanTable.ageInDays(of: stamp, asOf: at("2027-03-17T00:00:00Z")), 91)
+        for bad in ["2026-13-40", "2026-12", "16-12-2026x", "", "2026--16"] {
+            XCTAssertNil(PlanTable.ageInDays(of: bad), bad)
+        }
     }
 }

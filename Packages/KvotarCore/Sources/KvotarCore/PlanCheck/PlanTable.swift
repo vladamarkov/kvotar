@@ -179,6 +179,26 @@ public struct PlanTable: Sendable, Equatable, Decodable {
 
     public func row(_ id: String) -> Row? { plans.first { $0.id == id } }
 
+    /// How old the table may be, in whole UTC days, before its pages must be read again.
+    public static let stalenessLimitDays = 90
+
+    /// Whole UTC days from the `yyyy-MM-dd` stamp to `now`: negative for a stamp in the future,
+    /// nil for one that is not a real day. The same rule as the price table's `ageInDays`.
+    public static func ageInDays(of stamp: String, asOf now: Date = Date()) -> Int? {
+        let parts = stamp.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) }
+        guard parts.count == 3, let year = parts[0], let month = parts[1], let day = parts[2]
+        else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day))
+        else { return nil }
+        // A day that overflows ("2026-13-40") is normalised by the calendar: not a real day.
+        let echo = calendar.dateComponents([.year, .month, .day], from: date)
+        guard echo.year == year, echo.month == month, echo.day == day else { return nil }
+        let today = calendar.startOfDay(for: now)
+        return calendar.dateComponents([.day], from: date, to: today).day
+    }
+
     /// The bundled table, or nil when the file is missing or cannot be decoded: one log line,
     /// naming no value. Without it the plan check shows the provider's own plan word and no price.
     public static func load(bundle: Bundle = .main) -> PlanTable? {

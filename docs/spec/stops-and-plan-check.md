@@ -1012,6 +1012,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Two model readings in one second | `model_limit_series` keeps one, as before; the run keeps each change | Accepted |
 | A lost reading | A reading lost to a failed write that was the only one of a block, or the only clear one, changes the count | Accepted: a failure keeps the poll, and the next poll writes again |
 | An older build | Shows no Spend control block, and no block while its notifications were off; adds no runs | Accepted |
+| Old log lines name two saved-reset counts | Earlier releases, and an older build after a downgrade, logged `Banked reset used with early reset` with the count before and after; a diagnostics bundle copies the logs as they are | Accepted: two small counts, gone with the log's rotation. No filter over old logs |
 | An older build that extends a run in the same second | Its update leaves the saved resets and the monthly units as they were, and an end whose time still matches the run's last reading keeps the old count | Accepted: it needs a downgrade and a poll in the same second as this build's last |
 
 ## Code and tests
