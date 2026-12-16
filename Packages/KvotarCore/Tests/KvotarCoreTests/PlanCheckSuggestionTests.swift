@@ -61,7 +61,7 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
 
     func testTheDeveloperTable() async throws {
         let plus = plan("codex-plus")
-        let larger = PlanCheckResult.Option.larger(plan("codex-pro-100"), statedLarger: [], ifOnSeat: false)
+        let larger = PlanCheckResult.Option.larger(plan("codex-pro-100"), statedLarger: [], ifOn: nil)
 
         let weekly = account("dev-weekly")
         try await weeklyTwice(weekly, plan: "plus")
@@ -131,9 +131,73 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
                                       account: a, at: at), at: at)
             }
             let found = try await check(a)
-            let options = try compare(found).options
-            XCTAssertEqual(options.first == .otherModel("m1"), !otherFull, name)
+            // Another model, credits, a larger plan: only the options there are.
+            let larger = PlanCheckResult.Option.larger(plan("codex-pro-100"), statedLarger: [], ifOn: nil)
+            XCTAssertEqual(try compare(found).options,
+                           (otherFull ? [] : [.otherModel("m1")]) + [.credits, larger, .keep(plan("codex-plus"))],
+                           name)
         }
+    }
+
+    /// Blocked with no limit named, so no reset known: no waiting is offered.
+    func testNoWaitWithoutAKnownReset() async throws {
+        let a = account("signal-only")
+        try await history(to: end, account: a)
+        try await write(codex(five: L(20, end + 6 * hour), weekly: L(30, 66 * day), account: a,
+                              flag: true, signals: [.provider], balance: 0, at: end + hour),
+                        at: end + hour)
+        let found = try await check(a, asOf: end + hour + minute)
+        XCTAssertEqual(found.conclusion, .blocking)
+        XCTAssertNil(found.block?.returnsAt)
+        let larger = PlanCheckResult.Option.larger(plan("codex-pro-100"), statedLarger: [], ifOn: nil)
+        XCTAssertEqual(try compare(found).options, [.credits, larger, .keep(plan("codex-plus"))])
+    }
+
+    /// Max and Ultra can't be told apart: Ultra, unpriced, if on Max. A Team seat: Premium, if on
+    /// Standard. A company paying for an individual Plus: a larger plan or credits, no seat.
+    func testOptionsWhenTheRowsAreTwo() async throws {
+        func claudeTwice(_ a: AccountKey, credential: String?,
+                         profile: ((TimeInterval) -> PlanReading)? = nil) async throws {
+            var t: TimeInterval = 0
+            while t <= end {
+                try await write(claude(five: L(5, t + 5 * hour), weekly: L(10, weeklyReset(t)),
+                                       profile: profile?(t), credential: credential, account: a, at: t),
+                                at: t)
+                t += 4 * hour
+            }
+            for d in [deadline(week: 0), deadline(week: 2)] {
+                var r = d - 30 * minute
+                while r < d {
+                    try await write(claude(five: L(5, r + 5 * hour), weekly: L(100, d), profile: profile?(r),
+                                           credential: credential, account: a, at: r), at: r)
+                    r += 5 * minute
+                }
+            }
+        }
+        let max = account("max-or-ultra", .claude)
+        try await claudeTwice(max, credential: "max")
+        var found = try await check(max, tool: .claude)
+        XCTAssertEqual(found.conclusion.rule, 3)
+        XCTAssertEqual(try compare(found).options,
+                       [.larger(.init(rowID: "claude-ultra", price: nil, entered: nil), statedLarger: [],
+                                ifOn: "claude-max"),
+                        .credits, .keep(.init(rowID: nil, price: nil, entered: nil))])
+
+        let team = account("team-pair", .claude)
+        try await claudeTwice(team, credential: nil, profile: { t in
+            self.profile(pro: false, max: false, organizationType: "claude_team", readAt: t)
+        })
+        found = try await check(team, tool: .claude)
+        XCTAssertEqual(found.conclusion.rule, 3)
+        XCTAssertEqual(found.action, .request(.init(
+            asks: [.largerSeat(rowID: "claude-team-premium", ifOnRowID: "claude-team-standard")],
+            amount: nil, noAmount: nil, assumedAlone: false)))
+
+        let plus = account("company-plus")
+        try await weeklyTwice(plus, plan: "plus")
+        found = try await check(plus, payer: .company)
+        XCTAssertEqual(found.action, .request(.init(asks: [.compareLargerPlanWithCredits], amount: nil,
+                                                    noAmount: nil, assumedAlone: false)))
     }
 
     /// A provider's dated statement for exactly this pair and limit names it; credit spend above
@@ -155,7 +219,7 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
         let comparison = try compare(found)
         XCTAssertEqual(comparison.options,
-                       [.larger(plan("claude-max"), statedLarger: ["weekly"], ifOnSeat: false), .credits,
+                       [.larger(plan("claude-max"), statedLarger: ["weekly"], ifOn: nil), .credits,
                         .keep(plan("claude-pro"))])
         XCTAssertEqual(comparison.spend, .init(amount: 90, currency: "USD", difference: 80,
                                                largerRowID: "claude-max"))
@@ -222,7 +286,7 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         let found = try await check(payer: .developer)
         XCTAssertEqual(found.payer, .init(value: .developer, told: true))
         XCTAssertEqual(try compare(found).options,
-                       [.larger(plan("codex-business-premium"), statedLarger: [], ifOnSeat: true),
+                       [.larger(plan("codex-business-premium"), statedLarger: [], ifOn: "codex-business"),
                         .keep(.init(rowID: "codex-business", price: nil, entered: nil))])
     }
 
@@ -333,8 +397,9 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         found = try await check(weekly, tool: .claude, asOf: asOf)
         // The Claude week still open ran out too, so it takes a place among the four.
         XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 3, ranOutWeeks: 3))
-        XCTAssertEqual(found.action, .request(.init(asks: [.compareLargerPlanWithCredits, .creditLimit],
-                                                    amount: nil, noAmount: nil, assumedAlone: false)))
+        XCTAssertEqual(found.action, .request(.init(
+            asks: [.largerSeat(rowID: "claude-team-premium", ifOnRowID: "claude-team-standard"), .creditLimit],
+            amount: nil, noAmount: nil, assumedAlone: false)))
     }
 
     // MARK: Answers

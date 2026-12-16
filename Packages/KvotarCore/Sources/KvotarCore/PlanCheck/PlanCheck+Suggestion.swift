@@ -19,15 +19,15 @@ extension PlanCheckResult {
         /// Always in a comparison.
         case keep(PlanChoice)
         /// `statedLarger`: the limits a provider's dated statement says are larger, for exactly
-        /// this pair; empty gives the general wording. `ifOnSeat`: offered only once the person
-        /// says which seat they hold.
-        case larger(PlanChoice, statedLarger: [String], ifOnSeat: Bool)
+        /// this pair; empty gives the general wording. `ifOn`: larger only if the person is on
+        /// that row (Max of Max and Ultra, Standard of a Team seat), and then without a price.
+        case larger(PlanChoice, statedLarger: [String], ifOn: String?)
         /// Nil difference: a price was entered, so none is calculated.
         case smaller(PlanChoice, difference: Decimal?)
         case credits
         case otherModel(String)
-        /// Nil: the reset is not known.
-        case waitForReset(at: Int?)
+        /// Only with a known reset.
+        case waitForReset(at: Int)
     }
 
     /// This month's spend on usage credits beside the price difference to the larger plan. Nil
@@ -132,15 +132,25 @@ extension PlanCheck {
             .init(rowID: record.row?.id, price: record.price, entered: entered)
         }
 
-        /// The next larger plan all fitting rows agree on.
-        var larger: PlanTable.Row? {
+        /// The next larger plan: the one all fitting rows agree on, with its list price; on a row
+        /// that is larger only once the seat is known, if the person is on it. Where the rows
+        /// disagree and exactly one names a larger plan that is itself among them (Max of Max and
+        /// Ultra, Standard of a Team seat), that plan, if the person is on that row, unpriced.
+        var larger: (row: PlanTable.Row, ifOn: String?, priced: Bool)? {
             guard let table, !record.rows.isEmpty else { return nil }
             let ids = Set(record.rows.map(\.larger.planId))
-            guard ids.count == 1, let id = ids.first ?? nil else { return nil }
-            return table.row(id)
+            if ids.count == 1, let id = ids.first ?? nil, let row = table.row(id) {
+                let ifOn = record.rows.contains(where: \.largerIfSeatConfirmed) ? record.row?.id : nil
+                return (row, ifOn, true)
+            }
+            let naming = record.rows.filter { $0.larger.planId != nil }
+            guard naming.count == 1, let from = naming.first, let id = from.larger.planId,
+                  record.rows.contains(where: { $0.id == id }), let row = table.row(id) else { return nil }
+            return (row, from.id, false)
         }
 
-        var largerIfSeatConfirmed: Bool { record.rows.contains(where: \.largerIfSeatConfirmed) }
+        /// The plan is a company's seat, as its rows say, whoever the developer says pays.
+        var isSeat: Bool { !record.rows.isEmpty && record.rows.allSatisfy { $0.payer == .company } }
 
         /// A plan row says credits can be bought, or a reading of this account shows a balance or
         /// a personal credit meter.
@@ -155,13 +165,14 @@ extension PlanCheck {
             var stated: [String] = []
             if let table, let from = record.row?.id, let limit {
                 stated = table.largerLimits
-                    .filter { $0.from == from && $0.to == larger.id && $0.limits.contains(limit) }
+                    .filter { $0.from == from && $0.to == larger.row.id && $0.limits.contains(limit) }
                     .isEmpty ? [] : [limit]
             }
             // A plan named by its row carries its list price; the tier only picks the account's
             // own row.
-            return .larger(.init(rowID: larger.id, price: larger.price, entered: nil), statedLarger: stated,
-                           ifOnSeat: largerIfSeatConfirmed)
+            return .larger(.init(rowID: larger.row.id, price: larger.priced ? larger.row.price : nil,
+                                 entered: nil),
+                           statedLarger: stated, ifOn: larger.ifOn)
         }
 
         // MARK: The table
@@ -207,10 +218,10 @@ extension PlanCheck {
             .init(asks: asks, amount: amount, noAmount: noAmount, assumedAlone: monthly && !shared)
         }
 
+        /// A larger seat where the plan is a seat with a larger one; otherwise a larger plan or
+        /// credits.
         func weeklyAsk() -> PlanCheckResult.Ask {
-            if let larger, payer == .company {
-                return .largerSeat(rowID: larger.id, ifOnRowID: largerIfSeatConfirmed ? record.row?.id : nil)
-            }
+            if let larger, isSeat { return .largerSeat(rowID: larger.row.id, ifOnRowID: larger.ifOn) }
             return .compareLargerPlanWithCredits
         }
 
@@ -278,10 +289,11 @@ extension PlanCheck {
                 options = [credits, largerOption(for: "five_hour")]
                 spend = creditSpend()
             case .modelKeepsRunningOut(let model, _):
-                options = [otherLimitsHadRoom == true ? .otherModel(model) : nil,
-                           largerOption(for: nil), credits]
+                options = [otherLimitsHadRoom == true ? .otherModel(model) : nil, credits,
+                           largerOption(for: nil)]
             case .blocking:
-                options = [credits, largerOption(for: nil), .waitForReset(at: block?.returnsAt)]
+                options = [credits, largerOption(for: nil),
+                           block?.returnsAt.map { .waitForReset(at: $0) }]
             case .tightForYou:
                 options = [largerOption(for: nil), credits]
                 ranked = false
@@ -303,17 +315,17 @@ extension PlanCheck {
         /// This month's spend above the price difference to the larger plan, both prices known and
         /// in the spend's currency. With an entered price, the spend stands beside the list price.
         func creditSpend() -> PlanCheckResult.Spend? {
-            guard let figure = monthly.creditsThisMonth, let larger,
-                  let largerPrice = larger.price, largerPrice.currency == figure.currency,
+            guard let figure = monthly.creditsThisMonth, let larger, larger.priced,
+                  let largerPrice = larger.row.price, largerPrice.currency == figure.currency,
                   let big = largerPrice.value else { return nil }
             if entered != nil {
                 return .init(amount: figure.amount, currency: figure.currency, difference: nil,
-                             largerRowID: larger.id)
+                             largerRowID: larger.row.id)
             }
             guard let price = record.price, price.currency == figure.currency, let mine = price.value,
                   figure.amount > big - mine else { return nil }
             return .init(amount: figure.amount, currency: figure.currency, difference: big - mine,
-                         largerRowID: larger.id)
+                         largerRowID: larger.row.id)
         }
 
         /// `Never` removes the action, except under rule 11; `Not now` sets it aside.
