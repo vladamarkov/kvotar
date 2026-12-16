@@ -184,30 +184,16 @@ public enum DiagnosticsBundle {
             .write(to: root.appendingPathComponent(whatLookedWrongName))
 
         // 5. Zip. `--keepParent` so the archive expands into one folder, not loose files. Zipped
-        //    beside the staging folder, then moved to a name of its own: a file already saved is
-        //    the user's and is never replaced (an ordinary and an extended save in one minute
-        //    share the stamp), so a taken name gets `-2`, `-3` and so on. The move refuses an
-        //    existing file, so two saves at once cannot take one name either.
+        //    beside the staging folder, then published under a name of its own: a file already
+        //    saved is the user's and is never replaced (an ordinary and an extended save in one
+        //    minute share the stamp), so a taken name gets `-2`, `-3` and so on (`publish`).
         let zipped = staging.appendingPathComponent("\(name).zip")
         let status = await ProcessRun.run(
             "/usr/bin/ditto",
             arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", root.path, zipped.path],
             timeout: 30)
         guard status == 0 else { throw BundleError.zipFailed(status: status ?? -1) }
-        try? fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-        var archive = destinationDirectory.appendingPathComponent("\(name).zip")
-        var attempt = 1
-        while true {
-            do {
-                try fm.moveItem(at: zipped, to: archive)
-                break
-            } catch where fm.fileExists(atPath: archive.path) && attempt < 1_000 {
-                attempt += 1
-                archive = destinationDirectory.appendingPathComponent("\(name)-\(attempt).zip")
-            } catch where fm.fileExists(atPath: archive.path) {
-                throw BundleError.noFreeName
-            }
-        }
+        let archive = try publish(zipped, named: name, in: destinationDirectory)
 
         let size = (try? fm.attributesOfItem(atPath: archive.path)[.size] as? Int) ?? nil
         Logger.info("Diagnostics bundle written", component: .appLifecycle,
@@ -218,6 +204,27 @@ public enum DiagnosticsBundle {
     }
 
     // MARK: - Pieces
+
+    /// Moves a finished archive to `<name>.zip` in `directory`, or `<name>-2.zip` and on where
+    /// that name is taken. Never replaces a file, also when two saves publish at once: the archive
+    /// is first copied beside the target under a hidden name of its own, then renamed with
+    /// `RENAME_EXCL`, which fails on a taken name instead of replacing it.
+    static func publish(_ file: URL, named name: String, in directory: URL) throws -> URL {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let hidden = directory.appendingPathComponent(".\(name)-\(UUID().uuidString).partial")
+        try fm.copyItem(at: file, to: hidden)
+        defer { try? fm.removeItem(at: hidden) }
+        for attempt in 1..<1_000 {
+            let archive = directory.appendingPathComponent(attempt == 1 ? "\(name).zip" : "\(name)-\(attempt).zip")
+            if renamex_np(hidden.path, archive.path, UInt32(RENAME_EXCL)) == 0 { return archive }
+            guard errno == EEXIST else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: archive.path,
+                                 NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)])
+            }
+        }
+        throw BundleError.noFreeName
+    }
 
     static let whatLookedWrongName = "WHAT_LOOKED_WRONG.txt"
 

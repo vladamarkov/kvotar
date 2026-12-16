@@ -62,6 +62,34 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertTrue(second.contains("kvotar.db"))
     }
 
+    /// Many saves publishing one name at the same moment: each keeps a file of its own, with its
+    /// own contents. None replaces another.
+    func testSavesAtOnceNeverReplaceEachOther() async throws {
+        let count = 24
+        let sources = try (0..<count).map { i -> URL in
+            let folder = scratch.appendingPathComponent("stage-\(i)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("kvotar-diagnostics.zip")
+            try Data("archive \(i)".utf8).write(to: file)
+            return file
+        }
+        let directory = destination!
+        let published = try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+            for (i, source) in sources.enumerated() {
+                group.addTask {
+                    (i, try DiagnosticsBundle.publish(source, named: "kvotar-diagnostics", in: directory))
+                }
+            }
+            return try await group.reduce(into: [Int: URL]()) { $0[$1.0] = $1.1 }
+        }
+        XCTAssertEqual(Set(published.values).count, count, "each save has a name of its own")
+        for (i, url) in published {
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "archive \(i)", url.lastPathComponent)
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(names.filter { $0.hasSuffix(".zip") }.count, count, names.sorted().description)
+    }
+
     func testAuthorizedArchiveAddsOnlySafetyFilteredExtendedPayloads() async throws {
         DiagnosticsCapture.setEnabled(true)
         let archive = try await buildBundle(capture: true)
