@@ -170,6 +170,23 @@ final class PlanOnRecordTests: PlanCheckTestCase {
         XCTAssertEqual(found.countingStart, time(day))
     }
 
+    /// Two names of one catch-all row in one hour are two plans at once: the hour is disputed,
+    /// whichever source names which.
+    func testTwoNamesInOneHourDisputeIt() async throws {
+        for (k, (first, second)) in [("business", "enterprise"), ("enterprise", "business")].enumerated() {
+            let a = AccountKey(rawValue: "codex:synthetic-two-names-\(k)")
+            try await write(codex(five: L(10, 5 * hour), plan: "enterprise", account: a, at: 0), at: 0)
+            let other = PlanReading(source: .codexRateLimits, readAt: base + day, word: second)
+            try await write(codex(five: L(10, day + 5 * hour), plan: first, otherPlans: [other],
+                                  account: a, at: day), at: day)
+            let found = PlanOnRecord.read(runs: try await runs(.codex, a), tool: .codex, table: table,
+                                          asOf: date(day + hour))
+            XCTAssertTrue(found.isDisputed(time(day)), "\(first), \(second)")
+            XCTAssertEqual(found.name, "enterprise")
+            XCTAssertFalse(found.counts(time(day)))
+        }
+    }
+
     // MARK: Changes
 
     func testTheAppServerThenTheWebOnlyChangeNothing() async throws {

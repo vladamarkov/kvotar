@@ -220,7 +220,8 @@ public struct PlanOnRecord: Sendable, Equatable {
         answers.sort { ($0.at, $0.source) < ($1.at, $1.source) }
         let votes = answers.map { vote(source: $0.source, fields: $0.fields, tool: tool, table: table) }
 
-        // Each hour read together: the rows its answers share, less what a false flag rules out.
+        // Each hour read together: the rows its answers share, less what a false flag rules out;
+        // disputed where they share none, or name two plans.
         var byHour: [Int: [Vote]] = [:]
         for (answer, v) in zip(answers, votes) { byHour[hour(answer.at), default: []].append(v) }
         var disputed = Set<Int>()
@@ -229,6 +230,9 @@ public struct PlanOnRecord: Sendable, Equatable {
             if hourVotes.contains(where: \.contradictory) { disputed.insert(h); continue }
             let named = hourVotes.compactMap(\.rows)
             guard let first = named.first else { continue }
+            // Two names for rows are two plans, also where one row holds both.
+            let names = Set(hourVotes.filter { $0.rows != nil }.compactMap(\.name))
+            if names.count > 1 { disputed.insert(h); continue }
             let excluded = hourVotes.reduce(into: Set<String>()) { $0.formUnion($1.excluded) }
             let shared = named.dropFirst().reduce(first) { $0.intersection($1) }.subtracting(excluded)
             if shared.isEmpty { disputed.insert(h) } else { hourRows[h] = shared }
