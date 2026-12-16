@@ -478,6 +478,33 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(weekly.runOuts.count, 2)
     }
 
+    /// The weekly samples are read through `weekly_series`' primary key, with no sort, for one
+    /// account and for an adopter whose filter adds the rows naming none (never a sample's).
+    func testWeeklySamplesUseThePrimaryKey() async throws {
+        let filters = [
+            SQLiteStore.HistoryOwner(live: claudeKey, includesRowsWithNoAccount: false).filter,
+            SQLiteStore.HistoryOwner(live: claudeKey, includesRowsWithNoAccount: true).filter,
+        ]
+        for filter in filters {
+            let (sql, arguments) = try XCTUnwrap(SQLiteStore.weeklySamplesQuery(
+                tool: .claude, since: Date(timeIntervalSince1970: 0),
+                until: Date(timeIntervalSince1970: 3_600), filter: filter))
+            let values = arguments.map { $0?.databaseValue ?? .null }
+            let plan = try await store.withPool { pool in
+                try pool.read { db in
+                    try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql, arguments: StatementArguments(values))
+                        .map { $0["detail"] as String? ?? "" }.joined(separator: " | ")
+                }
+            }
+            XCTAssertTrue(plan.contains("PRIMARY KEY (tool=? AND account_key=? AND polled_at>? AND polled_at<?)"),
+                          "\(filter.keys ?? []): \(plan)")
+            XCTAssertFalse(plan.contains("TEMP B-TREE"), "\(filter.keys ?? []): \(plan)")
+        }
+        XCTAssertNil(SQLiteStore.weeklySamplesQuery(tool: .claude, since: Date(), until: Date(),
+                                                    filter: .exact(.some(nil))),
+                     "rows naming no account hold no sample")
+    }
+
     /// A second both tables hold, for two accounts History reads together: the `quota_series`
     /// row is the one read, once.
     func testASecondInBothTablesIsReadOnce() async throws {
