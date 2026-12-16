@@ -63,10 +63,8 @@ final class PlanCheckWindowControllerTests: XCTestCase {
     /// Codex, which says it has no readings yet, and stays on Codex when the reading comes.
     func testATabWithoutAReadingOpensItsTool() async throws {
         let claude = AccountKey(rawValue: "claude:synthetic-window")
-        let tools = PlanCheckWindowController.tools(live: [.claude: claude], detected: [.claude, .codex])
+        let tools = PlanCheckWindowController.tools(detected: [.claude, .codex])
         XCTAssertEqual(tools, [.claude, .codex], "the popover's tabs")
-        XCTAssertEqual(PlanCheckWindowController.tools(live: [.claude: claude], detected: [.claude]), [.claude])
-        XCTAssertEqual(PlanCheckWindowController.tools(live: [.claude: claude], detected: []), [.claude])
 
         let script = LoadScript(.noReadings)
         let vm = PlanCheckViewModel(tools: [.claude], load: { _, _ in try await script.load() },
@@ -87,6 +85,25 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         let after = await script.count
         XCTAssertEqual(after, before + 1, "its first reading is read")
         XCTAssertEqual(vm.selected, .codex, "and the window stays on it")
+        controller.windowForTesting?.close()
+    }
+
+    /// Claude's account is still kept, but the popover now shows Codex alone: the window offers
+    /// Codex alone, with no switch, and a Claude panel that was shown gives way to Codex.
+    func testATabThePopoverDroppedIsNotOffered() async throws {
+        XCTAssertEqual(PlanCheckWindowController.tools(detected: [.codex]), [.codex])
+        XCTAssertEqual(PlanCheckWindowController.tools(detected: []), [], "the welcome: nothing")
+        let (controller, _, _) = make()
+        controller.show(tool: .claude)
+        await settle()
+        XCTAssertEqual(controller.viewModel.selected, .claude)
+        XCTAssertTrue(controller.viewModel.showsToolSwitch)
+
+        controller.viewModel.setTools(PlanCheckWindowController.tools(detected: [.codex]))
+        await settle()
+        XCTAssertFalse(controller.viewModel.showsToolSwitch, "no switch")
+        XCTAssertEqual(controller.viewModel.selected, .codex, "Claude's panel gives way")
+        XCTAssertEqual(controller.viewModel.tools, [.codex])
         controller.windowForTesting?.close()
     }
 

@@ -1213,8 +1213,7 @@ extension AppDelegate {
         // measured 0.23 s in a release build, over the 100 ms line: reads after poll writes wait
         // for one a minute for each tool, the last one always made.
         let viewModel = PlanCheckViewModel(
-            tools: PlanCheckWindowController.tools(live: coordinator.liveAccount,
-                                                   detected: self.viewModel.detectedTools),
+            tools: PlanCheckWindowController.tools(detected: self.viewModel.detectedTools),
             load: { tool, account in
                 guard let reader, let store else { throw PlanCheckUnavailable() }
                 return try await Task.detached(priority: .utility) {
@@ -1239,19 +1238,15 @@ extension AppDelegate {
         self.viewModel.onClosePlanCheckLine = { [weak viewModel] tool in
             Task { await viewModel?.closeLine(tool) }
         }
-        for tool in viewModel.tools { viewModel.accountChanged(tool, to: coordinator.liveAccount[tool]) }
-        coordinator.onPlanCheckAccountChanged = { [weak self, weak refresher, weak viewModel, weak coordinator] tool, account in
-            guard let self, let coordinator else { return }
-            viewModel?.setTools(PlanCheckWindowController.tools(
-                live: coordinator.liveAccount.merging(account.map { [tool: $0] } ?? [:]) { $1 },
-                detected: self.viewModel.detectedTools))
+        // Every tool's account, offered or not: a tab that comes back already has it.
+        for tool in Tool.allCases { viewModel.accountChanged(tool, to: coordinator.liveAccount[tool]) }
+        coordinator.onPlanCheckAccountChanged = { [weak refresher] tool, account in
             refresher?.accountChanged(tool, to: account)
         }
         // A tab that appears or goes in the popover does the same in the window.
         planCheckToolsWatch = self.viewModel.$detectedTools.dropFirst()
-            .sink { [weak viewModel, weak coordinator] detected in
-                guard let coordinator else { return }
-                viewModel?.setTools(PlanCheckWindowController.tools(live: coordinator.liveAccount, detected: detected))
+            .sink { [weak viewModel] detected in
+                viewModel?.setTools(PlanCheckWindowController.tools(detected: detected))
             }
         coordinator.onPlanCheckRunWritten = { [weak refresher] tool in refresher?.runWritten(tool) }
         coordinator.onPlanCheckPastReadings = { [weak refresher] tool in refresher?.choicesChanged(tool) }
