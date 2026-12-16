@@ -102,6 +102,41 @@ final class DiagnosticsBundleTests: XCTestCase {
         }
     }
 
+    /// What the developer told the plan check (an answer, who pays, a price) travels in the
+    /// extended copy of the database, and only there: no other file of either bundle names it.
+    func testThePlanCheckChoicesTravelInTheExtendedCopyOnly() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let account = AccountKey(rawValue: "codex:synthetic-choices")
+        let at = Int(now.timeIntervalSince1970)
+        try await store.writePlanCheckState(.init(
+            answer: .init(.often, at: at), payer: .init(.company, at: at),
+            enteredPrice: .init(amount: "17.5", currency: "USD", rows: ["codex-plus"], at: at)),
+            tool: .codex, account: account)
+
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await unzip(try await buildBundle(capture: true))
+        let copy = try DatabaseQueue(path: extended.appendingPathComponent("kvotar.db").path)
+        let value = try await copy.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?",
+                                arguments: [SQLiteStore.planCheckKey(tool: .codex, account: account)])
+        }
+        XCTAssertEqual(try PlanCheckState.decoded(try XCTUnwrap(value)).answer?.value, .often)
+        for path in relativePaths(under: extended) where !path.hasSuffix(".db") {
+            let text = (try? String(contentsOf: extended.appendingPathComponent(path), encoding: .utf8)) ?? ""
+            XCTAssertFalse(text.contains("17.5"), path)
+            XCTAssertFalse(text.contains("\"often\""), path)
+        }
+
+        let ordinary = try await unzip(try await buildBundle(capture: false))
+        for path in relativePaths(under: ordinary) {
+            XCTAssertFalse(path.hasSuffix(".db"), path)
+            let text = (try? String(contentsOf: ordinary.appendingPathComponent(path), encoding: .utf8)) ?? ""
+            XCTAssertFalse(text.contains("17.5"), path)
+            XCTAssertFalse(text.contains("plan_check."), path)
+            XCTAssertFalse(text.contains("codex:synthetic-choices"), path)
+        }
+    }
+
     /// The past limit readings travel in the extended copy of the database, and only there.
     func testThePastReadingsTravelInTheExtendedCopyOnly() async throws {
         let store = try SQLiteStore(path: dbPath)
