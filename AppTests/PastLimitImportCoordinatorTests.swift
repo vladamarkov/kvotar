@@ -363,12 +363,15 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
         let third = Task { await coordinator.runCodexPastLimitImport() }
         await fulfillment(of: [reached], timeout: 10)
         let store = store!
+        let written = HeldOnce()
+        // The quit's own two seconds: the event is written by the time it returns.
         QuitEventWrite.run(cancelImports: { coordinator.cancelPastLimitImports() },
                            write: {
                                release.signal()
                                try? await store.writeLifecycleEvent(.quit, appVersion: "test")
-                           },
-                           timeout: 10)
+                               _ = written.take()
+                           })
+        XCTAssertTrue(written.wasTaken, "the quit event was written before the quit returned")
         await third.value
         coordinator.stop()
 
@@ -398,6 +401,7 @@ final class PastLimitImportCoordinatorTests: XCTestCase {
     private final class HeldOnce: @unchecked Sendable {
         private let lock = NSLock()
         private var used = false
+        var wasTaken: Bool { lock.withLock { used } }
         func take() -> Bool {
             lock.withLock {
                 defer { used = true }

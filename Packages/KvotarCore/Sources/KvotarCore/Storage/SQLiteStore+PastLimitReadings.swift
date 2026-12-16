@@ -120,6 +120,17 @@ extension SQLiteStore {
         }
     }
 
+    /// How many candidates or rows an import handles between two cancellation checks: often
+    /// enough that a quit during a large import is seen well inside the quit's two seconds.
+    static let pastLimitsCancelCheckEvery = 1_000
+
+    /// Throws when cancelled, checked at every `pastLimitsCancelCheckEvery`-th index after the
+    /// first.
+    private static func checkEvery(_ index: Int, _ isCancelled: () -> Bool) throws {
+        guard index > 0, index % pastLimitsCancelCheckEvery == 0 else { return }
+        guard !isCancelled() else { throw ImportCancelled() }
+    }
+
     /// The stored start is not a number.
     public struct PastLimitStartUnreadable: Error {}
 
@@ -129,7 +140,8 @@ extension SQLiteStore {
     /// out, save the counts and return for another try; otherwise give each reading its owner,
     /// keep the readings inside the range and older than their owner's first own record, collapse
     /// exact repeats, write the rows in order, the done mark, and clear the counts. Cancellation
-    /// is checked again just before either outcome commits. Any failure writes nothing, and logs
+    /// is checked every thousand candidates and rows, around the sort, and again just before
+    /// either outcome commits. Any failure writes nothing, and logs
     /// a fixed kind.
     public func importPastLimitReadings(
         _ batch: PastLimitImport,
@@ -180,7 +192,8 @@ extension SQLiteStore {
                     let cutoffs = try Self.pastLimitCutoffs(db, tool: tool)
                     let lower = batch.start - Self.pastLimitsReach
                     var kept = Set<PastLimitReading>()
-                    for candidate in batch.candidates {
+                    for (index, candidate) in batch.candidates.enumerated() {
+                        try Self.checkEvery(index, isCancelled)
                         var reading = candidate.reading
                         reading.tool = tool
                         reading.source = batch.source
@@ -193,8 +206,11 @@ extension SQLiteStore {
                            reading.readAt >= cutoff { continue }
                         kept.insert(reading)
                     }
+                    guard !isCancelled() else { throw ImportCancelled() }
                     let rows = kept.sorted()
-                    for row in rows {
+                    guard !isCancelled() else { throw ImportCancelled() }
+                    for (index, row) in rows.enumerated() {
+                        try Self.checkEvery(index, isCancelled)
                         try db.execute(sql: """
                             INSERT INTO past_limit_readings
                                 (tool, source, account_key, read_at, limit_key, limit_name, slot,

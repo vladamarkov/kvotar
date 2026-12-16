@@ -214,6 +214,30 @@ final class PastLimitImportTests: XCTestCase {
         XCTAssertNil(counted)
     }
 
+    /// A large import checks for a quit as it goes — every thousand candidates and rows, and
+    /// around the sort — not only on entry and before commit, so a quit is seen within the
+    /// quit's two seconds; one seen part way writes nothing.
+    func testALargeImportChecksForAQuitAsItGoes() async throws {
+        final class Calls: @unchecked Sendable {
+            private let lock = NSLock(); private var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+            var total: Int { lock.withLock { count } }
+        }
+        let batch = (0..<5_000).map { candidate(reading(start - 600 - $0 * 60), header: alice) }
+        let partWay = Calls()
+        let cancelled = try await importing(batch, isCancelled: { partWay.next() >= 3 })
+        XCTAssertEqual(cancelled, .cancelled, "seen at the third check, among the candidates")
+        XCTAssertEqual(partWay.total, 3, "and nothing checked after it")
+        let rows = try await allRows().count
+        XCTAssertEqual(rows, 0)
+
+        let counted = Calls()
+        let written = try await importing(batch, isCancelled: { _ = counted.next(); return false })
+        XCTAssertEqual(written, .written(rows: 5_000))
+        // On entry, at candidates 1000…4000, around the sort, at rows 1000…4000, before commit.
+        XCTAssertEqual(counted.total, 12)
+    }
+
     /// The start is stored once and kept for every later call; once done there is none.
     func testTheStartIsStoredOnce() async throws {
         let first = try await store.pastLimitStart(source: .codexLog, now: start)
