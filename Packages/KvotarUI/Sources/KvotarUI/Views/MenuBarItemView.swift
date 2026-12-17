@@ -175,7 +175,11 @@ struct MenuBarLayers: View {
             case .nothingDetected:
                 undetectedMark
             case .tools(let lines):
-                if headlineWidth != nil,
+                if render.drawsGauges {
+                    // The gauge styles (`MenuBarStyle`): one gauge per tool, in every phase. The
+                    // gauge never cycles like the monthly reminder; its word holds instead.
+                    MenuBarGaugeRows(lines: lines, style: render.style, motion: motion)
+                } else if headlineWidth != nil,
                    let focus = lines.firstIndex(where: { $0.reminderIndex != nil }) {
                     // **Variant D** (REV-98 §2.4 — STEP_203). For its five seconds the item is
                     // one vertically-centred line naming the limit and what is left of it, at up

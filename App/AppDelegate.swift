@@ -255,6 +255,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     viewModel.setMenuBarDisplayMode(mode)
                 }
             }
+            // `menu_bar_style`: absent/unknown reads as `.classic`, today's text.
+            Task {
+                let raw = try? await store.readSetting(key: MenuBarStyle.settingsKey)
+                if let style = raw.flatMap(MenuBarStyle.init(rawValue:)), style != .classic {
+                    viewModel.setMenuBarStyle(style)
+                }
+            }
             // §17.1 `onboarding_completed` (REV-79 / D-100 — STEP_143): absent ⇒ the first-run
             // window opens on the first launch that finds a tool. Read before the first poll can
             // land — the coordinator starts last in this method.
@@ -399,6 +406,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             Logger.info("Menu bar display mode changed", component: .appLifecycle,
                         metadata: ["mode": mode.rawValue])
+        }
+        menuBarController.onSelectStyle = { [weak self] style in
+            guard let self else { return }
+            self.viewModel.setMenuBarStyle(style)
+            if let store {
+                Task {
+                    try? await store.writeSetting(key: MenuBarStyle.settingsKey,
+                                                  value: style.rawValue)
+                }
+            }
+            Logger.info("Menu bar style changed", component: .appLifecycle,
+                        metadata: ["style": style.rawValue])
         }
 
         // Launch-at-login toggle (STEP_30, right-click menu). `SMAppService` owns the registration

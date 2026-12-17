@@ -386,7 +386,7 @@ The keys in use, by owner:
 | `onboarding_completed` | [First-run window](first-run-window.md) |
 | `notification_<group>_enabled` (`at_risk`, `fast_burn`, `over_quota`, `window_reset`), `notification_project_name_enabled` | [First-run window](first-run-window.md); [notifications](notifications.md) |
 | `block_episode.<tool>`, `nearly_spent.<tool>.<limit>`, `ladder.<tool>.<limit>`, `prereset_seen.<tool>`; each `.<account key>` | [notifications](notifications.md) |
-| `menu_bar_display_mode`, `reminder_episode.<tool>.<limit>` (`.<account key>`) | [menu bar](menu-bar.md) |
+| `menu_bar_display_mode`, `menu_bar_style`, `reminder_episode.<tool>.<limit>` (`.<account key>`) | [menu bar](menu-bar.md) |
 | `last_open_snapshot_<tool>` (`.<account key>`) | [explanations](explanations.md) |
 | `monthly_attrib_accum_<tool>` (`.<account key>`) | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | `usage_breakdown_products_enabled`: absent is on, `false` is off, any other value is on; one value for the whole app | [usage breakdown](usage-breakdown.md#the-off-switch) |

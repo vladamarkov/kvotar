@@ -53,22 +53,45 @@ public enum DisplayFormatter {
     // MARK: Menu bar (Baseline §14, §14.1 v5.4; UI Spec §1.0–§1.5)
 
     /// Pre-first-poll loading slot for a tool: `CL …` / `CX …`, grey dot (Baseline §13.3).
-    /// Gauge bar renders as an empty track.
+    /// The gauge styles draw it as a dashed outline with `…`.
     public static func loadingMenuBar(_ tool: Tool) -> ToolMenuBarDisplay {
         ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: .grey, percentText: "…", timeSlot: nil)
+            .with(gauge: MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading,
+                                      word: "…"))
     }
 
     /// The one-tool menu-bar slot for a classified state. *(D-113 — STEP_172: the `localActive`
     /// parameter is gone. The §1.3 runway slot no longer asks whether tokens are flowing locally;
-    /// it reads the popover's own exhaustion decision — see `menuBarSlot`.)*
+    /// it reads the popover's own exhaustion decision — see `menuBarSlot`.)* Carries the same
+    /// reading as numbers for the gauge styles (`menuBarGauge`).
+    ///
+    /// `windowWithdrawn`: `snapshot` is a not-started window whose claim newer local activity has
+    /// withdrawn (`notStartedWithdrawn`, `QuotaSnapshot.withdrawingPrimaryWindow`). Text reads `——`
+    /// either way; the gauge draws it as unknown rather than as a window known to be missing.
     public static func toolMenuBar(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                    forecast: Forecast?,
                                    glyph: MoneyGlyph = .none,
                                    decision: DisplayDecision? = nil,
+                                   windowWithdrawn: Bool = false,
                                    now: Date = Date()) -> ToolMenuBarDisplay {
+        let decision = decision ?? displayDecision(state: state, snapshot: snapshot,
+                                                   forecast: forecast, now: now)
         let display = quotaMenuBar(tool: tool, state: state, snapshot: snapshot,
                                    forecast: forecast, glyph: glyph, decision: decision, now: now)
-        return chargingMenuBar(display, tool: tool, snapshot: snapshot, now: now)
+        let gauge = menuBarGauge(display: display, snapshot: snapshot, decision: decision,
+                                 blocked: state.isHardBlock, stale: false,
+                                 windowUnknown: windowWithdrawn, now: now)
+        var charged = chargingMenuBar(display.with(gauge: gauge), tool: tool, snapshot: snapshot,
+                                      now: now)
+        guard charged.chargingUnderlay != nil else { return charged }
+        // Paying with credits: an ordinary track and tick, not the block — the user can still
+        // work — and the currency symbol with the reset in the charging colour, `€ ↻38h`. The
+        // quota gauge rides in the underlay, so taking the replacement back between polls
+        // restores it too.
+        charged.chargingUnderlay?.gauge = gauge
+        let word = ([charged.percentText] + [charged.timeSlot.map(gaugeWord)].compactMap { $0 })
+            .joined(separator: " ")
+        return charged.with(gauge: gauge.paying(word: word))
     }
 
     /// Item 14: while usage credits are **confirmed paying** on this live reading, the percentage
@@ -215,6 +238,16 @@ public enum DisplayFormatter {
     public static func staleMenuBar(tool: Tool, state: AppState = .idleFallback,
                                     snapshot: QuotaSnapshot?,
                                     now: Date = Date()) -> ToolMenuBarDisplay {
+        let display = staleMenuBarText(tool: tool, state: state, snapshot: snapshot, now: now)
+        let degraded = degradeExpiredWindows(snapshot, now: now)
+        let decision = displayDecision(state: state, snapshot: degraded, forecast: nil, now: now)
+        return display.with(gauge: menuBarGauge(display: display, snapshot: degraded,
+                                                decision: decision, blocked: state.isHardBlock,
+                                                stale: true, now: now))
+    }
+
+    private static func staleMenuBarText(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                                         now: Date) -> ToolMenuBarDisplay {
         let degraded = degradeExpiredWindows(snapshot, now: now)
         let decision = displayDecision(state: state, snapshot: degraded, forecast: nil, now: now)
         // A confirmed weekly **block** keeps its shape while stale even when the five-hour
@@ -277,6 +310,7 @@ public enum DisplayFormatter {
     /// D-98 (REV-78) cut this from six modes to three. The `dominant:` parameter went with
     /// Adaptive and Compact glyph — the only two arms that ever read it — and so did the gauge.
     public static func menuBarRender(mode: MenuBarDisplayMode,
+                                     style: MenuBarStyle = .classic,
                                      claude: ToolMenuBarDisplay?,
                                      codex: ToolMenuBarDisplay?) -> MenuBarRender {
         let detected = [claude, codex].compactMap { $0 }
@@ -291,7 +325,8 @@ public enum DisplayFormatter {
                                    fields: .init(prefix: d.prefix, percent: d.percentText,
                                                  slot: d.timeSlot, slotTone: d.timeSlotTone,
                                                  slotReserve: d.timeSlotReserve,
-                                                 percentTone: d.percentTone))
+                                                 percentTone: d.percentTone),
+                                   gauge: d.gauge)
         }
 
         func singleToolLine(_ display: ToolMenuBarDisplay?) -> [MenuBarRender.TextLine] {
@@ -303,15 +338,15 @@ public enum DisplayFormatter {
         // modes below each used to invent their own empty render, and the single-tool modes still
         // legitimately render nothing when the *other* tool is the detected one (a mark there
         // would claim nothing is detected while something is). One path, one meaning.
-        guard !detected.isEmpty else { return MenuBarRender(content: .nothingDetected) }
+        guard !detected.isEmpty else { return MenuBarRender(content: .nothingDetected, style: style) }
 
         switch mode {
         case .bothStacked:
-            return MenuBarRender(lines: detected.map(line))
+            return MenuBarRender(lines: detected.map(line), style: style)
         case .claudeOnly:
-            return MenuBarRender(lines: singleToolLine(claude))
+            return MenuBarRender(lines: singleToolLine(claude), style: style)
         case .codexOnly:
-            return MenuBarRender(lines: singleToolLine(codex))
+            return MenuBarRender(lines: singleToolLine(codex), style: style)
         }
     }
 
@@ -3353,5 +3388,145 @@ public enum Fmt {
         let m = minutes % 60
         guard h > 0 else { return "\(m)m" }
         return spaced ? "\(h)h \(m)m" : "\(h)h\(String(format: "%02d", m))m"
+    }
+}
+
+// MARK: Menu-bar gauge (the Pace Bars and Pace Rings styles)
+
+extension DisplayFormatter {
+    /// One tool's reading as the gauge styles draw it, derived from the text row it stands in for,
+    /// so the two cannot disagree: the same limit, the same tier colour, and a word for every row
+    /// that is not calm.
+    ///
+    /// - **Which limit:** the one that owns the warning, as the text shows it. A held `⚠wk` /
+    ///   `⚠mo` shape draws that limit, the steady weekly slot draws the weekly, a monthly that owns
+    ///   the warning (`DisplayDecision.owner`) the monthly — which Text names in its reminder — a
+    ///   monthly-hero layout the monthly, and everything else the five-hour window, or a
+    ///   weekly-only plan's primary, which is already its week.
+    /// - **The word:** the runway (`~11m`) when the text shows one, otherwise the reset (`↻48m`,
+    ///   `↻1h17m`; two hours or more to the nearest hour, `↻3h`, `↻38h` — `gaugeWord`). A
+    ///   secondary weekly that owns the gauge says `wk` — with its reset once it is red or spent —
+    ///   and a monthly `mo`, before its runway or reset once it has one to say. Calm rows carry none.
+    /// - **Frames:** a confirmed block draws a faint empty track with a red outline; a known
+    ///   missing window a blue outline with `——`; no reading, loading or an unknown window (a
+    ///   not-started claim withdrawn, `windowUnknown`) a dashed grey outline.
+    /// - **Stale:** grey, at the level the stale text shows, with no time mark, because a cached
+    ///   countdown would lie. A monthly keeps its calendar reset as a grey word; a confirmed
+    ///   block stays red.
+    static func menuBarGauge(display d: ToolMenuBarDisplay, snapshot: QuotaSnapshot?,
+                             decision: DisplayDecision?, blocked: Bool, stale: Bool,
+                             windowUnknown: Bool = false, now: Date) -> MenuBarGauge {
+        switch d.percentText {
+        case "…":
+            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "…")
+        case "––":
+            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "––")
+        case "——":
+            // Live, the missing window is a known fact. Stale, it is a session that has ended;
+            // withdrawn, a not-started claim that newer local activity has disproved. Neither is
+            // known to be missing, so both draw as no reading, never the blue outline.
+            return stale || windowUnknown
+                ? MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "––")
+                : MenuBarGauge(left: nil, timeLeft: nil, tone: .calm, frame: .noWindow, word: "——")
+        default:
+            break
+        }
+        let tone = gaugeTone(d.dot)
+        let warns = tone == .ahead || tone == .critical
+        let slot = d.timeSlot.map(gaugeWord)
+
+        // A held long-limit shape: `⚠wk 0% ↻3d`, `⚠wk 8% ↻4d`, `⚠mo 0% ↻17d`.
+        if d.percentText.hasPrefix("⚠") {
+            let scope = String(d.percentText.dropFirst().prefix(2))
+            let limit: BlockEpisode.Limit = scope == longLimitMenuBarScope(.monthly)
+                ? .monthly : .secondary
+            let assessment = snapshot?.longLimit(limit, now: now)
+            return MenuBarGauge(left: blocked ? 0 : (assessment.map { $0.remainingPct / 100 } ?? 0),
+                                timeLeft: stale ? nil : assessment.map(gaugeTimeLeft),
+                                tone: .critical, frame: blocked ? .blocked : .plain,
+                                word: ([scope] + [slot].compactMap { $0 }).joined(separator: " "))
+        }
+
+        // The steady weekly slot: a secondary weekly ahead of its pace owns the gauge.
+        if d.timeSlotTone == .weekly, let weekly = decision?.steadyWeekly {
+            return MenuBarGauge(left: weekly.remainingPct / 100,
+                                timeLeft: stale ? nil : gaugeTimeLeft(weekly),
+                                tone: .ahead, word: longLimitMenuBarScope(.secondary))
+        }
+
+        // A monthly-hero layout: a monthly limit and no five-hour window.
+        if let monthly = monthlyLayoutLimit(snapshot), let used = monthly.usedPercentExact {
+            let elapsed = stale ? nil : monthly.elapsedPctInCycle(now: now)
+            let word: String?
+            if stale { word = slot } else if warns {
+                word = ([longLimitMenuBarScope(.monthly)] + [slot].compactMap { $0 })
+                    .joined(separator: " ")
+            } else { word = nil }
+            return MenuBarGauge(left: blocked ? 0 : (100 - used) / 100,
+                                timeLeft: elapsed.map { 1 - $0 / 100 },
+                                tone: tone, frame: blocked ? .blocked : .plain, word: word)
+        }
+
+        // A monthly that owns the warning over a five-hour window: its balance against its
+        // month, `mo`. Text names it in its reminder (`⚠mo 37%`) over the five-hour string; drawn
+        // here, the five-hour fill with its own reset in amber (`↻2h44m`) would say the warning
+        // clears in a few hours. Live only: stale, the gauge follows the stale text's level.
+        if !stale, let owner = decision?.owner, owner.longLimit == .monthly {
+            let monthlyOwner: (LongLimitAssessment, MenuBarGauge.Tone)?
+            switch owner {
+            case .amber(let monthly): monthlyOwner = (monthly, .ahead)
+            case .red(let monthly):   monthlyOwner = (monthly, .critical)
+            case .fiveHour, .block:   monthlyOwner = nil
+            }
+            if let (monthly, ownerTone) = monthlyOwner {
+                return MenuBarGauge(left: monthly.remainingPct / 100,
+                                    timeLeft: gaugeTimeLeft(monthly), tone: ownerTone,
+                                    word: longLimitMenuBarScope(.monthly))
+            }
+        }
+
+        // The five-hour window, or a weekly-only plan's primary.
+        guard let snapshot, let used = snapshot.primaryUsedPct else {
+            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "––")
+        }
+        var timeLeft: Double?
+        if !stale, let reset = snapshot.primaryResetsAt {
+            timeLeft = reset.timeIntervalSince(now) / snapshot.primaryWindowLength
+        }
+        return MenuBarGauge(left: (100 - used) / 100, timeLeft: timeLeft, tone: tone,
+                            frame: blocked ? .blocked : .plain,
+                            word: warns && !stale ? slot : nil)
+    }
+
+    /// The tier as a gauge colour: green and neutral are plain ink, grey is a cached reading.
+    static func gaugeTone(_ dot: StatusDot) -> MenuBarGauge.Tone {
+        switch dot {
+        case .green, .neutral: return .calm
+        case .amber:           return .ahead
+        case .red:             return .critical
+        case .grey:            return .stale
+        }
+    }
+
+    /// A slot string as the gauge says it: the runway without its `◔`, a whole-hour time without
+    /// its trailing `00m`, and a reset two hours or more away **to the nearest whole hour**, to save
+    /// width — `↻25h17m` is `↻25h`, `↻25h48m` is `↻26h`, `↻38h00m` is `↻38h`. Under two hours
+    /// the minutes stay (`↻1h17m`, `↻48m`), days stay days (`↻3d`), and a runway (`~2h10m`), a
+    /// limit's name or a currency symbol is never rounded. Text and the popover keep the minutes.
+    static func gaugeWord(_ slot: String) -> String {
+        var word = slot.replacingOccurrences(of: "◔", with: "")
+        if word.hasSuffix("h00m"), word.dropLast(4).last?.isNumber == true {
+            word.removeLast(3)
+        }
+        let time = word.dropFirst().dropLast().split(separator: "h",
+                                                     omittingEmptySubsequences: false)
+        guard word.hasPrefix("↻"), word.hasSuffix("m"), time.count == 2,
+              let hours = Int(time[0]), let minutes = Int(time[1]), hours >= 2 else { return word }
+        return "↻\(minutes >= 30 ? hours + 1 : hours)h"
+    }
+
+    /// The fraction of a long limit's period still to run before it resets.
+    private static func gaugeTimeLeft(_ assessment: LongLimitAssessment) -> Double {
+        1 - assessment.elapsedPct / 100
     }
 }

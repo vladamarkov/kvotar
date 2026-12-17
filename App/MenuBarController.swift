@@ -56,6 +56,7 @@ final class MenuBarController: QuotaSurface {
     /// Persists + applies a picked display mode. Injected by the AppDelegate so the
     /// controller stays store-free (composition-root rule, STEP_25).
     var onSelectMode: ((MenuBarDisplayMode) -> Void)?
+    var onSelectStyle: ((MenuBarStyle) -> Void)?
 
     /// Toggles launch-at-login (STEP_30). Returns the new enabled state so the menu checkmark
     /// reflects the actual `SMAppService` registration. Injected by the AppDelegate — the
@@ -334,6 +335,17 @@ final class MenuBarController: QuotaSurface {
             item.state = viewModel.menuBarDisplayMode == mode ? .on : .off
             modeMenu.addItem(item)
         }
+        // How each tool is drawn — text, Pace Bars or Pace Rings — beside which tools are drawn.
+        modeMenu.addItem(.separator())
+        modeMenu.addItem(.sectionHeader(title: "Style"))
+        for style in MenuBarStyle.allCases {
+            let item = NSMenuItem(title: style.label, action: #selector(selectStyle(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = viewModel.menuBarStyle == style ? .on : .off
+            modeMenu.addItem(item)
+        }
         menu.addItem(modeItem)
         menu.setSubmenu(modeMenu, for: modeItem)
         menu.addItem(.separator())
@@ -485,6 +497,12 @@ final class MenuBarController: QuotaSurface {
         guard let raw = sender.representedObject as? String,
               let mode = MenuBarDisplayMode(rawValue: raw) else { return }
         onSelectMode?(mode)
+    }
+
+    @objc private func selectStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let style = MenuBarStyle(rawValue: raw) else { return }
+        onSelectStyle?(style)
     }
 
     @objc private func toggleLaunchAtLogin() {

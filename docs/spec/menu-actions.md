@@ -68,7 +68,7 @@ Separators are where the table shows them. "Greyed" means shown but not clickabl
 |---|---|---|---|---|---|
 | 1 | *Claude Code and Codex capacity intelligence* | Always | Always (a caption) | Nothing | This page |
 | | — separator — | | | | |
-| 2 | **Menu bar display** ▸ **Both (stacked)** · **Claude only** · **Codex only** | Always | Never | `onSelectMode` | [menu bar](menu-bar.md) |
+| 2 | **Menu bar display** ▸ **Both** · **Claude only** · **Codex only**, then under *Style* **Text** · **Pace Bars** · **Pace Rings** | Always | Never | `onSelectMode`, `onSelectStyle` | [menu bar](menu-bar.md#display-modes), [styles](menu-bar.md#styles) |
 | | — separator — | | | | |
 | 3 | **Open at Login** | Always | Never | `onToggleLaunchAtLogin` | This page |
 | 4 | **Notify me** ▸ (or **Notify me — off in System Settings** ▸) | Always | See [below](#notify-me-and-its-permission-hints) | `onToggleNotificationGroup`, `onOpenNotificationSettings` | [First-run window](first-run-window.md#screen-4--when-should-kvotar-interrupt-you-onboardingnotificationsscreen); [notifications](notifications.md) |
