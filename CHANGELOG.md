@@ -5,6 +5,9 @@ the line of their change.
 
 ## Unreleased
 
+- Estimated token value prices `gpt-6.3-astra` at its published rates ($8.00 input, $0.40
+  cached input, $40.00 output per million tokens) instead of the Codex fallback.
+
 ## [0.3.0 beta.16 (25)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.16) — 2026-12-18
 
 - The menu bar can draw each tool as Pace Bars or Pace Rings: the quota left against the time
