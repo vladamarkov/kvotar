@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+## [0.3.0 beta.16 (25)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.16) — 2026-12-18
+
 - The menu bar can draw each tool as Pace Bars or Pace Rings: the quota left against the time
   left before its reset, plain while calm, with the time or limit beside it when not. Pick it under
   `Menu bar display` → `Style`; Text stays the default, and `Both (stacked)` is now `Both`.
