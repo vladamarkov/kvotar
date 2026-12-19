@@ -109,24 +109,38 @@ not-started shape), then 46 % again. Without a rule the 0 → 46 pair read as a 
 raised Fast burn spike, sent the fast-burn notification and gave a runway of about two minutes.
 
 - **Which reading is a withdrawal is the state engine's call.** In the live path the poll driver
-  asks `StateEngine.isWithdrawal` for each reading, before the state engine evaluates it, and hands
-  the answer to `record`. It is exactly what `evaluate` then records as `window_demolished`: a
-  remembered reset that nothing advanced and that is not past by more than the 60 s tolerance,
-  and a not-started reading ([quota readings](quota-readings.md)). The forecast keeps no reset of its own for this,
-  so a stale recovery, which clears the forecast but not the state engine's reset, and a reading
-  just after the reset time cannot make the two disagree. The launch replay (`seed`) has no state
-  engine and infers the same test from the replayed rows.
-- **A withdrawal is distrusted only when it hides a fall:** the newest sample before it was above
-  0 %, or there is none. Such a zero is a *withdrawn zero*; so is a not-started zero straight after
-  one. After a measured 0 % the zero is the same evidence again and stays a baseline, so dated 0 %,
-  then the same window with an unreadable reset, then dated 25 % still reports the 25-point rise.
+  reads the clock once per poll and, at that instant, asks `StateEngine.withdrawnReset` before the
+  state engine evaluates the reading. The answer is the reset time R of the window the reading
+  withdraws, exactly what `evaluate` then records as `window_demolished`: a remembered reset that
+  nothing advanced and that is not past by more than the 60 s tolerance, and a not-started reading
+  ([quota readings](quota-readings.md)). The poll driver hands R to `record`.
+- **The forecast keeps R as the tool's withdrawn deadline**, apart from the burn samples. The state
+  engine's anchor is gone after the first withdrawal, so the deadline is what remembers that the
+  window is still away. While a deadline is kept and R is not past by more than the tolerance,
+  every not-started zero counts as a withdrawal. The deadline is forgotten when a dated reading
+  arrives (the window came back, or a new one is dated), and once R is past by more than the
+  tolerance; an undated positive reading keeps it. A stale recovery clears the burn samples but
+  keeps the deadline, so a zero after the recovery is still judged against the window that was
+  taken away. An account change clears it, so another account's withdrawal never marks this one's
+  zero.
+- **A withdrawal is distrusted only when it hides a fall:** the buffer is empty, the newest sample
+  is above 0 %, or the newest sample is itself a withdrawn zero. Such a zero is a *withdrawn
+  zero*. After a measured 0 % the zero is the same evidence again and stays a baseline, so dated
+  0 %, then the same window with an unreadable reset, then dated 25 % still reports the 25-point
+  rise.
 - **When the newest sample is a withdrawn zero and the next reading has a reset time or a positive
   used percent, both the buffer and the untrimmed ring start fresh on that reading**, the same as
-  a rollover. Nothing was measured from zero. This also covers the expired window coming back at
-  the reset boundary: 46 % just before reset R, 0 % at R + 30 s, 46 % dated R again.
+  a rollover. Nothing was measured from zero. So 46 % dated R, 0 %, 46 % undated, 0 %, 46 % dated R
+  measures no rise, while a rise between two undated positive readings (46 % then 70 %) is
+  measured. This also covers the expired window coming back at the reset boundary: 46 % just
+  before R, 0 % at R + 30 s, 46 % dated R again.
 - The withdrawn reading itself is still recorded and buffered. A not-started zero that is not a
-  withdrawal (no reset known, or the reset past by more than the tolerance) is an ordinary start
-  and stays a baseline, so a first rise after a real start can still warn.
+  withdrawal (no reset known, or past the deadline) is an ordinary start and stays a baseline, so
+  a first rise after a real start can still warn: 46 % just before R, 0 % at R + 30 s, 0 % at
+  R + 150 s, then 25 % reports the 25-point rise from the second zero.
+- The launch replay (`seed`) has no state engine. It infers the state engine's test from the
+  replayed rows (a not-started reading while the last reset seen is not past by more than the
+  tolerance) and keeps the deadline by the same rules.
 
 Two limitations are accepted. A relaunch between the withdrawn zero and the return, when neither
 the saved hour nor the restored state knows the old reset, cannot tell the zero was withdrawn, and
@@ -134,18 +148,24 @@ the false jump can fire once, as before. An early refill by the provider (a not-
 the old reset is still ahead) followed at once by a first reading of 20 % or more with no reset
 time is a real jump that is not reported; a dated first reading clears the buffer through the
 later reset anyway.
-(`ForecastEngine.startsFresh`, `isWithdrawnZero`, `record(snapshot:at:tables:withdrawal:)`;
-`StateEngine.isWithdrawal`, `anchorOutcome`; `PollCoordinator`; tests
+(`ForecastEngine.startsFresh`, `isWithdrawnZero`, `liveDeadline`,
+`record(snapshot:at:tables:withdrawnReset:)`, `reset(tool:keepingWithdrawnDeadline:)`;
+`StateEngine.withdrawnReset`, `anchorOutcome`; `PollCoordinator`; tests
 `testWithdrawnWindowReturningIsNotARise`, `testWithdrawnWindowReturningWithoutAResetLive`,
 `testWithdrawnWindowReturningWithoutAResetSeed`, `testSeedKeepsOnlyTheSegmentAfterAWithdrawnZero`,
 `testSeedEndingOnAWithdrawnZeroThenALiveReturn`, `testOrdinaryStartAfterThePastResetIsUnchanged`,
 `testOrdinaryStartWithNoKnownResetIsUnchanged`, `testRealRisesStillMeasure`,
 `testAWithdrawalAfterAMeasuredZeroKeepsTheRiseLive`, `testAWithdrawalAfterAMeasuredZeroKeepsTheRiseSeed`,
 `testAnExpiredWindowReturningAtTheBoundaryIsNotARise`,
+`testASecondWithdrawalBeforeTheReturnIsNotARise`, `testARiseBetweenUndatedPositiveReadingsIsMeasured`,
+`testAZeroPastTheDeadlineIsAnOrdinaryStart`,
+`testStaleRecoveryKeepsTheDeadlineAndAnAccountChangeDoesNot`,
 `testWithdrawalAndReturnRaisesNoSpikeAndSendsNoNotification`,
 `testARealJumpIsRaisedHeldAndReleased`, `testTheQueryMatchesWhatEvaluateRecords`,
 `testAnotherAccountsAnchorNeverMarksAWithdrawal`,
 `testStaleRecoveryThenWithdrawnZeroThenReturnRaisesNoSpike`,
+`testWithdrawnBeforeStaleRecoveryThenZeroThenReturnRaisesNoSpike`,
+`testTheWithdrawalQuestionAndTheEvaluationShareOneInstant`,
 `testStaleRecoveryThenARealRiseStillRaisesTheSpike`,
 `testAnotherAccountsOpenWindowDoesNotMarkTheZeroWithdrawn`)
 

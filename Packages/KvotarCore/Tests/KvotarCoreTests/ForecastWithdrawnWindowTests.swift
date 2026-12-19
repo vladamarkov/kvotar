@@ -56,8 +56,8 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
 
         func step(_ snap: QuotaSnapshot, at now: Date)
             async -> (forecast: Forecast, evaluation: StateEvaluation, delta: Double?) {
-            let withdrawal = await state.isWithdrawal(tool: snap.tool, snapshot: snap, now: now)
-            let f = await forecast.record(snapshot: snap, at: now, withdrawal: withdrawal)
+            let withdrawn = await state.withdrawnReset(tool: snap.tool, snapshot: snap, now: now)
+            let f = await forecast.record(snapshot: snap, at: now, withdrawnReset: withdrawn)
             let delta = await forecast.utilDeltaLast2Polls(
                 for: snap.tool, withinSeconds: ForecastEngine.fastBurnMaxPollGap, now: now)
             let evaluation = await state.evaluate(StateInputs(
@@ -372,5 +372,122 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         let delta = await boundedDelta(live.forecast, .codex, at: times[2])
         XCTAssertEqual(raw, 1)
         XCTAssertNil(delta)
+    }
+
+    // MARK: The withdrawn deadline
+
+    private func seedRows(_ rows: [(Double, Date?, Date)]) -> [ForecastEngine.SeedSample] {
+        rows.map { ForecastEngine.SeedSample(usedPct: $0.0, polledAt: $0.2, resetsAt: $0.1,
+                                             windowSeconds: weekly) }
+    }
+
+    /// A second withdrawal before the window is dated again: the state engine's anchor went with
+    /// the first, but the deadline still names R, so the second zero is no baseline either.
+    func testASecondWithdrawalBeforeTheReturnIsNotARise() async throws {
+        let readings = [codex(46, reset: openReset), codex(0, reset: nil), codex(46, reset: nil),
+                        codex(0, reset: nil), codex(46, reset: openReset)]
+        let outcome = try await drive(readings)
+        XCTAssertFalse(outcome.states.contains(.fastBurnSpike), "\(outcome.states)")
+        XCTAssertEqual(outcome.fastBurnNotifications, 0)
+
+        let live = Live()
+        var last: Forecast?
+        for (i, snap) in readings.enumerated() { last = await live.record(snap, at: at(i)) }
+        var raw = await live.forecast.rawSampleCount(for: .codex)
+        var delta = await boundedDelta(live.forecast, .codex, at: at(4))
+        XCTAssertEqual(last?.pollCount, 1)
+        XCTAssertEqual(raw, 1)
+        XCTAssertNil(delta)
+        XCTAssertNil(last?.runwayMinutes)
+
+        let seeded = ForecastEngine()
+        await seeded.seed(tool: .codex, samples: seedRows(
+            readings.enumerated().map { ($1.primaryUsedPct ?? 0, $1.primaryResetsAt, at($0)) }),
+            now: at(4))
+        let f = await seeded.forecast(for: readings[4], now: at(4))
+        raw = await seeded.rawSampleCount(for: .codex)
+        delta = await boundedDelta(seeded, .codex, at: at(4))
+        XCTAssertEqual(f.pollCount, 1)
+        XCTAssertEqual(raw, 1)
+        XCTAssertNil(delta)
+    }
+
+    /// A rise between two positive readings while the withdrawal is unresolved is measured.
+    func testARiseBetweenUndatedPositiveReadingsIsMeasured() async throws {
+        let readings = [codex(46, reset: openReset), codex(0, reset: nil), codex(46, reset: nil),
+                        codex(70, reset: nil)]
+        let outcome = try await drive(readings)
+        XCTAssertEqual(outcome.states[3], .fastBurnSpike, "\(outcome.states)")
+        XCTAssertEqual(outcome.fastBurnNotifications, 1)
+
+        let live = Live()
+        for (i, snap) in readings.enumerated() { await live.record(snap, at: at(i)) }
+        var raw = await live.forecast.rawSampleCount(for: .codex)
+        var delta = await boundedDelta(live.forecast, .codex, at: at(3))
+        XCTAssertEqual(raw, 2)
+        XCTAssertEqual(delta ?? -1, 24, accuracy: 0.001)
+
+        let seeded = ForecastEngine()
+        await seeded.seed(tool: .codex, samples: seedRows(
+            readings.enumerated().map { ($1.primaryUsedPct ?? 0, $1.primaryResetsAt, at($0)) }),
+            now: at(3))
+        raw = await seeded.rawSampleCount(for: .codex)
+        delta = await boundedDelta(seeded, .codex, at: at(3))
+        XCTAssertEqual(raw, 2)
+        XCTAssertEqual(delta ?? -1, 24, accuracy: 0.001)
+    }
+
+    /// Past R by more than the tolerance the deadline is forgotten: the second zero is an
+    /// ordinary start, and the 25-point rise from it is reported.
+    func testAZeroPastTheDeadlineIsAnOrdinaryStart() async throws {
+        let reset = base.addingTimeInterval(30)
+        let readings = [codex(46, reset: reset), codex(0, reset: nil), codex(0, reset: nil),
+                        codex(25, reset: nil)]
+        let times = [-30.0, 30, 150, 270].map { reset.addingTimeInterval($0) }
+        let outcome = try await drive(readings, at: times)
+        XCTAssertEqual(outcome.states[3], .fastBurnSpike, "\(outcome.states)")
+        XCTAssertEqual(outcome.fastBurnNotifications, 1)
+
+        let live = Live()
+        for (snap, time) in zip(readings, times) { await live.record(snap, at: time) }
+        var delta = await boundedDelta(live.forecast, .codex, at: times[3])
+        var raw = await live.forecast.rawSampleCount(for: .codex)
+        XCTAssertEqual(delta ?? -1, 25, accuracy: 0.001)
+        XCTAssertEqual(raw, 3, "46 went with the fall; both zeros and the 25 stay")
+
+        let seeded = ForecastEngine()
+        await seeded.seed(tool: .codex, samples: seedRows(
+            zip(readings, times).map { ($0.primaryUsedPct ?? 0, $0.primaryResetsAt, $1) }),
+            now: times[3])
+        delta = await boundedDelta(seeded, .codex, at: times[3])
+        raw = await seeded.rawSampleCount(for: .codex)
+        XCTAssertEqual(delta ?? -1, 25, accuracy: 0.001)
+        XCTAssertEqual(raw, 3)
+    }
+
+    /// A stale recovery clears the samples and keeps the deadline; an account change clears both.
+    func testStaleRecoveryKeepsTheDeadlineAndAnAccountChangeDoesNot() async {
+        let stale = Live()
+        await stale.record(codex(46, reset: openReset), at: at(0))
+        await stale.record(codex(0, reset: nil), at: at(1))
+        await stale.forecast.reset(tool: .codex, keepingWithdrawnDeadline: true)
+        await stale.record(codex(0, reset: nil), at: at(2))
+        let back = await stale.record(codex(46, reset: openReset), at: at(3))
+        let staleDelta = await boundedDelta(stale.forecast, .codex, at: at(3))
+        let staleRaw = await stale.forecast.rawSampleCount(for: .codex)
+        XCTAssertEqual(back.pollCount, 1)
+        XCTAssertEqual(staleRaw, 1)
+        XCTAssertNil(staleDelta)
+        XCTAssertNil(back.runwayMinutes)
+
+        let switched = Live()
+        await switched.record(codex(46, reset: openReset), at: at(0))
+        await switched.record(codex(0, reset: nil), at: at(1))
+        await switched.forecast.reset(tool: .codex)
+        await switched.record(codex(0, reset: nil), at: at(2))
+        await switched.record(codex(46, reset: nil), at: at(3))
+        let switchedDelta = await boundedDelta(switched.forecast, .codex, at: at(3))
+        XCTAssertEqual(switchedDelta ?? -1, 46, accuracy: 0.001,
+                       "after an account change the zero is an ordinary start")
     }
 }

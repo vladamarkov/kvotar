@@ -251,9 +251,10 @@ held calmer state ([state.md](state.md)). (Tests `StateEngineDiscontinuityTests`
 `StateEngineTests.testWindowResetEmittedWhenResetsAtAdvances`,
 `testWindowResetIgnoresSubSecondJitter`)
 
-The three outcomes are decided in one place, `StateEngine.anchorOutcome`. `StateEngine.isWithdrawal`
-asks the same question read-only, before the evaluation moves the anchor, so the forecast can
-refuse a withdrawn zero as the baseline of the next reading
+The three outcomes are decided in one place, `StateEngine.anchorOutcome`. `StateEngine.withdrawnReset`
+asks the same question read-only, at the evaluation's instant and before the evaluation moves the
+anchor, and names the withdrawn reset, so the forecast can refuse a withdrawn zero as the baseline
+of the next reading
 ([forecast](forecast.md#the-burn-buffer)). (Test
 `StateEngineWithdrawalQueryTests.testTheQueryMatchesWhatEvaluateRecords`)
 

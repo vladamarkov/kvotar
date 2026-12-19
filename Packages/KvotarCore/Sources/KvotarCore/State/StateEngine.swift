@@ -167,17 +167,19 @@ public actor StateEngine {
 
     public func currentState(for tool: Tool) -> AppState? { currentStates[tool] }
 
-    /// Whether `snapshot`, read at `now`, is a live window the provider withdrew: exactly what
-    /// `evaluate` would record as `window_demolished`. Read-only — it changes no anchor, so the
-    /// poll driver asks it *before* evaluating and hands the answer to `ForecastEngine.record`,
-    /// which then never keeps its own idea of which reset is still open.
-    public func isWithdrawal(tool: Tool, snapshot: QuotaSnapshot, now: Date) -> Bool {
-        Self.anchorOutcome(old: lastPrimaryResetsAt[tool], raw: snapshot.primaryResetsAt,
-                           unanchored: snapshot.primaryWindowIsUnanchored, now: now).demolished
+    /// The reset time of the live window `snapshot` withdraws, read at `now`, or nil when it
+    /// withdraws none: exactly what `evaluate` would record as `window_demolished`. Read-only — it
+    /// changes no anchor, so the poll driver asks it *before* evaluating, at the same instant, and
+    /// hands the answer to `ForecastEngine.record`, which keeps it as the withdrawn deadline.
+    public func withdrawnReset(tool: Tool, snapshot: QuotaSnapshot, now: Date) -> Date? {
+        let old = lastPrimaryResetsAt[tool]
+        let outcome = Self.anchorOutcome(old: old, raw: snapshot.primaryResetsAt,
+                                         unanchored: snapshot.primaryWindowIsUnanchored, now: now)
+        return outcome.demolished ? old : nil
     }
 
     /// The three ways a remembered anchor can end, decided in one place for `detectWindowReset`
-    /// and `isWithdrawal`. All false without a remembered anchor.
+    /// and `withdrawnReset`. All false without a remembered anchor.
     static func anchorOutcome(old: Date?, raw: Date?, unanchored: Bool,
                               now: Date) -> (advanced: Bool, expired: Bool, demolished: Bool) {
         guard let old else { return (false, false, false) }

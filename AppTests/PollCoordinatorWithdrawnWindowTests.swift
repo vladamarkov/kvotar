@@ -120,6 +120,23 @@ final class PollCoordinatorWithdrawnWindowTests: XCTestCase {
         XCTAssertFalse(failed)
     }
 
+    /// Polls one reading and returns the inputs the state engine evaluated it with: the
+    /// forecast, the bounded delta and the evaluation instant, as the coordinator computed them.
+    private func pollCapturing(_ snapshot: QuotaSnapshot) async throws -> StateInputs {
+        var captured: StateInputs?
+        coordinator.onStateInputsForTesting = { captured = $0 }
+        defer { coordinator.onStateInputsForTesting = nil }
+        await poll(snapshot)
+        return try XCTUnwrap(captured, "the reading was evaluated")
+    }
+
+    private func assertQuietReturn(_ inputs: StateInputs, line: UInt = #line) {
+        XCTAssertNil(inputs.fastBurnDelta, "no rise measured from the zero", line: line)
+        XCTAssertNil(inputs.forecast.runwayMinutes, "no runway from a zero baseline", line: line)
+        XCTAssertEqual(inputs.forecast.pollCount, 1, "the return starts fresh", line: line)
+    }
+
+    /// The state engine still holds the open window after the recovery: it names the withdrawal.
     func testStaleRecoveryThenWithdrawnZeroThenReturnRaisesNoSpike() async throws {
         clock.now = Date().addingTimeInterval(-12 * 60)
         await poll(weekly(personal, used: 46, reset: openReset))
@@ -128,15 +145,69 @@ final class PollCoordinatorWithdrawnWindowTests: XCTestCase {
         clock.now = Date()
         await poll(weekly(personal, used: 0, reset: nil))
         clock.now = Date()
-        await poll(weekly(personal, used: 46, reset: openReset))
+        assertQuietReturn(try await pollCapturing(weekly(personal, used: 46, reset: openReset)))
         clock.now = Date()
         await poll(weekly(personal, used: 46, reset: openReset))
 
         let spikes = try await spikeTransitions()
         XCTAssertEqual(spikes, 0, "no Fast burn spike from the withdrawn zero")
         XCTAssertEqual(presenter.count(.fastBurnSpike), 0)
-        XCTAssertFalse(viewModel.codexState.recommendation?.contains("exhausts") ?? false,
-                       "no runway from a zero baseline: \(viewModel.codexState.recommendation ?? "")")
+    }
+
+    /// The window was withdrawn before the recovery: the state engine's anchor went with that
+    /// first zero and the recovery cleared the samples, but the forecast kept the deadline, so the
+    /// zero after the recovery is still no baseline.
+    func testWithdrawnBeforeStaleRecoveryThenZeroThenReturnRaisesNoSpike() async throws {
+        clock.now = Date().addingTimeInterval(-12 * 60)
+        await poll(weekly(personal, used: 46, reset: openReset))
+        clock.now = Date().addingTimeInterval(-11 * 60)
+        await poll(weekly(personal, used: 0, reset: nil))
+        await goStale()
+
+        clock.now = Date()
+        await poll(weekly(personal, used: 0, reset: nil))
+        clock.now = Date()
+        assertQuietReturn(try await pollCapturing(weekly(personal, used: 46, reset: openReset)))
+
+        let spikes = try await spikeTransitions()
+        XCTAssertEqual(spikes, 0)
+        XCTAssertEqual(presenter.count(.fastBurnSpike), 0)
+    }
+
+    /// One poll reads the clock once: the withdrawal question and the evaluation share that
+    /// instant even when the clock moves past R + 60 s between reads.
+    func testTheWithdrawalQuestionAndTheEvaluationShareOneInstant() async throws {
+        let reset = Date().addingTimeInterval(-59)
+        clock.now = reset.addingTimeInterval(-120)
+        await poll(weekly(personal, used: 46, reset: reset))
+
+        // Each read of the clock moves it 2 s: the first read is R + 59, every later one is past
+        // the tolerance.
+        let clock = self.clock
+        clock.now = reset.addingTimeInterval(59)
+        var reads: [Date] = []
+        coordinator.clock = {
+            let now = clock.now
+            reads.append(now)
+            clock.now = now.addingTimeInterval(2)
+            return now
+        }
+        let inputs = try await pollCapturing(weekly(personal, used: 0, reset: nil))
+        XCTAssertEqual(inputs.now, reset.addingTimeInterval(59), "evaluated at the first read")
+        XCTAssertEqual(reads.first, inputs.now)
+
+        let kinds = try await store.withPool { pool in
+            try pool.read { db in
+                try String.fetchAll(db, sql: """
+                    SELECT event_type FROM discontinuity_events
+                    WHERE tool = 'codex' AND event_type IN ('window_demolished', 'window_reset')
+                    """)
+            }
+        }
+        XCTAssertEqual(kinds, ["window_demolished"], "the state engine saw a withdrawal")
+        // The forecast was told of the same withdrawal: the zero is no baseline for what follows.
+        let next = try await pollCapturing(weekly(personal, used: 46, reset: nil))
+        XCTAssertNil(next.fastBurnDelta, "the forecast saw the withdrawal the state engine saw")
     }
 
     /// The harness can see a spike: the same recovery followed by a real 20 → 46 rise raises it.

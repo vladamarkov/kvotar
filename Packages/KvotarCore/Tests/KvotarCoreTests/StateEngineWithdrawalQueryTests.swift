@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 @testable import KvotarCore
 
-/// `StateEngine.isWithdrawal` answers exactly what `evaluate` then records as
+/// `StateEngine.withdrawnReset` names the reset of exactly the window `evaluate` then records as
 /// `window_demolished`, and asking it changes nothing. Synthetic readings only.
 final class StateEngineWithdrawalQueryTests: XCTestCase {
 
@@ -66,16 +66,16 @@ final class StateEngineWithdrawalQueryTests: XCTestCase {
             if let anchor = c.anchor {
                 _ = await engine.evaluate(inputs(snapshot(46, reset: anchor), at: now))
             }
-            let first = await engine.isWithdrawal(tool: .codex, snapshot: c.reading, now: c.at)
-            let second = await engine.isWithdrawal(tool: .codex, snapshot: c.reading, now: c.at)
-            XCTAssertEqual(first, c.expected, c.name)
+            let first = await engine.withdrawnReset(tool: .codex, snapshot: c.reading, now: c.at)
+            let second = await engine.withdrawnReset(tool: .codex, snapshot: c.reading, now: c.at)
+            XCTAssertEqual(first, c.expected ? c.anchor : nil, "\(c.name): names the withdrawn reset")
             XCTAssertEqual(second, first, "\(c.name): asking changes nothing")
 
             _ = await engine.evaluate(inputs(c.reading, at: c.at))
             let rows = try await demolitions(store)
-            XCTAssertEqual(rows == 1, first, "\(c.name): the query is what evaluate records")
-            let after = await engine.isWithdrawal(tool: .codex, snapshot: c.reading, now: c.at)
-            XCTAssertFalse(after, "\(c.name): evaluate consumed the anchor, the query did not")
+            XCTAssertEqual(rows == 1, first != nil, "\(c.name): the query is what evaluate records")
+            let after = await engine.withdrawnReset(tool: .codex, snapshot: c.reading, now: c.at)
+            XCTAssertNil(after, "\(c.name): evaluate consumed the anchor, the query did not")
         }
     }
 
@@ -86,8 +86,8 @@ final class StateEngineWithdrawalQueryTests: XCTestCase {
                                          at: now))
         await engine.resetAccount(tool: .codex)
         await engine.seedResetAnchor(tool: .codex, resetsAt: nil, usedPct: nil)
-        let answer = await engine.isWithdrawal(tool: .codex, snapshot: snapshot(0, reset: nil),
-                                               now: now.addingTimeInterval(120))
-        XCTAssertFalse(answer)
+        let answer = await engine.withdrawnReset(tool: .codex, snapshot: snapshot(0, reset: nil),
+                                                 now: now.addingTimeInterval(120))
+        XCTAssertNil(answer)
     }
 }

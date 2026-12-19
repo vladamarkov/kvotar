@@ -2283,13 +2283,17 @@ final class PollCoordinator {
             // waits on a rebuild.
             let blendTables = shadowTables[tool] ?? .empty
             let recordedAt = Date()
+            // The evaluation's one instant: the withdrawal question below and the evaluation that
+            // follows must read the same clock, or one could see a withdrawal and the other an
+            // expiry a moment later at the reset boundary.
+            let now = clock()
             // Asked before `evaluate` below moves the reset anchor: the state engine is the one
             // judge of a withdrawn window, and the forecast must not measure a rise from its zero.
-            let withdrawal = await stateEngine.isWithdrawal(tool: tool, snapshot: snapshot,
-                                                            now: clock())
+            let withdrawnReset = await stateEngine.withdrawnReset(tool: tool, snapshot: snapshot,
+                                                                  now: now)
             let forecastResult = await forecast.record(snapshot: snapshot, at: recordedAt,
                                                        tables: blendTables,
-                                                       withdrawal: withdrawal)
+                                                       withdrawnReset: withdrawnReset)
             let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.
@@ -2307,7 +2311,6 @@ final class PollCoordinator {
             // newer activity exists (any would have created an active window), so the open-ended
             // `since:` is uncontaminated. `offMachine.record` below deliberately keeps the original
             // (nil) `windowStart` — its null-window path already returns the last window's share.
-            let now = clock()
             // Rank 6's input (STEP_189): the rise between the last two polls, valid only while
             // they are close together and recent. Computed here rather than beside `shortDelta`
             // above because its recency half is measured against this evaluation's own clock.
@@ -2652,7 +2655,11 @@ final class PollCoordinator {
         if wantsStaleRender, let cached, let asOf = lastSuccessAt[tool] ?? restoredAt[tool],
            staleShown[tool] != state,
            redrawStillBound(tool, captured: captured, snapshot: cached) {
-            if staleShown[tool] == nil { await forecast.reset(tool: tool) }
+            // Stale rate evidence goes; a withdrawn window's deadline stays, so a zero after the
+            // recovery is still judged against the window that was taken away.
+            if staleShown[tool] == nil {
+                await forecast.reset(tool: tool, keepingWithdrawnDeadline: true)
+            }
             staleShown[tool] = state
             // REV-44: reset-anchored window for the §2.5a/§2.5b local card (matches the live path).
             let windowStart = cached.primaryWindowStart
