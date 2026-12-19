@@ -29,6 +29,48 @@ public actor ForecastEngine {
     private struct Sample {
         let usedPct: Double
         let at: Date
+        /// A not-started reading (0 %, no reset time, width known) taken while the last reset the
+        /// engine knew for the tool was still ahead: the window was withdrawn while it was open.
+        /// Such a zero is never the baseline for the reading that follows it (see `startsFresh`).
+        var isWithdrawnZero = false
+    }
+
+    /// The trimmed buffer and the untrimmed ring of one tool, cleared and appended together so a
+    /// window change can never clear one and leave the other. Trimming stays the caller's.
+    private struct Rings {
+        var samples: [Sample]
+        var raw: [Sample]
+
+        mutating func append(_ sample: Sample, startingFresh: Bool) {
+            if startingFresh {
+                samples.removeAll()
+                raw.removeAll()
+            }
+            samples.append(sample)
+            raw.append(sample)
+        }
+    }
+
+    /// Whether a not-started reading at `at` is a withdrawn zero: the window it replaces was still
+    /// open (`knownReset` later than the reading). No known reset, or one already past, is an
+    /// ordinary start, and its zero stays a baseline. One rule for `record` and `seed`.
+    private static func isWithdrawnZero(notStarted: Bool, knownReset: Date?, at: Date) -> Bool {
+        guard notStarted, let knownReset else { return false }
+        return knownReset > at
+    }
+
+    /// Whether the buffers start fresh before a reading is appended. Three causes: the used
+    /// percent fell (a rollover the reset time did not show); the reset moved later by more than
+    /// the jitter tolerance (a rollover); or the newest sample is a withdrawn zero and this reading
+    /// is dated or has a positive used percent — the window came back, and nothing was measured
+    /// from zero, so a 0 → 46 pair must not read as a 46-point rise.
+    private static func startsFresh(after last: Sample?, usedPct: Double,
+                                    newReset: Date?, oldReset: Date?) -> Bool {
+        if let last, usedPct < last.usedPct { return true }
+        if let newReset, let oldReset,
+           newReset.timeIntervalSince(oldReset) > resetJitterTolerance { return true }
+        if let last, last.isWithdrawnZero, newReset != nil || usedPct > 0 { return true }
+        return false
     }
 
     /// Rolling window size for the burn-rate average (Baseline §11.2/§11.3), **and** the §11.4
@@ -163,39 +205,35 @@ public actor ForecastEngine {
     /// The same reset/drop and width-aware trimming rules as live recording apply. Future and
     /// expired rows are rejected here rather than trusted merely because they came from SQLite.
     public func seed(tool: Tool, samples persisted: [SeedSample], now: Date = Date()) {
-        var samples: [Sample] = []
-        var raw: [Sample] = []
+        var rings = Rings(samples: [], raw: [])
         var lastReset: Date?
 
         for item in persisted.sorted(by: { $0.polledAt < $1.polledAt }) {
             let age = now.timeIntervalSince(item.polledAt)
             guard age >= 0, age <= Self.sampleMaxAge else { continue }
 
-            if let last = samples.last, item.usedPct < last.usedPct {
-                samples.removeAll()
-                raw.removeAll()
-            }
-            if let newReset = item.resetsAt {
-                if let old = lastReset,
-                   newReset.timeIntervalSince(old) > Self.resetJitterTolerance {
-                    samples.removeAll()
-                    raw.removeAll()
-                }
-                lastReset = newReset
-            }
+            // `QuotaSnapshot.primaryWindowIsUnanchored`, on the persisted fields.
+            let notStarted = item.usedPct == 0 && item.resetsAt == nil && item.windowSeconds != nil
+            let fresh = Self.startsFresh(after: rings.samples.last, usedPct: item.usedPct,
+                                         newReset: item.resetsAt, oldReset: lastReset)
+            let sample = Sample(usedPct: item.usedPct, at: item.polledAt,
+                                isWithdrawnZero: Self.isWithdrawnZero(notStarted: notStarted,
+                                                                      knownReset: lastReset,
+                                                                      at: item.polledAt))
+            if let newReset = item.resetsAt { lastReset = newReset }
 
-            samples.append(Sample(usedPct: item.usedPct, at: item.polledAt))
-            raw.append(Sample(usedPct: item.usedPct, at: item.polledAt))
+            rings.append(sample, startingFresh: fresh)
             let width = TimeInterval(item.windowSeconds ?? 18_000)
             let policy = Self.bufferPolicy(windowLength: width)
-            while samples.count > policy.countCap, let last = samples.last,
-                  last.at.timeIntervalSince(samples[1].at) >= policy.retentionSpan {
-                samples.removeFirst()
+            while rings.samples.count > policy.countCap, let last = rings.samples.last,
+                  last.at.timeIntervalSince(rings.samples[1].at) >= policy.retentionSpan {
+                rings.samples.removeFirst()
             }
         }
 
+        let samples = rings.samples
         buffers[tool] = samples
-        rawBuffers[tool] = raw
+        rawBuffers[tool] = rings.raw
         lastResetsAt[tool] = lastReset
         if samples.count >= Self.bufferSize {
             loggedFullInit.insert(tool)
@@ -227,7 +265,8 @@ public actor ForecastEngine {
     ///
     /// Before appending, the buffer is also cleared when the samples straddle a window rollover
     /// (`resets_at` advanced, or utilization dropped — the pre-reset samples would read as ~0 burn
-    /// for up to 10 polls). Those two clears stay *inside* the guard: both compare against a
+    /// for up to 10 polls), or when the newest sample is a withdrawn zero and the window has come
+    /// back (`startsFresh`). Those clears stay *inside* the guard: they compare against a
     /// `usedPct` a null poll does not have.
     ///
     /// `tables` are the §11.5 tables the Claude five-hour rate is blended with (REV-105); the
@@ -250,21 +289,20 @@ public actor ForecastEngine {
         rawBuffers[snapshot.tool] = raw
 
         if let usedPct = snapshot.primaryUsedPct {
-            if let last = samples.last, usedPct < last.usedPct {
-                samples.removeAll()
-                raw.removeAll()
-            }
+            let knownReset = lastResetsAt[snapshot.tool]
+            let fresh = Self.startsFresh(after: samples.last, usedPct: usedPct,
+                                         newReset: snapshot.primaryResetsAt, oldReset: knownReset)
             if let newReset = snapshot.primaryResetsAt {
-                if let old = lastResetsAt[snapshot.tool],
-                   newReset.timeIntervalSince(old) > Self.resetJitterTolerance {
-                    samples.removeAll()
-                    raw.removeAll()
-                }
                 lastResetsAt[snapshot.tool] = newReset
             }
-            samples.append(Sample(usedPct: usedPct, at: now))
-            raw.append(Sample(usedPct: usedPct, at: now))
-            rawBuffers[snapshot.tool] = raw
+            var rings = Rings(samples: samples, raw: raw)
+            rings.append(Sample(usedPct: usedPct, at: now,
+                                isWithdrawnZero: Self.isWithdrawnZero(
+                                    notStarted: snapshot.primaryWindowIsUnanchored,
+                                    knownReset: knownReset, at: now)),
+                         startingFresh: fresh)
+            samples = rings.samples
+            rawBuffers[snapshot.tool] = rings.raw
             // Span-aware trim (§11.2a, REV-65): evict the oldest only while what remains still
             // spans the zero-proof — the count cap must not make "Nothing burning" unprovable.
             // The cap and the floor come from the window's own width (REV-74/D-84): a weekly

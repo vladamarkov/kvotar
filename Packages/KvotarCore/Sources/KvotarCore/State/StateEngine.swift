@@ -19,6 +19,10 @@ public actor StateEngine {
     static let badTimingUtil = 85.0
     static let badTimingResetDistanceMin = 90.0
     static let fastBurnDeltaPct = 20.0
+    /// Whether a rise between two consecutive polls is big enough to raise rank 6. Public so the
+    /// popover's fast-burn sentence names a figure on exactly the polls that would raise the
+    /// state, and not on the calm polls the state is merely held through.
+    public static func isFastBurnJump(_ delta: Double) -> Bool { delta >= fastBurnDeltaPct }
     static let offMachineBurnDeltaPct = 2.0
     static let overQuotaUtil = 100.0
     /// The amber boundary on the low-allowance shape (§13 REV-59 amendment, UI Spec D-60). With
@@ -615,7 +619,7 @@ public actor StateEngine {
         // recent (STEP_189). The input is bounded by `ForecastEngine.fastBurnMaxPollGap`, so the
         // rank no longer depends on two polls happening to land inside a 2-minute wall clock —
         // which at the 120s base (REV-89) they rarely do.
-        if let delta = inputs.fastBurnDelta, delta >= Self.fastBurnDeltaPct {
+        if let delta = inputs.fastBurnDelta, Self.isFastBurnJump(delta) {
             return .fastBurnSpike
         }
 
