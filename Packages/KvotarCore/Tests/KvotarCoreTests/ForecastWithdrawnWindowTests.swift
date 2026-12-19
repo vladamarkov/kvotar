@@ -490,4 +490,36 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         XCTAssertEqual(switchedDelta ?? -1, 46, accuracy: 0.001,
                        "after an account change the zero is an ordinary start")
     }
+
+    /// Two zeros in a row while the deadline is live and nothing was cleared in between: the
+    /// second zero follows a withdrawn zero, so it hides the same fall and is no baseline either.
+    func testTwoWithdrawnZerosInARowThenTheReturnIsNotARise() async throws {
+        let readings = [codex(46, reset: openReset), codex(0, reset: nil), codex(0, reset: nil),
+                        codex(46, reset: openReset)]
+        let outcome = try await drive(readings)
+        XCTAssertFalse(outcome.states.contains(.fastBurnSpike), "\(outcome.states)")
+        XCTAssertEqual(outcome.fastBurnNotifications, 0)
+
+        let live = Live()
+        var last: Forecast?
+        for (i, snap) in readings.enumerated() { last = await live.record(snap, at: at(i)) }
+        var raw = await live.forecast.rawSampleCount(for: .codex)
+        var delta = await boundedDelta(live.forecast, .codex, at: at(3))
+        XCTAssertEqual(last?.pollCount, 1, "only the return")
+        XCTAssertEqual(raw, 1)
+        XCTAssertNil(delta)
+        XCTAssertNil(last?.runwayMinutes)
+
+        let seeded = ForecastEngine()
+        await seeded.seed(tool: .codex, samples: seedRows(
+            readings.enumerated().map { ($1.primaryUsedPct ?? 0, $1.primaryResetsAt, at($0)) }),
+            now: at(3))
+        let f = await seeded.forecast(for: readings[3], now: at(3))
+        raw = await seeded.rawSampleCount(for: .codex)
+        delta = await boundedDelta(seeded, .codex, at: at(3))
+        XCTAssertEqual(f.pollCount, 1)
+        XCTAssertEqual(raw, 1)
+        XCTAssertNil(delta)
+        XCTAssertNil(f.runwayMinutes)
+    }
 }
