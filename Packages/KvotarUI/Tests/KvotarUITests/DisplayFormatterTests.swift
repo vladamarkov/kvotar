@@ -1016,6 +1016,29 @@ final class DisplayFormatterTests: XCTestCase {
                        + "runaway loop. At this pace the window exhausts in ~22m.")
     }
 
+    /// The figure needs a jump of at least the 20 points that raise the state. On the calm polls
+    /// the warning is held through, the newest delta is small or absent, and a figure there read
+    /// "+0%" (2026-12-19). The predicate is the state's own, unrounded: 19.6 would print as 20.
+    func testCodexFastBurnFigureOnlyForAJump() {
+        func line(_ delta: Double?, runway: Double? = 22) -> String? {
+            DisplayFormatter.codex(state: .fastBurnSpike, snapshot: snapshotCodex(),
+                                   forecast: forecast(tool: .codex, runway: runway),
+                                   localAttribution: attribution(cacheHit: nil),
+                                   fastBurnDelta: delta, now: now).recommendation
+        }
+        XCTAssertEqual(line(26), "Usage jumped +26% since the last check. If unexpected, check "
+                       + "Codex for a runaway loop. At this pace the window exhausts in ~22m.")
+        XCTAssertEqual(line(20), "Usage jumped +20% since the last check. If unexpected, check "
+                       + "Codex for a runaway loop. At this pace the window exhausts in ~22m.")
+        for delta in [19.6, 0, nil] as [Double?] {
+            XCTAssertEqual(line(delta), "Usage jumped recently. If unexpected, check Codex for a "
+                           + "runaway loop. At this pace the window exhausts in ~22m.",
+                           "delta \(String(describing: delta))")
+        }
+        XCTAssertEqual(line(0, runway: nil),
+                       "Usage jumped recently. If unexpected, check Codex for a runaway loop.")
+    }
+
     func testCodexOffMachineNamesPercentAndReset() {
         let cx = DisplayFormatter.codex(state: .offMachineBurn, snapshot: snapshotCodex(),
                                         forecast: forecast(tool: .codex), now: now)
