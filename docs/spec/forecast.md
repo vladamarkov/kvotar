@@ -93,8 +93,8 @@ hour. (`sampleMaxAge`; tests `testShortSleepGapKeepsAnchor`, `testSamplesOlderTh
 `record`: `forecast(for:)`, which the local-change and poll-failure paths call without a new
 sample, reads the buffer as it is, so between polls it can hold samples past the hour.
 
-**The buffer is cleared when the window changes:** when the used percent falls, or when the
-reset moves later by more than 60 s. Those samples belong to another window. It is also cleared
+**The buffer is cleared when the window changes:** when the used percent falls, when the
+reset moves later by more than 60 s, or when a withdrawn window comes back (below). Those samples belong to another window. It is also cleared
 when, after a live success, the app first switches to the stale render, so stale samples never seed
 the rate after recovery. After a launch the restore has already registered the stale render, so a
 run of failed polls before the first success never clears the seeded buffer (see *Rows by
@@ -102,6 +102,27 @@ evaluation path*).
 (`ForecastEngine.record`, `reset(tool:)`; `PollCoordinator.evaluateStaleness`; tests
 `testWindowResetClearsBufferAndRestartsCleanly`, `testResetsAtAdvanceClearsBuffer`,
 `testResetsAtJitterDoesNotClearBuffer`, `testResetClearsBufferForTool`)
+
+**A withdrawn window's zero is no baseline for its return.** A provider can take a window away
+while it is still open and bring it back: a weekly reads 46 %, then 0 % with no reset time (the
+not-started shape), then 46 % again. A not-started reading (0 %, no reset time, width known) that
+arrives while the last reset the engine knows for the tool is still in the future is a *withdrawn
+zero*. When the newest sample is a withdrawn zero and the next reading has a reset time or a
+positive used percent, both the buffer and the untrimmed ring start fresh on that reading, the same
+as a rollover. Nothing was measured from zero, so the 0 → 46 pair must not read as a 46-point rise:
+without this it raised Fast burn spike, sent the fast-burn notification and gave a runway of about
+two minutes. The withdrawn reading itself is still recorded and buffered. A not-started zero that
+arrives after the known reset has passed, or with no reset known, is an ordinary start and stays a
+baseline as before, so a first rise after a real start can still warn. The rule is the same for
+live recording and for the launch replay (`seed`). One gap is left: a relaunch between the
+withdrawn zero and the return, when the saved hour holds the zero but no earlier reset, cannot tell
+the zero was withdrawn. (`ForecastEngine.startsFresh`, `isWithdrawnZero`; tests
+`testWithdrawnWindowReturningIsNotARise`, `testWithdrawnWindowReturningWithoutAResetLive`,
+`testWithdrawnWindowReturningWithoutAResetSeed`, `testSeedKeepsOnlyTheSegmentAfterAWithdrawnZero`,
+`testSeedEndingOnAWithdrawnZeroThenALiveReturn`, `testOrdinaryStartAfterThePastResetIsUnchanged`,
+`testOrdinaryStartWithNoKnownResetIsUnchanged`, `testRealRisesStillMeasure`,
+`testWithdrawalAndReturnRaisesNoSpikeAndSendsNoNotification`,
+`testARealJumpIsRaisedHeldAndReleased`)
 
 **How much the buffer keeps depends on the window's width.** One point of a week is a much larger
 claim than one point of five hours, so a window of a day or wider (`longWindowFrom`, 86,400 s)
