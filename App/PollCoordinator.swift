@@ -2283,8 +2283,13 @@ final class PollCoordinator {
             // waits on a rebuild.
             let blendTables = shadowTables[tool] ?? .empty
             let recordedAt = Date()
+            // Asked before `evaluate` below moves the reset anchor: the state engine is the one
+            // judge of a withdrawn window, and the forecast must not measure a rise from its zero.
+            let withdrawal = await stateEngine.isWithdrawal(tool: tool, snapshot: snapshot,
+                                                            now: clock())
             let forecastResult = await forecast.record(snapshot: snapshot, at: recordedAt,
-                                                       tables: blendTables)
+                                                       tables: blendTables,
+                                                       withdrawal: withdrawal)
             let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.

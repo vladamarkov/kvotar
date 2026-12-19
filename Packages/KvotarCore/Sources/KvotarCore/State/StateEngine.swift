@@ -167,6 +167,31 @@ public actor StateEngine {
 
     public func currentState(for tool: Tool) -> AppState? { currentStates[tool] }
 
+    /// Whether `snapshot`, read at `now`, is a live window the provider withdrew: exactly what
+    /// `evaluate` would record as `window_demolished`. Read-only — it changes no anchor, so the
+    /// poll driver asks it *before* evaluating and hands the answer to `ForecastEngine.record`,
+    /// which then never keeps its own idea of which reset is still open.
+    public func isWithdrawal(tool: Tool, snapshot: QuotaSnapshot, now: Date) -> Bool {
+        Self.anchorOutcome(old: lastPrimaryResetsAt[tool], raw: snapshot.primaryResetsAt,
+                           unanchored: snapshot.primaryWindowIsUnanchored, now: now).demolished
+    }
+
+    /// The three ways a remembered anchor can end, decided in one place for `detectWindowReset`
+    /// and `isWithdrawal`. All false without a remembered anchor.
+    static func anchorOutcome(old: Date?, raw: Date?, unanchored: Bool,
+                              now: Date) -> (advanced: Bool, expired: Bool, demolished: Bool) {
+        guard let old else { return (false, false, false) }
+        let advanced = raw.map { $0.timeIntervalSince(old) > resetJitterTolerance } ?? false
+        let expired = now.timeIntervalSince(old) > resetJitterTolerance
+        // Third branch (REV-64 §5): the provider **withdrew** a live window. Neither of the
+        // clauses above fits — the adapter nulled the anchor upstream so nothing advanced, and
+        // the remembered anchor is still in the future so nothing expired. Both stayed false
+        // on 2026-08-13, so no row was written **and** the anchor was never cleared; the corpse
+        // then served as the "before" half of the next real reset six hours later.
+        let demolished = !advanced && !expired && unanchored
+        return (advanced, expired, demolished)
+    }
+
     /// Evaluates one tool. Records poll recency (for the TTL), detects a window reset, classifies
     /// via the §13 priority list, and — when the state changed — returns the `StateChange`, writes
     /// `state_transitions`, and logs the transition. The first evaluation for a tool establishes
@@ -368,22 +393,11 @@ public actor StateEngine {
         // Read before this evaluation refreshes the slot: on the advance-clause fire the
         // current snapshot's utilization already belongs to the NEW window.
         let utilAtCrossing = lastLivePrimaryUsedPct[tool]
-        var reset = false
-        var advanced = false
-        var demolished = false
         let old = lastPrimaryResetsAt[tool]
-        if let old {
-            advanced = raw.map { $0.timeIntervalSince(old) > Self.resetJitterTolerance } ?? false
-            let expired = inputs.now.timeIntervalSince(old) > Self.resetJitterTolerance
-            // Third branch (REV-64 §5): the provider **withdrew** a live window. Neither of the
-            // clauses above fits — the adapter nulled the anchor upstream so nothing advanced, and
-            // the remembered anchor is still in the future so nothing expired. Both stayed false
-            // on 2026-08-13, so no row was written **and** the anchor was never cleared; the corpse
-            // then served as the "before" half of the next real reset six hours later.
-            demolished = !advanced && !expired
-                && inputs.snapshot?.primaryWindowIsUnanchored == true
-            reset = advanced || expired || demolished
-        }
+        let (advanced, expired, demolished) = Self.anchorOutcome(
+            old: old, raw: raw, unanchored: inputs.snapshot?.primaryWindowIsUnanchored == true,
+            now: inputs.now)
+        let reset = advanced || expired || demolished
         if rawIsLive {
             lastPrimaryResetsAt[tool] = raw
         } else if reset {

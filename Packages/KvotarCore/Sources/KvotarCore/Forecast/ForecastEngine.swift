@@ -29,9 +29,9 @@ public actor ForecastEngine {
     private struct Sample {
         let usedPct: Double
         let at: Date
-        /// A not-started reading (0 %, no reset time, width known) taken while the last reset the
-        /// engine knew for the tool was still ahead: the window was withdrawn while it was open.
-        /// Such a zero is never the baseline for the reading that follows it (see `startsFresh`).
+        /// A not-started reading (0 %, no reset time, width known) that stands for a window the
+        /// provider withdrew while it was open, hiding a used percent above zero. Such a zero is
+        /// never the baseline for the reading that follows it (see `startsFresh`).
         var isWithdrawnZero = false
     }
 
@@ -51,12 +51,20 @@ public actor ForecastEngine {
         }
     }
 
-    /// Whether a not-started reading at `at` is a withdrawn zero: the window it replaces was still
-    /// open (`knownReset` later than the reading). No known reset, or one already past, is an
-    /// ordinary start, and its zero stays a baseline. One rule for `record` and `seed`.
-    private static func isWithdrawnZero(notStarted: Bool, knownReset: Date?, at: Date) -> Bool {
-        guard notStarted, let knownReset else { return false }
-        return knownReset > at
+    /// Whether a not-started reading is marked a withdrawn zero. `withdrawal` says the window was
+    /// taken away while still open: in `record` it is `StateEngine.isWithdrawal`'s answer, in
+    /// `seed` the same test inferred from the replayed rows. A withdrawal is distrusted only when
+    /// it hides a fall: the newest sample before it was above 0 %, or there is none (an unknown
+    /// value, the safe side). After a measured 0 % the zero is the same evidence again and stays
+    /// a baseline. A not-started zero straight after a withdrawn one is withdrawn too: the window
+    /// has not come back yet.
+    private static func isWithdrawnZero(notStarted: Bool, withdrawal: Bool,
+                                        after last: Sample?) -> Bool {
+        guard notStarted else { return false }
+        if let last, last.isWithdrawnZero { return true }
+        guard withdrawal else { return false }
+        guard let last else { return true }
+        return last.usedPct > 0
     }
 
     /// Whether the buffers start fresh before a reading is appended. Three causes: the used
@@ -212,14 +220,19 @@ public actor ForecastEngine {
             let age = now.timeIntervalSince(item.polledAt)
             guard age >= 0, age <= Self.sampleMaxAge else { continue }
 
-            // `QuotaSnapshot.primaryWindowIsUnanchored`, on the persisted fields.
+            // `QuotaSnapshot.primaryWindowIsUnanchored`, on the persisted fields. There is no
+            // state engine in the replay, so the withdrawal is inferred from the rows with its
+            // rule: the last reset seen has not expired beyond the jitter tolerance.
             let notStarted = item.usedPct == 0 && item.resetsAt == nil && item.windowSeconds != nil
+            let withdrawal = notStarted && lastReset.map {
+                item.polledAt.timeIntervalSince($0) <= Self.resetJitterTolerance
+            } == true
             let fresh = Self.startsFresh(after: rings.samples.last, usedPct: item.usedPct,
                                          newReset: item.resetsAt, oldReset: lastReset)
             let sample = Sample(usedPct: item.usedPct, at: item.polledAt,
-                                isWithdrawnZero: Self.isWithdrawnZero(notStarted: notStarted,
-                                                                      knownReset: lastReset,
-                                                                      at: item.polledAt))
+                                isWithdrawnZero: Self.isWithdrawnZero(
+                                    notStarted: notStarted, withdrawal: withdrawal,
+                                    after: rings.samples.last))
             if let newReset = item.resetsAt { lastReset = newReset }
 
             rings.append(sample, startingFresh: fresh)
@@ -271,9 +284,14 @@ public actor ForecastEngine {
     ///
     /// `tables` are the §11.5 tables the Claude five-hour rate is blended with (REV-105); the
     /// caller hands the same ones to `shadow(for:tables:now:)` so the logged blend is the one used.
+    ///
+    /// `withdrawal` is `StateEngine.isWithdrawal` for this reading, asked before the state engine
+    /// evaluates it: the one source for "the provider took an open window away". The engine does
+    /// not decide it from its own `lastResetsAt`, which a stale recovery clears and which has no
+    /// tolerance at the reset boundary.
     @discardableResult
     public func record(snapshot: QuotaSnapshot, at now: Date = Date(),
-                       tables: ShadowTables = .empty) async -> Forecast {
+                       tables: ShadowTables = .empty, withdrawal: Bool = false) async -> Forecast {
         // Oldest-first, so this drops a prefix: a short gap (sleep, a missed poll) keeps its
         // anchor and the next delta is measured across it; a long one leaves a cold start.
         // Written back unconditionally — on a null poll this is the only thing that runs, and
@@ -289,9 +307,9 @@ public actor ForecastEngine {
         rawBuffers[snapshot.tool] = raw
 
         if let usedPct = snapshot.primaryUsedPct {
-            let knownReset = lastResetsAt[snapshot.tool]
             let fresh = Self.startsFresh(after: samples.last, usedPct: usedPct,
-                                         newReset: snapshot.primaryResetsAt, oldReset: knownReset)
+                                         newReset: snapshot.primaryResetsAt,
+                                         oldReset: lastResetsAt[snapshot.tool])
             if let newReset = snapshot.primaryResetsAt {
                 lastResetsAt[snapshot.tool] = newReset
             }
@@ -299,7 +317,7 @@ public actor ForecastEngine {
             rings.append(Sample(usedPct: usedPct, at: now,
                                 isWithdrawnZero: Self.isWithdrawnZero(
                                     notStarted: snapshot.primaryWindowIsUnanchored,
-                                    knownReset: knownReset, at: now)),
+                                    withdrawal: withdrawal, after: samples.last)),
                          startingFresh: fresh)
             samples = rings.samples
             rawBuffers[snapshot.tool] = rings.raw

@@ -42,6 +42,31 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
 
     private func at(_ i: Int) -> Date { base.addingTimeInterval(Double(i) * step) }
 
+    /// The poll driver's order, as `PollCoordinator` runs it: ask the state engine whether the
+    /// reading is a withdrawal, record it with that answer, then evaluate the state with the
+    /// bounded delta the forecast measured.
+    private struct Live {
+        let forecast = ForecastEngine()
+        let state = StateEngine()
+
+        @discardableResult
+        func record(_ snap: QuotaSnapshot, at now: Date) async -> Forecast {
+            await step(snap, at: now).forecast
+        }
+
+        func step(_ snap: QuotaSnapshot, at now: Date)
+            async -> (forecast: Forecast, evaluation: StateEvaluation, delta: Double?) {
+            let withdrawal = await state.isWithdrawal(tool: snap.tool, snapshot: snap, now: now)
+            let f = await forecast.record(snapshot: snap, at: now, withdrawal: withdrawal)
+            let delta = await forecast.utilDeltaLast2Polls(
+                for: snap.tool, withinSeconds: ForecastEngine.fastBurnMaxPollGap, now: now)
+            let evaluation = await state.evaluate(StateInputs(
+                tool: snap.tool, snapshot: snap, health: .healthy, forecast: f,
+                trigger: .poll, now: now, fastBurnDelta: delta))
+            return (f, evaluation, delta)
+        }
+    }
+
     private func boundedDelta(_ engine: ForecastEngine, _ tool: Tool, at now: Date) async -> Double? {
         await engine.utilDeltaLast2Polls(for: tool, withinSeconds: ForecastEngine.fastBurnMaxPollGap,
                                          now: now)
@@ -50,11 +75,12 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
     // MARK: Criterion 1 — the live sequence
 
     func testWithdrawnWindowReturningIsNotARise() async {
-        let engine = ForecastEngine()
-        _ = await engine.record(snapshot: codex(46, reset: openReset), at: at(0))
-        _ = await engine.record(snapshot: codex(0, reset: nil), at: at(1))
+        let live = Live()
+        let engine = live.forecast
+        _ = await live.record(codex(46, reset: openReset), at: at(0))
+        _ = await live.record(codex(0, reset: nil), at: at(1))
 
-        let back = await engine.record(snapshot: codex(46, reset: openReset), at: at(2))
+        let back = await live.record(codex(46, reset: openReset), at: at(2))
         var raw = await engine.rawSampleCount(for: .codex)
         var delta = await boundedDelta(engine, .codex, at: at(2))
         XCTAssertEqual(back.pollCount, 1, "the return starts fresh")
@@ -63,7 +89,7 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         XCTAssertNil(back.burnRatePerMin)
         XCTAssertNil(back.runwayMinutes)
 
-        let repeatF = await engine.record(snapshot: codex(46, reset: openReset), at: at(3))
+        let repeatF = await live.record(codex(46, reset: openReset), at: at(3))
         raw = await engine.rawSampleCount(for: .codex)
         delta = await boundedDelta(engine, .codex, at: at(3))
         XCTAssertEqual(repeatF.pollCount, 2)
@@ -74,11 +100,12 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
     // MARK: Criterion 2 — the return arrives with no reset first
 
     func testWithdrawnWindowReturningWithoutAResetLive() async {
-        let engine = ForecastEngine()
-        _ = await engine.record(snapshot: codex(46, reset: openReset), at: at(0))
-        _ = await engine.record(snapshot: codex(0, reset: nil), at: at(1))
+        let live = Live()
+        let engine = live.forecast
+        _ = await live.record(codex(46, reset: openReset), at: at(0))
+        _ = await live.record(codex(0, reset: nil), at: at(1))
 
-        let third = await engine.record(snapshot: codex(46, reset: nil), at: at(2))
+        let third = await live.record(codex(46, reset: nil), at: at(2))
         var raw = await engine.rawSampleCount(for: .codex)
         var delta = await boundedDelta(engine, .codex, at: at(2))
         XCTAssertEqual(third.pollCount, 1)
@@ -86,7 +113,7 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         XCTAssertNil(delta)
         XCTAssertNil(third.runwayMinutes)
 
-        let fourth = await engine.record(snapshot: codex(46, reset: openReset), at: at(3))
+        let fourth = await live.record(codex(46, reset: openReset), at: at(3))
         raw = await engine.rawSampleCount(for: .codex)
         delta = await boundedDelta(engine, .codex, at: at(3))
         XCTAssertEqual(fourth.pollCount, 2)
@@ -123,12 +150,14 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
     private func assertOrdinaryStart(_ make: (Double, Date?) -> QuotaSnapshot, tool: Tool,
                                      nextReset: Date?,
                                      line: UInt = #line) async {
-        let engine = ForecastEngine()
-        // An earlier window whose reset is already behind the readings below.
-        let pastReset = at(1).addingTimeInterval(-1)
-        _ = await engine.record(snapshot: make(46, pastReset), at: at(0))
-        _ = await engine.record(snapshot: make(0, nil), at: at(1))
-        let f = await engine.record(snapshot: make(25, nextReset), at: at(2))
+        let live = Live()
+        let engine = live.forecast
+        // An earlier window whose reset is behind the zero by more than the jitter tolerance, so
+        // the state engine reads the zero as an expiry, not a withdrawal.
+        let pastReset = at(1).addingTimeInterval(-90)
+        _ = await live.record(make(46, pastReset), at: at(0))
+        _ = await live.record(make(0, nil), at: at(1))
+        let f = await live.record(make(25, nextReset), at: at(2))
         let delta = await boundedDelta(engine, tool, at: at(2))
         let raw = await engine.rawSampleCount(for: tool)
         if nextReset == nil {
@@ -157,9 +186,10 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         for tool in [Tool.claude, .codex] {
             let make: (Double, Date?) -> QuotaSnapshot = tool == .claude
                 ? { self.claude($0, reset: $1) } : { self.codex($0, reset: $1) }
-            let engine = ForecastEngine()
-            _ = await engine.record(snapshot: make(0, nil), at: at(0))
-            _ = await engine.record(snapshot: make(25, nil), at: at(1))
+            let live = Live()
+            let engine = live.forecast
+            _ = await live.record(make(0, nil), at: at(0))
+            _ = await live.record(make(25, nil), at: at(1))
             let delta = await boundedDelta(engine, tool, at: at(1))
             XCTAssertEqual(delta ?? -1, 25, accuracy: 0.001, "\(tool)")
         }
@@ -185,7 +215,8 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
     }
 
     func testSeedEndingOnAWithdrawnZeroThenALiveReturn() async {
-        let engine = ForecastEngine()
+        let live = Live()
+        let engine = live.forecast
         let rows = [
             ForecastEngine.SeedSample(usedPct: 46, polledAt: at(0), resetsAt: openReset,
                                       windowSeconds: weekly),
@@ -193,7 +224,7 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
                                       windowSeconds: weekly),
         ]
         await engine.seed(tool: .codex, samples: rows, now: at(1))
-        let f = await engine.record(snapshot: codex(46, reset: openReset), at: at(2))
+        let f = await live.record(codex(46, reset: openReset), at: at(2))
         let raw = await engine.rawSampleCount(for: .codex)
         let delta = await boundedDelta(engine, .codex, at: at(2))
         XCTAssertEqual(f.pollCount, 1)
@@ -204,16 +235,17 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
     // MARK: Criterion 4 — positive controls
 
     func testRealRisesStillMeasure() async {
-        let engine = ForecastEngine()
-        _ = await engine.record(snapshot: codex(20, reset: openReset), at: at(0))
-        _ = await engine.record(snapshot: codex(46, reset: openReset), at: at(1))
+        let live = Live()
+        let engine = live.forecast
+        _ = await live.record(codex(20, reset: openReset), at: at(0))
+        _ = await live.record(codex(46, reset: openReset), at: at(1))
         let rise = await boundedDelta(engine, .codex, at: at(1))
         XCTAssertEqual(rise ?? -1, 26, accuracy: 0.001)
 
-        let fromDatedZero = ForecastEngine()
-        _ = await fromDatedZero.record(snapshot: codex(0, reset: openReset), at: at(0))
-        _ = await fromDatedZero.record(snapshot: codex(46, reset: openReset), at: at(1))
-        let zeroRise = await boundedDelta(fromDatedZero, .codex, at: at(1))
+        let fromDatedZero = Live()
+        await fromDatedZero.record(codex(0, reset: openReset), at: at(0))
+        await fromDatedZero.record(codex(46, reset: openReset), at: at(1))
+        let zeroRise = await boundedDelta(fromDatedZero.forecast, .codex, at: at(1))
         XCTAssertEqual(zeroRise ?? -1, 46, accuracy: 0.001, "a dated zero is a real baseline")
     }
 
@@ -224,7 +256,7 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         var fastBurnNotifications = 0
     }
 
-    private func drive(_ readings: [QuotaSnapshot]) async throws -> Outcome {
+    private func drive(_ readings: [QuotaSnapshot], at times: [Date]? = nil) async throws -> Outcome {
         let path = NSTemporaryDirectory().appending("kvotar-withdrawn-\(UUID().uuidString).db")
         defer {
             for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
@@ -232,16 +264,11 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         let store = try SQLiteStore(path: path)
         let presenter = RecordingPresenter()
         let notifications = NotificationEngine(store: store, presenter: presenter)
-        let forecasts = ForecastEngine()
-        let states = StateEngine()
+        let live = Live()
         var outcome = Outcome()
         for (i, snap) in readings.enumerated() {
-            let now = at(i)
-            let forecast = await forecasts.record(snapshot: snap, at: now)
-            let delta = await boundedDelta(forecasts, snap.tool, at: now)
-            let evaluation = await states.evaluate(StateInputs(
-                tool: snap.tool, snapshot: snap, health: .healthy, forecast: forecast,
-                trigger: .poll, now: now, fastBurnDelta: delta))
+            let now = times?[i] ?? at(i)
+            let (forecast, evaluation, delta) = await live.step(snap, at: now)
             outcome.states.append(evaluation.state)
             await notifications.evaluateCycle(
                 change: evaluation.change,
@@ -278,5 +305,72 @@ final class ForecastWithdrawnWindowTests: XCTestCase {
         XCTAssertNotEqual(outcome.states[4], .fastBurnSpike,
                           "released on calm poll \(StateEngine.deEscalationCalmPolls)")
         XCTAssertEqual(outcome.fastBurnNotifications, 1)
+    }
+
+    // MARK: A withdrawal after a measured zero hides no fall
+
+    /// Dated 0 %, the same window with an unreadable reset, then dated 25 % for the same reset:
+    /// the two zeros are the same evidence, and the 25-point rise is real.
+    func testAWithdrawalAfterAMeasuredZeroKeepsTheRiseLive() async throws {
+        let reset = base.addingTimeInterval(3 * 3600)
+        let outcome = try await drive([claude(0, reset: reset), claude(0, reset: nil),
+                                       claude(25, reset: reset)])
+        XCTAssertEqual(outcome.states[2], .fastBurnSpike, "\(outcome.states)")
+        XCTAssertEqual(outcome.fastBurnNotifications, 1)
+
+        let live = Live()
+        await live.record(claude(0, reset: reset), at: at(0))
+        await live.record(claude(0, reset: nil), at: at(1))
+        let f = await live.record(claude(25, reset: reset), at: at(2))
+        let raw = await live.forecast.rawSampleCount(for: .claude)
+        let delta = await boundedDelta(live.forecast, .claude, at: at(2))
+        XCTAssertEqual(f.pollCount, 3)
+        XCTAssertEqual(raw, 3)
+        XCTAssertEqual(delta ?? -1, 25, accuracy: 0.001)
+    }
+
+    func testAWithdrawalAfterAMeasuredZeroKeepsTheRiseSeed() async {
+        let reset = base.addingTimeInterval(3 * 3600)
+        let engine = ForecastEngine()
+        await engine.seed(tool: .claude, samples: [
+            ForecastEngine.SeedSample(usedPct: 0, polledAt: at(0), resetsAt: reset,
+                                      windowSeconds: fiveHours),
+            ForecastEngine.SeedSample(usedPct: 0, polledAt: at(1), resetsAt: nil,
+                                      windowSeconds: fiveHours),
+            ForecastEngine.SeedSample(usedPct: 25, polledAt: at(2), resetsAt: reset,
+                                      windowSeconds: fiveHours),
+        ], now: at(2))
+        let f = await engine.forecast(for: claude(25, reset: reset), now: at(2))
+        let raw = await engine.rawSampleCount(for: .claude)
+        let delta = await boundedDelta(engine, .claude, at: at(2))
+        XCTAssertEqual(f.pollCount, 3)
+        XCTAssertEqual(raw, 3)
+        XCTAssertEqual(delta ?? -1, 25, accuracy: 0.001)
+        XCTAssertTrue(StateEngine.isFastBurnJump(delta ?? 0))
+    }
+
+    // MARK: The reset boundary
+
+    /// 46 % just before reset R, an undated zero 30 s after R (inside the tolerance, so the state
+    /// engine calls it a withdrawal), then the expired window again, 46 % dated R. The return
+    /// starts fresh: no +46.
+    func testAnExpiredWindowReturningAtTheBoundaryIsNotARise() async throws {
+        let reset = base.addingTimeInterval(30)
+        let times = [reset.addingTimeInterval(-30), reset.addingTimeInterval(30),
+                     reset.addingTimeInterval(150)]
+        let outcome = try await drive([codex(46, reset: reset), codex(0, reset: nil),
+                                       codex(46, reset: reset)], at: times)
+        XCTAssertFalse(outcome.states.contains(.fastBurnSpike), "\(outcome.states)")
+        XCTAssertEqual(outcome.fastBurnNotifications, 0)
+
+        let live = Live()
+        for (snap, time) in zip([codex(46, reset: reset), codex(0, reset: nil),
+                                 codex(46, reset: reset)], times) {
+            await live.record(snap, at: time)
+        }
+        let raw = await live.forecast.rawSampleCount(for: .codex)
+        let delta = await boundedDelta(live.forecast, .codex, at: times[2])
+        XCTAssertEqual(raw, 1)
+        XCTAssertNil(delta)
     }
 }

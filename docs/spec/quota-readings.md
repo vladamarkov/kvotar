@@ -251,6 +251,12 @@ held calmer state ([state.md](state.md)). (Tests `StateEngineDiscontinuityTests`
 `StateEngineTests.testWindowResetEmittedWhenResetsAtAdvances`,
 `testWindowResetIgnoresSubSecondJitter`)
 
+The three outcomes are decided in one place, `StateEngine.anchorOutcome`. `StateEngine.isWithdrawal`
+asks the same question read-only, before the evaluation moves the anchor, so the forecast can
+refuse a withdrawn zero as the baseline of the next reading
+([forecast](forecast.md#the-burn-buffer)). (Test
+`StateEngineWithdrawalQueryTests.testTheQueryMatchesWhatEvaluateRecords`)
+
 A launch restore seeds the anchor when the restored window is still live, so a rollover between
 launch and the first live poll is still reported. A rollover that happened while the app was not
 running is not recorded (Known gaps). (`App/PollCoordinator.swift`: the restore block, trigger
