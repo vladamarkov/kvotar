@@ -575,8 +575,8 @@ Both links close the active surface (popover or app window) before History opens
   not under a setup card or the welcome. `History` opens History with no destination, which today
   is the weekly recap (`AppViewModel.openHistory`; `HistoryViewModel.prepareForOpen`); its label is
   to change (Decided 1). The footer holds no Plan Check link: the plan row below the limits opens
-  Plan Check on that tool's page ([Plan Check v2](plan-check-v2.md#implementation-status),
-  ruling 37).
+  Plan Check on that tool's page when the window is closed; an open or minimised window is brought
+  forward as it is ([Plan Check v2](plan-check-v2.md#implementation-status), ruling 37).
 - **`N more projects ›` on `Today`** opens History on this tool's local day, at the project
   breakdown. The day is the one the section's report describes, so the click and the numbers
   above it cannot name different days; with no report it is today.
