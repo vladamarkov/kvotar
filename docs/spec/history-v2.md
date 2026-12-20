@@ -1,0 +1,358 @@
+---
+summary: Agreed next version of the History window — one page with a period switch, a headline, a Limits table and a Work table for Claude and Codex side by side, and a link to Plan Check. Not built. Lists what the page shows, the counting rules, what goes away and the build steps.
+read_when: Building or changing the one-page History window, its period switch, headline, Limits or Work tables, its look, or the links into History; deciding whether a fact belongs in History, the popover or Plan Check.
+---
+
+# History window v2
+
+Agreed 20 December 2026. **Not built.** This page defines the target behavior. The
+[History window](history.md) page documents the window as it is today and stays the rule for the
+code until the last step below lands. Where the two differ, this page is the target. When the last
+step lands, this page replaces `history.md` and is renamed to it.
+
+This work sits on top of the plan check ([stops, past readings and the plan check](stops-and-plan-check.md))
+and its next version, which is being built on the `plan-check-v2` branch. It starts only after
+that branch is on the main branch.
+
+## Questions for owner
+
+1. **Tool colours in the dark look.** The agreed prototype draws Claude in warm orange and Codex in
+   teal. The rest of the app draws Claude blue and Codex green
+   (`Packages/KvotarUI/Sources/KvotarUI/Views/History/HistoryTheme.swift`). Keep the prototype's
+   colours, or use the app's two colours on the dark background?
+2. **Light appearance.** The agreed look is dark on every Mac, whatever the system appearance.
+   Confirm that no light version is wanted.
+3. **Earlier readings in the Limits table.** Plan Check counts limit readings a tool kept before
+   Kvotar watched it. This page counts them the same way (see *One record, many dates*). They can
+   prove a high reading, never a stop. Confirm that History should show them, with the coverage
+   line saying where they start.
+
+## Decided
+
+The maintainer's rulings, 19 and 20 December 2026.
+
+1. **One purpose per surface.** The popover answers "am I safe right now?". Plan Check answers "is
+   my plan right?" and gives advice. History answers "when did limits get in my way, and what
+   changed in my usage?". It is the record. It gives no advice and no forecast.
+2. **One page.** No tabs, no modes, no charts, no hover cards, no drill-down, no links between
+   parts of the page.
+3. **One switch:** `7 days`, `30 days`, `12 months`. Rolling, not calendar weeks or months. It
+   opens on `30 days`.
+4. **Claude and Codex side by side,** one column each. Nothing is added up across the two tools.
+5. **A headline, then two tables:** Limits, then Work. The headline comes from limits when
+   something happened and from work when nothing did.
+6. **No weekly bars, no day squares, no picture.** Plan Check draws the weeks. Pictures were tried
+   and set aside for now.
+7. **Limit evidence stays in Plan Check.** History states counts and dates. One link opens Plan
+   Check.
+8. **The dark look,** on every Mac (see *The look*).
+9. **Sharing is out.** Sending a report to a lead is a separate decision with its own rules.
+10. **The losses are accepted** (see *What goes away*).
+
+## Why it exists
+
+A quota app must be able to say how the limits went, not only how they stand now. Today that
+record is spread over four modes with their own charts, and people rarely open it. The plan check
+then took over the investigation: it shows each limit's weeks, run-outs, resets and stops, with
+advice on top. What was left unanswered in one place is the plain record: how often access closed,
+how close each limit came, and how much work was done, for a period the reader chooses.
+
+## The page
+
+From top to bottom:
+
+1. **Header:** the title `History` and the period switch.
+2. **Lead:** an eyebrow with the period and its dates, the headline, one supporting line, and the
+   `Partial history` mark when it applies.
+3. **Limits table.**
+4. **Work table.**
+5. **Footer:** two note lines and the Plan Check link.
+
+Both tables have a label column and one column per tool, Claude then Codex. A tool with nothing in
+either table for the period has no column. A tool with limit facts and no local work keeps its
+column and reads `No local work` in the Work table's first row; its other Work rows are empty. A
+tool with local work and no limit facts keeps its column and reads `No limit readings for these
+dates` in the Limits table's first row.
+
+The window opens and lives as it does today
+([History window](history.md#opening-and-living)): one window, closing hides it, every open and
+every focus reloads, a load never blanks the page, an account change empties it. The loading and
+empty lines keep their words. Whose history is shown follows the one-account-per-tool rule
+unchanged ([History window](history.md#the-30-day-report)).
+
+## The period
+
+- **Whole local days.** `7 days` is today and the six local days before it. `30 days` is today and
+  the 29 before. `12 months` runs from the day after the same date last year to today. A period
+  starts at a local midnight and ends now. Reason: a period of 30 × 24 hours touches 31 dates, and
+  the page would then say `31 active days` under `30 days`.
+- **Dates shown once,** in the eyebrow: `Last 30 days · Nov 20 – Dec 19, 2026`.
+- **Every ordinary open starts on `30 days`.** The choice is not saved.
+- **Changing the period reads the record again.** It never changes a fact; it only selects dates.
+
+## One record, many dates
+
+Every limit fact on the page comes from the records the plan check already reads, worked out by
+the same code, so History and Plan Check cannot give different numbers for the same dates.
+
+| Fact | Comes from |
+|---|---|
+| Access closed, how often and for how long | The stop record and `StopReader` ([the stop record](stops-and-plan-check.md#the-stop-record)) |
+| Weekly, model and monthly limits by week or month | The weekly record the plan check builds (`PlanCheckHistory`, `LimitWeeks`) |
+| 5-hour windows | The window fold ([History window](history.md#the-quota-window-outcome-fold)) |
+| Early resets, plan and window changes | `discontinuity_events`, through today's account-changes read |
+
+Rules that follow:
+
+- **The period only selects.** A stop counts in the period when one of its closings starts in it.
+  A window or a week counts when its actual end falls in it. Local work counts by the day of the
+  request. A stop or window that began before the period and falls in it by this rule is read
+  whole, not cut at the period's edge.
+- **The open week and the open window are not counted.** Their readings so far are the popover's.
+- **A longer read.** The plan check reads 93 days. `12 months` needs the same records read for the
+  whole period. The stop record, the weekly readings and the quota series are kept permanently
+  ([storage](storage.md#tables-by-purpose)), so the read is wider, not different.
+- **No fact is invented for dates without records.** See *Coverage*.
+
+## The headline
+
+The first rule that applies gives the headline and its supporting line.
+
+| # | When | Headline | Supporting line |
+|---|---|---|---|
+| 1 | Access closed in the period, one tool | `Claude access closed 4 times` (`closed once`) | `Last on Dec 10.` then `About 3h 40m unavailable in total.` when every length is known, then `Codex: no stop recorded.` when the other tool's stops were watched for the whole period |
+| 2 | Access closed, both tools | `Access closed 5 times` | `Claude 4 times, Codex once. Last on Dec 10.` |
+| 3 | No closing, and a limit was reached | `Claude’s weekly limit was reached twice` (the limit named; a model by its name) | `Work went on with usage credits.` where the record shows it for every time, else `Access stayed open.` |
+| 4 | Stops were watched and nothing was reached | `No stop recorded` | The newest finished week of each tool: `Claude’s weekly limit ended at 81% on Dec 17, Codex’s at 55%.`; left out when no week finished in the period |
+| 5 | No limit records for these dates, local work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` |
+| 6 | Nothing at all | The empty line of today's window | — |
+
+- **A closing is access closed,** not a full limit. A limit can be reached while work goes on with
+  usage credits, or for one model only. The stop record tells them apart
+  ([counting](stops-and-plan-check.md#the-stop-record)).
+- **The words are `closed` and `unavailable`, never `lost` or `locked out`,** and never a claim
+  about work time.
+- **A total length is said only when every closing in the period has a known length.**
+
+## The Limits table
+
+Under each tool's name, one coverage line says what its figures rest on (see *Coverage*). Rows, in
+order. A row is left out when neither tool has anything for it, except the first.
+
+| Row | Each cell says |
+|---|---|
+| `Access closed` | `Closed 4 times · last Dec 10`, then `About 3h 40m unavailable in total`. When a length is missing: `Total unknown: 2 stops have no recorded end`. None: `No stop recorded`. Not watched for these dates: `No stop records for these dates` |
+| `Weekly limit` | `Reached in 2 of 4 finished weeks`, then `Highest other reading 81%`. None reached: `Not reached in 4 finished weeks`, then `Highest reading 71%`. One finished week: `Not reached`, then `Week ending Dec 17: 81%`. No finished week: `No week finished in these dates`. Then one small line per model limit that was reached: `Fable weekly limit reached once`. Weeks not watched to their end are counted apart: `2 more were only partly seen` |
+| `5-hour limit` | `3 of 38 windows hit the limit`, then `3 more were only partly seen` when there are any. None hit: `None of 22 windows hit the limit`. No such window in the period: `No 5-hour windows recorded` |
+| `Changes` | Dated changes in the period, newest first, at most three lines per tool, then `2 more changes`. One of a kind: `Plan changed Pro → Max on Oct 14`. Two: `Week reset early on Nov 29 and Dec 6`. More: `Week reset early 5 times · last Dec 6`. A plan change adds `3 of the 12 weeks were on Pro` |
+
+- **Counted once.** A stop with several closings in the period counts once. A week counts once per
+  limit, however many times the limit was reached in it.
+- **Reached means a counted run-out,** as the plan check counts one. A reading at 100 % that the
+  plan check does not count is not counted here either.
+- **A monthly limit** takes the weekly row's place for a tool whose plan has no weekly limit, under
+  the label `Monthly limit`, counted by months: `Reached in 2 of 3 finished months`.
+- **Only windows seen to their end are the denominator** of the 5-hour count, as today's sentence
+  counts them ([History window](history.md#explore-quota)).
+- **Changes** are the kinds today's allowance history lists, with flapping plan names collapsed the
+  same way ([History window](history.md#the-30-day-report)). Widths and names only, never a size.
+
+## The Work table
+
+Rows, in order:
+
+| Row | Each cell says |
+|---|---|
+| `Tokens` | The displayed tokens of the period, large. Under it, the change: `↑ 12% vs the 30 days before`, `↓ 5% …`, or `About the same as the 30 days before` under 1 % |
+| `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. On `7 days` and `30 days`, then `Busiest Wed Dec 9` |
+| `Top projects by tokens` | Three project rows, name and tokens, grouped as the popover groups them ([local usage](local-usage.md)) |
+| `Top models by tokens` | Two model rows, name and tokens |
+| `Sessions and est. value` | Small: `164 sessions · est. token value $1,460` (Codex: `threads`); `≈` before a value that includes a fallback price |
+
+- **The change line needs a fair comparison.** It is shown only when the period before, of the same
+  length, lies wholly inside the tool's local coverage and belongs to the same account. Otherwise
+  it is left out. It is never shown where either period is partly covered.
+- **`Top`, never `favourite`.** The ranking is by tokens on this Mac and says only that.
+- **No total across tools,** for tokens, sessions, models or value. The two tools count tokens
+  differently ([local usage](local-usage.md#counting-tokens)).
+- **Estimated value is never set against a plan's price.** It is what the work would cost at API
+  rates, not what was paid and not a saving ([estimated value](estimated-value.md)).
+- **Left out:** busiest weekday, largest sessions, single days.
+
+## Coverage
+
+Limit records and local records reach back different distances, and neither reaches a full year on
+most Macs. The page says so in three places and nowhere else.
+
+- **The `Partial history` mark** under the headline, when the period starts before the local
+  records of any shown tool: `Partial history · records on this Mac start Sep 20, 2026`.
+- **The coverage line under each tool's name in the Limits table:** `4 finished weeks` when the
+  whole period is covered; `Since Sep 20 · 12 finished weeks` when it is not. Where stops and
+  weekly readings start on different dates (earlier readings exist), both are named:
+  `Weekly readings since Aug 2 · stops since Sep 20`.
+- **The footer** (below).
+
+Where local records start is not the date of the oldest request: the first sweep reads files
+changed in the last 90 days, and one old request inside such a file can sit months before the next
+([local usage](local-usage.md)). Step B settles the date the page may name. Until it can be
+established for a tool, any period longer than 30 days is marked partial for that tool.
+
+An account change inside the period is not designed around. The page shows the live account's
+records, as today; the `Changes` row dates the switch.
+
+## Footer
+
+Two note lines on the left, one link on the right.
+
+- `Work is your current accounts’ on this Mac.`
+- `Est. token value is this work at API rates checked <date>. Not a bill, and not what you paid.`
+  The date is the price table's. `≈ includes models priced at a fallback rate.` is added when a
+  value shown carries `≈`.
+- **`Is your plan right? Plan Check ›`** opens the Plan Check window in its ordinary opening. It is
+  the only link on the page.
+
+## The look
+
+Dark on every Mac. The window keeps its title bar; everything under it uses these values.
+
+| Part | Value |
+|---|---|
+| Page background | `#020B16`, with a faint blue glow at the top right |
+| Table panel | White at 3 % over the page, 1 px border at `#B8DBEF` 15 %, 10 pt corners |
+| Text | `#FFF6E4`; secondary `#B7CEDA`; notes `#8FA7B6` |
+| Eyebrow and the `Partial history` mark | `#FFC074` |
+| Tool names | Claude `#E8956B`, Codex `#70E6DE` (Questions for owner, item 1) |
+| Type | The system monospaced font for the eyebrow, headline, labels and values; the system font for the title and the switch. Headline 31 pt semibold; values 15 pt; the token figure 20 pt semibold; labels and notes 13 pt |
+
+Nothing on the page carries meaning by colour alone. There is no picture and no decoration.
+
+## What goes away
+
+When the last step lands, these leave the app:
+
+- The four modes: Weekly recap, Explore quota, Explore usage and Hard blocks, with their charts,
+  hover cards, day lens, hour chart, pattern note, allowance history and the work-per-1% line.
+- Typed destinations into History and the scope banner. Every door opens the plain page.
+- The popover's `N more projects ›` jump on `Today`. It expands the list in place, as it already
+  does in every other period ([popover](popover.md#links-to-history)).
+- The provider control (`All | Claude | Codex`) and the keys for charts.
+- Blocks read from old notification rows. The page reads the stop record only. A block from
+  before the stop record existed no longer shows; those rows are deleted after 90 days in any case.
+
+Accepted losses, with no replacement: the window-by-window view of 5-hour windows, the weekly
+climb curve, warnings by day, the hour-of-day pattern, the full change log, the work-per-1%
+verdict, the largest sessions, and a single day in detail.
+
+What stays: the window's lifecycle, the account rule, the one pricing path, the window fold (the
+forecast's shadow tables read it too) and the work-per-1% series itself
+([capacity learning](capacity-learning.md)), which only loses its line in History.
+
+The popover's footer label becomes `History ›`, which settles the open label ruling on the
+[popover](popover.md) page.
+
+## Rejected alternatives
+
+- **A page about work only,** with a single link for limits. A quota app's history that says
+  nothing about quota misses its point.
+- **Illustrated story cards, one at a time.** Pleasant, but they inform without answering the
+  question above, and need stepping through.
+- **A tool picker in place of two columns,** and **calendar periods with stepping back.** More
+  controls than a rarely opened page should need.
+- **A limits card fixed to "Plan Check's period".** The plan check has no single period: eight
+  weeks for the assessment, four for recurrence, thirty days for stops.
+- **Weekly bars or one square per day.** Marks without dates need a hover card to mean anything,
+  and Plan Check already draws the weeks with their dates.
+- **A light version following the system appearance.** Tried in the prototype; the page read as a
+  plain report.
+- **A copy or send button.** See Decided 9.
+
+## Known gaps
+
+| Gap | Today | Proposed fix |
+|---|---|---|
+| Where local records start | No stored date says from when a tool's local records are complete | Step B settles it; until then periods over 30 days are marked partial |
+| A year of limits | Limit records start when Kvotar began watching the account, so `12 months` will be partial for a long time | None; the coverage line says so |
+| Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
+| Contrast of the dark look | Not measured | Check the text colours against the background in step D |
+
+## How it lands
+
+No issue: this is the maintainer's own work, and this page is the agreement. One branch
+(`history-v2`), one step per session, one pull request to the main branch when every step is
+built, so the main branch never holds half of the window. The branch starts from the plan check's
+branch and is brought up to date with the main branch once that work is merged. No step adds a
+network request, a migration or a command.
+
+| Step | Delivers | Changes on screen | Pages it rewrites |
+|---|---|---|---|
+| **A** | Core: the limit facts for a date range, per tool — closings with their count, last date and lengths; finished weeks with reached and highest readings, model and monthly limits; 5-hour windows seen to the end and those that hit; dated changes; where each kind of record starts. Read over any range up to 12 months | None | This page |
+| **B** | Core: the work facts for a date range, per tool — tokens, the previous range's tokens and whether the two are comparable, active days, busiest day, top three projects, top two models, sessions and value; and where the tool's local records start | None | This page, [local usage](local-usage.md) |
+| **C** | The display model: the period, the headline rule, both tables, the coverage lines, the footer and every string, built from A and B in `HistoryDisplay` | None | This page |
+| **D** | The window: the one page, the period switch and the dark look, in place of the four modes. The popover's `N more projects` expands in place on `Today`; the footer reads `History ›` | Yes | [popover](popover.md), [menu actions](menu-actions.md), [display semantics](display-semantics.md) |
+| **E** | Removal: the old modes' views, display models, destinations and the reads only they used; this page becomes `history.md`; the changelog line | No | [History window](history.md), [spec index](INDEX.md), [stops and plan check](stops-and-plan-check.md), [capacity learning](capacity-learning.md), [storage](storage.md), `PATTERNS.md` |
+
+### Step A — limit facts for a date range
+
+- Reuses `StopReader`, the plan check's weekly record and the window fold. It adds no second way
+  to count a stop, a week or a window.
+- The range is passed in. Nothing in the result depends on the plan check's 30-day, four-week or
+  eight-week rules.
+- Done when fixtures prove: a stop whose closing starts inside the range counts and one that
+  starts before it does not; a stop that continued on credits throughout is not a closing; a
+  missing length withholds the total; the open week and window are not counted; partly seen weeks
+  and windows are counted apart; one timeline gives the same week the same figure in a 7-day, a
+  30-day and a 12-month range; a 12-month range reads past 93 days; an account with no records
+  gives no facts and no zeros; another account's records never appear.
+
+### Step B — work facts for a date range
+
+- Reuses the period report the usage breakdown reads (`AttributionEngine.periodReport`) and the
+  popover's project grouping, so the popover and History agree on a project's tokens for the same
+  dates.
+- Settles where a tool's local records start, and records the rule here.
+- Done when fixtures prove: day counts follow whole local days, including across a clock change;
+  the change against the previous range is offered only when that range is fully covered and the
+  same account's; no figure is summed across tools; a fallback price marks the value; a tool with
+  no work gives no row data.
+
+### Step C — the display model
+
+- Every string comes typed from the model; the view computes nothing, as today
+  ([History window](history.md#four-modes-one-report)).
+- Done when tests pin each headline rule of the table above, each cell form of both tables, the
+  three coverage forms, the one-column and no-local-work cases, and a sweep that no string says
+  `lost`, `locked out`, `favourite`, a polling word, or a size of an allowance.
+
+### Step D — the window
+
+- The view is new; the controller, the reload rules and the account-change rule are kept.
+- Proof: pictures of the page from the snapshot harness on synthetic fixtures, for each period,
+  for one tool and two, and for the partial and empty cases.
+- Done when the old modes can no longer be reached, both doors (the menu item and the popover
+  footer) open the page on `30 days`, and `N more projects` on `Today` expands in place.
+
+### Step E — removal and the page swap
+
+- Deletes what nothing reads any more. The window fold and the work-per-1% series stay; check each
+  reader before deleting a read.
+- Rewrites `history.md` from this page and removes this file; fixes every link that pointed at a
+  removed section; adds the changelog line.
+- Done when `make test` and `make check` pass with no new expected skip, and no page links to a
+  section that is gone.
+
+## Acceptance cases
+
+Each is a synthetic fixture and the page it must give. `30 days` unless said.
+
+| Case | Headline | Must also show |
+|---|---|---|
+| Claude closed 4 times with known lengths; Codex watched, no stop | `Claude access closed 4 times` | `Last on <date>. About <total> unavailable in total. Codex: no stop recorded.` |
+| Claude closed twice, one still under way | `Claude access closed twice` | No total in the lead; the cell says `Total unknown: 1 stop has no recorded end` |
+| Weekly limit reached twice, work went on with credits both times, no closing | `Claude’s weekly limit was reached twice` | `Work went on with usage credits.`; `Access closed` says `No stop recorded` |
+| Both tools watched, nothing reached | `No stop recorded` | Each tool's newest finished week in the supporting line |
+| Fresh install today, 30 days of local work, no limit records | `<n> active days out of 30` | `Kvotar has no limit readings for these dates.`; both Limits cells say `No limit readings for these dates` |
+| `12 months` on a Mac watched for three months | By rules 1–4 over the covered dates | `Partial history · …`; `Since <date> · <n> finished weeks`; no change line; `Active days` without a denominator |
+| Only Claude installed | Any | One column; no Codex name anywhere |
+| Codex has stops and no local work | Any | Codex column in both tables; `No local work` |
+| A plan change inside the period | Any | `Changes` dates it and says how many of the weeks were on the earlier plan |
+| The same fixture at `7 days`, `30 days`, `12 months` | — | The week ending on one date shows one figure in all three |
