@@ -6,7 +6,8 @@ import SwiftUI
 /// Ruling 29 a: an answer, and each follow-up choice, shows in the click's own frame, with the
 /// recommendation, its reason lines, What to do, the Overview card and the popover line worked
 /// out from the record already read; the save runs behind and a refused one puts it all back.
-/// The click-to-repaint time is printed (`PLAN-CHECK-ANSWER-REPAINT`) from a Debug build.
+/// The press, the panel it builds and a full working out are timed and printed
+/// (`PLAN-CHECK-ANSWER-REPAINT`) from a Debug build.
 @MainActor
 final class PlanCheckAnswerRepaintTests: XCTestCase {
 
@@ -734,16 +735,31 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
         })
     }
 
-    /// Drawn: an answer repaints the tab in the click's turn, the save still waiting, on a heavy
-    /// record (6,697 readings) with no, four and ten weekly run-outs on credits. Each press is timed
-    /// against a draw of the same tab just before it with nothing pressed, so a slower or busier
-    /// machine moves both alike: a press takes about one and a half times the draw alone, where
-    /// working the record out again for each stop took three to five times.
+    /// Drawn: an answer repaints the tab in the click's own turn, the save and any read still
+    /// waiting, on a heavy record (6,697 readings) with no, four and ten weekly run-outs on credits.
+    /// Judged by what happens: once `press` returns, before the run loop turns, the model holds the
+    /// new answer, heading, reason lines, What to do and popover line; no read is started; and the
+    /// one pass of the run loop that ends the click's turn draws it. The two times kept compare
+    /// the same kind of work, plain Swift on the record held, on the same machine in the same run,
+    /// so a machine with another balance of processor and drawing moves both sides alike: a press
+    /// takes about what the panel it builds takes alone, and that panel about a fifteenth of the
+    /// record worked out again from its readings, where working the stops out again for each
+    /// answer took a third to a half or more.
     func testAnAnswerRepaintsAtOnce() async throws {
         let table = try PlanCheckTestTable.load()
+        func ms(_ d: Duration) -> Double { Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000 }
+        func list(_ v: [Double]) -> String { v.map { String(format: "%.1f", $0) }.joined(separator: ",") }
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            return sorted.count % 2 == 1 ? sorted[sorted.count / 2]
+                : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+        }
         for runOuts in [0, 4, 10] {
             let slow = heavy(runOuts: runOuts, table: table)
-            XCTAssertEqual(slow.fixture().prepared?.input.runs.count ?? 0 > 0, true)
+            let read = slow.fixture()
+            let held = try XCTUnwrap(read.variants, "\(runOuts) run-outs: the read holds its record")
+            let prepared = try XCTUnwrap(read.prepared)
+            XCTAssertGreaterThan(prepared.input.runs.count, 0)
             let vm = await window(slow, tools: [.claude], tool: .claude)
             let root = PlanCheckView(viewModel: vm, presentsSheets: false).frame(width: 640, height: 1_100)
             let hosting = NSHostingView(rootView: root)
@@ -754,47 +770,74 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
             spin(0.2)
             slow.saveHolds = true
             slow.readHolds = true
+            let readsBefore = slow.reads
 
-            var times: [Double] = []
-            var reference: [Double] = []
-            func ms(_ d: Duration) -> Double { Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000 }
+            var presses: [Double] = []
+            var builds: [Double] = []
+            var choices: [PlanCheckChoice] = []
             var last = try draw(hosting)
             for control in [PlanCheckControl.answer(.often), .adjustment(.postponedWork), .answer(.never),
                             .answer(.once), .adjustment(.switchedModels),
                             // Ruling 30's cell: A few times with postponed work.
                             .answer(.aFewTimes), .adjustment(.postponedWork)] {
+                switch control {
+                case .answer(let a): choices.append(.answer(a))
+                case .adjustment(let a):
+                    var chosen = Set(vm.panel?.question.followUp?.chosen ?? [])
+                    if chosen.remove(a) == nil { chosen.insert(a) }
+                    choices.append(.adjustments(WorkAdjustment.allCases.filter(chosen.contains)))
+                default: break
+                }
+                // The panel the press must show, built alone from the record the read held.
                 let still = ContinuousClock.now
-                spin(0)
-                hosting.layoutSubtreeIfNeeded()
-                XCTAssertEqual(try draw(hosting), last, "\(runOuts) run-outs: nothing pressed, nothing changed")
-                reference.append(ms(still.duration(to: .now)))
+                let expected = try XCTUnwrap(held.panel(after: choices, at: read.context.now))
+                builds.append(ms(still.duration(to: .now)))
+                XCTAssertNotEqual(vm.panel, expected, "\(runOuts) run-outs: \(control) changes what shows")
+
                 let start = ContinuousClock.now
                 vm.press(control)
+                presses.append(ms(start.duration(to: .now)))
+                // Before the run loop turns: the model, then what a layout draws from it.
+                XCTAssertEqual(vm.panel?.question.chosen, expected.question.chosen, "\(runOuts) run-outs: \(control)")
+                XCTAssertEqual(vm.panel?.question.followUp?.chosen, expected.question.followUp?.chosen,
+                               "\(runOuts) run-outs: \(control)")
+                XCTAssertEqual(vm.panel?.question.effect, expected.question.effect, "\(runOuts) run-outs: \(control)")
+                XCTAssertEqual(vm.panel?.recommendation, expected.recommendation,
+                               "\(runOuts) run-outs: \(control), the heading and reason lines in the same turn")
+                XCTAssertEqual(vm.panel?.whatToDoSentences(current: true), expected.whatToDoSentences(current: true),
+                               "\(runOuts) run-outs: \(control)")
+                XCTAssertEqual(vm.lines[.claude]?.text, expected.line?.text, "\(runOuts) run-outs: \(control)")
+                // SwiftUI takes the change on the run loop's next pass, the one that ends the
+                // click's turn: one pass, no wait for the save or a read, and it is drawn.
                 spin(0)
                 hosting.layoutSubtreeIfNeeded()
                 let drawn = try draw(hosting)
-                times.append(ms(start.duration(to: .now)))
-                XCTAssertNotEqual(drawn, last, "\(runOuts) run-outs: \(control) repaints")
-                let company = vm.panel?.identity.payerChoice.chosen == .company
-                XCTAssertEqual(vm.panel?.question.effect, PlanCheckDisplay.answerRule(vm.panel?.question.chosen, company: company),
-                               "\(runOuts) run-outs: \(control), the line under the answers in the same turn")
+                XCTAssertNotEqual(drawn, last, "\(runOuts) run-outs: \(control) repaints in the click's turn")
+                XCTAssertEqual(slow.reads, readsBefore, "\(runOuts) run-outs: \(control) reads nothing")
                 last = drawn
             }
             XCTAssertTrue(slow.saved.isEmpty, "measured with the first save still waiting")
+            XCTAssertTrue(slow.readGates.isEmpty, "\(runOuts) run-outs: no read was started")
             let cell = slow.fixture([.answer(.aFewTimes), .adjustments([.switchedModels, .postponedWork])]).panel
             XCTAssertEqual(vm.panel?.recommendation.heading, cell.recommendation.heading, "\(runOuts) run-outs")
             if runOuts > 0 { XCTAssertEqual(cell.recommendation.heading, "Consider upgrading", "\(runOuts) run-outs") }
-            func list(_ v: [Double]) -> String { v.map { String(format: "%.1f", $0) }.joined(separator: ",") }
-            print("PLAN-CHECK-ANSWER-REPAINT runOuts=\(runOuts) ms=\(list(times)) draw=\(list(reference))")
-            // Judged by the case's median press against its median draw, so one press slowed by a
-            // loaded machine doesn't decide it.
-            func median(_ values: [Double]) -> Double {
-                let sorted = values.sorted()
-                return sorted.count % 2 == 1 ? sorted[sorted.count / 2]
-                    : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+
+            // The record worked out again from its readings, as a read does.
+            var fulls: [Double] = []
+            for _ in 0..<3 {
+                let start = ContinuousClock.now
+                _ = PlanCheck.prepare(prepared.input)
+                fulls.append(ms(start.duration(to: .now)))
             }
-            XCTAssertLessThan(median(times), 2.5 * median(reference),
-                              "\(runOuts) run-outs: the median click to repaint, against the median draw alone")
+            print("PLAN-CHECK-ANSWER-REPAINT runOuts=\(runOuts) press=\(list(presses)) build=\(list(builds)) full=\(list(fulls))")
+            // Medians, so one press slowed by a loaded machine doesn't decide it. The press does
+            // nothing the repaint waits for beyond the panel it builds (here about 1 ×).
+            XCTAssertLessThan(median(presses), 5 * median(builds),
+                              "\(runOuts) run-outs: the median press, against building its panel alone")
+            // That panel is made from the record held, not by working the readings out again for
+            // the answer (here about a fifteenth).
+            XCTAssertLessThan(median(builds), 0.3 * median(fulls),
+                              "\(runOuts) run-outs: the median panel, against the record worked out again")
             window.contentView = nil
             await slow.releaseAll()
             await vm.idle(.claude)
