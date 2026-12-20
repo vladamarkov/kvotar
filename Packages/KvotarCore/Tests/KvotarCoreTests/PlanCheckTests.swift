@@ -452,9 +452,9 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
         found = try await check(sparse)
         XCTAssertEqual(found.conclusion, .tooEarly(tooFewReadings: true))
 
-        // Two watched weeks: not rule 8. One: rule 8.
+        // Two watched windows, from day 45 and day 52: not rule 8. One: rule 8.
         let two = AccountKey(rawValue: "codex:synthetic-two-weeks")
-        try await history(from: 48 * day, to: end, account: two)
+        try await history(from: 45 * day, to: end, account: two)
         found = try await check(two)
         XCTAssertEqual(found.evidence.watchedWeeks.count, 2)
         XCTAssertNotEqual(found.conclusion.rule, 8)
@@ -564,10 +564,13 @@ final class PlanCheckTests: PlanCheckRuleTestCase {
         }
         found = try await check(other)
         let weekly = found.evidence.weeks.limits.first { $0.id.isWeekly }!
-        XCTAssertEqual(weekly.weeks[1].mark, .tight)
-        XCTAssertEqual(weekly.weeks[2].mark, nil)
-        XCTAssertTrue(weekly.weeks[2].possiblyTight)
-        XCTAssertFalse(weekly.weeks[2].possiblyRescued)
+        // Each window ends at its own deadline.
+        let tight = try XCTUnwrap(weekly.weeks.first { $0.week.end == time(tightDeadline) })
+        let possible = try XCTUnwrap(weekly.weeks.first { $0.week.end == time(possibleDeadline) })
+        XCTAssertEqual(tight.mark, .tight)
+        XCTAssertEqual(possible.mark, nil)
+        XCTAssertTrue(possible.possiblyTight)
+        XCTAssertFalse(possible.possiblyRescued)
         XCTAssertEqual(found.conclusion, .noPattern(seen: [.tightWeeks(1), .possibleMarks]))
     }
 

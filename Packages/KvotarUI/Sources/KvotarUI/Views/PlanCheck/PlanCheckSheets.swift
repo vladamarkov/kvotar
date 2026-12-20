@@ -19,70 +19,326 @@ struct PlanCheckSheet: View {
             }
             switch viewModel.sheet {
             case .comparison?:
-                if let c = viewModel.panel?.comparison { PlanCheckComparisonSheet(comparison: c, viewModel: viewModel) }
+                if let c = viewModel.compareSheet {
+                    PlanCheckCompareSheetView(sheet: c, options: viewModel.panel?.comparison, viewModel: viewModel)
+                }
             case .price?:
-                if let form = viewModel.panel?.comparison?.priceForm { PlanCheckPriceSheet(form: form, viewModel: viewModel) }
+                if let form = viewModel.panel?.priceForm { PlanCheckPriceSheet(form: form, viewModel: viewModel) }
             case .request?:
                 PlanCheckRequestSheet(viewModel: viewModel)
             case nil:
                 EmptyView()
             }
         }
-        .frame(minWidth: 360, idealWidth: 480, maxWidth: 480)
+        .frame(minWidth: 360, idealWidth: viewModel.sheet == .comparison ? 580 : 480,
+               maxWidth: viewModel.sheet == .comparison ? 600 : 480)
         .background(Theme.card)
     }
 }
 
-// MARK: The comparison
+// MARK: Compare plans
 
-struct PlanCheckComparisonSheet: View {
-    let comparison: PlanCheckComparison
+/// Compare plans: the scale, the range, the summary and each limit's weeks against the selected
+/// allowance. Everything it says comes from `PlanCheckCompareSheet`; the suggestion's options sit
+/// under `Other options`.
+struct PlanCheckCompareSheetView: View {
+    let sheet: PlanCheckCompareSheet
+    let options: PlanCheckComparison?
     @ObservedObject var viewModel: PlanCheckViewModel
+    /// False for the layout test, which measures the content itself.
+    var scrolls = true
+    /// The fit test's probe: where the range selector and the scrolling body were placed.
+    var placed: ((Part, CGRect) -> Void)? = nil
+    enum Part { case ranges, body }
+    @State private var optionsOpen = false
 
+    /// Pinned through the range selector, inclusive (ui-review step 8): the title and `Done`, the
+    /// scale, the compact verdict and the weeks. A hairline, then the one scrolling body. Where
+    /// that leaves the body too little room (many qualifications in a short sheet), the verdict
+    /// and its qualifications move together to the top of the body, and the controls stay.
     var body: some View {
+        if scrolls {
+            ViewThatFits(in: .vertical) {
+                column(pinsVerdict: true)
+                column(pinsVerdict: false)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                header(pinsVerdict: true)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                Rectangle().fill(Theme.borderLight).frame(height: 1)
+                content
+            }
+        }
+    }
+
+    private func column(pinsVerdict: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header(pinsVerdict: pinsVerdict)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+            Rectangle().fill(Theme.borderLight).frame(height: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    // The body's own margins: the verdict reads as the body's first part.
+                    if !pinsVerdict { verdict.padding([.horizontal, .top], 18) }
+                    content
+                }
+            }
+            .frame(minHeight: 150, idealHeight: 350)
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
+        }
+    }
+
+    private func header(pinsVerdict: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(sheet.heading)
+                    .font(.system(size: 15, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if let link = sheet.priceLink {
+                    PlanCheckLink(title: link) { viewModel.openPriceForm() }.fixedSize()
+                }
+                Button(sheet.done) { viewModel.closeAllSheets() }
+                    .keyboardShortcut(.cancelAction)
+                    .planCheckProminent(defaultAction: true)
+                    .fixedSize()
+            }
+            scale
+            if pinsVerdict { verdict }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    rowsTitle
+                    Spacer(minLength: 8)
+                    ranges(short: false)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    rowsTitle
+                    Spacer(minLength: 8)
+                    ranges(short: true)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    rowsTitle
+                    ranges(short: true)
+                }
+            }
+        }
+    }
+
+    private var rowsTitle: some View {
+        Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// `4 weeks · 8 weeks · 12 weeks`, or `Weeks 4 8 12` where narrow; spoken in full.
+    private func ranges(short: Bool) -> some View {
+        HStack(spacing: 4) {
+            if short {
+                Text(sheet.rangeShort).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            }
+            ForEach(sheet.ranges, id: \.label) { option in
+                PlanCheckChip(label: short ? option.short : option.label, chosen: option.range == sheet.range,
+                              enabled: viewModel.isCurrent) { viewModel.setCompareRange(option.range) }
+                    .accessibilityLabel(option.label)
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(sheet.rangeSpoken)
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.ranges, $0) }
+    }
+
+    /// The verdict with what could reverse it, pinned together; the busiest weeks' figures are
+    /// the body's first part.
+    private var verdict: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(sheet.summaryTitle).font(.system(size: 13, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(sheet.pinned, id: \.self) { line in
+                Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(comparison.title)
-                .font(.system(size: 15, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            row(comparison.current, trailing: comparison.priceLink.map { link in
-                AnyView(PlanCheckLink(title: link) { viewModel.openPriceForm() })
-            })
-            if let note = comparison.orderNote {
-                Text(note).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+            if !sheet.details.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(sheet.details, id: \.self) { line in
+                        Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
-            ForEach(Array(comparison.options.enumerated()), id: \.offset) { _, option in
-                row(option, trailing: nil)
+            if let assumes = sheet.assumes {
+                Text(assumes).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            row(comparison.keep, trailing: nil)
+            HStack(spacing: 6) {
+                Rectangle().fill(Theme.textSecondary).frame(width: 1, height: 12)
+                Text(sheet.lineLabel).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+            }
+            .accessibilityHidden(true)
+            ForEach(sheet.limits, id: \.limit) { limit in limitView(limit) }
+            if let options, !options.options.isEmpty {
+                DisclosureHeader(title: PlanCheckDisplay.Compare.otherOptions, titleFont: .system(size: 12, weight: .regular),
+                                 isExpanded: optionsOpen, toggle: { optionsOpen.toggle() }) { EmptyView() }
+                if optionsOpen {
+                    ForEach(Array(options.options.enumerated()), id: \.offset) { _, row in optionRow(row) }
+                }
+            }
             VStack(alignment: .leading, spacing: 3) {
-                ForEach(comparison.foot, id: \.self) { line in
-                    Text(line).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                ForEach(sheet.foot, id: \.self) { line in
+                    Text(line).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            HStack {
-                Spacer()
-                Button(comparison.done) { viewModel.closeAllSheets() }
-                    .keyboardShortcut(.cancelAction)
-                    .keyboardShortcut(.defaultAction)
-            }
         }
-        .padding(20)
+        .padding(18)
     }
 
-    private func row(_ row: PlanCheckComparison.Row, trailing: AnyView?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(row.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+    /// Labelled ends, a clear `100% · Current` mark and the named plans that can be selected.
+    private var scale: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(sheet.value).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                Text(sheet.caption).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if let trailing { trailing }
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(sheet.selected).font(.system(size: 12, weight: .medium))
+                    if let price = sheet.price {
+                        Text(price).font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .fixedSize()
             }
+            HStack(spacing: 6) {
+                Text("\(Int(sheet.minimum))%").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                Slider(value: Binding(get: { sheet.percent }, set: { viewModel.setComparePercent($0) }),
+                       in: sheet.minimum...sheet.maximum)
+                    .disabled(!viewModel.isCurrent)
+                    .accessibilityLabel(sheet.sliderSpoken)
+                    .accessibilityValue(sheet.sliderValueSpoken)
+                Text("\(Int(sheet.maximum))%").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    ForEach(sheet.marks, id: \.name) { mark in
+                        let x = (mark.percent - sheet.minimum) / (sheet.maximum - sheet.minimum) * geo.size.width
+                        let chosen = mark.target == currentTarget
+                        Button { viewModel.setCompareTarget(mark.target) } label: {
+                            VStack(spacing: 0) {
+                                Text(mark.target == nil ? sheet.currentMark : mark.name)
+                                    .font(.system(size: 11, weight: chosen ? .semibold : .regular))
+                                    .underline(chosen)
+                                if let price = mark.price {
+                                    Text(price).font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
+                                }
+                            }
+                            .fixedSize()
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!viewModel.isCurrent)
+                        .accessibilityLabel(mark.spoken)
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                        .position(x: min(max(x, 40), geo.size.width - 40), y: 14)
+                    }
+                }
+            }
+            .frame(height: 30)
+            if let hint = sheet.hint {
+                Text(hint).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sectionFill))
+    }
+
+    private var currentTarget: PlanComparison.Target? {
+        sheet.marks.first { $0.name == sheet.selected }?.target
+            ?? (sheet.selected == PlanCheckDisplay.Compare.currentName ? nil : .custom(percent: sheet.percent))
+    }
+
+    /// Rows of at least 24 pt: 12 pt dates and values, 8 pt rails, the selected allowance's line;
+    /// a missing or unprojected value has neither rail nor tick. Below 480 pt notes go under the row.
+    private func limitView(_ limit: PlanCheckCompareSheet.Limit) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(limit.name).font(.system(size: 13, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let note = limit.note {
+                Text(note).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(limit.rows, id: \.period) { row in
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        rowLine(row, projected: limit.note == nil)
+                        notes(row).frame(width: 110, alignment: .leading)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        rowLine(row, projected: limit.note == nil)
+                        notes(row).padding(.leading, 104)
+                    }
+                }
+                .frame(minHeight: 24)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(row.spoken)
+            }
+        }
+    }
+
+    private func rowLine(_ row: PlanCheckCompareSheet.Row, projected: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(row.label).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 96, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    if let f = row.fraction {
+                        Capsule().fill(Theme.segmentTrack).frame(height: 8)
+                        if f > 0 {
+                            Capsule().fill(row.over ? Theme.red : row.full ? Theme.amber : Theme.blue)
+                                .frame(width: max(2, geo.size.width * f), height: 8)
+                        }
+                        Rectangle().fill(Theme.textSecondary)
+                            .frame(width: 1, height: 14)
+                            .offset(x: geo.size.width * sheet.lineAt)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .frame(minWidth: 52)
+            .frame(height: 14)
+            Text(row.value).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                .frame(width: 50, alignment: .trailing)
+        }
+    }
+
+    private func notes(_ row: PlanCheckCompareSheet.Row) -> some View {
+        Text(row.notes.joined(separator: " · ")).font(.system(size: 11))
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func optionRow(_ row: PlanCheckComparison.Row) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(row.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.textPrimary)
             ForEach(row.lines, id: \.self) { line in
                 Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sectionFill))
         .accessibilityElement(children: .contain)
@@ -100,9 +356,12 @@ struct PlanCheckPriceSheet: View {
             Text(form.title)
                 .font(.system(size: 15, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
+            // The currency stays in view while a price is typed, not only as the placeholder.
+            Text(form.field).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
             TextField(form.field, text: $viewModel.priceText)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 240)
+                .accessibilityLabel(form.field)
                 .onSubmit { Task { await viewModel.useMyPrice() } }
             if let error = viewModel.priceError {
                 Text(error).font(.system(size: 12)).foregroundStyle(Theme.red)
@@ -117,7 +376,7 @@ struct PlanCheckPriceSheet: View {
                 Button(form.cancel) { viewModel.closeSheet() }
                     .keyboardShortcut(.cancelAction)
                 Button(form.use) { Task { await viewModel.useMyPrice() } }
-                    .keyboardShortcut(.defaultAction)
+                    .planCheckProminent(defaultAction: true)
             }
         }
         .padding(20)
@@ -129,14 +388,33 @@ struct PlanCheckPriceSheet: View {
 struct PlanCheckRequestSheet: View {
     typealias Words = PlanCheckDisplay.Sheet
     @ObservedObject var viewModel: PlanCheckViewModel
+    /// The message's own height at the field's width, measured from the same text.
+    @State private var messageHeight: CGFloat = 0
+    /// Tallest the field grows before it scrolls.
+    private let messageMax: CGFloat = 260
 
+    /// ui-review step 9: the title and the promise at the top, `Your message` then `Included below
+    /// your message` in copy order, the form scrolling as a whole above a fixed footer with `Done`,
+    /// `Copy message` and the copy status.
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(Words.title)
-                .font(.system(size: 15, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Words.heading(viewModel.selected))
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(Words.promise).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+            Rectangle().fill(Theme.borderLight).frame(height: 1)
             if viewModel.draftChanged || viewModel.draftFacts == nil {
-                Text(Words.changed).font(.system(size: 13)).foregroundStyle(Theme.textPrimary)
+                Text(viewModel.canStartAgain ? Words.detailsChanged : Words.noLongerAvailable)
+                    .font(.system(size: 13)).foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(18)
+                Rectangle().fill(Theme.borderLight).frame(height: 1)
                 HStack {
                     if viewModel.canStartAgain {
                         Button(Words.startAgain) { viewModel.startAgain() }
@@ -145,69 +423,131 @@ struct PlanCheckRequestSheet: View {
                     Button(Words.done) { viewModel.closeAllSheets() }
                         .keyboardShortcut(.cancelAction)
                 }
+                .padding(.horizontal, 18)
+                .frame(height: 48)
             } else if let facts = viewModel.draftFacts {
-                draftBody(facts)
+                ScrollView {
+                    form(facts)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 200, idealHeight: 440)
+                Rectangle().fill(Theme.borderLight).frame(height: 1)
+                if let ask = viewModel.replaceAsked {
+                    // Asked in the fixed footer, so it is in view wherever the form is scrolled:
+                    // nothing changes until one of the two is chosen.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(ask.question).font(.system(size: 12, weight: .semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            Spacer()
+                            Button(ask.keep) { viewModel.keepEditing() }
+                                .keyboardShortcut(.cancelAction)
+                            Button(ask.replace) { viewModel.replaceMessage() }
+                                .planCheckProminent(defaultAction: true)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Theme.amberBg)
+                    .accessibilityElement(children: .contain)
+                } else {
+                    footer.padding(.horizontal, 18).frame(minHeight: 48)
+                }
             }
         }
-        .padding(20)
     }
 
-    @ViewBuilder private func draftBody(_ facts: PlanCheckRequest.Facts) -> some View {
-        ScrollView {
-            Text(viewModel.message ?? "")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(10)
-        }
-        .frame(minHeight: 90, maxHeight: 200)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sectionFill))
-        .accessibilityLabel(Words.spokenMessage)
-
-        if !facts.readings.isEmpty {
-            Toggle(Words.includeReadings, isOn: draftBinding(\.includeReadings))
-                .toggleStyle(.checkbox)
-                .font(.system(size: 12))
-        }
-        if facts.monthly {
-            HStack(spacing: 8) {
-                Text(facts.shared ? Words.toldShared : Words.assumedAlone)
-                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                PlanCheckLink(title: facts.shared ? Words.onlyMine : Words.itsShared) {
-                    Task { await viewModel.setShared(!facts.shared) }
-                }
-            }
-        }
-        if let amount = facts.amount { amountPart(amount) }
-        DisclosureHeader(title: Words.addWork, titleFont: .system(size: 12, weight: .regular),
-                         isExpanded: viewModel.workOpen, toggle: { viewModel.workOpen.toggle() }) { EmptyView() }
-        if viewModel.workOpen {
-            VStack(alignment: .leading, spacing: 4) {
-                if let answer = facts.answer, answer != .never, answer != .notSure {
-                    Toggle(Words.includeAnswer(answer), isOn: draftBinding(\.includeAnswer))
-                }
-                Toggle(Words.putWorkOff, isOn: draftBinding(\.putWorkOff))
-                Toggle(Words.switchedTools, isOn: draftBinding(\.switchedTools))
-                Toggle(Words.switchedModels, isOn: draftBinding(\.switchedModels))
-            }
-            .toggleStyle(.checkbox)
-            .font(.system(size: 12))
-            .padding(.leading, 4)
-        }
+    private var footer: some View {
         HStack(spacing: 10) {
-            Button(Words.copy) { viewModel.copyMessage() }
-                .disabled(!viewModel.canCopy)
-                .keyboardShortcut(.defaultAction)
+            Text(!viewModel.isConfirmed ? Words.checking : viewModel.copied ? Words.copied : Words.sendYourself)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
             Button(Words.done) { viewModel.closeAllSheets() }
                 .keyboardShortcut(.cancelAction)
-            Spacer(minLength: 8)
+            Button(Words.copy) { viewModel.copyMessage() }
+                .disabled(!viewModel.canCopy)
+                .planCheckProminent(defaultAction: true)
         }
-        Text(!viewModel.isConfirmed ? Words.checking : viewModel.copied ? Words.copied : Words.sendYourself)
-            .font(.system(size: 11))
-            .foregroundStyle(Theme.textTertiary)
-            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func form(_ facts: PlanCheckRequest.Facts) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Words.yourMessage).font(.system(size: 12, weight: .semibold))
+            TextEditor(text: Binding(get: { viewModel.askText }, set: { viewModel.editAsk($0) }))
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                // As tall as its text, sign-off included, up to `messageMax`; then it scrolls
+                // (coordinator, c10). The hidden copy is laid out as the editor lays out its
+                // lines: 5 pt line padding each side, and a line to spare for the next one typed.
+                .frame(height: min(messageMax, max(60, messageHeight)))
+                .background(alignment: .top) {
+                    Text(viewModel.askText + "\n ")
+                        .font(.system(size: 13))
+                        .padding(.horizontal, 5)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .background(GeometryReader { g in
+                            Color.clear.preference(key: PlanCheckMessageHeightKey.self, value: g.size.height)
+                        })
+                        .accessibilityHidden(true)
+                }
+                .onPreferenceChange(PlanCheckMessageHeightKey.self) { messageHeight = $0 }
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.card))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.border, lineWidth: 1))
+                .accessibilityLabel(Words.yourMessage)
+            let rest = viewModel.attachedText
+            if !rest.isEmpty {
+                Text(Words.includedBelow).font(.system(size: 12, weight: .semibold))
+                Text(rest)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Words.spokenMessage)
+            }
+            if !facts.readings.isEmpty {
+                Toggle(Words.includeReadings, isOn: draftBinding(\.includeReadings))
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                if let warning = viewModel.readingsWarning {
+                    Text(warning).font(.system(size: 11)).foregroundStyle(Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 20)
+                }
+            }
+            if facts.monthly {
+                HStack(spacing: 8) {
+                    Text(facts.shared ? Words.toldShared : Words.assumedAlone)
+                        .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    PlanCheckLink(title: facts.shared ? Words.onlyMine : Words.itsShared) {
+                        Task { await viewModel.askShared(!facts.shared) }
+                    }
+                }
+            }
+            if let amount = facts.amount { amountPart(amount) }
+            DisclosureHeader(title: Words.addWork, titleFont: .system(size: 12, weight: .regular),
+                             isExpanded: viewModel.workOpen, toggle: { viewModel.workOpen.toggle() }) { EmptyView() }
+            if viewModel.workOpen {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let answer = facts.answer, answer != .never, answer != .notSure {
+                        Toggle(Words.includeAnswer(answer), isOn: draftBinding(\.includeAnswer))
+                    }
+                    ForEach(PlanCheckDisplay.adjustmentOptions, id: \.adjustment) { option in
+                        Toggle(option.label, isOn: Binding(
+                            get: { viewModel.draft?.has(option.adjustment) ?? false },
+                            set: { on in viewModel.draft?.set(option.adjustment, on) }))
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+                .padding(.leading, 4)
+            }
+        }
     }
 
     @ViewBuilder private func amountPart(_ amount: PlanCheckRequest.Amount) -> some View {
@@ -221,10 +561,10 @@ struct PlanCheckRequestSheet: View {
                     Text(estimate).font(.system(size: 12)).foregroundStyle(Theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let basis = amount.basis {
-                        Text(basis).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                        Text(basis).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    // Once an amount is used, the field, `Use` and `Remove` are enough.
+                    // Once an amount is used, the field, `Use amount` and `Remove` are enough.
                     if let use = amount.use, used == nil {
                         Button(use) { viewModel.useSuggestedAmount() }
                     }
@@ -232,19 +572,23 @@ struct PlanCheckRequestSheet: View {
                     Text(none).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                let label = amount.currency.map(Words.monthlyIn) ?? Words.monthlyCredits
+                Text(label).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 HStack(spacing: 8) {
-                    TextField(Words.amountField, text: Binding(
+                    TextField(label, text: Binding(
                         get: { viewModel.draft?.amountText ?? "" },
                         set: { viewModel.editAmount($0) }))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 140)
+                        .accessibilityLabel(label)
                     Button(Words.use) { viewModel.useTypedAmount() }
                     if used != nil {
                         PlanCheckLink(title: Words.remove) { viewModel.removeAmount() }
                     }
                 }
-                if let used {
-                    Text(Words.asks(used)).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                if let pending = viewModel.amountPending {
+                    Text(pending).font(.system(size: 11)).foregroundStyle(Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let error = viewModel.amountError {
                     Text(error).font(.system(size: 12)).foregroundStyle(Theme.red)
@@ -258,4 +602,9 @@ struct PlanCheckRequestSheet: View {
         Binding(get: { viewModel.draft?[keyPath: key] ?? false },
                 set: { value in viewModel.draft?[keyPath: key] = value })
     }
+}
+
+private struct PlanCheckMessageHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

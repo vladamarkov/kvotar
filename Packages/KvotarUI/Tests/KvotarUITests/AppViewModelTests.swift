@@ -19,21 +19,16 @@ final class AppViewModelTests: XCTestCase {
                  burnRatePerMin: burn, isEstimate: false, pollCount: 5)
     }
 
-    /// `Plan check ›` and the line open the window on the tool of the tab shown; the close mark
-    /// goes to that tool.
+    /// `Plan Check ›` opens the window on the tool of the tab shown.
     func testPlanCheckOpensTheShownTool() {
         let vm = AppViewModel()
-        var opened: [Tool] = []
-        var closed: [Tool] = []
+        var opened: [Tool?] = []
         vm.onOpenPlanCheck = { opened.append($0) }
-        vm.onClosePlanCheckLine = { closed.append($0) }
         vm.activeTab = .codex
         vm.openPlanCheck()
         vm.activeTab = .claude
         vm.openPlanCheck()
-        vm.closePlanCheckLine(.claude)
         XCTAssertEqual(opened, [.codex, .claude])
-        XCTAssertEqual(closed, [.claude])
     }
 
     func testLiveInitStartsLoading() {
@@ -636,9 +631,10 @@ final class AppViewModelHoverCardTests: XCTestCase {
         return vm
     }
 
-    /// Moves the injected clock; nothing here sleeps on the wall clock (STEP_277).
-    private func settle(_ ms: Int) async {
-        await clock.advance(ms)
+    /// Moves the injected clock; nothing here sleeps on the wall clock (STEP_277). `waking` is how
+    /// many timers this step is meant to fire: time moves only once they are asleep.
+    private func settle(_ ms: Int, waking: Int = 0, file: StaticString = #filePath, line: UInt = #line) async {
+        await clock.advance(ms, waking: waking, file: file, line: line)
     }
 
     func testHoverPeeksAfterTheDelayNotBefore() async {
@@ -646,7 +642,7 @@ final class AppViewModelHoverCardTests: XCTestCase {
         vm.explanationHover(quotaRow, hovering: true)
         XCTAssertEqual(vm.hoveredExplanation, quotaRow, "the tell is immediate")
         XCTAssertNil(vm.peekedCard, "the card waits for the delay")
-        await settle(60)
+        await settle(60, waking: 1)
         XCTAssertEqual(vm.peekedCard, quotaRow)
         XCTAssertEqual(vm.activeCard, quotaRow)
     }
@@ -655,7 +651,8 @@ final class AppViewModelHoverCardTests: XCTestCase {
         let vm = makeVM()
         vm.explanationHover(quotaRow, hovering: true)
         vm.explanationHover(quotaRow, hovering: false)
-        await settle(60)
+        // The peek timer still fires, and finds the pointer gone.
+        await settle(60, waking: 1)
         XCTAssertNil(vm.peekedCard)
         XCTAssertNil(vm.hoveredExplanation)
     }
@@ -663,7 +660,7 @@ final class AppViewModelHoverCardTests: XCTestCase {
     func testPeekEndsAfterGraceUnlessThePointerIsOnTheCard() async {
         let vm = makeVM()
         vm.explanationHover(quotaRow, hovering: true)
-        await settle(60)
+        await settle(60, waking: 1)
         XCTAssertEqual(vm.peekedCard, quotaRow)
         // Pointer crosses the gap into the card: the peek survives.
         vm.explanationHover(quotaRow, hovering: false)
@@ -672,7 +669,7 @@ final class AppViewModelHoverCardTests: XCTestCase {
         XCTAssertEqual(vm.peekedCard, quotaRow)
         // Pointer leaves the card: the peek ends after the grace.
         vm.explanationCardHover(false)
-        await settle(60)
+        await settle(60, waking: 1)
         XCTAssertNil(vm.peekedCard)
     }
 
@@ -686,17 +683,17 @@ final class AppViewModelHoverCardTests: XCTestCase {
         vm.hoverGraceLeave = .milliseconds(20)
         vm.hoverPeekDelay = .milliseconds(120)
         vm.explanationHover(quotaRow, hovering: true)
-        await settle(160)
+        await settle(160, waking: 1)
         XCTAssertEqual(vm.peekedCard, quotaRow)
 
         vm.explanationHover(quotaRow, hovering: false)
         vm.explanationHover(burnRow, hovering: true)
         XCTAssertEqual(vm.peekedCard, quotaRow, "the new element does not swap in at once")
 
-        await settle(60)
+        await settle(60, waking: 1)
         XCTAssertNil(vm.peekedCard, "the first card ended on its own grace")
 
-        await settle(120)
+        await settle(120, waking: 1)
         XCTAssertEqual(vm.peekedCard, burnRow, "the second opened only after the full delay")
     }
 
@@ -710,7 +707,8 @@ final class AppViewModelHoverCardTests: XCTestCase {
             await settle(20)
             vm.explanationHover(row, hovering: false)
         }
-        await settle(160)
+        // The last row's timer still fires, and finds the pointer gone.
+        await settle(160, waking: 1)
         XCTAssertNil(vm.peekedCard, "no row was rested on long enough to earn a card")
     }
 

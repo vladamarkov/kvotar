@@ -100,9 +100,35 @@ public enum StopReader {
         /// The ids of its runs, in order.
         public let runIDs: [Int64]
         public let closings: [Closing]
+        /// Credit spending rose while it held (ruling 29 d), worked out once from its own readings
+        /// (`StopReader.creditsRose(in:)`).
+        public let creditsRose: Bool
 
         /// A stop whose access never closed: the limit was spent and work went on, paid for.
         public var continuedOnCreditsThroughout: Bool { closings.isEmpty }
+    }
+
+    /// Credit spending rose while a stop held (ruling 29 d), from its own readings only: a live
+    /// credits figure read inside the stop above an earlier one read inside it, in one currency.
+    /// A rise the readings can't place inside the stop (from a figure read before it, or one first
+    /// seen at the clear reading after it) is none: credits were only available. Credits merely
+    /// switched on, or a figure that never moved, show no rise; a figure below the one before it
+    /// begins a new month and is no rise either.
+    static func creditsRose(in stopRuns: ArraySlice<ReadingRun>, from start: Int, to end: Int) -> Bool {
+        var figures: [(at: Int, amount: Decimal, currency: String)] = []
+        for run in stopRuns {
+            for (text, at) in [(run.creditsFirst, run.creditsFirstAt), (run.creditsLast, run.creditsLastAt)] {
+                guard let text, let at, at >= start, at <= end,
+                      let amount = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) else { continue }
+                figures.append((at, amount, run.creditsCurrency ?? ""))
+            }
+        }
+        var before: [String: Decimal] = [:]
+        for figure in figures.sorted(by: { $0.at < $1.at }) {
+            if let last = before[figure.currency], figure.amount > last { return true }
+            before[figure.currency] = figure.amount
+        }
+        return false
     }
 
     /// Ten minutes: the state's own TTL for a cached reading.
@@ -172,14 +198,16 @@ public enum StopReader {
                     spendControl: spendControl, now: nowSeconds))
                 index = last + 1
             }
+            let startAt = stopRuns[0].firstAt, lastBlockedAt = stopRuns.last!.lastAt
             return Stop(
                 kind: spendControl ? .spendControl : .overQuota,
-                startAt: stopRuns[0].firstAt,
-                lastBlockedAt: stopRuns.last!.lastAt,
+                startAt: startAt,
+                lastBlockedAt: lastBlockedAt,
                 endedAt: group.clearEnd.map { runs[$0].firstAt },
                 endedByReopening: group.byReopening,
                 runIDs: stopRuns.compactMap(\.id),
-                closings: closings)
+                closings: closings,
+                creditsRose: creditsRose(in: runs[group.range], from: startAt, to: lastBlockedAt))
         }
     }
 

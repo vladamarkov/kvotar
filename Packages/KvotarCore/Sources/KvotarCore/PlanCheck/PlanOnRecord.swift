@@ -26,6 +26,11 @@ public struct PlanCheckLimit: Hashable, Sendable, Comparable {
         self.slot = isMonthly || width != nil ? nil : slot
     }
 
+    /// The account weekly limit, in whichever slot it came.
+    public static let accountWeekly = PlanCheckLimit(slot: "secondary", seconds: PlanCheckRules.weekSeconds)
+    /// The account 5-hour limit.
+    public static let accountFiveHour = PlanCheckLimit(slot: "primary", seconds: 18_000)
+
     public var isAccount: Bool { model == nil }
     public var isFiveHour: Bool { isAccount && seconds == 18_000 }
     /// Seven days, the account's or a model's.
@@ -38,6 +43,12 @@ public struct PlanCheckLimit: Hashable, Sendable, Comparable {
         if isFiveHour { return "five_hour" }
         if isWeekly { return "weekly" }
         return nil
+    }
+
+    /// One text for the limit, stable across reads: what an answer about it is stored under.
+    public var key: String {
+        [model ?? "", occurrence.map(String.init) ?? "", isMonthly ? "monthly" : "",
+         seconds.map(String.init) ?? "", slot ?? ""].joined(separator: "|")
     }
 
     public static func < (a: PlanCheckLimit, b: PlanCheckLimit) -> Bool {
@@ -170,6 +181,19 @@ public struct PlanOnRecord: Sendable, Equatable {
         guard let start = countingStart, time >= start else { return false }
         if let pending, time >= pending.since { return false }
         return !isDisputed(time)
+    }
+
+    /// Why a time doesn't count on this plan; nil where it does. An earlier plan only where
+    /// counting started after it and its hour's answers agree; a disputed hour, or nothing
+    /// established, is unclear.
+    public enum Exclusion: Sendable, Equatable { case earlierPlan, planUnclear, planChanging }
+
+    public func exclusion(_ time: Int) -> Exclusion? {
+        if counts(time) { return nil }
+        if isDisputed(time) { return .planUnclear }
+        if let pending, time >= pending.since { return .planChanging }
+        if let start = countingStart, time < start { return .earlierPlan }
+        return .planUnclear
     }
 
     /// Whether `limit`'s reading at `time` counts: on the plan, and for a model's limit, after

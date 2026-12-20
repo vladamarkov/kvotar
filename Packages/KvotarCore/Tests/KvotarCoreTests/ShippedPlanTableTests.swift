@@ -158,12 +158,20 @@ final class ShippedPlanTableTests: XCTestCase {
         ])
     }
 
-    /// One saved reset renews several limits only where a page says so: Plus. `team` does not say
-    /// its seat type, so the statement for Business Standard is not applied to it.
-    func testTheSeveralLimitsStatementIsPlusOnly() throws {
+    /// What a saved reset restores to 100 %, per plan, as the provider's page lists it. One saved
+    /// reset renews several limits only for Plus. `team` does not say its seat type, so the
+    /// statement for Business Standard is not applied to it. No model limit is ever named.
+    func testSavedResetsCoverWhatThePageLists() throws {
         let table = try shipped()
-        XCTAssertEqual(table.savedResets.map(\.plan), ["codex-plus"])
-        XCTAssertEqual(table.savedResets.first?.limits, ["five_hour", "weekly"])
+        let covered = Dictionary(uniqueKeysWithValues: table.savedResets.map { ($0.plan, $0.limits) })
+        XCTAssertEqual(covered, [
+            "codex-go": ["monthly"],
+            "codex-plus": ["five_hour", "weekly"],
+            "codex-pro-100": ["weekly"],
+            "codex-pro-200": ["weekly"],
+            "codex-pro-500": ["weekly"],
+            "codex-business-premium": ["weekly"],
+        ])
         XCTAssertFalse(table.savedResets.contains { $0.plan == "codex-business" })
     }
 

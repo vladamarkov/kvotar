@@ -11,6 +11,10 @@ struct HeaderSectionView: View {
     let tool: Tool
     /// Every limit the hero is not describing, drawn inside the overview (item 14).
     var otherLimits: OtherLimitsSection? = nil
+    /// Plan Check's row (ruling 37), drawn after the last limit and before the details; nil draws
+    /// none, and the title line names the plan as before (previews and pictures).
+    var planRow: PlanCheckPopoverRow? = nil
+    var onOpenPlanCheck: () -> Void = {}
 
     /// The hero number's and the meter's ink. The account's status dot everywhere except under a
     /// long-limit rank, where those two elements are about the five-hour window and the account's
@@ -144,6 +148,12 @@ struct HeaderSectionView: View {
                 OverviewLimitsView(leadRow: header.chargingLead?.quotaRow, section: otherLimits)
                     .padding(.top, 4)
             }
+            // Ruling 37: the plan row below the limits, above `Forecast details`. With no limit
+            // rows it follows the hero's own lines.
+            if let planRow {
+                PlanCheckEntryRow(row: planRow, onOpen: onOpenPlanCheck, margin: 0)
+                    .padding(.top, 4)
+            }
             detailsDisclosure
                 .padding(.top, 4)
         }
@@ -167,7 +177,7 @@ struct HeaderSectionView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                planText
+                planMark
             }
             HStack(alignment: .lastTextBaseline) {
                 heroNumber
@@ -217,7 +227,7 @@ struct HeaderSectionView: View {
             HStack(alignment: .firstTextBaseline) {
                 HeaderTitleText(text: lead.caption)
                 Spacer(minLength: 8)
-                planText
+                planMark
             }
             HStack(alignment: .lastTextBaseline) {
                 Text(lead.heroText)
@@ -267,6 +277,25 @@ struct HeaderSectionView: View {
                 // STEP_180: the hero's colour is the account's status and nothing spoken
                 // carries it, so only the missing channel is added.
                 .accessibilityValue(Text(heroCue.accessibilityStatusWord))
+        }
+    }
+
+    /// Beside the title: without a plan row, the plan as quiet text; with one, the plan's badge
+    /// while the row gives advice (ruling 37), and nothing while the row names the plan itself.
+    @ViewBuilder
+    private var planMark: some View {
+        if let planRow {
+            if let badge = planRow.badge {
+                Text(badge)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.badgeText)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Theme.badgeFill, in: RoundedRectangle(cornerRadius: 5))
+            }
+        } else {
+            planText
         }
     }
 

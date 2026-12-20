@@ -3,7 +3,7 @@ import KvotarCore
 
 /// Every string of the Plan check window (docs/spec/stops-and-plan-check.md, "What the window
 /// shows"; the words are the plan's own table). One `PlanCheckResult` in, one `PlanCheckPanel`
-/// out: the heading's sentences, the chart, `Why this conclusion?` and the request read the same
+/// out: the heading's sentences, the chart, `How Kvotar decided this` and the request read the same
 /// evidence here, once. A clause whose input is missing is dropped; floors round down; money goes
 /// through `Fmt.money` without `.00`, and only with a currency the provider sent.
 public enum PlanCheckDisplay {
@@ -32,11 +32,19 @@ public enum PlanCheckDisplay {
 
     // MARK: Fixed words
 
-    public static let windowTitle = "Plan check"
+    public static let windowTitle = "Plan Check"
     public static let toolSwitchSpoken = "Tool"
     public static let reading = "Reading local records…"
+    /// Said once in the body while a tool's first read runs.
+    public static func loading(_ tool: Tool) -> String { "Reading \(toolName(tool)) history…" }
     public static let noToolReadings = "No readings of Claude Code or Codex yet."
-    public static func noReadings(_ tool: Tool) -> String { "No readings of \(toolName(tool)) yet." }
+    public static func noReadings(_ tool: Tool) -> String { "No \(toolName(tool)) limit readings yet" }
+    public static let noReadingsNote = "Kvotar needs a limit reading for this account to compare usage."
+    /// A kept result past its own deadline: history only, said so before the heading.
+    public static func pastResult(_ date: Date) -> String { "Past result · Last updated at \(Fmt.clock(date))" }
+    /// The window's footer help and the entry's accessibility hint.
+    /// On the popover's Plan check entry: its tooltip and its spoken hint.
+    public static let windowHelp = "Opens Plan Check in a separate window. Choose it again to bring the window forward."
     public static let couldNotRead = "Kvotar couldn’t read its own records just now."
     public static let tryAgain = "Try again"
     public static func keptFrom(_ date: Date) -> String {
@@ -44,26 +52,95 @@ public enum PlanCheckDisplay {
     }
     public static let couldNotSave = "Couldn’t save that. Nothing changed."
     public static let savedNotRead = "Saved, but this page couldn’t update."
-    public static let notNow = "Not now"
-    public static let setAside = "Suggestion set aside."
+    /// The dismissal (ruling 33 e): a quiet link on the `What to do` title line, under a
+    /// `Consider …` heading only.
+    public static let hideSuggestion = "Hide this suggestion"
+    public static let setAside = "Suggestion hidden."
     public static let undo = "Undo"
-    public static let previewRequest = "Preview request"
-    public static let compareOptions = "Compare options"
+    public static let writeToAdmin = "Write to your admin"
     public static let comparePlans = "Compare plans"
-    public static let whyTitle = "Why this conclusion?"
+    public static let whyTitle = "How Kvotar decided this"
     public static let blockedTitle = "New requests are blocked."
     public static let unsettled =
         "Your plan may have changed. Kvotar needs another reading confirming it at least a day later."
     public static let maxStops = 10
-    /// The popover: the line during a block, its close mark, and the footer link.
+    /// The popover: the line during a block, and the plan row below the limits (ruling 37),
+    /// one button that opens that tool's tab, with its destination label and its spoken name.
     public static let reviewAccessOptions = "Review access options"
-    public static let hideLine = "Hide this line"
-    public static let footerLink = "Plan check"
+    public static let popoverButton = "Plan Check ›"
+    public static let popoverButtonSpoken = "Open Plan Check"
+
+    /// The plan row's words: `Claude · Max`, the tool and the plan the header names.
+    public static func popoverRowTitle(_ tool: Tool, plan: String?) -> String {
+        guard let plan, !plan.isEmpty else { return toolName(tool) }
+        return "\(toolName(tool)) · \(plan)"
+    }
+
+    /// The plan row (rulings 32 and 37): the advice as its title, one reason line under a
+    /// `Consider …` heading, and the plan as the quota title's badge; or the plan alone where there
+    /// is no advice (set aside, expired, the first 24 hours, none).
+    public static func popoverRow(_ tool: Tool, plan: String?, line: PlanCheckPopoverLine?) -> PlanCheckPopoverRow {
+        let planTitle = popoverRowTitle(tool, plan: plan)
+        guard let line, !line.text.isEmpty else {
+            return .init(title: planTitle, reason: nil, badge: nil, icon: nil, destination: popoverButton,
+                         accessibilityLabel: popoverButtonSpoken, accessibilityValue: planTitle, help: windowHelp,
+                         tooltip: windowHelp, hasAdvice: false)
+        }
+        let reason = line.reason.flatMap { $0.isEmpty ? nil : $0 }
+        var spokenReason = reason
+        if spokenReason?.hasSuffix(".") == true { spokenReason?.removeLast() }
+        let value = ([line.spoken] + [spokenReason].compactMap { $0 } + [planTitle]).joined(separator: ", ")
+        return .init(title: line.text, reason: reason, badge: plan.flatMap { $0.isEmpty ? nil : $0 }, icon: line.icon,
+                     destination: popoverButton, accessibilityLabel: popoverButtonSpoken, accessibilityValue: value,
+                     help: windowHelp, tooltip: reason.map { "\($0)\n\(windowHelp)" } ?? windowHelp, hasAdvice: true)
+    }
+
+    /// The window's hover cards (ruling 26 f), drawn in the popover's card.
+    public enum Cards {
+        public static let hideSuggestion = "Hides this suggestion for 30 days, or until Kvotar’s conclusion changes."
+        public static let comparePlans =
+            "See how your recent weeks would fit other plans or a share of today’s allowance, with prices where Kvotar knows them."
+        public static let writeToAdmin =
+            "Opens a message you can edit, with the readings you choose to include. Kvotar sends nothing."
+        public static let assumed = "Kvotar guessed who pays from your plan’s name. Choose I pay or My company to say."
+        /// An info button's explanation as one card: its title in bold, then its paragraphs.
+        public static func help(_ help: PlanCheckPanel.Help) -> String {
+            (["**\(help.title)**"] + help.paragraphs).joined(separator: "\n\n")
+        }
+    }
 
     static func toolName(_ tool: Tool) -> String { tool == .claude ? "Claude" : "Codex" }
     static func creditsWord(_ tool: Tool) -> String { tool == .claude ? "usage credits" : "credits" }
 
+    /// A limit spent with access open (ruling 29 d): work went on with credits only where credit
+    /// spending rose; else credits were only available.
+    static func creditsSentence(_ spent: Bool, tool: Tool) -> String {
+        spent ? "Work went on with \(creditsWord(tool))."
+            : "\(tool == .claude ? "Usage credits" : "Credits") were available."
+    }
+
     // MARK: The panel
+
+    /// `Who pays?` with `chosen` filled; `(assumed)` beside it where the developer didn't say. A
+    /// click shows its payer this way, as said, before it is read back.
+    public static func payerChoice(_ chosen: PlanTable.Payer?, told: Bool) -> PlanCheckPanel.PayerChoice {
+        return .init(prompt: "Who pays for this plan?",
+                     options: [.init(label: "I pay", payer: .developer),
+                               .init(label: "My company", payer: .company)],
+                     chosen: chosen, assumed: chosen != nil && !told ? "Assumed from plan" : nil,
+                     help: payerHelp)
+    }
+
+    /// Why who pays matters, opened from the info button beside the choice (ui-review step 2).
+    static let payerHelp = PlanCheckPanel.Help(
+        title: "Why does this matter?",
+        paragraphs: [
+            "If you pay, Kvotar helps you compare plans and prices. If your company pays, you can preview a request for your administrator. Only an administrator can change some limits, even if you pay.",
+            "This choice applies to this account. It won’t change your bill or send a message.",
+        ],
+        button: "Why does this matter?")
+
+    static let largerAllowance = "If limits delayed your work, try a larger allowance in Compare plans."
 
     public static func panel(_ result: PlanCheckResult, context: Context) -> PlanCheckPanel {
         let p = Parts(result: result, context: context)
@@ -81,7 +158,7 @@ public enum PlanCheckDisplay {
         var weekly: LimitWeeks.Limit? {
             evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly }
         }
-        var weeklyRecent: [LimitWeeks.LimitWeek] { weekly.map { recentFour($0.weeks) } ?? [] }
+        var weeklyRecent: [LimitWeeks.LimitWeek] { weekly.map { LimitWeeks.recentCompleted($0.weeks) } ?? [] }
 
         /// The block box shows outside rule 6, while new requests are blocked.
         var showsBlockBox: Bool {
@@ -91,7 +168,13 @@ public enum PlanCheckDisplay {
         }
 
         func panel() -> PlanCheckPanel {
-            let (heading, all) = headingAndSentences()
+            let (heading, said) = headingAndSentences()
+            // The evidence line gives the count of weeks with readings: no sentence repeats it.
+            let basis = self.basis
+            // The advice that goes with Compare plans stands apart from the evidence, beside its
+            // button.
+            let lead = said.first { $0 == PlanCheckDisplay.largerAllowance }
+            let all = (basis == nil ? said : said.filter { $0 != thinHistoryCount }).filter { $0 != lead }
             let shown: [String]
             var moved: [String] = []
             if showsBlockBox {
@@ -102,27 +185,48 @@ public enum PlanCheckDisplay {
                 moved = Array(all.dropFirst(2))
             }
             let request = PlanCheckDisplay.request(self)
+            let advice = advice(request: request)
+            // Ruling 28: one recommendation, worked out once in Core; the finding is its reason.
+            let core = result.recommendation(table: context.table, identified: context.identified)
+            var rec = recommendation(core, finding: heading, said: said, suggestion: PlanCheckDisplay.suggestion(self),
+                                     request: request)
+            if case .setAside = advice { rec = rec.settingAside(finding: heading) }
+            let comparison = PlanCheckDisplay.comparison(self)
+            let form = PlanCheckDisplay.priceForm(self)
+            let rows = ordered(limitRows())
+            let plans = PlanCheckPlans(result: result, table: context.table, planBadge: context.planBadge,
+                                       priceLink: form == nil ? nil : form?.entered == nil ? "Enter your price" : "Edit price")
             return PlanCheckPanel(
-                tool: tool, identity: identity(), blockBox: blockBox(), heading: heading,
-                sentences: shown, chart: chart(), advice: advice(request: request),
+                tool: tool, identity: identity(), blockBox: blockBox(), recommendation: rec, heading: heading,
+                sentences: shown, basis: basis, assumes: assumes,
+                compare: compareButton(advice), compareLead: lead,
+                limitsTitle: "Limits and weeks", limits: rows, limitsNote: limitsNote(),
+                legend: legend(rows),
+                selectHint: rows.contains { ($0.bars + [$0.open].compactMap { $0 }).contains { $0.detail != nil } }
+                    ? "Select a week for details" : nil,
+                datesCaption: "Week ending", latest: latest(rows), monthly: monthly,
+                review: "Review \(toolName) ›",
+                chart: chart(), advice: advice,
                 adviceWarning: !context.identified && request != nil ? notIdentifiedNote : nil,
                 why: why(moved: moved), question: question(),
-                comparison: PlanCheckDisplay.comparison(self), request: request,
+                comparison: comparison, plans: plans, priceForm: form, request: request,
                 conclusionKey: result.conclusion.key, stopRunID: result.lineKey.stopRunID,
-                line: line(heading: heading), recheckAt: result.recheckAt)
+                line: line(rec), recheckAt: result.recheckAt)
         }
 
-        /// The popover line, where the rule shows one at the read: the heading without its full
-        /// stop, or during a block `Review access options`, because the block is described above it.
-        func line(heading: String) -> PlanCheckPanel.Line? {
-            guard PlanCheckLine.visible(result, now: result.asOf) else { return nil }
-            var spoken = heading
+        /// The popover plan row's recommendation, where the rule shows one at the read (ruling
+        /// 29 c): the heading, a Keep too, or during a block `Review access options`, because the
+        /// block is described above it, with the warning triangle (ruling 34). Plain words, no
+        /// arrow: the row's button is the way in.
+        func line(_ rec: PlanCheckPanel.Recommendation) -> PlanCheckPanel.Line? {
+            guard PlanCheckLine.visible(result, now: result.asOf), !rec.setAside else { return nil }
             if result.block != nil {
-                spoken = PlanCheckDisplay.reviewAccessOptions
-            } else if spoken.hasSuffix(".") {
-                spoken.removeLast()
+                let spoken = PlanCheckDisplay.reviewAccessOptions
+                return .init(text: spoken, spoken: spoken, icon: .blocked)
             }
-            return .init(text: spoken + " ›", spoken: spoken)
+            var spoken = rec.heading
+            if spoken.hasSuffix(".") { spoken.removeLast() }
+            return .init(text: spoken, spoken: spoken)
         }
 
         var notIdentifiedNote: String {
@@ -163,9 +267,12 @@ public enum PlanCheckDisplay {
             }
             if let l = label, !payer.told { label = l + " (assumed)" }
             let other = payer.value == .company ? "You pay" : "Company pays"
-            return .init(title: title, account: account, notIdentified: !context.identified,
-                         payer: label, payerChange: "Change", payerChangeSpoken: "Change to \(other)",
-                         payerQuestion: question)
+            var identity = PlanCheckPanel.Identity(
+                title: title, account: account, notIdentified: !context.identified,
+                payer: label, payerChange: "Change", payerChangeSpoken: "Change to \(other)",
+                payerQuestion: question, payerChoice: payerChoice())
+            identity.cardTitle = ownPlanName.map { "\(toolName) · \($0)" } ?? toolName
+            return identity
         }
 
         // MARK: The block
@@ -195,8 +302,8 @@ public enum PlanCheckDisplay {
 
         // MARK: Heading and evidence
 
-        func headingAndSentences() -> (String, [String]) {
-            switch result.conclusion {
+        func headingAndSentences(_ conclusion: PlanCheckResult.Conclusion? = nil) -> (String, [String]) {
+            switch conclusion ?? result.conclusion {
             case .stoppedWithCreditsLeft:
                 var s: [String] = []
                 if let left = evidence.creditsLeft {
@@ -216,14 +323,17 @@ public enum PlanCheckDisplay {
                         : "Your monthly limit keeps running out.", s)
 
             case .weeklyKeepsRunningOut(let weeks, let ranOut):
+                if let codex = windowsKeepRunningOut(ranOut: ranOut) { return codex }
                 let rescued = weeks - ranOut
                 var s: [String] = []
+                // Out of the completed weeks there are, as the request counts them.
+                let n = weeklyRecent.isEmpty ? PlanCheckRules.recentWeeks : weeklyRecent.count
                 if rescued == 0 {
-                    s.append("It ran out in \(ranOut) of the last 4 weeks.")
+                    s.append("It ran out \(ofTheLast(ranOut, n, "weeks")).")
                 } else if ranOut > 0 {
-                    s.append("In the last 4 weeks, it ran out in \(ranOut) and a saved reset kept it open in \(rescued).")
+                    s.append("In the last \(n) weeks, it ran out in \(ranOut) and a saved reset kept it open in \(rescued).")
                 } else {
-                    s.append("A saved reset kept it open in \(rescued) of the last 4 weeks.")
+                    s.append("A saved reset kept it open \(ofTheLast(rescued, n, "weeks")).")
                 }
                 if ranOut > 0, let closed = weeklyClosedSentence { s.append(closed) }
                 return (ranOut >= 2 ? "Your weekly limit keeps running out."
@@ -236,7 +346,7 @@ public enum PlanCheckDisplay {
                 return ("Your 5-hour limit keeps running out.", s)
 
             case .modelKeepsRunningOut(let model, let weeks):
-                var s = ["It reached 100% in \(weeks) of the last 4 weeks."]
+                var s = ["It reached 100% \(modelWeeks(weeks))."]
                 if evidence.otherLimitsHadRoom == true {
                     s.append("Your other limits still had room \(weeks == 2 ? "both times" : "each time").")
                 }
@@ -258,29 +368,13 @@ public enum PlanCheckDisplay {
                 var s: [String] = []
                 if let given = result.state.answer, !given.ended, given.value.saysTight {
                     let how = given.value == .often ? "often" : "a few times"
-                    s.append("On \(day(given.at)) you said limits made you change or delay work \(how).")
+                    s.append("On \(day(given.at)) \(PlanCheckDisplay.datedAnswer) \(how).")
                 }
                 if let first = facts().first { s.append(first) }
                 return ("This plan is tight for you.", s)
 
-            case .tooEarly(let tooFew):
-                if let look = result.earlyLook {
-                    // Under the block box one sentence says both.
-                    let count = "It reached 100% in \(look.weeks.count) of the last 4 weeks"
-                    return ("Early look: your weekly limit may run out often.", showsBlockBox
-                            ? ["\(count), going by older readings."]
-                            : ["\(count).", "This is based on older readings, so it may change."])
-                }
-                var s = ["Kvotar needs two weeks of readings to tell whether this plan fits."]
-                if tooFew {
-                    let count = watchedInLastFour
-                    s.append(count == 0 ? "None of the last 4 weeks has enough readings."
-                             : "\(count) of the last 4 weeks \(count == 1 ? "has" : "have") enough readings.")
-                } else if let started = coverageStarted {
-                    s.append(started)
-                }
-                return (tooFew ? "There are too few readings to judge your plan."
-                        : "It’s too early to judge your plan.", s)
+            case .tooEarly:
+                return thinHistory
 
             case .monthlyOnSchedule:
                 var s: [String] = []
@@ -334,16 +428,23 @@ public enum PlanCheckDisplay {
                 switch kind {
                 case .ranOut:
                     let at = weeklyRecent.first { $0.mark == .ranOut }.flatMap { week in
-                        weekly?.runOutPoints.first { $0.at >= week.week.start && $0.at < week.week.end }?.at
+                        weekly?.runOutPoints.first { week.week.holds($0.at) }?.at
                     }
                     // Credits are named only where a stop on credits holds the run-out.
                     let s = at.map { at in
-                        [onCredits(at) ? "It reached 100% on \(day(at)), and work went on with \(creditsWord(tool))."
-                            : "It reached 100% on \(day(at))."]
+                        spentCredits(at) ? ["It reached 100% on \(day(at)), and work went on with \(creditsWord(tool))."]
+                            : onCredits(at) ? ["It reached 100% on \(day(at)).", creditsSentence(false, tool: tool)]
+                            : ["It reached 100% on \(day(at))."]
                     } ?? []
                     return ("Your weekly limit ran out once.", s)
                 case .nearlyRanOut:
-                    return ("Your weekly limit nearly ran out once.", savedResetSentence.map { [$0] } ?? [])
+                    // A Codex window's end names the limit that read high, never the weekly limit
+                    // where that read low.
+                    let model = rescuedWeekReset?.windowEnd?.limit.model
+                    return (model.map { "Your \($0) weekly limit nearly ran out once." }
+                            ?? "Your weekly limit nearly ran out once.", savedResetSentence.map { [$0] } ?? [])
+                case .savedResetUsed:
+                    return ("You used a saved reset one week.", savedResetSentence.map { [$0] } ?? [])
                 case .savedResetExtraRoom:
                     var s = savedResetSentence.map { [$0] } ?? []
                     s.append("Recorded use passed one weekly allowance before the original reset date.")
@@ -351,11 +452,13 @@ public enum PlanCheckDisplay {
                 }
 
             case .fits:
+                if let earlierPressure { return earlierPressure }
                 return ("This plan fits.", [evidence.stops.isEmpty
                         ? "Kvotar recorded no blocks or tight weeks."
                         : "Kvotar recorded one short block and no tight weeks."])
 
             case .noPattern:
+                if let openPressure { return openPressure }
                 return ("No recurring pattern yet.", Array(facts().prefix(2)))
             }
         }
@@ -376,11 +479,19 @@ public enum PlanCheckDisplay {
             return total
         }
 
+        /// Rule 3's weeks counted from older readings alone, by their run-out: the request's lines
+        /// and How Kvotar decided this list the same ones.
+        var olderWeeklyHits: [Int] {
+            result.weeklyHistory.completed.prefix(PlanCheckRules.recentWeeks).compactMap(\.hit)
+                .filter { $0.claim.counts && !$0.newReading }.map(\.at)
+        }
+
         /// The weekly limit's own closings inside the last four weeks.
+        var weeklyEnd: Int { weeklyRecent.first?.week.end ?? now + 1 }
         var weeklyClosings: [StopReader.Closing] {
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
             return evidence.closings.filter { closing in
-                closing.startAt >= start && closing.isSevenDayClosing
+                closing.startAt >= start && closing.startAt < weeklyEnd && closing.isSevenDayClosing
             }
         }
 
@@ -390,15 +501,17 @@ public enum PlanCheckDisplay {
             }
             // Said of the weeks together only where every run-out in them went on with credits.
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
-            let recent = weekly?.runOuts.filter { $0 >= start } ?? []
+            let recent = weekly?.runOuts.filter { $0 >= start && $0 < weeklyEnd } ?? []
             if weeklyClosings.isEmpty, !recent.isEmpty, recent.allSatisfy(onCredits) {
-                return "Work went on with \(creditsWord(tool))."
+                return creditsSentence(recent.allSatisfy(spentCredits), tool: tool)
             }
             return nil
         }
 
         /// The run-out at `at` went on with credits, as Core decided it for that run-out.
         func onCredits(_ at: Int) -> Bool { evidence.weeklyRunOutsOnCredits.contains(at) }
+        /// And credit spending rose during its stop (ruling 29 d).
+        func spentCredits(_ at: Int) -> Bool { evidence.weeklyRunOutsSpendingCredits.contains(at) }
 
         var weeklyHeldSentence: String? {
             switch evidence.held {
@@ -454,15 +567,39 @@ public enum PlanCheckDisplay {
                     "Kvotar couldn’t tell how long access was closed."]
         }
 
-        /// Each limit's highest usable reading over the last eight weeks: the highest of them.
+        /// Each limit's highest reading over the eight comparable weeks of the record, older
+        /// rows counted on the plan now included (as its rows show them): the highest of them.
         var highestRecorded: (limit: PlanCheckLimit, percent: Double)? {
-            let start = now - PlanCheckRules.roomWeeks * PlanCheckRules.weekSeconds
             var best: (PlanCheckLimit, Double)?
-            for limit in evidence.weeks.limits {
-                let top = limit.weeks.filter { $0.week.end > start }.compactMap(\.highestUsable).max()
-                if let top, top > (best?.1 ?? -1) { best = (limit.id, top) }
-            }
+            for (limit, top) in recordHighs where top > (best?.1 ?? -1) { best = (limit, top) }
             return best
+        }
+
+        /// Each limit's highest reading in its eight assessed weeks and the open one: a new
+        /// reading or an older one counted on the plan now, never another plan's.
+        var recordHighs: [(PlanCheckLimit, Double)] {
+            result.weeklyHistory.limits.compactMap { record in
+                let rows = [record.open].compactMap { $0 } + record.assessment
+                let top = rows.flatMap { [$0.observed, $0.countedPeak].compactMap { $0 } }.max()
+                return top.map { (record.limit, $0) }
+            }
+        }
+
+        /// `in 2 of the last 4 weeks`, out of the weeks counted; every one: `in both of the last 2
+        /// weeks`, `in all of the last 3 weeks`, `in the last week`.
+        func ofTheLast(_ k: Int, _ n: Int, _ unit: String) -> String {
+            guard k == n else { return "in \(k) of the last \(n) \(unit)" }
+            switch n {
+            case 1: return "in the last \(unit.dropLast())"
+            case 2: return "in both of the last 2 \(unit)"
+            default: return "in all of the last \(n) \(unit)"
+            }
+        }
+
+        /// The model rule's count out of that model's own completed weeks, the ones the request
+        /// counts (review-c10 must fix 3).
+        func modelWeeks(_ k: Int) -> String {
+            ofTheLast(k, modelLimit.map { LimitWeeks.recentCompleted($0.weeks).count } ?? PlanCheckRules.recentWeeks, "weeks")
         }
 
         /// The limit the model rule chose: by its ID, so two limits with one name are not mixed.
@@ -473,9 +610,20 @@ public enum PlanCheckDisplay {
 
         func modelRunOutDates(_ model: String) -> [Int] {
             guard let limit = modelLimit else { return [] }
-            let recent = recentFour(limit.weeks)
-            return limit.runOutPoints.map(\.at).filter { at in
-                recent.contains { $0.week.start <= at && at < $0.week.end }
+            return modelHits(limit).map(\.at)
+        }
+
+        /// A model's run-outs in its last four completed weeks, as the rules count them: on the one
+        /// timeline of older and new readings, a counted older hit included (ruling 13).
+        func modelHits(_ limit: LimitWeeks.Limit) -> [(at: Int, older: Bool)] {
+            let rows = result.weeklyHistory.record(limit.id)?.completed ?? []
+            return LimitWeeks.recentCompleted(limit.weeks).compactMap { week in
+                if let row = rows.first(where: { $0.period == week.week }) {
+                    guard let hit = row.hit, hit.claim.counts else { return nil }
+                    return (hit.at, !hit.newReading)
+                }
+                guard week.mark == .ranOut else { return nil }
+                return limit.runOutPoints.first { week.week.holds($0.at) }.map { ($0.at, false) }
             }
         }
 
@@ -496,27 +644,96 @@ public enum PlanCheckDisplay {
             return "Recorded use passed one weekly allowance in the week to \(day(weekEnd(week.week))), across resets."
         }
 
-        /// The week's first proven saved reset: `A saved reset was used on Dec 8, at 94% used.`
+        /// The week's first proven saved reset: `A saved reset was used on Dec 8, at 94% used.`; for
+        /// a Codex window, what its early end shows.
         var savedResetSentence: String? {
-            guard let week = weeklyRecent.first(where: { $0.mark == .rescued }),
-                  let reset = evidence.weeks.earlyResets.first(where: {
-                      $0.limit.isAccount && $0.limit.isWeekly && $0.rescue == .proven
-                          && $0.at >= week.week.start && $0.at < week.week.end
-                  }) else { return nil }
+            guard let reset = rescuedWeekReset else { return nil }
+            if let sentence = windowEndSentence(reset) { return sentence }
             return "A saved reset was used on \(day(reset.at)), at \(floorPercent(reset.usedAt))% used."
         }
 
-        /// The weeks that met the coverage check among the four Why lists: the weekly limit's
-        /// last four closed weeks, on the account's weeks. With no weekly limit, the weeks begun
-        /// in the last 28 days.
-        var watchedInLastFour: Int {
-            let watched = Set(evidence.watchedWeeks.map(\.start))
-            guard let weekly else {
-                let start = now - 4 * PlanCheckRules.weekSeconds
-                return evidence.watchedWeeks.filter { $0.start >= start }.count
+        /// The first proven rescue of the account weekly limit in its first rescued recent week.
+        var rescuedWeekReset: LimitWeeks.EarlyReset? {
+            guard let week = weeklyRecent.first(where: { $0.mark == .rescued }) else { return nil }
+            return weeklyResets.first { $0.rescue == .proven && week.week.holds($0.markAt) }
+        }
+
+        /// Every Codex window that ended early, the windows before Kvotar's first run included:
+        /// those are classified from the older readings (`PlanCheckHistory.olderResets`).
+        var windowEnds: [LimitWeeks.EarlyReset] {
+            (evidence.weeks.earlyResets + result.weeklyHistory.olderResets).filter { $0.windowEnd != nil }
+        }
+
+        /// The account weekly limit's early resets every surface reads: the new readings', and
+        /// the Codex windows that ended early before Kvotar's first run. An older drop that ended
+        /// no window proves nothing and is left out.
+        var weeklyResets: [LimitWeeks.EarlyReset] {
+            (evidence.weeks.earlyResets + result.weeklyHistory.olderResets.filter { $0.windowEnd != nil })
+                .filter { $0.limit.isAccount && $0.limit.isWeekly }
+                .sorted { ($0.at, $0.limit) < ($1.at, $1.limit) }
+        }
+
+        /// The early ends of Codex weekly windows that count as pressure (ruling 23c), in the
+        /// completed weeks given, newest first: one per window.
+        func windowPressure(in weeks: [LimitWeeks.Week]) -> [LimitWeeks.EarlyReset] {
+            weeks.compactMap { week in
+                windowEnds.first { $0.windowEnd?.pressure == true && week.holds($0.markAt) }
             }
-            return weekly.onAccountWeeks.filter { !$0.week.isOpen }.prefix(PlanCheckRules.recentWeeks)
-                .filter { watched.contains($0.week.start) }.count
+        }
+
+        /// What a Codex window's early end shows, no more: the limit that read high just before
+        /// it, or the saved reset that the provider's count or the developer's Yes proves. The
+        /// window is named by its last reading. Nil for any other reset.
+        func windowEndSentence(_ reset: LimitWeeks.EarlyReset) -> String? {
+            guard let end = reset.windowEnd else { return nil }
+            let window = "the window to \(day(reset.markAt))"
+            let high = end.percent >= PlanCheckRules.tightPercent && end.answer != .denied
+            let name = end.limit.model ?? "The weekly limit"
+            let pct = floorPercent(end.percent)
+            if end.answer == .confirmed || reset.savedReset == .proven {
+                if high { return "\(name) was at \(pct)% when a saved reset ended \(window)." }
+                let who = end.answer == .confirmed ? "You said a saved reset" : "A saved reset"
+                return "\(who) ended \(window), at \(pct)% used."
+            }
+            return "\(name) was at \(pct)% when \(window) was reset."
+        }
+
+        /// Rule 3 on Codex, where weekly windows ended early under pressure: the limit that read
+        /// high is named, nothing is said of a saved reset the readings don't prove, and the
+        /// windows are counted as there are. Nil where no window ended so.
+        func windowsKeepRunningOut(ranOut: Int) -> (String, [String])? {
+            let ends = windowPressure(in: weeklyRecent.map(\.week)).compactMap(\.windowEnd)
+            guard !ends.isEmpty else { return nil }
+            let n = weeklyRecent.count
+            let names = Set(ends.map { PlanCheckDisplay.limitName($0.limit) })
+            var s: [String] = []
+            if ranOut > 0 { s.append("It ran out in \(ranOut) of the last \(n) windows.") }
+            let low = ends.map(\.percent).min() ?? 0
+            let same = ends.allSatisfy { floorPercent($0.percent) == floorPercent(low) }
+            let at = same ? "\(floorPercent(low))%" : "\(floorPercent(low))% or more"
+            let subject: String
+            if names.count == 1, let model = ends.first?.limit.model {
+                subject = "with \(model) at \(at)"
+            } else if names == ["weekly"] {
+                subject = "with the weekly limit at \(at)"
+            } else {
+                subject = "with a limit at \(at)"
+            }
+            if ends.allSatisfy({ $0.percent >= PlanCheckRules.tightPercent && $0.answer != .denied }) {
+                s.append("A weekly window ended early \(subject) in \(ends.count) of the last \(n) windows.")
+            } else {
+                s.append("A weekly window ended early under pressure in \(ends.count) of the last \(n) windows.")
+            }
+            if ranOut > 0, let closed = weeklyClosedSentence { s.append(closed) }
+            let heading: String
+            if ranOut >= 2 {
+                heading = "Your weekly limit keeps running out."
+            } else if names.count == 1, let name = names.first, ranOut == 0 || name == "weekly" {
+                heading = "Your \(name) limit keeps getting tight."
+            } else {
+                heading = "Your limits keep getting tight."
+            }
+            return (heading, s)
         }
 
         /// The first run's day: older readings may go back further, so this dates Kvotar's
@@ -537,9 +754,9 @@ public enum PlanCheckDisplay {
                 out.append("The weekly limit ran out \(timesWord(week.runOuts)) in the week to \(day(weekEnd(week.week))).")
             }
             for limit in evidence.weeks.counting where limit.id.model != nil && limit.id.isWeekly {
-                let ran = recentFour(limit.weeks).filter { $0.mark == .ranOut }.count
+                let ran = modelHits(limit).count
                 if ran > 0, let model = limit.id.model {
-                    out.append("\(model) reached its weekly limit in \(ran) of the last 4 weeks.")
+                    out.append("\(model) reached its weekly limit \(ofTheLast(ran, LimitWeeks.recentCompleted(limit.weeks).count, "weeks")).")
                 }
             }
             if let month = evidence.monthly.reached.last(where: { ($0.reachedAt ?? 0) >= evidence.periodStart }),
@@ -549,9 +766,16 @@ public enum PlanCheckDisplay {
             if let block = evidence.blocks.last(where: \.continuedOnCredits) {
                 // A stop whose spent limits were all read past their reset names none.
                 let name = block.limit.map { "The \(stopLimitName($0)) limit" } ?? "A limit"
-                out.append("\(name) reached 100% on \(Fmt.monthDay(block.firedAt)), and work went on with \(creditsWord(tool)).")
+                out.append(block.creditsRose
+                    ? "\(name) reached 100% on \(Fmt.monthDay(block.firedAt)), and work went on with \(creditsWord(tool))."
+                    : "\(name) reached 100% on \(Fmt.monthDay(block.firedAt)). \(creditsSentence(false, tool: tool))")
             }
-            let rescued = weeklyRecent.filter { $0.mark == .rescued }.count
+            // A Codex window's early end is said by the heading and the window's own row, never as
+            // a saved reset.
+            let ended = Set(windowPressure(in: weeklyRecent.map(\.week)).map(\.markAt))
+            let rescued = weeklyRecent.filter { week in
+                week.mark == .rescued && !ended.contains(where: week.week.holds)
+            }.count
             if rescued > 0 { out.append("A saved reset kept the weekly limit open in \(rescued) of the last 4 weeks.") }
             let tight = weeklyRecent.filter { $0.mark == .tight }.count
             if tight > 0 { out.append("\(tight) of the last 4 weeks got tight.") }
@@ -562,11 +786,11 @@ public enum PlanCheckDisplay {
                 out.append("One week may have got tight between readings.")
             }
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
-            let early = evidence.weeks.earlyResets.filter { $0.limit.isAccount && $0.limit.isWeekly && $0.at >= start }
+            let early = weeklyResets.filter { $0.at >= start }
             if let used = early.last(where: { $0.savedReset == .proven && $0.rescue == nil }) {
-                out.append("A saved reset was used on \(day(used.at)).")
+                out.append("A saved reset was used on \(day(used.markAt)).")
             }
-            if early.contains(where: { $0.savedReset == .unknown }) {
+            if early.contains(where: { $0.savedReset == .unknown && $0.windowEnd == nil }) {
                 out.append("The weekly limit was reset early, and Kvotar couldn’t tell whether a saved reset was used.")
             }
             if out.isEmpty { out.append("Kvotar recorded no blocks.") }
@@ -579,12 +803,6 @@ public enum PlanCheckDisplay {
             switch result.conclusion {
             case .fiveHourKeepsRunningOut:
                 return .days(daysChart())
-            case .weeklyKeepsRunningOut:
-                return weekly.map { .weeks(bars: bars(recentFour($0.weeks), name: "weekly limit"),
-                                           spoken: "") }.map(spokenWeeks)
-            case .modelKeepsRunningOut(let model, _):
-                return modelLimit.map { .weeks(bars: bars(recentFour($0.weeks), name: "\(model) weekly limit"),
-                                          spoken: "") }.map(spokenWeeks)
             default:
                 return nil
             }
@@ -611,71 +829,45 @@ public enum PlanCheckDisplay {
             let dates = days.filter { closed.contains($0) }.reversed().map(Fmt.monthDay)
             let spoken = "5-hour limit closed \(toolName) on \(marks.filter { $0 }.count) of the last 30 days"
                 + (dates.isEmpty ? "." : ": " + dates.joined(separator: ", ") + ".")
-            return .init(marks: marks, range: range, spoken: spoken)
-        }
-
-        func bars(_ weeks: [LimitWeeks.LimitWeek], name: String) -> [PlanCheckPanel.WeekBar] {
-            weeks.reversed().map { week in
-                var notes: [String] = []
-                if week.mark == .ranOut { notes.append("Ran out") }
-                if week.mark == .rescued { notes.append("Saved reset used") }
-                if week.isRead, !week.isWatched { notes.append("Partly covered") }
-                let percent = week.highestUsable
-                return .init(label: day(weekEnd(week.week)), percent: percent,
-                             value: percent.map { "\(floorPercent($0))% used" } ?? "No readings",
-                             notes: notes, ranOut: week.mark == .ranOut)
-            }
-        }
-
-        func spokenWeeks(_ chart: PlanCheckPanel.Chart) -> PlanCheckPanel.Chart {
-            guard case .weeks(let bars, _) = chart else { return chart }
-            let name: String
-            if case .modelKeepsRunningOut(let model, _) = result.conclusion {
-                name = "\(model) weekly limit"
-            } else {
-                name = "weekly limit"
-            }
-            let parts = bars.map { bar -> String in
-                let value = bar.percent == nil ? "no readings" : bar.value
-                let notes = bar.notes.map { $0.lowercased() }
-                return (["Week to \(bar.label): \(value)"] + notes).joined(separator: ", ")
-            }
-            return .weeks(bars: bars, spoken: "Highest recorded use of the \(name). " + parts.joined(separator: ". ") + ".")
+            return .init(marks: marks, range: range, spoken: spoken,
+                         caption: "Raised marks show days when a block began")
         }
 
         // MARK: Advice
 
         func advice(request: PlanCheckRequest?) -> PlanCheckPanel.Advice {
+            // An active Not now, once, before the action or the payer: set aside with its Undo,
+            // whatever the answer, the payer or whether an action remains; a request stays
+            // reachable as its link.
+            if result.hidden == .notNow {
+                return .setAside(notice: setAside, undo: undo, link: request == nil ? nil : writeToAdmin)
+            }
             switch result.action {
             case .none(.smallerNotCheaperAtYourPrice?):
                 let smaller = rowName(result.plan.row?.smaller.planId) ?? "the smaller plan"
                 return .link(note: "At your price, \(smaller) would not cost less.", label: comparePlans,
                              opens: .comparison)
+            case .none(.pricesNotComparable?):
+                let smaller = rowName(result.plan.row?.smaller.planId) ?? "the smaller plan"
+                return .link(note: "Your price is in another currency than \(smaller)’s, so Kvotar can’t say which costs less.",
+                             label: comparePlans, opens: .comparison)
             case .none:
+                // A company pays and nothing supports an ask: the developer may still ask.
+                if let request, request.neutral { return .link(note: nil, label: writeToAdmin, opens: .request) }
                 return .none
             case .compare:
-                guard let suggestion = PlanCheckDisplay.suggestion(self) else { return .none }
-                switch result.hidden {
-                case .never?: return .none
-                case .notNow?: return .setAside(notice: setAside, undo: undo, link: nil)
-                case nil: return .shown(suggestion)
-                }
+                guard let suggestion = PlanCheckDisplay.suggestion(self), result.hidden != .never else { return .none }
+                return .shown(suggestion)
             case .request:
                 guard let request else { return .none }
-                switch result.hidden {
-                case .never?: return .link(note: nil, label: previewRequest, opens: .request)
-                case .notNow?: return .setAside(notice: setAside, undo: undo, link: previewRequest)
-                case nil:
-                    return .shown(.init(title: request.suggestion, line: nil, button: previewRequest,
-                                        opens: .request))
-                }
+                if result.hidden == .never { return .link(note: nil, label: writeToAdmin, opens: .request) }
+                return .shown(.init(title: request.suggestion, line: nil, button: writeToAdmin, opens: .request))
             }
         }
 
-        // MARK: Why this conclusion?
+        // MARK: How Kvotar decided this
 
         func why(moved: [String]) -> PlanCheckPanel.Why {
-            if let look = result.earlyLook { return earlyLookWhy(look, moved: moved) }
             var facts = moved
             let list = self.facts()
             let shownCount: Int
@@ -706,47 +898,37 @@ public enum PlanCheckDisplay {
                 title: whyTitle, rule: ruleSentence, facts: uniqueFacts,
                 stops: Array(all.prefix(maxStops)),
                 showAllStops: all.count > maxStops ? "Show all \(all.count)" : nil,
-                allStops: all, dated: datedRows(), coverage: coverage(), notes: notes(),
+                allStops: all, dated: datedRows(), coverage: coverage(), notes: notes() + olderNotes,
                 prices: result.table.flatMap { stamp in
                     longDay(stamp.checked).map { "Plan prices: version \(stamp.version), checked \($0)." }
                 })
         }
 
-        /// Under an early look, only what it rests on: the rule, two lines in place of rule 8's
-        /// sentences, the weeks counted, and what older readings are. The new readings' own
-        /// counts, coverage and prices are left out, so no week is counted twice across the
-        /// update.
-        func earlyLookWhy(_ look: EarlyLook.Result, moved: [String]) -> PlanCheckPanel.Why {
-            let facts = moved + ["To say this plan fits, Kvotar needs two weeks that pass the coverage check."]
-                + [coverageStarted].compactMap { $0 }
-            let dated = look.weeks.map { week in
-                LabeledRow(label: "\(day(week.at)) · Weekly",
-                           value: week.sources.isEmpty ? "100% used" : "100% used · older reading")
-            }
+        /// Rule 3 counted a week from older readings alone: what those readings are
+        /// (docs/spec/plan-check-v2.md, "Older records").
+        var olderNotes: [String] {
+            guard case .weeklyKeepsRunningOut = result.conclusion else { return [] }
+            let hits = result.weeklyHistory.completed.prefix(PlanCheckRules.recentWeeks)
+                .compactMap(\.hit).filter { $0.claim.counts && !$0.newReading }
+            guard !hits.isEmpty else { return [] }
+            let sources = hits.reduce(into: Set<EarlyLook.Source>()) { $0.formUnion($1.sources) }
             var notes = ["Older readings can’t show whether you were blocked, and don’t show every plan change."]
             var from: [String] = []
-            if look.sources.contains(.kvotar) { from.append("from before this version of Kvotar") }
-            if look.sources.contains(.codexLog) { from.append("from Codex’s own records on this Mac") }
-            if look.sources.contains(.claudeApp) {
-                from.append("from the Claude desktop app’s records on this Mac, matched by organization only")
-            }
+            if sources.contains(.kvotar) { from.append("from before this version of Kvotar") }
+            if sources.contains(.codexLog) { from.append("from Codex’s own records on this Mac") }
             if let first = from.first {
                 notes.append("Some readings are " + ([first] + from.dropFirst().map { "some " + $0 })
                     .joined(separator: ", ") + ".")
             }
-            if look.usesNoAccountRows {
+            if hits.contains(where: \.noAccount) {
                 notes.append("Some are from before Kvotar told accounts apart. They are counted as this account’s.")
             }
-            return .init(title: whyTitle, rule: ruleSentence, facts: facts, stops: [], showAllStops: nil,
-                         allStops: [], dated: dated, coverage: [], notes: notes, prices: nil)
+            return notes
         }
 
         var eachLimitsHighest: [String] {
-            let start = now - PlanCheckRules.roomWeeks * PlanCheckRules.weekSeconds
-            return evidence.weeks.limits.compactMap { limit in
-                guard let top = limit.weeks.filter({ $0.week.end > start }).compactMap(\.highestUsable).max()
-                else { return nil }
-                let name = limitName(limit.id)
+            recordHighs.map { limit, top in
+                let name = limitName(limit)
                 return "\(name.prefix(1).uppercased() + name.dropFirst()) limit: at most \(ceilPercent(top))% used."
             }
         }
@@ -761,9 +943,6 @@ public enum PlanCheckDisplay {
             case .blocking: return "Blocked now, and the reset that ends the block is more than a day away or not known."
             case .tightForYou: return "Your answer says limits affected your work. It doesn’t show which limit."
             case .tooEarly:
-                if result.earlyLook != nil {
-                    return "An early look needs a weekly limit at 100% in 2 or more of the last 4 weeks."
-                }
                 return "A conclusion such as “This plan fits” needs two weeks that pass the coverage check."
             case .monthlyOnSchedule: return "A limit that rises on a schedule is not counted as running out."
             case .oneLongInterruption: return "One block of an hour or more, or of unknown length. One is not a pattern."
@@ -784,14 +963,11 @@ public enum PlanCheckDisplay {
                 let row = HistoryDisplay.blockRow(block)
                 let at = Int(block.firedAt.timeIntervalSince1970)
                 let why: String
-                if let start = plan.countingStart, at < start {
-                    why = "earlier plan"
-                } else if plan.isDisputed(at) {
-                    why = "plan unclear"
-                } else if let pending = plan.pending, at >= pending.since {
-                    why = "plan changing"
-                } else {
-                    return row
+                switch plan.exclusion(at) {
+                case .earlierPlan?: why = "earlier plan"
+                case .planUnclear?: why = "plan unclear"
+                case .planChanging?: why = "plan changing"
+                case nil: return row
                 }
                 return LabeledRow(label: row.label, value: row.value + " · " + why)
             }
@@ -800,14 +976,19 @@ public enum PlanCheckDisplay {
         func datedRows() -> [LabeledRow] {
             var rows: [(Int, LabeledRow)] = []
             for limit in evidence.weeks.counting where limit.id.model != nil && limit.id.isWeekly {
-                let recent = recentFour(limit.weeks)
-                for point in limit.runOutPoints where recent.contains(where: { $0.week.start <= point.at && point.at < $0.week.end }) {
-                    rows.append((point.at, LabeledRow(label: "\(day(point.at)) · \(limit.id.model ?? "") weekly",
-                                                      value: "100% used")))
+                for hit in modelHits(limit) {
+                    rows.append((hit.at, LabeledRow(label: "\(day(hit.at)) · \(limit.id.model ?? "") weekly",
+                                                    value: hit.older ? "100% used · older reading" : "100% used")))
+                }
+            }
+            // Rule 3's weeks counted from older readings alone: dated by their run-out.
+            if case .weeklyKeepsRunningOut = result.conclusion {
+                for at in olderWeeklyHits {
+                    rows.append((at, LabeledRow(label: "\(day(at)) · Weekly", value: "100% used · older reading")))
                 }
             }
             let start = weeklyRecent.last?.week.start ?? (now - 28 * 86_400)
-            for reset in evidence.weeks.earlyResets where reset.limit.isAccount && reset.limit.isWeekly && reset.at >= start {
+            for reset in weeklyResets where reset.at >= start {
                 var value = reset.savedReset == .proven
                     ? "saved reset used at \(floorPercent(reset.usedAt))%" : "reset at \(floorPercent(reset.usedAt))%"
                 // Seen only after a night without readings: the date is when it was first seen.
@@ -825,18 +1006,21 @@ public enum PlanCheckDisplay {
         func coverage() -> [String] {
             guard let weekly else { return [] }
             let weeks: [LimitWeeks.LimitWeek]
-            if case .roomToSpare = result.conclusion {
-                weeks = Array(weekly.onAccountWeeks.filter { !$0.week.isOpen }.prefix(PlanCheckRules.roomWeeks))
-            } else {
-                weeks = Array(weekly.onAccountWeeks.filter { !$0.week.isOpen }.prefix(PlanCheckRules.recentWeeks))
+            switch result.conclusion {
+            case .roomToSpare, .tooEarly:
+                weeks = Array(weekly.onAccountWeeks.filter { !$0.week.isOpen }.prefix(PlanCheckRules.assessmentWeeks))
+            default:
+                weeks = LimitWeeks.recentCompleted(weekly.onAccountWeeks)
             }
             guard !weeks.isEmpty else { return [] }
             // Rule 8's own count: a week meets the check only when every limit on record was
             // watched in it, the 5-hour limit's gaps included.
             let watched = Set(evidence.watchedWeeks.map(\.start))
             let met = weeks.filter { watched.contains($0.week.start) }.count
-            let partly = weeks.filter { $0.isRead && !watched.contains($0.week.start) }.count
-            let none = weeks.filter { !$0.isRead }.count
+            let earlier = Set(result.weeklyHistory.assessment.compactMap { $0.earlierPeak == nil ? nil : $0.period })
+            let read = weeks.filter { $0.isRead || earlier.contains($0.week) }
+            let partly = read.filter { !watched.contains($0.week.start) }.count
+            let none = weeks.count - read.count
             var parts = ["\(met) \(met == 1 ? "week" : "weeks") met the coverage check"]
             if partly > 0 { parts.append("\(partly) \(partly == 1 ? "was" : "were") partly covered") }
             if none > 0 { parts.append("\(none) had no readings") }
@@ -862,12 +1046,17 @@ public enum PlanCheckDisplay {
             var out: [String] = []
             if case .none(.pendingChange?) = result.action { out.append(unsettled) }
             if !evidence.closings.isEmpty { out.append("Closed time measures access only.") }
-            if tool == .codex { out.append("A Codex week here is 7 days, counted back from now.") }
+            if tool == .codex {
+                out.append("A Codex week here is one of its weekly windows, with the same dates as in the menu bar.")
+            }
             if !evidence.weeks.earlyResets.isEmpty { out.append("An early reset alone doesn’t show who made it.") }
             if tool == .claude, evidence.monthly.months.contains(where: \.resetAssumed) {
                 out.append("The month’s reset date is an estimate.")
             }
-            if result.state.shared?.value == true { out.append("You told us this limit is shared.") }
+            // Said of the monthly limit only: the answer is about that limit (review-c10 must fix 1).
+            if result.state.shared?.value == true, case .monthlyKeepsRunningOut = result.conclusion {
+                out.append("You told us this limit is shared.")
+            }
             if result.hidden == .never { out.append("You answered Never, so there is no suggestion.") }
             if !context.identified { out.append(notIdentifiedNote) }
             return out
@@ -885,12 +1074,22 @@ public enum PlanCheckDisplay {
             } else {
                 title = "Did limits affect your work?"
             }
-            return .init(
+            var question = PlanCheckPanel.Question(
                 title: title,
-                prompt: "In the last 30 days, how often did limits make you change or delay work?",
+                prompt: "How often did limits change or delay your work?",
+                span: "In the last 30 days · Optional",
+                saved: "Saved on this Mac", clearHint: "Select again to clear",
                 options: WorkAnswer.allCases.map { .init(label: answerLabel($0), answer: $0) },
                 chosen: held, clear: "Clear",
-                footnote: "Optional. Saved on this Mac. It leaves only in a message or an extended diagnostics file that you share yourself.")
+                footnote: PlanCheckDisplay.answersStay)
+            question.effect = PlanCheckDisplay.answerRule(held, company: result.payer.value == .company)
+            if held?.asksHowAdjusted == true {
+                question.followUp = .init(title: "How did you adjust your work?", hint: "Select all that apply",
+                                          options: PlanCheckDisplay.adjustmentOptions,
+                                          chosen: result.state.heldAdjustments,
+                                          rule: PlanCheckDisplay.adjustmentRule)
+            }
+            return question
         }
 
         // MARK: Formatting
@@ -904,6 +1103,7 @@ public enum PlanCheckDisplay {
             f.dateFormat = "MMM d"
             return f.string(from: Date(timeIntervalSince1970: TimeInterval(t)))
         }
+        func clock(_ t: Int) -> String { Fmt.clock(Date(timeIntervalSince1970: TimeInterval(t))) }
         func dateTime(_ t: Int) -> String {
             let date = Date(timeIntervalSince1970: TimeInterval(t))
             return "\(Fmt.monthDay(date)), \(Fmt.clock(date))"
@@ -931,21 +1131,6 @@ public enum PlanCheckDisplay {
     }
 
     // MARK: Shared formatting
-
-    /// The last four weeks of a limit, as the rules choose them: a week still open takes a place
-    /// only when it was marked.
-    static func recentFour(_ weeks: [LimitWeeks.LimitWeek]) -> [LimitWeeks.LimitWeek] {
-        var out: [LimitWeeks.LimitWeek] = []
-        for week in weeks {
-            if week.week.isOpen {
-                if week.mark != nil { out.append(week) }
-                continue
-            }
-            out.append(week)
-            if out.count == PlanCheckRules.recentWeeks { break }
-        }
-        return out
-    }
 
     /// `5-hour`, `weekly`, `monthly`, `Fable weekly`.
     static func limitName(_ limit: PlanCheckLimit) -> String {
@@ -1025,6 +1210,63 @@ public enum PlanCheckDisplay {
     static func numberWord(_ n: Int) -> String {
         let words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
         return n >= 0 && n < words.count ? words[n] : "\(n)"
+    }
+
+    /// The one list of ways work was adjusted (ruling 28 c): the follow-up's and the request's.
+    /// Under the question: where the answers are kept (ruling 33 d). Kvotar sends them nowhere.
+    public static let answersStay = "Your answers stay on this Mac."
+
+    /// The line under the answers (ruling 33 a, c, h): the rule for the answer held, true of the
+    /// rules as built. A company payer is asked for more in place of paying more.
+    public static func answerRule(_ answer: WorkAnswer?, company: Bool) -> String {
+        switch answer {
+        case nil: return "Your answer changes what Kvotar recommends."
+        case .never?:
+            return company ? "Kvotar won’t suggest asking for more."
+                : "Kvotar won’t suggest paying more. It may suggest a smaller plan if your usage fits one."
+        case .once?:
+            return company ? "Once isn’t enough to suggest asking for more." : "Once isn’t enough to suggest a larger plan."
+        case .aFewTimes?:
+            return "Kvotar suggests \(company ? "asking for more" : "a larger plan") only if you postponed work or used less AI."
+        case .often?:
+            return "Kvotar suggests \(company ? "asking for more" : "upgrading") when a limit keeps running out."
+        case .notSure?: return "Kvotar goes by your readings alone."
+        }
+    }
+
+    /// The question's last line: `Select again to clear. Your answers stay on this Mac.` once an
+    /// answer holds, `Your answers stay on this Mac.` before.
+    public static func questionFootnote(_ q: PlanCheckPanel.Question) -> String {
+        q.chosen == nil ? q.footnote : "\(q.clearHint). \(q.footnote)"
+    }
+
+    /// Under the follow-up's choices (ruling 33 b).
+    public static let adjustmentRule = "Postponed work and used less AI count as lost work. The others mean you got through."
+
+    public static let adjustmentOptions: [PlanCheckPanel.AdjustmentOption] =
+        WorkAdjustment.allCases.map { .init(label: adjustmentLabel($0), adjustment: $0) }
+
+    static func adjustmentLabel(_ a: WorkAdjustment) -> String {
+        switch a {
+        case .waitedForReset: return "Waited for a reset"
+        case .switchedModels: return "Switched models"
+        case .switchedProvider: return "Switched to another provider"
+        case .boughtCredits: return "Bought extra credits"
+        case .postponedWork: return "Postponed work"
+        case .usedLessAI: return "Used less AI to stay within limits"
+        }
+    }
+
+    /// The same choice inside "Because of usage limits, I …".
+    static func adjustmentPhrase(_ a: WorkAdjustment) -> String {
+        switch a {
+        case .waitedForReset: return "waited for a reset"
+        case .switchedModels: return "switched models"
+        case .switchedProvider: return "switched to another provider"
+        case .boughtCredits: return "bought extra credits"
+        case .postponedWork: return "postponed work"
+        case .usedLessAI: return "used less AI to stay within limits"
+        }
     }
 
     static func answerLabel(_ answer: WorkAnswer) -> String {

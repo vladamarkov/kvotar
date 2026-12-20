@@ -380,7 +380,8 @@ extension HistoryDisplay {
     /// One block as its row: `Dec 14 · 5-hour · 3:34 pm` → what Kvotar saw (ruled
     /// 2026-12-15). A recorded stop says `closed about 1h 26m` when every closing in the slice has
     /// a known length (summed), `still closed` while its last one is, and `length unknown`
-    /// otherwise; one that never closed says `limit spent · continued on usage credits`. A row
+    /// otherwise; one that never closed says `limit spent · continued on usage credits` where credit
+    /// spending rose, else `limit spent · usage credits were available`. A row
     /// whose closing had begun before Kvotar saw access open reads `already under way at 9:05 am`
     /// in place of the time. An old notification row keeps its REV-73 grammar: `locked out 3h 25m`,
     /// or `—`, the window and the duration dropping out together.
@@ -409,13 +410,15 @@ extension HistoryDisplay {
         guard block.isRecorded else {
             return block.lockoutSeconds.map { "locked out \(Fmt.span(seconds: $0))" } ?? "—"
         }
-        if block.continuedOnCredits { return continuedOnCreditsValue }
+        if block.continuedOnCredits { return block.creditsRose ? continuedOnCreditsValue : creditsAvailableValue }
         if block.isStillClosed { return stillClosedValue }
         if let seconds = block.closedSeconds { return "closed about \(Fmt.span(seconds: seconds))" }
         return lengthUnknownValue
     }
 
     static let continuedOnCreditsValue = "limit spent · continued on usage credits"
+    /// Access stayed open but no credit spending rose (ruling 29 d).
+    static let creditsAvailableValue = "limit spent · usage credits were available"
     /// The consequence card's figure while the latest block is still closed and no length is known.
     static let stillClosedFigure = "Still closed"
     static let stillClosedValue = "still closed"

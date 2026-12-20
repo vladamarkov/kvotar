@@ -629,15 +629,14 @@ public final class AppViewModel: ObservableObject {
     /// Popover footer `History…` action. A no-op until the composition root wires `onOpenHistory`.
     public func openHistory() { onOpenHistory?(nil) }
 
-    // MARK: Plan check (docs/spec/stops-and-plan-check.md, "The popover line")
+    // MARK: Plan check (docs/spec/plan-check-v2.md, "The popover row")
 
-    /// Each tool's popover line, with the account the Plan check read it for. Set by the
-    /// composition root from the Plan check's reader.
+    /// Each tool's recommendation for the popover's plan row, with the account the Plan check read
+    /// it for. Set by the composition root from the Plan check's reader.
     @Published public private(set) var planCheckLines: [Tool: PlanCheckPopoverLine] = [:]
-    /// Opens the Plan check window on a tool; the composition root closes the popover first.
-    public var onOpenPlanCheck: ((Tool) -> Void)?
-    /// The line's close mark, saved by the Plan check.
-    public var onClosePlanCheckLine: ((Tool) -> Void)?
+    /// Opens the Plan check window on a tool, or with nil on its first page (the Overview with
+    /// two tools); the composition root closes the popover first.
+    public var onOpenPlanCheck: ((Tool?) -> Void)?
 
     public func setPlanCheckLines(_ lines: [Tool: PlanCheckPopoverLine]) {
         if lines != planCheckLines { planCheckLines = lines }
@@ -653,10 +652,9 @@ public final class AppViewModel: ObservableObject {
         return line
     }
 
-    /// The footer's `Plan check ›` and the line: the window on the tool shown.
+    /// The line: the window on the tool shown.
     public func openPlanCheck() { onOpenPlanCheck?(activeTab) }
 
-    public func closePlanCheckLine(_ tool: Tool) { onClosePlanCheckLine?(tool) }
 
     /// `N more projects ›` — opens History on this tool's own local day, at the project
     /// breakdown. The day is the one the section is describing, taken from the report itself so

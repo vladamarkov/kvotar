@@ -574,6 +574,15 @@ final class MenuBarController: QuotaSurface {
 
     var isVisible: Bool { popover.isShown }
 
+    /// What Plan Check opens against while the popover shows (ruling 31 a): the status item's
+    /// frame and its display's usable frame, read before the popover closes. Nil when it is not up.
+    var planCheckAnchor: PlanCheckPlacement.Anchor? {
+        guard popover.isShown, let button = statusItem.button, let window = button.window,
+              let screen = window.screen else { return nil }
+        let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+        return PlanCheckPlacement.Anchor(source: .menuBarItem, frame: frame, screen: screen.visibleFrame)
+    }
+
     /// Opens the popover on `destination`. A `.setup` card is transient — the next ordinary open
     /// runs `selectDefaultTab`, which clears it — and fires no glance row and starts no freshness
     /// timer; `QuotaSurfaceLifecycle` owns that exception for both surfaces.

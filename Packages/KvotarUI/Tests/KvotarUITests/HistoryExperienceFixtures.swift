@@ -131,9 +131,10 @@ enum HXFix {
     /// A recorded stop with its closings; with none, one that continued on usage credits.
     static func recorded(_ closings: [HistoryReport.LimitBlock.Closing],
                          startedAt: Date? = nil,
-                         openLimit: StopReader.Limit? = fiveHour) -> HistoryReport.LimitBlock {
+                         openLimit: StopReader.Limit? = fiveHour,
+                         creditsRose: Bool = false) -> HistoryReport.LimitBlock {
         HistoryReport.LimitBlock(stopStartedAt: startedAt ?? closings.first?.startAt ?? now,
-                                 closings: closings, limitWhenOpen: openLimit)
+                                 closings: closings, limitWhenOpen: openLimit, creditsRose: creditsRose)
     }
 
     /// An instant `daysBack` days before `now`'s UTC midnight, at a UTC clock time.
@@ -143,14 +144,14 @@ enum HXFix {
     }
 
     /// The plan's picture of a Claude record: a 5-hour block of 1h 26m, a 5-hour stop on usage
-    /// credits, a weekly block already under way, and a monthly block, both of unknown length.
+    /// credits whose spending rose, a weekly block already under way, and a monthly block, both of unknown length.
     static var recordBlocks: [HistoryReport.LimitBlock] {
         [
             recorded([closing(at: at(daysBack: 13, hour: 16, minute: 40), length: .unknown,
                               limit: monthly)]),
             recorded([closing(at: at(daysBack: 6, hour: 9, minute: 5), length: .unknown,
                               underWay: true, limit: weekly)]),
-            recorded([], startedAt: at(daysBack: 4, hour: 11, minute: 2)),
+            recorded([], startedAt: at(daysBack: 4, hour: 11, minute: 2), creditsRose: true),
             recorded([closing(at: at(daysBack: 2, hour: 15, minute: 34),
                               length: .known(seconds: 5_160))]),
         ]

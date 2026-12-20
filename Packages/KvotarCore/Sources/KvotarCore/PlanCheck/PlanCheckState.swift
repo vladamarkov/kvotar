@@ -37,15 +37,19 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         public var rows: [String]
         public var word: String?
         public var tier: String?
+        /// Who paid when it was entered: a company's price is never the developer's. Nil in a
+        /// price stored before the payer was kept.
+        public var payer: PlanTable.Payer?
         public var at: Int
 
         public init(amount: String, currency: String, rows: [String], word: String? = nil,
-                    tier: String? = nil, at: Int) {
+                    tier: String? = nil, payer: PlanTable.Payer? = nil, at: Int) {
             self.amount = amount
             self.currency = currency
             self.rows = rows.sorted()
             self.word = word
             self.tier = tier
+            self.payer = payer
             self.at = at
         }
 
@@ -55,8 +59,9 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         /// both have one, the same name and the same settled tier. The rows of Max and Ultra are
         /// the same; only the tier tells them apart. Away and back to the same tier, the price
         /// applies again.
-        public func belongs(to record: PlanOnRecord) -> Bool {
+        public func belongs(to record: PlanOnRecord, payer now: PlanTable.Payer? = nil) -> Bool {
             if let tier, let now = record.tier, tier != now { return false }
+            if let payer, let now, payer != now { return false }
             switch record.identity {
             case .rows(let ids)?:
                 guard ids.sorted() == rows else { return false }
@@ -96,6 +101,47 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         }
     }
 
+    /// Who reset one limit at one early reset, as the developer said: for this account, that
+    /// event and that limit alone. It names who acted: no reading and no zero baseline comes from
+    /// it, and a denial leaves the drop as read (docs/spec/plan-check-v2.md, "Early resets").
+    /// Where the drop ended a Codex weekly window early, Yes makes that end pressure and No rules
+    /// it out ("Weeks"); elsewhere no rescue comes from it.
+    public struct ResetAnswer: Sendable, Equatable, Codable {
+        public enum Value: String, Sendable, Equatable, Codable, CaseIterable {
+            case confirmed
+            case denied
+            case notSure = "not_sure"
+        }
+        /// `PlanCheckLimit.key`.
+        public var limit: String
+        /// Unix seconds: the last reading before the reset and the first after it.
+        public var before: Int
+        public var resetAt: Int
+        public var value: Value
+        /// Unix seconds: when it was given.
+        public var at: Int
+        public var ended: Bool
+
+        public init(limit: String, before: Int, resetAt: Int, value: Value, at: Int, ended: Bool = false) {
+            self.limit = limit
+            self.before = before
+            self.resetAt = resetAt
+            self.value = value
+            self.at = at
+            self.ended = ended
+        }
+
+        /// A Codex window's end is named by the window's last weekly reading alone: when its end
+        /// was seen can change with a later poll, the window it ended cannot.
+        func isFor(_ reset: LimitWeeks.EarlyReset) -> Bool {
+            limit == reset.limit.key && before == reset.before
+                && (resetAt == reset.at || reset.windowEnd != nil)
+        }
+
+        /// It ends when its event leaves the weeks the plan check reads.
+        var endsAt: Int { resetAt + LimitWeeks.weeksRead * PlanCheckRules.weekSeconds }
+    }
+
     public var answer: Given<WorkAnswer>?
     public var payer: Given<PlanTable.Payer>?
     /// The developer said the monthly limit is shared (true) or theirs alone (false).
@@ -103,6 +149,11 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     public var enteredPrice: EnteredPrice?
     public var notNow: NotNow?
     public var lineClosed: LineClosed?
+    /// Nil in a value saved before answers about resets existed.
+    public var resetAnswers: [ResetAnswer]?
+    /// The follow-up to `answer` (ruling 28 c): held only beside an answer that asks it, ended and
+    /// cleared with it. Nil in a value saved before it existed.
+    public var adjustments: Given<[WorkAdjustment]>?
 
     public init(answer: Given<WorkAnswer>? = nil, payer: Given<PlanTable.Payer>? = nil,
                 shared: Given<Bool>? = nil, enteredPrice: EnteredPrice? = nil,
@@ -116,6 +167,66 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     }
 
     public var isEmpty: Bool { self == PlanCheckState() }
+
+    // MARK: The answer and its follow-up
+
+    /// The answer set or cleared at `at`; the follow-up stays only beside an answer that still
+    /// asks it.
+    public func settingAnswer(_ value: WorkAnswer?, at: Int, knownChanges: [String]? = nil) -> PlanCheckState {
+        var next = self
+        next.answer = value.map { .init($0, at: at, knownChanges: knownChanges) }
+        if value?.asksHowAdjusted != true { next.adjustments = nil }
+        return next
+    }
+
+    /// The follow-up's answers that hold, in the list's order; empty where none do.
+    public var heldAdjustments: [WorkAdjustment] {
+        guard heldAnswer?.asksHowAdjusted == true, let given = adjustments, !given.ended else { return [] }
+        return WorkAdjustment.allCases.filter(given.value.contains)
+    }
+
+    // MARK: Resets
+
+    /// The developer's answer about one limit of one reset, in place of any earlier one.
+    public func answeringReset(_ reset: LimitWeeks.EarlyReset, value: ResetAnswer.Value,
+                               at: Int) -> PlanCheckState {
+        var next = self
+        var answers = (resetAnswers ?? []).filter { !$0.isFor(reset) }
+        answers.append(ResetAnswer(limit: reset.limit.key, before: reset.before, resetAt: reset.at,
+                                   value: value, at: at))
+        next.resetAnswers = answers
+        return next
+    }
+
+    /// The answer that holds for this limit of this reset.
+    public func answer(for reset: LimitWeeks.EarlyReset) -> ResetAnswer.Value? {
+        resetAnswers?.last { $0.isFor(reset) && !$0.ended }?.value
+    }
+
+    /// Ends each answer whose event has left the weeks read.
+    public func endingResetAnswers(asOf: Int) -> PlanCheckState {
+        guard let answers = resetAnswers else { return self }
+        var next = self
+        next.resetAnswers = answers.map { answer in
+            var answer = answer
+            if !answer.ended, asOf >= answer.endsAt { answer.ended = true }
+            return answer
+        }
+        return next
+    }
+
+    /// Codex: ends each answer whose event lies before `start`, the oldest window read. An answer
+    /// lasts while its window is shown, however old, and no longer.
+    public func endingResetAnswers(before start: Int) -> PlanCheckState {
+        guard let answers = resetAnswers else { return self }
+        var next = self
+        next.resetAnswers = answers.map { answer in
+            var answer = answer
+            if !answer.ended, answer.before < start { answer.ended = true }
+            return answer
+        }
+        return next
+    }
 
     // MARK: Ending
 
@@ -133,6 +244,8 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
             if expired || changed {
                 answer.ended = true
                 next.answer = answer
+                // The follow-up ends with the answer it follows.
+                next.adjustments?.ended = true
             }
         }
         return next
@@ -179,6 +292,7 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         if let closed = lineClosed, !closed.ended {
             times.append(closed.at + PlanCheckRules.closedLineSeconds)
         }
+        times += (resetAnswers ?? []).filter { !$0.ended }.map(\.endsAt)
         return times.min()
     }
 

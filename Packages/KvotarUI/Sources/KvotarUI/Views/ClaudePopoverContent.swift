@@ -22,17 +22,34 @@ struct ClaudePopoverContent: View {
     /// The in-place expansion of the hidden projects, and the click that opens it.
     var projectsExpanded: Bool = false
     var onExpandProjects: () -> Void = {}
-    /// The Plan check's line for this tab's account, and its two buttons.
+    /// The Plan check's recommendation for this tab's account, in the plan row (ruling 29 c).
     var planCheckLine: PlanCheckPopoverLine? = nil
-    var onOpenPlanCheck: () -> Void = {}
-    var onClosePlanCheckLine: () -> Void = {}
+    /// Nil draws no plan row, and the header names the plan: previews and pictures.
+    var onOpenPlanCheck: (() -> Void)? = nil
+
+    /// Plan Check's one way in for this tool (ruling 37): its words, where the row is drawn.
+    private var planRowModel: PlanCheckPopoverRow? {
+        onOpenPlanCheck == nil ? nil
+            : PlanCheckDisplay.popoverRow(.claude, plan: state.header?.planBadge, line: planCheckLine)
+    }
+
+    /// The row on its own, first, on a page with no overview to put it in: loading, idle, or no
+    /// header. With an overview it sits inside it, below the limits.
+    @ViewBuilder private var planRow: some View {
+        if let onOpenPlanCheck, let row = planRowModel {
+            PlanCheckEntryRow(row: row, onOpen: onOpenPlanCheck)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             switch state.phase {
             case .loading:
+                // The way into Plan Check stays while the tab loads or idles, so it is never out of reach.
+                planRow
                 LoadingCardView(tool: .claude)
             case .idle:
+                planRow
                 IdleCardView(tool: .claude)
             case .firstRun:
                 FirstRunCardView(tool: .claude)
@@ -43,8 +60,12 @@ struct ClaudePopoverContent: View {
                     DeltaLineView(text: deltaLine, onDismiss: onDismissDeltaLine)
                 }
                 if let header = state.header {
+                    // Plan Check's row is inside the overview, below the limits (ruling 37).
                     HeaderSectionView(header: header, dot: state.dot, tool: .claude,
-                                      otherLimits: state.otherLimits)
+                                      otherLimits: state.otherLimits, planRow: planRowModel,
+                                      onOpenPlanCheck: onOpenPlanCheck ?? {})
+                } else {
+                    planRow
                 }
                 // Recommendation directly under the header (§0.6 v4.6): in critical states the
                 // action is the second thing seen, not the last. The near-cap deep link
@@ -54,12 +75,6 @@ struct ClaudePopoverContent: View {
                                               severity: state.recommendationSeverity,
                                               linkURL: state.recommendationURL,
                                               linkLabel: "Manage in Claude web ↗")
-                }
-                // The Plan check's line: under the recommendation's place, also with none, and
-                // above the usage breakdown.
-                if let planCheckLine {
-                    PlanCheckLineView(line: planCheckLine, onOpen: onOpenPlanCheck,
-                                      onClose: onClosePlanCheckLine)
                 }
                 // Other limits are drawn inside the overview since item 14.
                 if let local = state.localActivity {

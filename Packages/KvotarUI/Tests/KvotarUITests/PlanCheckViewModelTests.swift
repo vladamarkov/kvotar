@@ -20,6 +20,9 @@ final class ManualLoads {
     var savedFor: [AccountKey] = []
     var copied: [String] = []
     var copyTakes = true
+    /// The panels another payer gives, by the fixture names that draw them: a load carries them
+    /// beside its own, as the app's load does from the record it read.
+    var byPayer: [String: [PlanTable.Payer: String]] = [:]
 
     func save(_ choice: PlanCheckChoice, account: AccountKey) async throws {
         if saveHolds { await withCheckedContinuation { saveGates.append($0) } }
@@ -33,6 +36,9 @@ final class ManualLoads {
         let name = current
         if holds { await withCheckedContinuation { gates.append($0) } }
         if fails { throw CancellationError() }
+        if let others = byPayer[name] {
+            return .panels(panels[name]!, byPayer: others.mapValues { panels[$0]! })
+        }
         return .panel(panels[name]!)
     }
 
@@ -55,6 +61,12 @@ final class ManualLoads {
     }
 }
 
+/// Choices saved by the window, read back by the next load.
+actor SavedChoices {
+    private(set) var all: [PlanCheckChoice] = []
+    func add(_ choice: PlanCheckChoice) { all.append(choice) }
+}
+
 /// The Plan check's reader and sheet, on a manual clock: one read at a time for each tool, one
 /// deadline, saves in the order clicked, and a sheet that is never blank.
 @MainActor
@@ -70,12 +82,34 @@ final class PlanCheckViewModelTests: XCTestCase {
         FixtureTimeZone.pin(self)
         loads = ManualLoads()
         table = try PlanCheckTestTable.load()
-        for name in ["weekly-company-blocked", "blocked-credit-limit", "monthly-company", "request-shared",
-                     "five-hour-you-pay", "blocked-now", "room-to-spare", "fits", "max"] {
-            let fixture = PlanCheckFixtures.fixture(name, table: table)!
-            loads.panels[name] = fixture.panel
+        let made = Self.made ?? Self.make(table: table)
+        Self.made = made
+        loads.panels = made.panels
+        times = made.times
+    }
+
+    /// The panels and times every test starts from, worked out for the first test only: each is
+    /// a value, the same for every test, and every test gets its own copy.
+    private static var made: (panels: [String: PlanCheckPanel], times: [String: Date])?
+
+    private static func make(table: PlanTable?) -> (panels: [String: PlanCheckPanel], times: [String: Date]) {
+        let plain = ["weekly-company-blocked", "blocked-credit-limit", "monthly-company", "request-shared",
+                     "five-hour-you-pay", "blocked-now", "room-to-spare", "fits", "max",
+                     "reset-question", "codex-two-weeks", "nothing-read", "company-paid", "claude-max-model"]
+            .map { ($0, $0, [PlanCheckChoice]()) }
+        let chosen = [("monthly-company-developer", "monthly-company", [PlanCheckChoice.payer(.developer)]),
+                      ("fits-company", "fits", [.payer(.company)]),
+                      ("weekly-company-answered", "weekly-company-blocked", [.answer(.often)])]
+        let fixtures = Concurrently.map(plain + chosen) { name, base, choices in
+            (name, PlanCheckFixtures.fixture(base, table: table, choices: choices)!)
+        }
+        var panels: [String: PlanCheckPanel] = [:]
+        var times: [String: Date] = [:]
+        for (name, fixture) in fixtures {
+            panels[name] = fixture.panel
             times[name] = fixture.context.now
         }
+        return (panels, times)
     }
 
     override func tearDown() async throws {
@@ -125,7 +159,177 @@ final class PlanCheckViewModelTests: XCTestCase {
         vm.setTools([.claude, .codex])
         vm.select(.codex)
         await vm.idle(.codex)
-        XCTAssertEqual(vm.content, .noReadings("No readings of Codex yet."))
+        XCTAssertEqual(vm.content, .noReadings("No Codex limit readings yet"))
+    }
+
+    // MARK: The week opened
+
+    /// An opened week stays through reads and a switch of tool and back; another account starts
+    /// with none, and a week without details never opens.
+    func testAnOpenedWeekIsKept() async throws {
+        loads.current = "reset-question"
+        let vm = model()
+        await vm.idle(.claude)
+        let row = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly })
+        let bar = try XCTUnwrap(row.bars.last)
+        vm.selectWeek(row.limit, bar.period)
+        XCTAssertEqual(vm.openedWeek?.bar, bar)
+        await read(vm)
+        XCTAssertEqual(vm.openedWeek?.bar.period, bar.period, "kept through a read")
+        vm.select(.codex)
+        vm.select(.claude)
+        XCTAssertEqual(vm.openedWeek?.bar.period, bar.period, "kept on return")
+        vm.selectWeek(row.limit, bar.period)
+        XCTAssertNil(vm.openedWeek, "the same week again closes it")
+        vm.selectWeek(row.limit, bar.period)
+        vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-b"))
+        XCTAssertNil(vm.openedWeek, "another account starts with none")
+        await vm.idle(.claude)
+        XCTAssertNotNil(vm.panel?.limits.first { $0.limit == row.limit }?.bar(bar.period)?.detail,
+                        "the second account has the same weeks")
+        XCTAssertNil(vm.openedWeek, "and still none after its read")
+
+        // Claude: weeks before Kvotar's records are gaps. (Codex shows no window it never read.)
+        loads.current = "claude-max-model"
+        await read(vm)
+        let two = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly })
+        let gap = try XCTUnwrap(two.bars.first)
+        XCTAssertNil(gap.detail)
+        vm.selectWeek(two.limit, gap.period)
+        XCTAssertNil(vm.openedWeek, "a gap doesn't open")
+    }
+
+    /// A Codex window keeps its dates (docs/spec/plan-check-v2.md, "Weeks"): the week opened stays
+    /// on the same dates through a save and reads later, and closes once that week has left the
+    /// weeks shown, here when the window open now has finished and pushed it out.
+    func testAnOpenedWindowKeepsItsDates() async throws {
+        loads.current = "reset-question"
+        for (name, later) in [("second-later", 1.0), ("three-days-later", 3 * 86_400.0),
+                              ("five-weeks-later", 35 * 86_400.0)] {
+            loads.panels[name] = try XCTUnwrap(PlanCheckFixtures.fixture("reset-question", table: table, later: later)).panel
+        }
+        let vm = model()
+        await vm.idle(.claude)
+        let row = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly })
+        let bars = row.bars
+        let oldest = try XCTUnwrap(bars.first { $0.detail != nil })
+        vm.selectWeek(row.limit, oldest.period)
+
+        loads.current = "second-later"
+        let reset = try XCTUnwrap(row.bars.last?.detail?.resets.first)
+        await vm.answerReset(.confirmed, for: reset.reset)
+        await vm.idle(.claude)
+        let same = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly })
+        XCTAssertEqual(same.bars.map(\.period), bars.map(\.period), "a second later, the same windows")
+        XCTAssertEqual(vm.openedWeek?.bar.period, oldest.period, "kept through the save's read")
+        XCTAssertEqual(vm.openedWeek?.bar.label, oldest.label)
+
+        loads.current = "three-days-later"
+        await read(vm)
+        XCTAssertEqual(vm.openedWeek?.bar.period, oldest.period, "the same dates days later")
+
+        loads.current = "five-weeks-later"
+        await read(vm)
+        XCTAssertNil(vm.openedWeek, "closed once its week left the weeks shown")
+        loads.current = "three-days-later"
+        await read(vm)
+        XCTAssertNil(vm.openedWeek, "and stays closed")
+    }
+
+    /// Final review 10: read again every day for nine days, the opened week stays on the week
+    /// first chosen. It follows while a week shown covers most of that one, then closes; it
+    /// never walks on, day by day, to a week that shares little or nothing with it.
+    func testAnOpenedWeekNeverWalksAway() async throws {
+        loads.current = "reset-question"
+        for k in 1...9 {
+            loads.panels["day-\(k)"] = try XCTUnwrap(PlanCheckFixtures.fixture(
+                "reset-question", table: table, later: Double(k) * 86_400)).panel
+        }
+        let vm = model()
+        await vm.idle(.claude)
+        let row = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly })
+        let chosen = try XCTUnwrap(row.bars.first { $0.detail != nil }).period
+        vm.selectWeek(row.limit, chosen)
+        for k in 1...9 {
+            loads.current = "day-\(k)"
+            await read(vm)
+            if let open = vm.openedWeek?.bar.period {
+                let shared = min(open.end, chosen.end) - max(open.start, chosen.start)
+                XCTAssertGreaterThan(2 * shared, chosen.end - chosen.start, "day \(k): \(open) against \(chosen)")
+            }
+        }
+        XCTAssertNil(vm.openedWeek, "closed once no week shown covers most of the week chosen")
+    }
+
+    /// The window's controls, as the views draw and press them: each choice is saved, read back
+    /// from the saved state and shown chosen; on an expired result none can be used.
+    func testTheControlsRoundTrip() async throws {
+        let table = self.table
+        let saved = SavedChoices()
+        clock = PlanCheckManualClock(times["reset-question"]!)
+        let vm = PlanCheckViewModel(
+            tools: [.claude], selected: .claude,
+            load: { _, _ in
+                let choices = await saved.all
+                return .panel(PlanCheckFixtures.fixture("reset-question", table: table, choices: choices)!.panel)
+            },
+            save: { _, _, choice in await saved.add(choice) },
+            copy: { _ in true }, clock: clock.clock)
+        vm.accountChanged(.claude, to: account)
+        await vm.idle(.claude)
+
+        let payer = PlanCheckControl.payer(.company)
+        XCTAssertTrue(vm.enabled(payer))
+        await vm.perform(payer)
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.panel?.identity.payerChoice.chosen, .company)
+
+        for answer in [WorkAnswer.often, .never] {
+            await vm.perform(.answer(answer))
+            await vm.idle(.claude)
+            XCTAssertEqual(vm.panel?.question.chosen, answer)
+        }
+        await vm.perform(.answer(.never))
+        await vm.idle(.claude)
+        XCTAssertNil(vm.panel?.question.chosen, "the chosen answer again clears it")
+
+        let reset = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly }?.bars.last?.detail?.resets.first)
+        for value in [PlanCheckState.ResetAnswer.Value.confirmed, .denied, .notSure] {
+            await vm.perform(.reset(value, reset.reset))
+            await vm.idle(.claude)
+            let shown = vm.panel?.limits.first { $0.limit.isWeekly }?.bars.last?.detail?.resets.first
+            XCTAssertEqual(shown?.chosen, value, "\(value) read back")
+        }
+        let count = await saved.all.count
+        XCTAssertEqual(count, 7)
+    }
+
+    func testAnExpiredResultsControlsCantBeUsed() async throws {
+        let state = try XCTUnwrap(PlanCheckPreviews.state("kept-and-expired", table: table))
+        let vm = state.viewModel
+        let panel = try XCTUnwrap(vm.panel)
+        XCTAssertFalse(vm.isCurrent)
+        let controls: [PlanCheckControl] = panel.identity.payerChoice.options.map { .payer($0.payer) }
+            + panel.question.options.map { .answer($0.answer) }
+        XCTAssertFalse(controls.isEmpty)
+        for control in controls {
+            XCTAssertFalse(vm.enabled(control), "\(control)")
+            await vm.perform(control)
+        }
+        XCTAssertEqual(vm.content, state.viewModel.content, "nothing was saved or read")
+    }
+
+    /// Yes, No and Not sure are each one saved choice for that reset, then read again.
+    func testTheResetAnswerIsSaved() async throws {
+        loads.current = "reset-question"
+        let vm = model()
+        await vm.idle(.claude)
+        let reset = try XCTUnwrap(vm.panel?.limits.first { $0.limit.isWeekly }?.bars.last?.detail?.resets.first)
+        let before = loads.calls
+        await vm.answerReset(.denied, for: reset.reset)
+        XCTAssertEqual(saved, [.resetAnswer(.denied, reset.reset)])
+        XCTAssertEqual(loads.savedFor, [account])
+        XCTAssertGreaterThan(loads.calls, before, "read again after the save")
     }
 
     // MARK: The popover line
@@ -140,7 +344,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         await vm.idle(.claude)
         let line = try XCTUnwrap(vm.lines[.claude])
         XCTAssertEqual(line.account, account)
-        XCTAssertEqual(line.text, "Your 5-hour limit keeps running out ›")
+        XCTAssertEqual(line.text, "Keep Plus for now")
         XCTAssertEqual(published.last, vm.lines)
         vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-b"))
         XCTAssertNil(vm.lines[.claude], "gone before any await")
@@ -149,51 +353,23 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(vm.lines[.claude]?.account, AccountKey(rawValue: "claude:synthetic-b"))
     }
 
-    /// The close mark hides the line at once, is saved with the latest stop the line knew, and
-    /// stays hidden until a read after the save lands. No notice in the window.
-    func testTheCloseMark() async throws {
-        loads.current = "five-hour-you-pay"
+    /// Under a `Consider …` heading the line carries the panel's reason (ruling 37); under a Keep,
+    /// none.
+    func testTheLineCarriesTheReason() async throws {
+        let often = try XCTUnwrap(PlanCheckFixtures.fixture("max", table: table, choices: [.answer(.often)]))
+        loads.panels["max-often"] = often.panel
+        times["max-often"] = often.context.now
+        loads.current = "max"
         let vm = model()
         await vm.idle(.claude)
-        let stop = try XCTUnwrap(vm.panel).stopRunID
-        loads.saveHolds = true
-        let task = Task { await vm.closeLine(.claude) }
-        await settle()
-        XCTAssertNil(vm.lines[.claude], "hidden at once")
-        loads.current = "fits"   // the read after the save: what the store now says
-        loads.releaseSave()
-        await task.value
-        XCTAssertEqual(saved, [.closeLine(stopRunID: stop)])
-        XCTAssertNil(vm.lines[.claude])
-        XCTAssertNil(vm.notice)
-    }
-
-    /// A close mark whose save fails brings the line back, and says nothing in the window.
-    func testAFailedCloseBringsTheLineBack() async throws {
-        loads.current = "five-hour-you-pay"
-        let vm = model()
-        await vm.idle(.claude)
-        loads.saveFails = true
-        await vm.closeLine(.claude)
-        XCTAssertNotNil(vm.lines[.claude])
-        XCTAssertNil(vm.notice)
-    }
-
-    /// Saved, but the read after it failed: the kept panel still has the line, which stays hidden
-    /// until a later read lands, and the window says nothing about a save it didn't make.
-    func testAClosedLineWaitsForARead() async throws {
-        loads.current = "five-hour-you-pay"
-        let vm = model()
-        await vm.idle(.claude)
-        loads.fails = true
-        await vm.closeLine(.claude)
-        guard case .kept = vm.content else { return XCTFail("kept: \(vm.content)") }
-        XCTAssertNil(vm.lines[.claude], "the kept panel still has it; it stays hidden")
-        XCTAssertNil(vm.notice, "no Saved, but… for the close mark")
-        loads.fails = false
-        loads.current = "fits"
+        XCTAssertEqual(vm.lines[.claude]?.text, "Keep Max for now")
+        XCTAssertNil(vm.lines[.claude]?.reason)
+        loads.current = "max-often"
         await read(vm)
-        XCTAssertNil(vm.lines[.claude])
+        let line = try XCTUnwrap(vm.lines[.claude])
+        XCTAssertEqual(line.text, "Consider upgrading")
+        XCTAssertNotNil(line.reason)
+        XCTAssertEqual(line.reason, often.panel.popoverReason)
     }
 
     /// A kept panel has its line until its own `recheckAt`; past it, none.
@@ -210,8 +386,10 @@ final class PlanCheckViewModelTests: XCTestCase {
         clock.advance(p.recheckAt.timeIntervalSince(clock.now))
         await settle()
         await vm.idle(.claude)
-        guard case .kept(_, _, true) = vm.content else { return XCTFail("expired: \(vm.content)") }
+        guard case .kept(_, let note, true) = vm.content else { return XCTFail("expired: \(vm.content)") }
         XCTAssertNil(vm.lines[.claude])
+        // ui-review step 11: past its deadline it says it is a past result, and from when.
+        XCTAssertTrue(note.hasPrefix("Past result · Last updated at "), note)
     }
 
     // MARK: The price
@@ -229,7 +407,40 @@ final class PlanCheckViewModelTests: XCTestCase {
         vm.priceText = "180"
         await vm.useMyPrice()
         XCTAssertEqual(saved, [.price(amount: "180", currency: form.currency, rows: form.rows, word: form.word,
-                                      tier: tier)])
+                                      tier: tier, payer: form.payer)])
+    }
+
+    /// Final review 1: a price typed for one plan is never saved for another. Read again under the
+    /// open form, the plan is another one: the form closes, its text goes, nothing is saved.
+    func testThePriceFormClosesWhenThePlanChanges() async throws {
+        loads.current = "max"
+        let vm = model()
+        await vm.idle(.claude)
+        vm.open(.comparison)
+        vm.openPriceForm()
+        XCTAssertEqual(vm.sheet, .price)
+        vm.priceText = "99"
+        loads.current = "fits"
+        await read(vm)
+        XCTAssertNotEqual(vm.sheet, .price, "the form for Max doesn't become one for another plan")
+        await vm.useMyPrice()
+        XCTAssertEqual(saved, [])
+        XCTAssertEqual(vm.priceText, "", "the 99 typed for Max is gone")
+    }
+
+    /// Final review 1: the price is saved with the payer it was entered for.
+    func testUseMyPriceSavesThePayer() async throws {
+        loads.current = "max"
+        let vm = model()
+        await vm.idle(.claude)
+        let form = try XCTUnwrap(vm.panel?.comparison?.priceForm)
+        vm.open(.comparison)
+        vm.openPriceForm()
+        vm.priceText = "15"
+        await vm.useMyPrice()
+        guard case .price(_, _, _, _, _, let payer)? = saved.last else { return XCTFail("\(saved)") }
+        XCTAssertEqual(payer, form.payer)
+        XCTAssertNotNil(payer)
     }
 
     /// The selected tool's tab goes with no other to take its place: its sheet and notice go
@@ -273,7 +484,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         vm.draft?.includeReadings = true
         XCTAssertTrue(vm.copied, "the same text again is what was copied")
         loads.copyTakes = false
-        vm.draft?.putWorkOff = true
+        vm.draft?.set(.postponedWork, true)
         vm.copyMessage()
         XCTAssertFalse(vm.copied, "a copy that didn't take says nothing")
     }
@@ -344,7 +555,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         loads.current = "monthly-company"
         let vm = model()
         await openRequest(vm)
-        vm.draft?.putWorkOff = true
+        vm.draft?.set(.postponedWork, true)
         vm.draft?.usedAmount = 1_500
         loads.current = "request-shared"
         await vm.setShared(true)
@@ -352,7 +563,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertFalse(vm.draftChanged)
         XCTAssertEqual(vm.draftFacts, loads.panels["request-shared"]!.request!.facts)
         XCTAssertNil(vm.draft?.usedAmount)
-        XCTAssertEqual(vm.draft?.putWorkOff, true)
+        XCTAssertEqual(vm.draft?.has(.postponedWork), true)
         XCTAssertTrue(vm.canCopy)
 
         // With a failed read after the save, the sheet stays, Copy stays off, and it says so.
@@ -375,14 +586,14 @@ final class PlanCheckViewModelTests: XCTestCase {
         let vm = model()
         await openRequest(vm)
         let facts = vm.draftFacts
-        vm.draft?.putWorkOff = true
+        vm.draft?.set(.postponedWork, true)
         loads.saveFails = true
         await vm.setShared(true)
         XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
         XCTAssertEqual(vm.sheet, .request)
         XCTAssertFalse(vm.draftChanged)
         XCTAssertEqual(vm.draftFacts, facts)
-        XCTAssertEqual(vm.draft?.putWorkOff, true)
+        XCTAssertEqual(vm.draft?.has(.postponedWork), true)
         XCTAssertTrue(vm.canCopy, "nothing changed, so the confirmed facts stand")
     }
 
@@ -469,6 +680,227 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertTrue(vm.isConfirmed)
     }
 
+    /// A payer click shows at once, before its save returns, and the chips stay usable; a second
+    /// click while the first is saving is shown and written last, so it wins.
+    func testAPayerClickShowsAtOnceAndTheLastClickWins() async {
+        loads.current = "monthly-company"
+        let vm = model()
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.payerChoice?.chosen, .company)
+        loads.saveHolds = true
+        let first = Task { await vm.perform(.payer(.developer)) }
+        while loads.saveGates.isEmpty { await Task.yield() }
+        XCTAssertEqual(vm.payerChoice?.chosen, .developer, "shown before the save returns")
+        XCTAssertEqual(vm.payerChoice?.options.map(\.label), ["I pay", "My company"])
+        XCTAssertEqual(vm.panel?.identity.payerChoice.chosen, .company, "nothing read yet")
+        XCTAssertTrue(vm.enabled(.payer(.company)), "the chips stay usable while it saves")
+        let second = Task { await vm.perform(.payer(.company)) }
+        await settle()
+        XCTAssertEqual(vm.payerChoice?.chosen, .company, "the last click shows")
+        loads.current = "monthly-company-developer"
+        loads.releaseSave()
+        while loads.saveGates.isEmpty { await Task.yield() }
+        XCTAssertEqual(vm.payerChoice?.chosen, .company, "a read of the first save doesn't undo the second click")
+        loads.current = "monthly-company"
+        loads.releaseSave()
+        _ = await (first.value, second.value)
+        await vm.idle(.claude)
+        XCTAssertEqual(saved, [.payer(.developer), .payer(.company)])
+        XCTAssertEqual(vm.payerChoice?.chosen, .company)
+        XCTAssertEqual(vm.payerChoice, vm.panel?.identity.payerChoice, "the read shows what was saved")
+    }
+
+    /// Ruling 26 d: a payer click changes the chip, the suggestion with its button and the
+    /// Overview in the same call, from the panel the last read worked out for that payer: nothing
+    /// waits on the save or a read. The read after the save shows the same.
+    func testAPayerClickChangesEverythingThatDependsOnItAtOnce() async {
+        loads.current = "fits-company"
+        loads.byPayer["fits-company"] = [.developer: "fits"]
+        let company = loads.panels["fits-company"]!
+        let mine = loads.panels["fits"]!
+        XCTAssertNotEqual(company.advice, mine.advice, "the payer changes the suggestion")
+        let vm = model()
+        await vm.idle(.claude)
+        let before = vm.overview
+        XCTAssertEqual(vm.panel?.advice, company.advice)
+        loads.saveHolds = true
+        let reads = loads.calls
+        vm.clickPayer(.developer)
+        // No await between the click and these: the same frame.
+        XCTAssertEqual(vm.payerChoice?.chosen, .developer)
+        XCTAssertEqual(vm.panel?.advice, mine.advice, "the suggestion and its button")
+        XCTAssertEqual(vm.panel?.heading, mine.heading)
+        guard case .available(let shown) = vm.content else { return XCTFail("\(vm.content)") }
+        XCTAssertEqual(shown.advice, mine.advice, "what the tab draws")
+        XCTAssertEqual(vm.overview.cards.first?.payer?.chosen, .developer)
+        XCTAssertNil(before.total, "a company plan counts toward no total")
+        XCTAssertNotNil(vm.overview.total, "the Overview's total follows the click")
+        XCTAssertEqual(loads.calls, reads, "nothing was read for it")
+        while loads.saveGates.isEmpty { await Task.yield() }
+        XCTAssertEqual(vm.panel?.advice, mine.advice, "still shown while it saves")
+        loads.current = "fits"
+        loads.releaseSave()
+        await settle()
+        await vm.idle(.claude)
+        XCTAssertEqual(saved, [.payer(.developer)])
+        XCTAssertEqual(vm.panel?.advice, mine.advice)
+    }
+
+    /// The same click refused: the chip and everything that followed it go back, with the notice.
+    func testARefusedPayerClickPutsEverythingBack() async {
+        loads.current = "fits-company"
+        loads.byPayer["fits-company"] = [.developer: "fits"]
+        let company = loads.panels["fits-company"]!
+        let vm = model()
+        await vm.idle(.claude)
+        loads.saveHolds = true
+        loads.saveFails = true
+        vm.clickPayer(.developer)
+        XCTAssertNotEqual(vm.panel?.advice, company.advice)
+        while loads.saveGates.isEmpty { await Task.yield() }
+        loads.releaseSave()
+        await settle()
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.payerChoice?.chosen, .company)
+        XCTAssertEqual(vm.panel?.advice, company.advice)
+        XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
+    }
+
+    /// A failed read keeps the result as read, never the panel a pending click showed: a second
+    /// click back to the read payer shows that payer's advice at once (review-c9 must fix 2).
+    func testAFailedReadAfterAPayerSaveKeepsTheReadAdvice() async {
+        loads.current = "fits-company"
+        loads.byPayer["fits-company"] = [.developer: "fits"]
+        let company = loads.panels["fits-company"]!
+        let mine = loads.panels["fits"]!
+        let vm = model()
+        await vm.idle(.claude)
+        loads.fails = true
+        vm.clickPayer(.developer)
+        await settle()
+        await vm.idle(.claude)
+        guard case .kept = vm.content else { return XCTFail("\(vm.content)") }
+        XCTAssertEqual(vm.payerChoice?.chosen, .developer, "saved, not yet read back")
+        XCTAssertEqual(vm.panel?.advice, mine.advice)
+        loads.saveHolds = true
+        vm.clickPayer(.company)
+        XCTAssertEqual(vm.payerChoice?.chosen, .company)
+        XCTAssertEqual(vm.panel?.advice, company.advice, "the company's advice at once, not the other payer's")
+        while loads.saveGates.isEmpty { await Task.yield() }
+        loads.releaseSave()
+        await settle()
+    }
+
+    /// A read that fails while a click is saving, then the save refused: everything goes back to
+    /// the payer read, beside the notice.
+    func testAFailedReadDuringAPayerSaveThenARefusedSavePutsEverythingBack() async {
+        loads.current = "fits-company"
+        loads.byPayer["fits-company"] = [.developer: "fits"]
+        let company = loads.panels["fits-company"]!
+        let vm = model()
+        await vm.idle(.claude)
+        let total = vm.overview.total
+        loads.saveHolds = true
+        vm.clickPayer(.developer)
+        while loads.saveGates.isEmpty { await Task.yield() }
+        loads.fails = true
+        vm.ask(.claude, .changed)
+        await settle()
+        guard case .kept = vm.content else { return XCTFail("\(vm.content)") }
+        loads.saveFails = true
+        loads.releaseSave()
+        await settle()
+        XCTAssertEqual(vm.payerChoice?.chosen, .company)
+        XCTAssertEqual(vm.panel?.advice, company.advice)
+        XCTAssertEqual(vm.overview.total, total, "no total for a company plan")
+        XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
+    }
+
+    /// A refused payer save puts the chip back to what was there, with the notice.
+    func testARefusedPayerSavePutsTheChipBack() async {
+        loads.current = "monthly-company"
+        let vm = model()
+        await vm.idle(.claude)
+        loads.saveHolds = true
+        loads.saveFails = true
+        let click = Task { await vm.perform(.payer(.developer)) }
+        while loads.saveGates.isEmpty { await Task.yield() }
+        XCTAssertEqual(vm.payerChoice?.chosen, .developer)
+        loads.releaseSave()
+        _ = await click.value
+        XCTAssertEqual(vm.payerChoice?.chosen, .company)
+        XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
+    }
+
+    /// A saved choice re-evaluates what was last read; a poll, an opening and an account change
+    /// read the store.
+    func testAChoiceReEvaluatesAndAPollReadsTheStore() async {
+        loads.current = "monthly-company"
+        let loads = self.loads!
+        clock = PlanCheckManualClock(times["monthly-company"]!)
+        var kinds: [String] = []
+        let vm = PlanCheckViewModel(
+            tools: [.claude], selected: .claude,
+            load: { _, _ in await MainActor.run { kinds.append("full") }; return try await loads.load() },
+            restate: { _, _ in await MainActor.run { kinds.append("restate") }; return try await loads.load() },
+            save: { _, account, choice in try await loads.save(choice, account: account) },
+            copy: { _ in true }, clock: clock.clock)
+        vm.accountChanged(.claude, to: account)
+        await vm.idle(.claude)
+        await vm.perform(.payer(.developer))
+        await vm.idle(.claude)
+        await vm.answer(.often)
+        await vm.idle(.claude)
+        vm.ask(.claude, .runWritten)
+        await vm.idle(.claude)
+        await vm.setShared(true)
+        await vm.idle(.claude)
+        vm.ask(.claude, .opened)
+        await vm.idle(.claude)
+        XCTAssertEqual(kinds, ["full", "restate", "restate", "full", "restate", "full"])
+    }
+
+    /// A press never cancels or delays a full read already scheduled: a run written 20 seconds
+    /// after the last read waits for the minute; an answer saved meanwhile re-evaluates the
+    /// record at once, and the held-back full read is still made when it falls due.
+    func testAPressKeepsAHeldBackFullRead() async {
+        loads.current = "weekly-company-blocked"
+        let loads = self.loads!
+        clock = PlanCheckManualClock(times["weekly-company-blocked"]!)
+        var kinds: [String] = []
+        let vm = PlanCheckViewModel(
+            tools: [.claude], selected: .claude,
+            load: { _, _ in await MainActor.run { kinds.append("full") }; return try await loads.load() },
+            restate: { _, _ in await MainActor.run { kinds.append("restate") }; return try await loads.load() },
+            save: { _, account, choice in try await loads.save(choice, account: account) },
+            copy: { _ in true }, clock: clock.clock)
+        vm.throttleRunWrites = true
+        vm.accountChanged(.claude, to: account)
+        await vm.idle(.claude)
+        vm.ask(.claude, .runWritten)
+        await vm.idle(.claude)
+        await settle()
+        let deadline = clock.pending
+        clock.advance(20)
+        vm.ask(.claude, .runWritten)
+        await settle()
+        XCTAssertEqual(kinds, ["full", "full"], "the second run write waits for the minute")
+        loads.current = "weekly-company-answered"
+        await vm.press(.answer(.often))?.value
+        await vm.idle(.claude)
+        await settle()
+        XCTAssertEqual(kinds, ["full", "full", "restate"])
+        XCTAssertEqual(vm.panel, loads.panels["weekly-company-answered"])
+        XCTAssertFalse(vm.isConfirmed, "the run written is not read yet")
+        // The deadline the last full read set is still there, no later.
+        for delay in deadline { XCTAssertTrue(clock.pending.contains { $0 <= delay - 20 }, "\(clock.pending)") }
+        clock.advance(40)
+        await settle()
+        await vm.idle(.claude)
+        XCTAssertEqual(kinds, ["full", "full", "restate", "full"], "the held-back full read, on time")
+        XCTAssertTrue(vm.isConfirmed)
+    }
+
     /// A → B → A while `It’s shared` is written for A: once it lands, A's facts are read again, so
     /// a request opened then is built from them and Copy waits for that read.
     func testASaveAcrossTwoSwitchesIsReadAgain() async {
@@ -526,11 +958,15 @@ final class PlanCheckViewModelTests: XCTestCase {
 
     // MARK: The sheet
 
-    /// The facts change from outside: the draft ends, and only `Start again` or `Done` is left.
+    /// The facts change from outside, the payer the same: the draft ends, and only `Start again`
+    /// or `Done` is left. (Another payer rebuilds it: `testAPayerChangeRebuildsTheRequest`.)
     func testADraftDiesWithItsFacts() async {
         let vm = model()
         await openRequest(vm)
-        loads.current = "blocked-credit-limit"
+        let answered = loads.panels["weekly-company-answered"]!.request!.facts
+        XCTAssertEqual(answered.payer, vm.draftFacts?.payer)
+        XCTAssertNotEqual(answered, vm.draftFacts)
+        loads.current = "weekly-company-answered"
         vm.ask(.claude, .changed)
         await vm.idle(.claude)
         XCTAssertTrue(vm.draftChanged)
@@ -538,7 +974,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertTrue(vm.canStartAgain)
         vm.startAgain()
         XCTAssertFalse(vm.draftChanged)
-        XCTAssertEqual(vm.draftFacts, loads.panels["blocked-credit-limit"]!.request!.facts)
+        XCTAssertEqual(vm.draftFacts, answered)
         XCTAssertTrue(vm.canCopy)
     }
 
@@ -546,11 +982,11 @@ final class PlanCheckViewModelTests: XCTestCase {
     func testEqualFactsKeepTheDraft() async {
         let vm = model()
         await openRequest(vm)
-        vm.draft?.putWorkOff = true
+        vm.draft?.set(.postponedWork, true)
         vm.ask(.claude, .changed)
         await vm.idle(.claude)
         XCTAssertFalse(vm.draftChanged)
-        XCTAssertEqual(vm.draft?.putWorkOff, true)
+        XCTAssertEqual(vm.draft?.has(.postponedWork), true)
     }
 
     /// A request that goes leaves `changed` with `Done` alone, never a blank sheet.
@@ -568,19 +1004,172 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertNil(vm.sheet)
     }
 
-    /// A comparison or a price form whose panel no longer has one closes.
-    func testAComparisonThatGoesCloses() async {
+    /// Compare plans stays open through a read to a panel with no suggestion; a price form whose
+    /// panel names no plan closes.
+    func testAComparisonStaysAndAPriceFormThatGoesCloses() async {
         XCTAssertNil(loads.panels["fits"]!.comparison)
+        XCTAssertNil(loads.panels["nothing-read"]!.priceForm)
         loads.current = "five-hour-you-pay"
         let vm = model()
         await vm.idle(.claude)
         vm.open(.comparison)
-        vm.openPriceForm()
-        XCTAssertEqual(vm.sheet, .price)
         loads.current = "fits"
         vm.ask(.claude, .changed)
         await vm.idle(.claude)
+        XCTAssertEqual(vm.sheet, .comparison)
+        XCTAssertNotNil(vm.compareSheet)
+        vm.openPriceForm()
+        XCTAssertEqual(vm.sheet, .price)
+        loads.current = "nothing-read"
+        vm.ask(.claude, .changed)
+        await vm.idle(.claude)
         XCTAssertNil(vm.sheet)
+    }
+
+    // MARK: The company request
+
+    /// Another payer rebuilds the open request from the new facts: the edited ask, a used amount
+    /// and the copy go, and the sheet never shows the changed state while a request remains.
+    func testAPayerChangeRebuildsTheRequest() async throws {
+        loads.current = "monthly-company"
+        let vm = model()
+        await openRequest(vm)
+        XCTAssertEqual(vm.draftFacts?.payer, .company)
+        vm.editAsk("Could you raise it a lot?")
+        XCTAssertEqual(vm.askText, "Could you raise it a lot?")
+        loads.current = "monthly-company-developer"
+        vm.ask(.claude, .changed)
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.sheet, .request)
+        XCTAssertFalse(vm.draftChanged)
+        XCTAssertEqual(vm.draftFacts?.payer, .developer)
+        XCTAssertNil(vm.draft?.editedAsk)
+        XCTAssertEqual(vm.askText, "Hi,\n\nMy Codex monthly limit was reached in January and February. Could you raise the monthly limit on Codex?\n\nThanks!")
+    }
+
+    /// Another account closes the request at once; its own request starts with its own facts.
+    func testAnAccountChangeClearsTheRequest() async throws {
+        let vm = model()
+        await openRequest(vm)
+        vm.editAsk("About my seat")
+        let first = try XCTUnwrap(vm.draftFacts)
+        loads.current = "company-paid"
+        vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-b"))
+        XCTAssertNil(vm.sheet)
+        XCTAssertNil(vm.draft)
+        XCTAssertNil(vm.draftFacts)
+        await openRequest(vm)
+        let second = try XCTUnwrap(vm.draftFacts)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(second, loads.panels["company-paid"]!.request!.facts, "only the new account's facts")
+        XCTAssertNil(vm.draft?.editedAsk)
+        XCTAssertFalse(vm.message?.contains("About my seat") ?? true)
+    }
+
+    /// An empty ask can't be copied; an edited one is copied exactly as shown, and nothing is sent.
+    func testAnEditedAskIsCopiedAsShown() async throws {
+        loads.current = "fits-company"
+        let vm = model()
+        await vm.idle(.claude)
+        XCTAssertEqual(vm.panel?.advice, .link(note: nil, label: "Write to your admin", opens: .request))
+        await openRequest(vm)
+        XCTAssertEqual(vm.message, PlanCheckCompanyRequestTests.neutralMessage)
+        XCTAssertTrue(vm.canCopy)
+        vm.editAsk("   ")
+        XCTAssertFalse(vm.canCopy)
+        vm.copyMessage()
+        XCTAssertEqual(copied, [])
+        vm.editAsk("Which limits apply to me?")
+        vm.copyMessage()
+        XCTAssertEqual(copied, ["Which limits apply to me?"])
+        XCTAssertTrue(vm.copied)
+        XCTAssertEqual(saved, [], "nothing is sent or stored")
+    }
+
+    /// The sentence of what happened stays under the readings box after an edit elsewhere in the
+    /// message: unticked, the copy holds the developer's words and no figure; ticked again, the
+    /// sentence is back where it was (review-c9 must fix 1).
+    func testAnEditKeepsWhatHappenedUnderTheReadingsBox() async throws {
+        let vm = model()
+        await openRequest(vm)
+        let happened = try XCTUnwrap(vm.draftFacts?.happened)
+        XCTAssertTrue(vm.askText.contains(happened))
+        vm.editAsk(vm.askText.replacingOccurrences(of: "Hi,", with: "Hi Alex,"))
+        vm.draft?.includeReadings = false
+        XCTAssertEqual(vm.askText, """
+            Hi Alex,
+
+            Could you check which Claude seat I have, and whether a larger one is available?
+
+            Thanks!
+            """)
+        vm.copyMessage()
+        XCTAssertEqual(copied, [vm.askText])
+        XCTAssertNil(copied.first?.rangeOfCharacter(from: .decimalDigits), copied.first ?? "")
+        vm.draft?.includeReadings = true
+        XCTAssertTrue(vm.askText.hasPrefix("Hi Alex,\n\n" + happened + " Could you check"), vm.askText)
+        // Unticked and edited again: the developer's words stay, the sentence comes back in place.
+        vm.draft?.includeReadings = false
+        vm.editAsk(vm.askText.replacingOccurrences(of: "Thanks!", with: "Thanks a lot!"))
+        XCTAssertFalse(vm.askText.contains(happened))
+        vm.draft?.includeReadings = true
+        XCTAssertEqual(vm.askText, "Hi Alex,\n\n" + happened
+                       + " Could you check which Claude seat I have, and whether a larger one is available?\n\nThanks a lot!")
+    }
+
+    // MARK: Compare plans
+
+    /// The selection is kept across ranges, reads and the price form; each opening, and another
+    /// account, starts from the current plan and eight weeks.
+    func testTheComparisonKeepsItsSelectionAcrossRanges() async throws {
+        loads.current = "max"
+        let vm = model()
+        await vm.idle(.claude)
+        vm.open(.comparison)
+        XCTAssertNil(vm.compareTarget)
+        XCTAssertEqual(vm.compareSheet?.selected, "Current plan")
+        vm.setComparePercent(75.4)
+        XCTAssertEqual(vm.compareTarget, .custom(percent: 75))
+        for range in [PlanComparison.Range.four, .twelve, .eight, .four] {
+            vm.setCompareRange(range)
+            XCTAssertEqual(vm.compareTarget, .custom(percent: 75), "\(range)")
+            XCTAssertEqual(vm.compareSheet?.value, "75%")
+            XCTAssertEqual(vm.compareSheet?.range, range)
+            XCTAssertEqual(vm.compareSheet?.limits.first?.rows.count, range.rawValue)
+        }
+        await read(vm)
+        XCTAssertEqual(vm.compareSheet?.value, "75%", "a read keeps it")
+        vm.openPriceForm()
+        vm.closeSheet()
+        XCTAssertEqual(vm.sheet, .comparison)
+        XCTAssertEqual([vm.compareSheet?.value, vm.compareSheet?.range.rawValue.description], ["75%", "4"])
+        vm.closeAllSheets()
+        vm.open(.comparison)
+        XCTAssertNil(vm.compareTarget, "a new opening starts from the current plan")
+        XCTAssertEqual(vm.compareRange, .eight)
+        vm.setComparePercent(40)
+        vm.accountChanged(.claude, to: AccountKey(rawValue: "claude:synthetic-b"))
+        XCTAssertNil(vm.sheet)
+        await vm.idle(.claude)
+        vm.open(.comparison)
+        XCTAssertNil(vm.compareTarget)
+        XCTAssertEqual(vm.compareSheet?.selected, "Current plan")
+    }
+
+    /// Compare plans is offered for every account with readings: beside a suggestion that opens
+    /// something else, or none at all.
+    func testCompareIsOfferedForEveryAccount() async throws {
+        for name in ["fits", "nothing-read", "company-paid", "weekly-company-blocked", "codex-two-weeks", "reset-question"] {
+            let p = try XCTUnwrap(loads.panels[name])
+            XCTAssertEqual(p.compare, "Compare plans", name)
+        }
+        if case .shown(let s) = loads.panels["five-hour-you-pay"]!.advice { XCTAssertEqual(s.opens, .comparison) }
+        XCTAssertNil(loads.panels["five-hour-you-pay"]!.compare, "its suggestion's own button opens it")
+        loads.current = "fits"
+        let vm = model()
+        await vm.idle(.claude)
+        vm.open(.comparison)
+        XCTAssertEqual(vm.sheet, .comparison)
     }
 
     /// A failed read with nothing to keep, or a rule 6 panel, closes the comparison.
@@ -643,6 +1232,32 @@ final class PlanCheckViewModelTests: XCTestCase {
         loads.fails = true
         await read(vm)
         XCTAssertEqual(vm.content, .failed, "rule 6 isn't kept")
+    }
+
+    /// An overview card never shows a kept result as current. Kept, it says so;
+    /// past its own deadline, the card says the read failed instead of the old heading, also
+    /// while the other tool is selected.
+    func testTheOverviewMarksAKeptResult() async throws {
+        loads.current = "fits"
+        let vm = model()
+        await vm.idle(.claude)
+        let heading = try XCTUnwrap(vm.panel?.heading)
+        XCTAssertEqual(vm.overview(.claude).heading, heading)
+        XCTAssertNil(vm.overview(.claude).note)
+        loads.fails = true
+        vm.ask(.claude, .changed)
+        await vm.idle(.claude)
+        guard case .kept(let p, let note, false) = vm.content else { return XCTFail("kept") }
+        vm.select(.codex)
+        XCTAssertEqual(vm.overview(.claude).heading, heading)
+        XCTAssertEqual(vm.overview(.claude).note, note, "kept, and said so on its card")
+        clock.advance(p.recheckAt.timeIntervalSince(clock.now))
+        await settle()
+        await vm.idle(.claude)
+        guard case .kept(_, _, true)? = vm.contents[.claude] else { return XCTFail("expired") }
+        XCTAssertEqual(vm.overview(.claude).heading, PlanCheckDisplay.couldNotRead, "the expired heading is gone")
+        XCTAssertNil(vm.overview(.claude).note)
+        XCTAssertEqual(vm.overview(.codex).heading, PlanCheckDisplay.reading)
     }
 
     // MARK: Reading
@@ -908,13 +1523,16 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
     }
 
+    /// Hiding saves Not now only where the link is offered (ruling 33 e); Undo always saves.
     func testNotNowAndUndo() async throws {
         let vm = model()
         await vm.idle(.claude)
         let p = try XCTUnwrap(vm.panel)
         await vm.notNow()
         await vm.undoNotNow()
-        XCTAssertEqual(saved, [.notNow(conclusion: p.conclusionKey, stopRunID: p.stopRunID), .undoNotNow])
+        let hid: [PlanCheckChoice] = p.hideOffered(current: true)
+            ? [.notNow(conclusion: p.conclusionKey, stopRunID: p.stopRunID)] : []
+        XCTAssertEqual(saved, hid + [.undoNotNow], p.recommendation.heading)
     }
 
     func testWhoPaysFlips() async {
@@ -938,7 +1556,7 @@ final class PlanCheckViewModelTests: XCTestCase {
         XCTAssertTrue(saved.isEmpty)
         vm.priceText = "18.50"
         await vm.useMyPrice()
-        XCTAssertEqual(saved, [.price(amount: "18.5", currency: "USD", rows: ["codex-plus"], word: "plus")])
+        XCTAssertEqual(saved, [.price(amount: "18.5", currency: "USD", rows: ["codex-plus"], word: "plus", payer: .developer)])
         XCTAssertEqual(vm.sheet, .comparison)
     }
 }
@@ -965,8 +1583,22 @@ final class PlanCheckAmountTests: XCTestCase {
         vm.useTypedAmount()
         XCTAssertNil(vm.amountError, "Use takes back what the suggestion wrote")
         XCTAssertEqual(vm.draft?.usedAmount, 2_600)
-        XCTAssertEqual(vm.message?.components(separatedBy: "\n").first,
-                       "Hi, could you raise the monthly limit on Codex to 2,600 credits?")
+        XCTAssertEqual(vm.message?.components(separatedBy: "\n\n").dropFirst().first,
+                       "My Codex monthly limit was reached in January and February. Could you raise the monthly limit on Codex to 2,600 credits?")
+    }
+
+    /// Final review 9: 2,600 used, then the ask edited to 3,000. The labels no longer name an
+    /// amount the text doesn't ask for: the amount goes, the edited text stays.
+    func testEditingTheAskDropsTheUsedAmount() throws {
+        let vm = try model("request-amount")
+        vm.useSuggestedAmount()
+        XCTAssertEqual(vm.draft?.usedAmount, 2_600)
+        let edited = "Hi, could you raise the monthly limit on Codex to 3,000 credits?"
+        vm.editAsk(edited)
+        XCTAssertNil(vm.draft?.usedAmount, "no label says the message asks for 2,600")
+        XCTAssertEqual(vm.draft?.editedAsk, edited, "the developer's text is kept")
+        XCTAssertEqual(vm.message?.components(separatedBy: "\n\n").first, edited)
+        XCTAssertFalse(vm.message?.contains("2,600") ?? true)
     }
 
     /// A suggested amount is always above the limit the account has now, in every fixture.

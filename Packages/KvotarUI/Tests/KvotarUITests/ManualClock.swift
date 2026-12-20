@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 
 /// A clock that moves only when a test moves it (STEP_277). The hover tests used to shrink the
 /// timers to 20 ms and sleep 60 ms, hoping they had fired; on a busy CI runner they had not.
@@ -18,6 +19,9 @@ final class ManualClock: Clock, @unchecked Sendable {
         let deadline: Instant
         let continuation: CheckedContinuation<Void, Error>
     }
+
+    /// How long `advance` waits for the timers it is meant to wake to reach their sleep.
+    var armWait: Duration = .seconds(2)
 
     private let lock = NSLock()
     private var current = Instant(offset: .zero)
@@ -53,11 +57,29 @@ final class ManualClock: Clock, @unchecked Sendable {
     }
 
     /// Lets armed timers reach their sleep, moves time forward by `duration`, waking each sleeper
-    /// due on the way in deadline order, and lets each woken timer finish.
+    /// due on the way in deadline order, and lets each woken timer finish. With `expected`, time
+    /// moves only once that many timers due by then are asleep, waiting up to `armWait` and
+    /// failing the test if they never are.
     @MainActor
-    func advance(by duration: Duration) async {
+    func advance(by duration: Duration, waking expected: Int = 0,
+                 file: StaticString = #filePath, line: UInt = #line) async {
         await Self.drain()
         let target = now.advanced(by: duration)
+        // Time must not move before the timers this step is meant to wake have reached their
+        // sleep: one that reached it afterwards would take its deadline from the moved clock and
+        // never wake. A fixed number of yields was not enough on a busy main actor.
+        if expected > 0 {
+            let limit = ContinuousClock.now.advanced(by: armWait)
+            while due(by: target) < expected {
+                guard ContinuousClock.now < limit else {
+                    XCTFail("\(due(by: target)) of \(expected) timers reached their sleep before time moved",
+                            file: file, line: line)
+                    break
+                }
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
         while let (id, sleeper) = nextDue(by: target) {
             lock.withLock {
                 current = sleeper.deadline
@@ -70,8 +92,14 @@ final class ManualClock: Clock, @unchecked Sendable {
     }
 
     @MainActor
-    func advance(_ milliseconds: Int) async {
-        await advance(by: .milliseconds(milliseconds))
+    func advance(_ milliseconds: Int, waking expected: Int = 0,
+                 file: StaticString = #filePath, line: UInt = #line) async {
+        await advance(by: .milliseconds(milliseconds), waking: expected, file: file, line: line)
+    }
+
+    /// The timers asleep now that are due by `target`.
+    private func due(by target: Instant) -> Int {
+        lock.withLock { sleepers.values.filter { $0.deadline <= target }.count }
     }
 
     private func nextDue(by target: Instant) -> (Int, Sleeper)? {

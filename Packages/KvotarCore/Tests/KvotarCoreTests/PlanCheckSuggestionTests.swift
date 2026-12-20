@@ -487,8 +487,10 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         let weekly = account("credit-cap-weekly", .claude)
         asOf = try await seat(weekly, runOuts: [deadline(week: 1), deadline(week: 2)])
         found = try await check(weekly, tool: .claude, asOf: asOf)
-        // The Claude week still open ran out too, so it takes a place among the four.
-        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 3, ranOutWeeks: 3))
+        // Two completed weeks establish recurrence. The third hit is in the open week.
+        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        XCTAssertEqual(found.weeklyHistory.open?.observed, 100)
+        XCTAssertEqual(found.block?.creditMeterFull, true)
         XCTAssertEqual(found.action, .request(.init(
             asks: [.largerSeat(rowID: "claude-team-premium", ifOnRowID: "claude-team-standard"), .creditLimit],
             amount: nil, noAmount: nil, assumedAlone: false)))

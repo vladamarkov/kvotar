@@ -248,7 +248,7 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | 1 | Overview: the header, then every other limit as a row, then `Forecast details` / `Reading details` | Always | [account summary](account-summary.md); the compact layout below |
 | 2 | Codex notes card (Codex tab only) | On the low-allowance shape, or a null window without a monthly limit | This page, below |
 | 3 | Recommendation | When the builder returns a sentence | This page, below |
-| 3a | The Plan check line: one line and a close mark | When the plan check has a suggestion for this account ([`PlanCheckLine.visible`](stops-and-plan-check.md#the-popover-line)) | [Stops and plan check](stops-and-plan-check.md#the-popover-line) |
+| 3a | None: the Plan Check recommendation is part of the plan row below the limits, with no close mark | — | [Plan Check v2](plan-check-v2.md#implementation-status) (rulings 29 c and 37) |
 | 4 | `Usage breakdown` disclosure, open by default | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
 | 5 | `Estimated token value` disclosure, closed by default | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
 | 6 | Credits: `Usage credits` disclosure (Claude) or `Credits / spend` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |

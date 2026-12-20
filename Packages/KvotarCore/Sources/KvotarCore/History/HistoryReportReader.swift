@@ -245,9 +245,15 @@ public struct HistoryReportReader: Sendable {
     /// usage credits) is a block when it began in the period. Pure.
     static func recordedBlocks(runs: [ReadingRun], from start: Date,
                                until end: Date) -> [HistoryReport.LimitBlock] {
+        recordedBlocks(stops: StopReader.stops(runs: runs, now: end), runs: runs, from: start, until: end)
+    }
+
+    /// The same from `stops` the reader already gave for `runs` at `end`: nothing is read again.
+    static func recordedBlocks(stops: [StopReader.Stop], runs: [ReadingRun], from start: Date,
+                               until end: Date) -> [HistoryReport.LimitBlock] {
         let byID = Dictionary(runs.compactMap { run in run.id.map { ($0, run) } },
                               uniquingKeysWith: { first, _ in first })
-        return StopReader.stops(runs: runs, now: end).compactMap { stop in
+        return stops.compactMap { stop in
             let closings = stop.closings.map { closing in
                 HistoryReport.LimitBlock.Closing(
                     startAt: Date(timeIntervalSince1970: TimeInterval(closing.startAt)),
@@ -260,7 +266,8 @@ public struct HistoryReportReader: Sendable {
             let block = HistoryReport.LimitBlock(
                 stopStartedAt: Date(timeIntervalSince1970: TimeInterval(stop.startAt)),
                 closings: closings,
-                limitWhenOpen: open?.limit, openFromSignal: open?.fromSignal ?? true)
+                limitWhenOpen: open?.limit, openFromSignal: open?.fromSignal ?? true,
+                creditsRose: closings.isEmpty && stop.creditsRose)
             return block.sliced(from: start, until: end)
         }
     }

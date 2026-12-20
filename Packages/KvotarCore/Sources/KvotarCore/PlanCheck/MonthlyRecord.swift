@@ -87,9 +87,35 @@ public struct MonthlyRecord: Sendable, Equatable {
     /// Unix seconds: each live figure charged to this account that rose above the one before it
     /// in its currency, compared as read, before any figure is dropped for its day.
     public let creditRises: [Int]
+    /// Every live figure charged to this account, as read and in time order: what spending over a
+    /// stretch is cut from, before any figure is dropped for its day.
+    public let creditReadings: [CreditFigure]
 
     /// Months reached, oldest first.
     public var reached: [Month] { months.filter { $0.reachedAt != nil } }
+
+    /// The credits charged to this account between `start` and `end`, in `currency`, cut from the
+    /// timestamped readings: from the last reading at or before `start` to the last at or before
+    /// `end`. The readings must cover that stretch: the first at most a day before `start`, the
+    /// last at most a day before `end`, and no two more than two days apart. A figure below the one
+    /// before it began a new month: its whole amount counts. Nil where the readings don't cover
+    /// it, or where a change falls between a reading before a bound and one after it, so it can't
+    /// be placed inside or outside.
+    public func creditSpend(from start: Int, to end: Int, currency: String) -> Decimal? {
+        let day = 86_400
+        let all = creditReadings.filter { $0.currency == currency }
+        guard let base = all.lastIndex(where: { $0.at <= start }), start - all[base].at <= day,
+              let last = all.lastIndex(where: { $0.at <= end }), end - all[last].at <= day else { return nil }
+        for (bound, i) in [(start, base), (end, last)] where all[i].at < bound && i + 1 < all.count {
+            guard all[i + 1].amount == all[i].amount else { return nil }
+        }
+        var spent = Decimal(0)
+        for (a, b) in zip(all[base...last], all[base...last].dropFirst()) {
+            guard b.at - a.at <= 2 * day else { return nil }
+            spent += b.amount >= a.amount ? b.amount - a.amount : b.amount
+        }
+        return spent
+    }
 
     // MARK: - Reading
 
@@ -212,7 +238,7 @@ public struct MonthlyRecord: Sendable, Equatable {
         }
         return MonthlyRecord(months: months, inARow: inARow, rises: rises, onSchedule: onSchedule,
                              amount: amount, noAmount: noAmount, creditsThisMonth: live,
-                             creditFigures: figures, creditRises: creditRises)
+                             creditFigures: figures, creditRises: creditRises, creditReadings: observed)
     }
 
     /// Two rises by the same amount; with more than two, the gaps also match within a day, or

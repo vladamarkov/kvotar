@@ -213,3 +213,31 @@ class PlanCheckTestCase: XCTestCase {
     func date(_ offset: TimeInterval) -> Date { base + offset }
     func time(_ offset: TimeInterval) -> Int { t0 + Int(offset) }
 }
+
+/// What the early look counted, read from the record now that it is replaced: two or more of the
+/// latest four completed weeks counted, at least one shown by older readings alone. Nil otherwise.
+struct OlderPattern: Equatable {
+    struct Week: Equatable {
+        let week: LimitWeeks.Week
+        let at: Int
+        let sources: Set<EarlyLook.Source>
+        let newReading: Bool
+        let noAccount: Bool
+        var isOlderOnly: Bool { !newReading }
+    }
+    let weeks: [Week]
+    var usesNoAccountRows: Bool { weeks.contains(where: \.noAccount) }
+    var sources: Set<EarlyLook.Source> { weeks.reduce(into: []) { $0.formUnion($1.sources) } }
+}
+
+extension PlanCheckResult {
+    var olderPattern: OlderPattern? {
+        let weeks = weeklyHistory.completed.prefix(PlanCheckRules.recentWeeks).compactMap { w -> OlderPattern.Week? in
+            guard let hit = w.hit, hit.claim == .counted else { return nil }
+            return .init(week: w.period, at: hit.at, sources: hit.sources, newReading: hit.newReading,
+                         noAccount: hit.noAccount)
+        }
+        guard weeks.count >= PlanCheckRules.recurringWeeks, weeks.contains(where: \.isOlderOnly) else { return nil }
+        return OlderPattern(weeks: weeks)
+    }
+}

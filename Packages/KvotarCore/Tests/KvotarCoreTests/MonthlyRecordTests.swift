@@ -262,6 +262,8 @@ final class MonthlyRecordTests: PlanCheckTestCase {
         try await credits(15, at: 2 * 60, account: d)
         found = try await record(.claude, d, asOf: 3 * 60)
         XCTAssertEqual(found.creditFigures.map(\.amount), [15])
+        XCTAssertEqual(found.creditReadings.map(\.amount), [0, 0, 15, 15],
+                       "spending is cut from each run's first and last figures, as read")
         XCTAssertEqual(found.creditRises, [time(2 * 60)])
 
         // No live reading at all: no manager is known, so nothing counts.

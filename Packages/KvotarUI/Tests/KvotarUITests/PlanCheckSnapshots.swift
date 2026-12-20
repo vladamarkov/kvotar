@@ -10,15 +10,36 @@ import KvotarCore
 final class PlanCheckSnapshots: XCTestCase {
 
     private var outDir: String? { ProcessInfo.processInfo.environment["KVOTAR_SNAPSHOT_DIR"] }
-    static let narrow = ["five-hour-you-pay", "weekly-company-blocked", "request-amount"]
+    static let narrow = ["five-hour-you-pay", "weekly-company-blocked", "request-amount", "compare-max", "overview", "request"]
 
     override func setUp() {
         super.setUp()
         FixtureTimeZone.pin(self)
     }
 
+    /// What `view` draws once the main run loop has nothing more to change in it: drawn, the
+    /// loop run over what is pending, drawn again, until two pictures agree. A fixed wait cost
+    /// more than the drawing, and proved no more.
+    static func settled(_ view: NSView, limit: TimeInterval = 2) throws -> NSBitmapImageRep {
+        func picture() throws -> NSBitmapImageRep {
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+        func bytes(_ rep: NSBitmapImageRep) -> Data { Data(bytes: rep.bitmapData!, count: rep.bytesPerPlane) }
+        let deadline = Date().addingTimeInterval(limit)
+        var last = try picture()
+        while true {
+            RunLoop.main.run(mode: .default, before: Date())
+            view.window?.layoutIfNeeded()
+            let next = try picture()
+            if bytes(next) == bytes(last) || Date() > deadline { return next }
+            last = next
+        }
+    }
+
     private func hosting(_ picture: String, width: CGFloat, height: CGFloat,
-                         dark: Bool) throws -> (NSHostingView<AnyView>, NSWindow) {
+                         dark: Bool) throws -> (NSHostingView<AnyView>, NSWindow, NSBitmapImageRep) {
         let state = try XCTUnwrap(PlanCheckPreviews.state(picture, table: PlanCheckTestTable.load()), picture)
         let root = AnyView(PlanCheckPreviews.view(state).frame(width: width, height: height, alignment: .topLeading))
         let hosting = NSHostingView(rootView: root)
@@ -27,27 +48,55 @@ final class PlanCheckSnapshots: XCTestCase {
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = hosting
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        return (hosting, window)
+        return (hosting, window, try Self.settled(hosting))
     }
 
+    /// Draws a state and hands its picture to `pngs`, which encodes it while the next one draws.
     private func draw(_ picture: String, width: CGFloat = 640, height: CGFloat = 660, dark: Bool,
-                      name: String) throws {
-        let (hosting, window) = try hosting(picture, width: width, height: height, dark: dark)
+                      name: String, into pngs: PNGs) throws {
+        let (_, window, rep) = try hosting(picture, width: width, height: height, dark: dark)
         defer { window.contentView = nil }
-        let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds), name)
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]), name)
-        XCTAssertGreaterThan(png.count, 1_000, name)
-        if let outDir {
-            try png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("\(name).png"))
+        pngs.encode(rep, name: name)
+    }
+
+    /// Pictures encoded as PNG off the main thread, each its own picture; `check` waits for all
+    /// of them and asserts on each in the order drawn: encoded, not blank, and written when asked.
+    final class PNGs: @unchecked Sendable {
+        private let group = DispatchGroup()
+        private let lock = NSLock()
+        private var encoded: [(name: String, png: Data?)] = []
+        private var order: [String] = []
+
+        func encode(_ rep: NSBitmapImageRep, name: String) {
+            order.append(name)
+            let box = Box(rep: rep)
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                let png = box.rep.representation(using: .png, properties: [:])
+                self.lock.withLock { self.encoded.append((name, png)) }
+            }
         }
+
+        func check(writingTo outDir: String?) throws {
+            group.wait()
+            let byName = lock.withLock { Dictionary(encoded.map { ($0.name, $0.png) }, uniquingKeysWith: { a, _ in a }) }
+            for name in order {
+                let png = try XCTUnwrap(byName[name] ?? nil, name)
+                XCTAssertGreaterThan(png.count, 1_000, name)
+                if let outDir {
+                    try png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("\(name).png"))
+                }
+            }
+        }
+
+        /// A picture no other thread touches once handed over.
+        private struct Box: @unchecked Sendable { let rep: NSBitmapImageRep }
     }
 
     /// A picture of a sheet has one, with something in it: never a blank sheet over the window.
     func testEverySheetHasContent() throws {
-        let sheets = ["compare", "compare-own-price", "price", "request", "request-no-readings",
-                      "request-amount", "request-shared", "request-changed", "request-gone"]
+        let sheets = ["overview-compare", "compare", "compare-own-price", "compare-max", "compare-max-ultra", "price", "request", "request-neutral", "request-no-readings",
+                      "request-amount", "request-shared", "request-changed", "request-gone", "request-replace",
+                      "request-work-unticked"]
         for picture in PlanCheckPreviews.pictures {
             let vm = try XCTUnwrap(PlanCheckPreviews.state(picture, table: PlanCheckTestTable.load()), picture).viewModel
             guard sheets.contains(picture) else {
@@ -58,9 +107,10 @@ final class PlanCheckSnapshots: XCTestCase {
             case .request?:
                 XCTAssertTrue(vm.draftChanged || (vm.draftFacts != nil && vm.draft != nil), picture)
             case .comparison?:
-                XCTAssertFalse(vm.panel?.comparison?.options.isEmpty ?? true, picture)
+                let sheet = try XCTUnwrap(vm.compareSheet, picture)
+                XCTAssertFalse(sheet.limits.isEmpty, picture)
             case .price?:
-                XCTAssertNotNil(vm.panel?.comparison?.priceForm, picture)
+                XCTAssertNotNil(vm.panel?.priceForm, picture)
             case nil:
                 XCTFail("\(picture): no sheet")
             }
@@ -68,23 +118,80 @@ final class PlanCheckSnapshots: XCTestCase {
     }
 
     func testEveryStateDraws() throws {
+        let pngs = PNGs()
         for picture in PlanCheckPreviews.pictures {
             for dark in [false, true] {
-                try draw(picture, dark: dark, name: "\(picture)-\(dark ? "dark" : "light")")
+                try draw(picture, dark: dark, name: "\(picture)-\(dark ? "dark" : "light")", into: pngs)
             }
         }
-        for picture in Self.narrow {
+        // The layout plan's two widths: every state at 460 pt too.
+        for picture in PlanCheckPreviews.pictures {
             for dark in [false, true] {
-                try draw(picture, width: 460, dark: dark, name: "narrow-\(picture)-\(dark ? "dark" : "light")")
+                try draw(picture, width: 460, dark: dark, name: "narrow-\(picture)-\(dark ? "dark" : "light")",
+                         into: pngs)
             }
         }
+        try pngs.check(writingTo: outDir)
+    }
+
+    /// The message field is as tall as its text, sign-off included, at both widths (coordinator,
+    /// c10): no line hidden below the field's visible area, the weekly request's longest.
+    func testTheMessageFieldShowsTheWholeMessage() throws {
+        func textViews(_ view: NSView) -> [NSTextView] {
+            (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap(textViews)
+        }
+        for picture in ["request", "request-shared"] {
+            for width: CGFloat in [640, 460] {
+                let (hosting, window, _) = try hosting(picture, width: width, height: 900, dark: false)
+                defer { window.contentView = nil }
+                let editor = try XCTUnwrap(textViews(hosting).first { $0.isEditable }, picture)
+                XCTAssertTrue(editor.string.hasSuffix("Thanks!"), editor.string)
+                let manager = try XCTUnwrap(editor.layoutManager)
+                let container = try XCTUnwrap(editor.textContainer)
+                manager.ensureLayout(for: container)
+                let used = manager.usedRect(for: container).height + 2 * editor.textContainerInset.height
+                let visible = try XCTUnwrap(editor.enclosingScrollView).contentView.bounds.height
+                XCTAssertLessThanOrEqual(used, visible + 0.5, "\(picture) at \(width): the message is cut off")
+            }
+        }
+    }
+
+    /// The weeks below the fold (review c6-1, must fix 1): tall pictures of the states whose
+    /// rows were cramped or stretched, at both widths, light and dark.
+    func testTheWeeksDrawTall() throws {
+        let pngs = PNGs()
+        for picture in ["claude-max-model", "codex-over-allowance", "codex-two-weeks", "early-look-claude", "blocked-now"] {
+            for width: CGFloat in [640, 460] {
+                for dark in [false, true] {
+                    try draw(picture, width: width, height: 1390, dark: dark,
+                             name: "tall-\(Int(width))-\(picture)-\(dark ? "dark" : "light")", into: pngs)
+                }
+            }
+        }
+        try pngs.check(writingTo: outDir)
+    }
+
+    /// The question before an answer and after each one (ruling 29 b), tall enough to show the
+    /// question box under the reasons, at both widths, light and dark.
+    func testTheAnswersDrawTall() throws {
+        let pngs = PNGs()
+        for picture in PlanCheckPreviews.pictures where picture.hasPrefix("answer-") {
+            for width: CGFloat in [640, 460] {
+                for dark in [false, true] {
+                    try draw(picture, width: width, height: 1100, dark: dark,
+                             name: "tall-\(Int(width))-\(picture)-\(dark ? "dark" : "light")", into: pngs)
+                }
+            }
+        }
+        try pngs.check(writingTo: outDir)
     }
 
     /// At a narrow width nothing refuses to wrap: offered only a width, the panel draws no wider
     /// than it, and grows downward, where the window scrolls, by no more than a narrow column
     /// needs. A line that can't wrap, or a part that won't shrink, draws wider and fails.
     func testTheLayoutFitsNarrowWidths() throws {
-        for picture in ["five-hour-you-pay", "weekly-company-blocked", "monthly-company", "room-to-spare"] {
+        for picture in ["five-hour-you-pay", "weekly-company-blocked", "monthly-company", "room-to-spare",
+                        "claude-max-model", "codex-two-weeks", "codex-over-allowance", "week-open"] {
             let state = try XCTUnwrap(PlanCheckPreviews.state(picture, table: PlanCheckTestTable.load()))
             let panel = try XCTUnwrap(state.viewModel.panel)
             func size(_ width: CGFloat) -> CGSize {
@@ -102,6 +209,44 @@ final class PlanCheckSnapshots: XCTestCase {
                 XCTAssertGreaterThan(narrow.height, 0, "\(picture) at \(width): nothing drawn")
                 XCTAssertLessThanOrEqual(narrow.width, width - 48 + 0.5, "\(picture) at \(width): wider than offered")
                 XCTAssertLessThanOrEqual(narrow.height, wide.height * 2.5, "\(picture) at \(width): grew too long")
+            }
+        }
+    }
+
+    /// The Overview and the header at 640, 460 and 340 pt: no wider than offered; at 460 the
+    /// cards stack rather than squeeze.
+    func testTheOverviewFitsNarrowWidths() throws {
+        let state = try XCTUnwrap(PlanCheckPreviews.state("overview", table: PlanCheckTestTable.load()))
+        XCTAssertTrue(state.viewModel.showsOverview)
+        for width: CGFloat in [640, 460, 340] {
+            let narrow = width < 540
+            let side: CGFloat = narrow ? 16 : 24
+            // The window is never narrower than 460 pt: the header is measured at its widths.
+            var views = [("overview", AnyView(PlanCheckOverviewView(viewModel: state.viewModel, narrow: narrow)))]
+            if width >= 460 { views.append(("header", AnyView(PlanCheckHeader(viewModel: state.viewModel, side: side)))) }
+            for (name, view) in views {
+                let renderer = ImageRenderer(content: view)
+                renderer.proposedSize = ProposedViewSize(width: width - (name == "header" ? 0 : 2 * side), height: nil)
+                let size = renderer.nsImage?.size ?? .zero
+                XCTAssertGreaterThan(size.height, 0, "\(name) at \(width): nothing drawn")
+                XCTAssertLessThanOrEqual(size.width, width - (name == "header" ? 0 : 2 * side) + 0.5,
+                                         "\(name) at \(width): wider than offered")
+            }
+        }
+    }
+
+    /// Compare plans at the sheet's widths: offered only a width, it draws no wider than it.
+    func testTheComparisonFitsNarrowWidths() throws {
+        for picture in ["compare-max", "compare-max-ultra", "compare"] {
+            let state = try XCTUnwrap(PlanCheckPreviews.state(picture, table: PlanCheckTestTable.load()))
+            let sheet = try XCTUnwrap(state.viewModel.compareSheet, picture)
+            for width: CGFloat in [600, 460, 360] {
+                let renderer = ImageRenderer(content: PlanCheckCompareSheetView(
+                    sheet: sheet, options: state.viewModel.panel?.comparison, viewModel: state.viewModel, scrolls: false))
+                renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+                let size = renderer.nsImage?.size ?? .zero
+                XCTAssertGreaterThan(size.height, 0, "\(picture) at \(width): nothing drawn")
+                XCTAssertLessThanOrEqual(size.width, width + 0.5, "\(picture) at \(width): wider than offered")
             }
         }
     }
@@ -157,9 +302,23 @@ final class PlanCheckSnapshots: XCTestCase {
         vm.forcedFixtures = [:]
         vm.setAccount(tool: .claude, account: claude)
         vm.setAccount(tool: .codex, account: codex)
-        func line(_ fixture: String, _ tool: Tool, _ account: AccountKey) throws -> PlanCheckPopoverLine {
-            let l = try XCTUnwrap(PlanCheckFixtures.fixture(fixture, table: table)?.panel.line, fixture)
-            return .init(tool: tool, account: account, text: l.text, spoken: l.spoken)
+        func line(_ fixture: String, _ tool: Tool, _ account: AccountKey,
+                  _ choices: [PlanCheckChoice] = []) throws -> PlanCheckPopoverLine {
+            let panel = try XCTUnwrap(PlanCheckFixtures.fixture(fixture, table: table, choices: choices)?.panel, fixture)
+            let l = try XCTUnwrap(panel.line, fixture)
+            return .init(tool: tool, account: account, text: l.text, spoken: l.spoken, icon: l.icon,
+                         reason: panel.popoverReason)
+        }
+        // Ruling 29 c: the row on either tool, one fixture per recommendation kind.
+        func row(_ tool: Tool, _ fixture: String, _ choices: [PlanCheckChoice] = []) throws {
+            if tool == .claude {
+                vm.claudeState = claudeState(.healthy, used: 45)
+                vm.setPlanCheckLines([.claude: try line(fixture, .claude, claude, choices)])
+            } else {
+                vm.activeTab = .codex
+                vm.codexState = sparkState()
+                vm.setPlanCheckLines([.codex: try line(fixture, .codex, codex, choices)])
+            }
         }
         var maxHeight: CGFloat?
         vm.activeTab = .claude
@@ -178,12 +337,45 @@ final class PlanCheckSnapshots: XCTestCase {
             vm.activeTab = .codex
             vm.codexState = sparkState()
             let long = try line("model-long-name", .codex, codex)
-            XCTAssertEqual(long.text, "Your GPT-5.3-Codex-Spark weekly limit keeps running out ›", "the rules' words")
+            // The line is the recommendation (ruling 28 a), the model's name in the window only.
+            XCTAssertEqual(long.text, "Keep Plus for now", "the recommendation")
             vm.setPlanCheckLines([.codex: long])
             if let header = vm.codexState.header { vm.togglePinnedCard(ExplanationTarget(header.heroExplanation)) }
             maxHeight = 420
+        case "row-keep-claude": try row(.claude, "compare-max", [.answer(.once)])
+        case "row-keep-codex": try row(.codex, "fits")
+        case "row-keep-for-now-claude": try row(.claude, "max")
+        case "row-keep-for-now-codex": try row(.codex, "codex-two-weeks")
+        case "row-upgrade-claude": try row(.claude, "max", [.answer(.often)])
+        case "row-upgrade-codex": try row(.codex, "five-hour-you-pay", [.answer(.often)])
+        case "row-downgrade-claude": try row(.claude, "compare-max", [.answer(.never)])
+        case "row-downgrade-codex": try row(.codex, "compare-max", [.answer(.never)])
+        case "row-credits-claude": try row(.claude, "credits-spend", [.answer(.once)])
+        case "row-ask-limit-codex": try row(.codex, "company-paid", [.answer(.often)])
+        case "row-blocked-claude":
+            vm.claudeState = claudeState(.overQuota, used: 100, blocked: true)
+            vm.setPlanCheckLines([.claude: try line("weekly-company-blocked", .claude, claude)])
+        case "row-blocked-codex":
+            vm.activeTab = .codex
+            vm.codexState = sparkState()
+            vm.setPlanCheckLines([.codex: try line("blocked-now", .codex, codex)])
+        case "row-set-aside-claude":
+            // Set aside: no line, the row shows the plan alone.
+            vm.claudeState = claudeState(.healthy, used: 45)
+            let set = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table))
+            XCTAssertNil(set.panel.line, "set aside: no line")
+            vm.setPlanCheckLines([:])
+        case "row-set-aside-codex":
+            vm.activeTab = .codex
+            vm.codexState = sparkState()
+            vm.setPlanCheckLines([:])
         case "no-line-footer":
             vm.claudeState = claudeState(.healthy, used: 45)
+        case "loading-row":
+            vm.claudeState = ClaudeDisplayState(dot: .grey, phase: .loading)
+        case "idle-row":
+            vm.activeTab = .codex
+            vm.codexState = CodexDisplayState(dot: .grey, phase: .idle)
         default:
             XCTFail(name)
         }
@@ -191,7 +383,11 @@ final class PlanCheckSnapshots: XCTestCase {
     }
 
     static let popoverPictures = ["line-claude", "line-under-advice", "line-block", "line-long-model-name",
-                                  "no-line-footer"]
+                                  "no-line-footer", "loading-row", "idle-row",
+                                  "row-keep-claude", "row-keep-codex", "row-keep-for-now-claude", "row-keep-for-now-codex",
+                                  "row-upgrade-claude", "row-upgrade-codex", "row-downgrade-claude", "row-downgrade-codex",
+                                  "row-credits-claude", "row-ask-limit-codex", "row-blocked-claude", "row-blocked-codex",
+                                  "row-set-aside-claude", "row-set-aside-codex"]
 
     /// Each picture with a line differs from the same popover without it, so the line is drawn;
     /// `no-line-footer` has none to take away.
@@ -205,15 +401,12 @@ final class PlanCheckSnapshots: XCTestCase {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = hosting
             window.layoutIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            defer { window.contentView = nil }
+            _ = try Self.settled(hosting)
             hosting.frame.size.height = max(hosting.fittingSize.height, 200)
             window.setContentSize(hosting.frame.size)
             window.layoutIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-            defer { window.contentView = nil }
-            let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
-            hosting.cacheDisplay(in: hosting.bounds, to: rep)
-            return rep
+            return try Self.settled(hosting)
         }
         func bytes(_ rep: NSBitmapImageRep) -> Data { Data(bytes: rep.bitmapData!, count: rep.bytesPerPlane) }
         for name in Self.popoverPictures {
@@ -223,7 +416,7 @@ final class PlanCheckSnapshots: XCTestCase {
                 let (bare, _) = try popover(name)
                 bare.setPlanCheckLines([:])
                 let without = try draw(bare, maxHeight: maxHeight, dark: dark)
-                if name == "no-line-footer" {
+                if ["no-line-footer", "loading-row", "idle-row", "row-set-aside-claude", "row-set-aside-codex"].contains(name) {
                     XCTAssertEqual(bytes(rep), bytes(without), name)
                 } else {
                     XCTAssertNotEqual(bytes(rep), bytes(without), "\(name): the line is drawn")

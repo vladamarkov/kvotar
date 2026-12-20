@@ -155,8 +155,7 @@ public struct PopoverView: View {
                                  projectsExpanded: vm.projectsExpanded(.claude),
                                  onExpandProjects: { vm.expandProjects(tool: .claude) },
                                  planCheckLine: vm.planCheckLine(.claude),
-                                 onOpenPlanCheck: { vm.openPlanCheck() },
-                                 onClosePlanCheckLine: { vm.closePlanCheckLine(.claude) })
+                                 onOpenPlanCheck: { vm.openPlanCheck() })
         case .codex:
             CodexPopoverContent(state: vm.codexState, deltaLine: vm.deltaLines[.codex],
                                 onDismissDeltaLine: { vm.dismissDeltaLine(.codex) },
@@ -166,22 +165,19 @@ public struct PopoverView: View {
                                 projectsExpanded: vm.projectsExpanded(.codex),
                                 onExpandProjects: { vm.expandProjects(tool: .codex) },
                                 planCheckLine: vm.planCheckLine(.codex),
-                                onOpenPlanCheck: { vm.openPlanCheck() },
-                                onClosePlanCheckLine: { vm.closePlanCheckLine(.codex) })
+                                onOpenPlanCheck: { vm.openPlanCheck() })
         }
     }
 }
 
-/// Footer links to the History window (STEP_109) and the Plan check window, one muted band
-/// under the last card — the popover stays a glance surface; the 30-day view and the plan check
-/// live in their own windows. Two buttons, each with its own hit and hover area. `Plan check ›`
-/// opens the tool of the tab shown. Inside the scrolling body, also while idle or loading; not in
-/// setup or welcome.
+/// The footer link to the History window (STEP_109), one muted band under the last card — the
+/// popover stays a glance surface; the 30-day view lives in its own window. Plan Check opens from
+/// the button on each tool's title line (ruling 28 g). Inside the scrolling body, also while idle
+/// or loading; not in setup or welcome.
 struct PopoverFooterView: View {
     @EnvironmentObject private var vm: AppViewModel
     /// Pointer feedback (STEP_180). Transient view state only.
     @State private var hoveredFooter = false
-    @State private var hoveredPlanCheck = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -204,25 +200,6 @@ struct PopoverFooterView: View {
             .buttonStyle(.plain)
             .background(hoveredFooter ? Theme.hoverFill : Theme.sectionFill)
             .onHover { hoveredFooter = $0 }
-            Rectangle().fill(Theme.border).frame(width: 1)
-            Button {
-                vm.openPlanCheck()
-            } label: {
-                HStack(spacing: 6) {
-                    Text(PlanCheckDisplay.footerLink)
-                        .font(.caption2)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                }
-                .foregroundStyle(hoveredPlanCheck ? Theme.blueHover : Theme.textSecondary)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .background(hoveredPlanCheck ? Theme.hoverFill : Theme.sectionFill)
-            .onHover { hoveredPlanCheck = $0 }
-            .accessibilityLabel(Text(PlanCheckDisplay.footerLink))
         }
         .fixedSize(horizontal: false, vertical: true)
     }

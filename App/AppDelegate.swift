@@ -1225,6 +1225,14 @@ extension AppDelegate {
                                                      tool: tool, account: account)
                 }.value
             },
+            // A click waits on this one: it runs at the user's priority.
+            restate: { tool, account in
+                guard let reader, let store else { throw PlanCheckUnavailable() }
+                return try await Task.detached(priority: .userInitiated) {
+                    try await PlanCheckLoading.panel(reader: reader, store: store, table: table,
+                                                     tool: tool, account: account, restate: true)
+                }.value
+            },
             save: PlanCheckSaving.save(
                 write: { tool, account, choice in
                     guard let reader else { throw PlanCheckUnavailable() }
@@ -1235,9 +1243,6 @@ extension AppDelegate {
         refresher.attach(viewModel)
         let window = PlanCheckWindowController(viewModel: viewModel, refresher: refresher)
         viewModel.onLinesChanged = { [weak self] lines in self?.viewModel.setPlanCheckLines(lines) }
-        self.viewModel.onClosePlanCheckLine = { [weak viewModel] tool in
-            Task { await viewModel?.closeLine(tool) }
-        }
         // Every tool's account, offered or not: a tab that comes back already has it.
         for tool in Tool.allCases { viewModel.accountChanged(tool, to: coordinator.liveAccount[tool]) }
         refresher.listen(to: coordinator)
@@ -1281,9 +1286,12 @@ extension AppDelegate {
         #endif
     }
 
-    /// Opens the Plan check on `tool`, closing the active quota surface first.
+    /// Opens the Plan check on `tool`, closing the active quota surface first. Every way in (the
+    /// popover row's button, in the popover or the Kvotar window) comes through here, so the
+    /// surface it came from is read here, before it closes: the window opens against it.
     func openPlanCheck(tool: Tool?) {
+        let anchor = menuBarController?.planCheckAnchor ?? quotaWindow?.planCheckAnchor
         surfacePresenter?.closeActiveSurface()
-        planCheckWindow?.show(tool: tool)
+        planCheckWindow?.show(tool: tool, from: anchor)
     }
 }

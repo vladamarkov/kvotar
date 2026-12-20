@@ -51,7 +51,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         codexWeekly.weeklyRunOut(before: F.deadline(week: 2))
         out.append(Account(name: "codex weekly", recorder: codexWeekly, word: "plus",
                            heading: "Your weekly limit keeps running out.",
-                           line: "Your weekly limit keeps running out ›"))
+                           line: "Keep Plus for now"))
 
         // Codex Plus: the 5-hour limit closed access on four days.
         let codexFive = F.Recorder(tool: .codex, account: F.codexKey)
@@ -59,9 +59,9 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         for d in [44.0, 50, 53, 56] { codexFive.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
         out.append(Account(name: "codex 5-hour", recorder: codexFive, word: "plus",
                            heading: "Your 5-hour limit keeps running out.",
-                           line: "Your 5-hour limit keeps running out ›"))
+                           line: "Keep Plus for now"))
 
-        // Claude Pro: the weekly limit read 100 % once while work went on with usage credits.
+        // Claude Pro: the weekly limit read 100 % once with usage credits on (not spent).
         let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
                             currencyExponent: 2)
         let claudeOnce = F.Recorder(tool: .claude, account: F.claudeKey)
@@ -74,7 +74,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
             t += 5 * minute
         }
         out.append(Account(name: "claude once on credits", recorder: claudeOnce, word: "pro",
-                           heading: "Your weekly limit ran out once.", line: nil))
+                           heading: "Your weekly limit ran out once.", line: "Keep Pro for now"))
 
         // Claude Team, the company pays: the weekly limit closed access in two weeks.
         let team = F.Recorder(tool: .claude, account: F.claudeKey)
@@ -84,15 +84,18 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         out.append(Account(name: "claude team", recorder: team, word: "team",
                            state: .init(payer: .init(.company, at: Int(F.base.timeIntervalSince1970 + end))),
                            heading: "Your weekly limit keeps running out.",
-                           line: "Your weekly limit keeps running out ›",
+                           line: "Keep your plan for now",
                            message: """
-                               Hi, could we look at Team Premium for my Claude account, if I’m on Team Standard?
+                               Hi,
 
-                               Recorded by Kvotar for this account:
-                               Mar 8, 8:30 am: the weekly limit read 100%.
-                               Mar 8, 8:30 am: access was already closed.
-                               Feb 22, 8:30 am: the weekly limit read 100%.
-                               Feb 22, 8:30 am: access was already closed.
+                               My Claude weekly limit ran out in 2 of the last 4 completed weeks, most recently on Mar 8. \
+                               Could you check which Claude seat I have, and whether a larger one is available?
+
+                               Thanks!
+
+                               From Kvotar, the app that tracks my limits:
+                               Week to Mar 8: reached 100% on Mar 8; access was closed
+                               Week to Feb 22: reached 100% on Feb 22; access was closed
                                """))
 
         // Claude Pro: 98 % two minutes before a weekly reset, then 100 % with that old reset 30
@@ -105,7 +108,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(2, b + 7 * day), at: b + 10 * minute),
                     at: b + 10 * minute)
         out.append(Account(name: "claude past its reset", recorder: stale, word: "pro",
-                           heading: "This plan fits.", line: nil))
+                           heading: "This plan fits.", line: "Keep Pro"))
 
         // Claude Pro, still blocked: the weekly limit at 100 % for the last two hours, no
         // credits, its reset three days away.
@@ -118,13 +121,13 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         }
         out.append(Account(name: "claude blocked now", recorder: blocked, word: "pro",
                            heading: "Your weekly limit is blocking new requests.",
-                           line: "Review access options ›"))
+                           line: "Review access options"))
 
         // Claude Pro, quiet: nothing ran out.
         let quiet = F.Recorder(tool: .claude, account: F.claudeKey)
         quiet.history(plan: "pro")
         out.append(Account(name: "claude quiet", recorder: quiet, word: "pro",
-                           heading: "This plan fits.", line: nil))
+                           heading: "This plan fits.", line: "Keep Pro"))
         return out
     }
 
@@ -195,11 +198,12 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                 XCTAssertEqual(panel.identity.title, "\(toolName) · \(badge)", name)
             }
 
-            // The popover line is the heading, word for word, except while blocked.
+            // The popover line is the recommendation, word for word, a Keep too (ruling 29 c),
+            // except while blocked (ruling 28 a).
             if let line = panel.line {
                 compared.lines += 1
                 if result.block == nil {
-                    XCTAssertEqual(line.text, String(panel.heading.dropLast()) + " ›", name)
+                    XCTAssertEqual(line.text, panel.recommendation.heading, name)
                 }
             }
 
@@ -214,9 +218,15 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
             compared.hits += historyHits.count
             if panel.request != nil { compared.requests += 1 }
             let days = Set((report.limitBlocks.map(\.firedAt) + historyHits).map(Fmt.monthDay))
+            // A week's line dates each event after its `Week to …:`; every such date counts.
             for reading in panel.request?.facts.readings ?? [] {
-                let printed = String(reading.prefix { $0 != "," && $0 != ":" })
-                XCTAssertTrue(days.contains(printed), "\(name): \(reading) not in \(days.sorted())")
+                let events = reading.hasPrefix("Week to ")
+                    ? String(reading.drop { $0 != ":" }.dropFirst()) : String(reading.prefix { $0 != "," && $0 != ":" })
+                let printed = events.matches(of: /[A-Z][a-z]{2} [0-9]{1,2}/).map { String($0.output) }
+                XCTAssertFalse(printed.isEmpty, "\(name): \(reading)")
+                for day in printed {
+                    XCTAssertTrue(days.contains(day), "\(name): \(reading) not in \(days.sorted())")
+                }
             }
         }
         XCTAssertGreaterThan(compared.lines, 0, "a line was compared")

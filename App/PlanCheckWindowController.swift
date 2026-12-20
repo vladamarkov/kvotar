@@ -14,17 +14,30 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var keyMonitor: Any?
     /// Brings the window forward; tests pass one that shows nothing on screen.
-    private let present: (NSWindow) -> Void
+    private let present: @MainActor (NSWindow) -> Void
+    /// Whether the window is open or minimised; tests answer for a window never put on screen.
+    private let isOpen: @MainActor (NSWindow) -> Bool
+    /// The displays' usable frames, read at each open; tests pass synthetic ones.
+    private let screens: @MainActor () -> PlanCheckPlacement.Screens
 
     init(viewModel: PlanCheckViewModel, refresher: PlanCheckRefresher,
-         present: @escaping (NSWindow) -> Void = { window in
+         present: @escaping @MainActor (NSWindow) -> Void = { window in
              NSApp.activate(ignoringOtherApps: true)
              window.makeKeyAndOrderFront(nil)
-         }) {
+         },
+         isOpen: @escaping @MainActor (NSWindow) -> Bool = { $0.isVisible || $0.isMiniaturized },
+         screens: @escaping @MainActor () -> PlanCheckPlacement.Screens = PlanCheckWindowController.currentScreens) {
         self.viewModel = viewModel
         self.refresher = refresher
         self.present = present
+        self.isOpen = isOpen
+        self.screens = screens
         super.init()
+    }
+
+    static func currentScreens() -> PlanCheckPlacement.Screens {
+        let all = NSScreen.screens.map(\.visibleFrame)
+        return PlanCheckPlacement.Screens(main: NSScreen.main?.visibleFrame ?? all.first ?? .zero, all: all)
     }
 
     var windowForTesting: NSWindow? { window }
@@ -35,10 +48,28 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         Tool.allCases.filter { detected.contains($0) }
     }
 
-    func show(tool: Tool? = nil) {
+    /// From closed, `tool` opens that tool's tab (the popover row's `Plan Check ›`); nil opens the
+    /// window's first page, the Overview with two tools (ruling 25 b). An open or minimised window
+    /// is only raised (ruling 31 e): its page, an open sheet, a draft and the scroll stay as they
+    /// are. A minimised window is restored before it is brought forward.
+    ///
+    /// Where it opens (ruling 31): a closed window keeps its size and opens against `anchor`, the
+    /// surface the click came from (`PlanCheckPlacement`); an open or minimised one is raised where
+    /// it is, on any display, unless no draggable piece of its title bar is on one, when it is
+    /// placed again.
+    func show(tool: Tool? = nil, from anchor: PlanCheckPlacement.Anchor? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window
-        if let tool { viewModel.select(tool) }
+        let wasOpen = isOpen(window)
+        if !wasOpen {
+            if let tool { viewModel.select(tool) } else { viewModel.openFirstPage() }
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        let screens = self.screens()
+        if !wasOpen || !PlanCheckPlacement.isReachable(window.frame, screens: screens.all) {
+            window.setFrame(PlanCheckPlacement.frame(anchor: anchor, mainScreen: screens.main,
+                                                     size: window.frame.size), display: false)
+        }
         present(window)
         refresher.windowOpened()
     }
@@ -51,7 +82,7 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         window.setContentSize(NSSize(width: 640, height: 660))
         window.minSize = NSSize(width: 460, height: 420)
         window.isReleasedWhenClosed = false
-        window.center()
+        // The saved frame gives the size alone: `show` places it on every open from closed.
         window.setFrameAutosaveName("Kvotar.PlanCheck")
         window.delegate = self
         installKeyMonitor(for: window)
@@ -87,5 +118,11 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         refresher.windowOpened()
+    }
+
+    /// Closing hides the window; what its Overview showed and the details the user opened or
+    /// closed are forgotten.
+    func windowWillClose(_ notification: Notification) {
+        viewModel.windowClosed()
     }
 }

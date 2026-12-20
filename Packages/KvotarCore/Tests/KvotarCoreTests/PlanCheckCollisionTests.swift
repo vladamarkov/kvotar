@@ -205,8 +205,10 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         try await history(to: end, skip: { t in t > first && t < d }, weekly: { _ in 10 })
         let found = try await check()
         let weekly = found.evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly }!
-        XCTAssertEqual(weekly.weeks[1].mark, .rescued)
-        XCTAssertEqual(weekly.weeks[1].hits, 2)
+        // Both refills keep the deadline: one window, ending on it.
+        let window = try XCTUnwrap(weekly.weeks.first { $0.week.end == time(d) })
+        XCTAssertEqual(window.mark, .rescued)
+        XCTAssertEqual(window.hits, 2)
         XCTAssertEqual(found.conclusion.rule, 16)
     }
 
@@ -240,7 +242,8 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
     }
 
     /// A reading taken at the very second of asking counts, once: a 45 % 5-hour reading leaves no
-    /// room to spare, and a weekly run-out then is a second run-out week.
+    /// room to spare. A weekly run-out then lies in the open Codex window: a warning of its own,
+    /// never a second finished week.
     func testAReadingAtTheTimeOfAskingCounts() async throws {
         try await history(to: end - 4 * hour)
         try await write(codex(five: L(45, end + 5 * hour), weekly: L(10, weeklyReset(end)), at: end),
@@ -256,7 +259,9 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
         try await write(codex(five: L(5, end + 5 * hour), weekly: L(100, weeklyReset(end)),
                               account: other, at: end), at: end)
         found = try await check(other)
-        XCTAssertEqual(found.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+        XCTAssertEqual(found.conclusion, .blocking)
+        XCTAssertEqual(found.weeklyHistory.open?.hit?.claim, .counted)
+        XCTAssertEqual(found.weeklyHistory.recentCountedHits, 1)
     }
 
     /// A weekly hit while the 5-hour limit has been gone for six hours: the change is open, so
@@ -298,8 +303,10 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
     /// A ran out twice; B, never read before, was full at the second hit. B's change is open, but
     /// it was full: no room, and no other model to switch to.
     func testAModelFirstReadFullAtAHitIsNoRoom() async throws {
-        let second = end - 2 * hour
-        try await history(to: end, models: { t in
+        // The second hit late in the window that ended on day 59, asked two hours after it.
+        let second = deadline(week: 0) - 2 * hour
+        let asOf = deadline(week: 0) + 2 * hour
+        try await history(to: asOf, models: { t in
             [M(key: "m1", used: 10, reset: self.weeklyReset(t))]
                 + (t >= second ? [M(key: "m2", used: 100, reset: self.weeklyReset(t))] : [])
         })
@@ -310,7 +317,7 @@ final class PlanCheckCollisionTests: PlanCheckRuleTestCase {
                                       + (at == second ? [M(key: "m2", used: 100, reset: d)] : []),
                                   at: at), at: at)
         }
-        let found = try await check()
+        let found = try await check(asOf: asOf)
         XCTAssertNotNil(found.plan.modelPending[PlanCheckLimit(slot: "secondary", model: "m2", seconds: 604_800)])
         XCTAssertEqual(found.conclusion, .modelKeepsRunningOut(model: "m1", weeks: 2))
         XCTAssertEqual(found.evidence.otherLimitsHadRoom, false)

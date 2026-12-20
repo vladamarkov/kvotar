@@ -86,7 +86,7 @@ The text of your prompts, Claude's replies and tool output is never stored. The 
 themselves are never copied.
 
 What you tell the Plan check (your answer about work, who pays, whether a monthly limit is shared,
-the price you entered, a suggestion set aside) stays in Kvotar's database on this Mac. It leaves only
+the price you entered, a suggestion hidden) stays in Kvotar's database on this Mac. It leaves only
 in an extended diagnostics file you choose to share, or in a request message you copy and send
 yourself: Kvotar sends nothing, and a copied message holds no email, project or prompt.
 

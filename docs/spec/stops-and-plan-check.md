@@ -5,6 +5,8 @@ read_when: Building or changing the stop record, the list of stops in the Plan c
 
 # Stops, past readings and the plan check
 
+**Version note.** [Plan Check v2](plan-check-v2.md) supersedes the affected rules on this page for the next implementation, including the older-reading restriction, thin-history fallback, open week, comparison and price rules. This page remains the record of the first implementation and the source for unaffected rules.
+
 ## Questions for owner
 
 1. **The plan check's thresholds are starting values.** Two weeks in four, three days in 30,
@@ -535,12 +537,14 @@ synthetic states through the `KVOTAR_PLAN_CHECK_FIXTURE` diagnostics switch
 
 ### Where it lives
 
-A window of its own, titled **`Plan check`**, 640 × 660 points, at least 460 × 420. One tool at a
+A window of its own, titled **`Plan Check`**, 640 × 660 points, at least 460 × 420. One tool at a
 time, for the account the popover shows: it offers the same tools as the popover's tabs, and with
 two a `Claude | Codex` switch (spoken `Tool`) picks the panel; with one there is no switch. A tool
 offered before its first reading says `No readings of Codex yet.`, and the window stays on it when
 the reading comes. There is no menu item for it. It follows the History window's rules for a window that opens and lives
-([History window](history.md#opening-and-living)) and shares none of its modes or layout.
+([History window](history.md#opening-and-living)) and shares none of its modes or layout, except
+where it opens: not centred and then at its remembered frame, but where the click was, keeping
+only its size ([Plan Check v2](plan-check-v2.md), "Where the window opens").
 
 It opens from a `Plan check ›` link beside the popover's History footer, and from the
 [popover line](#the-popover-line). It never opens by itself, sends no notification and puts no
@@ -554,7 +558,8 @@ In this order:
 2. While new requests are blocked, the block and its scheduled reset.
 3. **One conclusion** as the heading, with one or two sentences of evidence under it.
 4. A small chart, only where it makes the evidence easier to see.
-5. **One suggestion** with one button and `Not now`, where the rules below give one.
+5. **One suggestion** with one button, where the rules below give one; `Hide this suggestion` beside it
+   under a `Consider …` heading only (Plan Check v2).
 6. `Why this conclusion?`, closed: the rule that was applied, the dated readings, the resets and
    the coverage.
 7. [The question about work](#the-question-about-work), closed.
@@ -682,7 +687,8 @@ stopping you`.
      reading's sentence is used, and `Why` marks the reset's date `first seen`.
   4. None of these.
 - **Weekly use is summed across resets.** The sum adds the rises between consecutive readings
-  inside the week, and after a reset the first reading from zero. Use from before the week began
+  inside the week, and after a reset the first reading from zero only where the refill is
+  proven ([Plan Check v2](plan-check-v2.md#build-one-evidence-record)). Use from before the week began
   is not carried in, and a rise across a gap that crosses the boundary is left out, so the sum is
   a floor. The sum alone proves a tight week, never a run-out.
 - **Reaching a limit and losing access are two things.** A stop that continued on usage credits is
@@ -712,10 +718,11 @@ stopping you`.
 - **The weeks that held, and the weeks rule 4 calls watched, are chosen as the conclusion chooses
   them:** a Claude week still open takes a place once marked, and a possible mark in it withholds a
   claim even when it takes none. Each must be seven full days on the counted plan.
-- **Older readings enter no calculation:** no peak, sum, mark, rescue, coverage or eligibility,
+- **Older readings enter no peak, sum, mark, rescue, coverage or eligibility,**
   also in a week that spans the day Kvotar was installed. Imported past readings, and Kvotar's own
-  readings from before the account's first run, give only the
-  [early look](#the-first-weeks-and-thin-records).
+  readings from before the account's first run, join one timeline with the new points and are
+  classified claim by claim ([Plan Check v2](plan-check-v2.md#build-one-evidence-record)); today
+  they give the [early look](#the-first-weeks-and-thin-records) and dated facts only.
 - **Kvotar's own notifications are not evidence.** Whether one fired depends on switches, caps
   and pace rules ([notifications](notifications.md)).
 
@@ -877,22 +884,24 @@ stretch without fresh readings has an unknown length. A limit with no reset says
 - **The early look's count.** First a clean current reading: the latest run has the account's
   weekly limit, its hour is not disputed, the plan is identified and no change is open or
   contested, and the account is identified. Older readings are the account's own weekly limit,
-  taken before its first run and at most 42 days old: from `quota_series` the primary if 7 days
+  taken before its first run, as far back as the store reads them (13 weeks): from `quota_series` the primary if 7 days
   wide, else the secondary if 7 days wide (a Claude secondary with no width is the weekly limit; a
   Codex one is left out), and from `past_limit_readings` the account's own 7-day limit. A reading
   taken after its own window's known reset is dropped first; one with no reset is kept. The older
   readings and the new points, in time order, give run-outs by `LimitWeeks.Series.runOuts`; two
   whose known resets are within 60 seconds are one. A run-out belongs to the week of the normal
-  rules in which it began. A Claude week still open takes a place if the normal rules marked it or
-  an older reading shows it ran out; then the latest closed weeks, up to four. Two or more must
+  rules in which it began. The four weeks are the latest four completed ones; an open week takes no
+  place. A week counts where a new reading shows its run-out, or an older reading of the plan now
+  that has a window: a Claude reading with no reset is a dated fact only. Two or more must
   have run out, and at least one only by an older reading: new readings alone never give one.
 - **Whose rows.** Rows with this account's key count. Rows with no account count only when this
   account adopted them, they are from before the adoption time, and no other account key is known
   for the tool (in `known_accounts`, as a stored session's owner, or in the imports; the fixed
   `unidentified` key counts as another). Plan events with no account follow the same conditions.
-- **Whose plan.** Any plan word read for the account in the last 42 days that differs from the
-  word now leaves no early look at all, also when the weeks after it would count: Plus 23 days ago
-  and two full Pro weeks since give none. The words: `poll_snapshots` and `history_rollups` by their
+- **Whose plan, reading by reading.** An older reading is of the plan now when the last word
+  read at or before it names that plan, or none was read, and no word read after it names another:
+  Plus on day 37 and Pro on day 42 leave the readings after day 42 on Pro, and Plus alone before
+  them leaves them dated facts of the earlier plan. The words: `poll_snapshots` and `history_rollups` by their
   last poll, both sides of `plan_changed` events, and the plan word on imported Codex readings. Two
   words are the same when they are equal, case ignored, or when the plan table puts them on the
   same rows; so Codex's workspace words, which share one row, are one here, though the normal rules
@@ -902,7 +911,7 @@ stretch without fresh readings has an unknown length. A limit with no reset says
   run-out before it.
 - **When it ends:** at two watched weeks, at a match of rules 1 to 7, when the owner or plan
   becomes unclear, or when the older weeks leave the last four. Nothing is stored, and older rows
-  are read only by a full read, while the first run is under 42 days old, in the same transaction.
+  are read only by a full read, while the first run is under 91 days old, in the same transaction.
 
 ### The question about work
 
@@ -925,7 +934,10 @@ stretch without fresh readings has an unknown length. A limit with no reset says
 
 `Not now` sets one suggestion aside, for that tool, account and conclusion, and hides its popover
 line. It can be undone. It ends with a new stop, another conclusion, or after 30 days. It changes
-no answer, and a request stays reachable as a plain link.
+no answer, and a request stays reachable as a plain link. In Plan Check v2 it is offered only under a
+`Consider …` heading, as `Hide this suggestion` on the `What to do` title line, and the notice reads
+`Suggestion hidden.` with `Undo`; it is still stored as `Not now`
+([plan-check-v2](plan-check-v2.md), ruling 33 e).
 
 ### Who pays, and who can act
 
@@ -1057,6 +1069,12 @@ sends; Kvotar sends nothing.
 
 Built (step 4), as ruled on 2026-12-16 (ruling 5 replaced the return with a new limit window).
 
+**Overruled by [Plan Check v2](plan-check-v2.md#implementation-status) (ruling 29 c).** The
+recommendation is now part of the popover's plan row for every account, a Keep too, with no close
+mark: the *Where*, *When*, *Look*, close-mark and *It returns* rules below are replaced there. The
+24-hour settling rule, `Not now`, the expired result, the not-drawn cases and the reads with the
+window closed still hold as written.
+
 - **Where.** Under the recommendation's place and above `Usage breakdown`
   ([popover](popover.md#section-order)), also when there is no recommendation, on the tab of the
   tool it is about and only in the content phase. The app window shares it.
@@ -1137,9 +1155,15 @@ names its pages and the day.
   It is kept, not deleted, so away and back to the same tier it applies again.
 - **`larger_limits`** holds exact pairs only: Pro → Max for the 5-hour and weekly limits, Pro →
   Ultra weekly, Pro 100 → Pro 200 and Pro 200 → Pro 500 weekly. OpenAI compares Plus with Pro only
-  as a family, so that pair is out.
-- **`saved_resets`** names the plans one saved reset renews several limits for: Plus, 5-hour and
-  weekly. OpenAI also states it for Business Standard, but `team` does not say its seat type.
+  as a family, so that pair is out. They state order only; how much larger is `plan_ratios`, one
+  per directed pair and limit, stated or derived, with its source
+  ([Plan Check v2](plan-check-v2.md#implementation-status)).
+- **`saved_resets`** names, per plan, the limits one saved reset restores to 100 %: Go monthly;
+  Plus 5-hour and weekly; Pro 100, Pro 200, Pro 500 and Business Premium weekly. A proven saved
+  reset on a listed limit is a refill from zero; where several limits fell, all must be listed.
+  OpenAI also states it for Business Standard, but `team` does not say its seat type. Go's
+  monthly limit is not counted as a proven refill until its meter is known
+  ([Plan Check v2](plan-check-v2.md#implementation-status)).
 - **With no file,** one log line and no table: the provider's own plan word, no prices.
   (`ShippedPlanTableTests`, `PlanTableTests`)
 
@@ -1233,7 +1257,7 @@ Everything on this page that is not marked built is a gap until the branch merge
 | Two logins in one organization | The Claude desktop app's file names the organization only, so its readings cannot be told apart by login | Accepted: they are kept under the live account. Revisit if the file is found to name the login |
 | Two Claude app readings at 100 % over a week apart, with none between | They count as one run-out | Accepted: it only withholds an early look |
 | A Claude week that filled while no 5-hour window was running | It may be missing from the older rows | Accepted: it only withholds an early look |
-| Sources that trade plan names | Two names read in turn in the last 42 days leave no early look | Accepted |
+| Sources that trade plan names | A reading with another name read after it is a dated fact only | Accepted |
 | A plan change inside one name | Older data can't show one, such as Max to Ultra, and the Claude app's readings carry no plan | Accepted: the note under `Why this conclusion?` says older readings don't show every plan change |
 | Max and Ultra can't be told apart | Their fields match both rows; one `rate_limit_tier` value is confirmed, for Max | With that tier the account is Max, at its list price, and Ultra is offered at the difference. Any other tier, or none, stays Max or Ultra: neither is the account's own price, and Ultra is offered only if on Max, unpriced. If the tier stops being sent and the person then moves to Ultra, the name stays Max until a tier is read |
 | A reset in the last minute before the deadline | An early reset needs its first reading more than 60 seconds before the old deadline, the tolerance resets share; a real one with 30 seconds left reads as the window ending on time | Accepted: the margin errs towards no rescue |

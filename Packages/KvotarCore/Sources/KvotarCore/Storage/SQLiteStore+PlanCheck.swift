@@ -65,15 +65,17 @@ extension SQLiteStore {
         /// Unix seconds: the account's first run ever, which the runs read may start well after.
         public let firstOwnReading: Int?
         /// The older readings and plan words for the early look: read only when asked, and only
-        /// while the first run is under 42 days old.
+        /// while the first run is under 91 days old.
         public let older: EarlyLook.Older?
+        /// Codex: the account's weekly windows from Kvotar's record and OpenAI's saved reports.
+        public var windows: [LimitWeeks.WindowSource] = []
     }
 
     /// A failed read throws: an empty record would read as a quiet account.
     public func readPlanCheckRecord(tool: Tool, account: AccountKey, since: Date,
                                     olderAsOf: Date? = nil) throws -> PlanCheckRecord {
         let start = Int(since.timeIntervalSince1970)
-        let (runs, text, first, older) = try withPool { pool in
+        let (runs, text, first, older, windows) = try withPool { pool in
             try pool.read { db in
                 let runs = try Self.stopRecordRuns(db, tool: tool, account: account.rawValue,
                                                    start: start)
@@ -85,7 +87,9 @@ extension SQLiteStore {
                     try Self.olderEvidence(db, tool: tool, account: account, firstRun: first,
                                            asOf: Int($0.timeIntervalSince1970))
                 }
-                return (runs, text, first, older)
+                let windows = tool == .codex
+                    ? try Self.codexWindowSources(db, account: account) : []
+                return (runs, text, first, older, windows)
             }
         }
         var state: PlanCheckState?
@@ -94,18 +98,44 @@ extension SQLiteStore {
             if state == nil { Logger.warning("Plan check state unreadable", component: .sqliteStore) }
         }
         return .init(runs: runs, state: state, stateText: text, firstOwnReading: first,
-                     older: older)
+                     older: older, windows: windows)
     }
 
-    /// The older evidence (docs/spec/stops-and-plan-check.md, "The early look"): this account's
-    /// own weekly limit from before its first run, at most 42 days old, and every plan word read
-    /// for it in those 42 days. Rows with no account count only where this account adopted them,
+    /// Codex's weekly windows as Kvotar recorded them and OpenAI reported them, for the plan
+    /// check's weeks (docs/spec/plan-check-v2.md, "Weeks"): the same sources the popover's
+    /// `This week` and `Last week` read. A report with no start names no window here.
+    static func codexWindowSources(_ db: Database, account: AccountKey) throws -> [LimitWeeks.WindowSource] {
+        guard !account.isUnidentified else { return [] }
+        let seconds = { (d: Date) in Int(d.timeIntervalSince1970) }
+        let records = try Self.weeklyWindowRecords(db, tool: .codex, account: account).map { r in
+            // The popover's bounds: the record's start and, where it was replaced, its observed end.
+            LimitWeeks.WindowSource(start: seconds(r.start),
+                                    scheduledEnd: seconds(r.scheduledResetAt),
+                                    end: r.observedEndAt.map(seconds), width: r.windowSeconds,
+                                    recorded: true, earliest: seconds(r.earliestResetAt))
+        }
+        let reports = try Self.reports(db, account: account, faultable: false).compactMap { report -> LimitWeeks.WindowSource? in
+            guard let start = report.startsAt.map(seconds) else { return nil }
+            let width = report.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds
+            let scheduled = start + width
+            let end = report.endsAt.map(seconds).flatMap { $0 < scheduled ? $0 : nil }
+            return LimitWeeks.WindowSource(start: start, scheduledEnd: scheduled, end: end, width: width)
+        }
+        return records + reports
+    }
+
+    /// The older evidence (docs/spec/plan-check-v2.md, "Older records"): this account's own limits
+    /// from before its first run, at most 91 days old, and every plan word read for it in those
+    /// 91 days. Each limit as the runs place it: by its width (a Claude secondary with none is the
+    /// weekly limit), a model by its key. Claude's hourly maxima are dated highs of the hour,
+    /// without the last poll's time or reset, and only where no exact reading of that hour
+    /// already shows as much; a Codex hour carries no widths and is left out. Rows with no account count only where this account adopted them,
     /// from before the adoption, and no other account of the tool is known: in `known_accounts`
     /// (the unidentified one included), as a stored session's owner, or in the imports. Nil when
-    /// there is no first run, or it is 42 days old or more.
+    /// there is no first run, or it is 91 days old or more.
     static func olderEvidence(_ db: Database, tool: Tool, account: AccountKey, firstRun: Int?,
                               asOf: Int) throws -> EarlyLook.Older? {
-        let back = PlanCheckRules.earlyLookBackDays * 86_400
+        let back = PlanCheckRules.historicalDays * 86_400
         guard let firstRun, asOf - firstRun < back else { return nil }
         let from = asOf - back
         let t = tool.rawValue
@@ -134,40 +164,98 @@ extension SQLiteStore {
 
         var readings: [EarlyLook.Older.Reading] = []
         let week = PlanCheckRules.weekSeconds
-        // The weekly limit: a primary 7 days wide, else a secondary 7 days wide; Claude's
-        // secondary comes with no width and is the weekly limit. A Codex window with no width is
-        // left out. Its own reset decides, never the 5-hour one. Picked in the query, read by
-        // position: thousands of rows can lie in the 42 days.
-        let claudeSecondary = tool == .claude ? 1 : 0
+        let five = 18_000
+        // Read by position: thousands of rows can lie in the 91 days.
         let rows = try Row.fetchCursor(db, sql: """
-            SELECT polled_at, account_key IS NULL, used, reset FROM (
-                SELECT polled_at, account_key,
-                    CASE WHEN primary_window_seconds = ?1 THEN primary_used_pct
-                         WHEN secondary_window_seconds = ?1
-                              OR (secondary_window_seconds IS NULL AND ?2) THEN secondary_used_pct
-                    END AS used,
-                    CASE WHEN primary_window_seconds = ?1 THEN primary_resets_at
-                         ELSE secondary_resets_at END AS reset
-                FROM quota_series
-                WHERE tool = ?3 AND polled_at >= ?4 AND polled_at < ?5
-                  AND (account_key = ?6 OR (account_key IS NULL AND polled_at < ?7)))
-            WHERE used IS NOT NULL
-            """, arguments: [week, claudeSecondary, t, from, firstRun, key, before])
+            SELECT polled_at, account_key IS NULL, primary_used_pct, primary_resets_at,
+                   primary_window_seconds, secondary_used_pct, secondary_resets_at,
+                   secondary_window_seconds
+            FROM quota_series
+            WHERE tool = ? AND polled_at >= ? AND polled_at < ?
+              AND (account_key = ? OR (account_key IS NULL AND polled_at < ?))
+            """, arguments: [t, from, firstRun, key, before])
         while let row = try rows.next() {
-            readings.append(.init(at: row[0], percent: row[2], reset: row[3], source: .kvotar,
-                                  noAccount: row[1]))
+            let at: Int = row[0]
+            let noAccount: Bool = row[1]
+            func read(used: Int, reset: Int, width: Int, secondary: Bool) {
+                guard let percent: Double = row[used] else { return }
+                let seconds: Int? = row[width]
+                // A Codex window with no width is left out; Claude's secondary is the weekly one.
+                let limit: PlanCheckLimit
+                if seconds == week || (seconds == nil && secondary && tool == .claude) {
+                    limit = .accountWeekly
+                } else if seconds == five {
+                    limit = .accountFiveHour
+                } else { return }
+                readings.append(.init(at: at, percent: percent, reset: row[reset], source: .kvotar,
+                                      noAccount: noAccount, limit: limit))
+            }
+            read(used: 2, reset: 3, width: 4, secondary: false)
+            read(used: 5, reset: 6, width: 7, secondary: true)
+        }
+        // The models' own limits, keyed as the runs key them.
+        let models = try Row.fetchCursor(db, sql: """
+            SELECT polled_at, account_key IS NULL, limit_key, window_slot, used_pct, resets_at,
+                   window_seconds
+            FROM model_limit_series
+            WHERE tool = ? AND polled_at >= ? AND polled_at < ? AND used_pct IS NOT NULL
+              AND (account_key = ? OR (account_key IS NULL AND polled_at < ?))
+            """, arguments: [t, from, firstRun, key, before])
+        while let row = try models.next() {
+            let seconds: Int? = row[6]
+            let slot: String = row[3]
+            guard seconds != nil || (slot == "secondary" && tool == .claude) else { continue }
+            readings.append(.init(at: row[0], percent: row[4], reset: row[5], source: .kvotar,
+                                  noAccount: row[1],
+                                  limit: PlanCheckLimit(slot: slot, model: row[2], seconds: seconds)))
         }
         for row in try Row.fetchAll(db, sql: """
-            SELECT read_at, source, used_pct, resets_at FROM past_limit_readings
-            WHERE tool = ? AND account_key = ? AND limit_key = ? AND window_seconds = ?
-              AND read_at >= ? AND read_at < ?
-            """, arguments: [t, key, PastLimitReading.accountLimit, week, from, firstRun]) {
+            SELECT read_at, source, used_pct, resets_at, limit_key, slot, window_seconds
+            FROM past_limit_readings
+            WHERE tool = ? AND account_key = ? AND read_at >= ? AND read_at < ?
+            """, arguments: [t, key, from, firstRun]) {
             guard let source = EarlyLook.Source(rawValue: row["source"]), source != .kvotar else { continue }
+            let limitKey: String = row["limit_key"]
+            let slot: String = row["slot"]
+            let seconds: Int? = row["window_seconds"]
+            let limit: PlanCheckLimit
+            if limitKey == PastLimitReading.accountLimit {
+                guard seconds == week || seconds == five else { continue }
+                limit = seconds == week ? .accountWeekly : .accountFiveHour
+            } else {
+                guard seconds != nil || (slot == "secondary" && tool == .claude) else { continue }
+                limit = PlanCheckLimit(slot: slot, model: limitKey, seconds: seconds)
+            }
             readings.append(.init(at: row["read_at"], percent: row["used_pct"], reset: row["resets_at"],
-                                  source: source))
+                                  source: source, limit: limit))
+        }
+        if tool == .claude {
+            // The hour's highest, where no exact reading of the hour shows as much: the weekly
+            // limit's alone, the only one with hours' highest.
+            var exactTop: [PlanCheckLimit: [Int: Double]] = [:]
+            var weeklyTop: [Int: Double] = [:]
+            for r in readings where r.limit == .accountWeekly {
+                let hour = r.at - r.at % 3_600
+                weeklyTop[hour] = max(weeklyTop[hour] ?? -1, r.percent)
+            }
+            exactTop[.accountWeekly] = weeklyTop
+            for row in try Row.fetchAll(db, sql: """
+                SELECT hour_start, account_key IS NULL, primary_used_pct_max, secondary_used_pct_max
+                FROM history_rollups
+                WHERE tool = ? AND hour_start >= ? AND hour_start < ?
+                  AND (account_key = ? OR (account_key IS NULL AND hour_start < ?))
+                """, arguments: [t, from - from % 3_600, firstRun, key, before]) {
+                let hour: Int = row[0]
+                guard hour >= from else { continue }
+                for (column, limit) in [(3, PlanCheckLimit.accountWeekly)] {
+                    guard let top: Double = row[column], top > (exactTop[limit]?[hour] ?? -1) else { continue }
+                    readings.append(.init(at: hour, percent: top, reset: nil, source: .kvotar,
+                                          noAccount: row[1], limit: limit, hourly: true))
+                }
+            }
         }
 
-        // Every plan word read for the account in the 42 days.
+        // Every plan word read for the account in the 91 days.
         var words: [EarlyLook.Older.Word] = []
         func collect(_ sql: String, _ arguments: StatementArguments) throws {
             for row in try Row.fetchAll(db, sql: sql, arguments: arguments) {

@@ -49,8 +49,17 @@ final class PlanCheckLoadingTests: XCTestCase {
             let reader = PlanCheckReader(store: store, table: table)
             let loaded = try await PlanCheckLoading.panel(reader: reader, store: store, table: table,
                                                           tool: .codex, account: account)
-            guard case .panel(let panel) = loaded else { return XCTFail("\(word): \(loaded)") }
+            guard case .panels(let panel, let byPayer, let variants) = loaded else { return XCTFail("\(word): \(loaded)") }
             XCTAssertEqual(panel.identity.title, "Codex · \(name)", word)
+            // Ruling 26 d: each payer a click could choose, worked out from the same read and
+            // drawn as told; nothing saved.
+            for payer in [PlanTable.Payer.developer, .company] {
+                XCTAssertEqual(byPayer[payer]?.identity.payerChoice.chosen, payer, word)
+                XCTAssertNil(byPayer[payer]?.identity.payerChoice.assumed, word)
+                XCTAssertEqual(byPayer[payer]?.identity.title, panel.identity.title, word)
+            }
+            let state = try await store.readSetting(key: SQLiteStore.planCheckKey(tool: .codex, account: account))
+            XCTAssertNil(state.flatMap { try? PlanCheckState.decoded($0) }?.payer, "\(word): nothing saved")
         }
     }
 
@@ -73,6 +82,6 @@ final class PlanCheckLoadingTests: XCTestCase {
             rateLimitReached: false, planType: "plus", accountKey: account), now: now.addingTimeInterval(-60))
         let after = try await PlanCheckLoading.panel(reader: reader, store: store, table: reader.table,
                                                      tool: .codex, account: account)
-        guard case .panel = after else { return XCTFail("\(after)") }
+        guard case .panels = after else { return XCTFail("\(after)") }
     }
 }

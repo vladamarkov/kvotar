@@ -5,6 +5,11 @@ import Foundation
 /// is the whole change. The window fold keeps its own tolerance: `watchedResetSeconds` is the plan
 /// check's alone.
 public enum PlanCheckRules {
+    /// Fixed completed slots. An open provider week is shown separately.
+    public static let assessmentWeeks = 8
+    public static let comparisonWeeks = 12
+    /// Include the open period when reading the twelve completed periods.
+    public static let historicalDays = (comparisonWeeks + 1) * 7
     /// Rules 3 and 5: run out in 2 of the last 4 weeks.
     public static let recentWeeks = 4
     public static let recurringWeeks = 2
@@ -16,6 +21,8 @@ public enum PlanCheckRules {
     /// Room to spare: eight weeks in a row under 25 %.
     public static let roomWeeks = 8
     public static let roomPercent = 25.0
+    /// Minimum spare capacity in every applicable target meter, before display rounding.
+    public static let requiredSparePercent = 20
     /// Tight: 90 % used with more than a day to go, or a sum above 100 %.
     public static let tightPercent = 90.0
     public static let fullPercent = 100.0
@@ -50,10 +57,6 @@ public enum PlanCheckRules {
     /// How far back the reader goes: two months in a row, the later one last month, and any block
     /// under way before it.
     public static let lookBackDays = 93
-    /// The early look reads older readings this far back: four weeks, a Claude week still open,
-    /// and one week more, so a meter already full is not taken for a new run-out. The 2 and the 4
-    /// are rule 3's.
-    public static let earlyLookBackDays = 42
     /// A week.
     public static let weekSeconds = 7 * 86_400
 }

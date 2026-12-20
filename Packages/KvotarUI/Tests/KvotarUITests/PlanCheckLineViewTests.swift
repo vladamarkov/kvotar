@@ -4,8 +4,9 @@ import AppKit
 import KvotarCore
 @testable import KvotarUI
 
-/// The Plan check's popover line and footer link (docs/spec/stops-and-plan-check.md, "The popover
-/// line"): its words, its place in the drawn popover, and when it is not drawn. The popover is
+/// The Plan check's recommendation in the popover's plan row and the footer (docs/spec/
+/// plan-check-v2.md, "The popover row"; ruling 29 c): its words, its place in the drawn popover,
+/// and when it is not drawn. The popover is
 /// drawn offscreen through `NSHostingView` and read back through its accessibility elements.
 @MainActor
 final class PlanCheckLineViewTests: XCTestCase {
@@ -21,25 +22,47 @@ final class PlanCheckLineViewTests: XCTestCase {
 
     // MARK: Words
 
-    /// The heading without its full stop, and ` ›`; during a block `Review access options ›`.
-    /// Spoken without the arrow. No line without a suggestion, under an early look, or set aside.
+    /// The recommendation (ruling 28 a), a Keep too (ruling 29 c), with no icon; during a block
+    /// `Review access options` with the warning triangle (ruling 34). Set aside, the row
+    /// shows the plan alone.
     func testTheWords() throws {
         let table = try PlanCheckTestTable.load()
         func line(_ name: String) throws -> PlanCheckPanel.Line? {
             try XCTUnwrap(PlanCheckFixtures.fixture(name, table: table), name).panel.line
         }
         XCTAssertEqual(try line("five-hour-you-pay"),
-                       .init(text: "Your 5-hour limit keeps running out ›", spoken: "Your 5-hour limit keeps running out"))
-        XCTAssertEqual(try line("monthly-company")?.text, "Your monthly limit keeps running out ›")
-        XCTAssertEqual(try line("model")?.text, "Your Fable weekly limit keeps running out ›")
+                       .init(text: "Keep Plus for now", spoken: "Keep Plus for now"))
+        XCTAssertEqual(try line("monthly-company")?.text, "Keep your plan for now")
+        XCTAssertEqual(try line("model")?.text, "Keep Plus for now")
         for blocked in ["weekly-company-blocked", "blocked-now", "blocked-credit-limit"] {
-            XCTAssertEqual(try line(blocked), .init(text: "Review access options ›", spoken: "Review access options"),
-                           blocked)
+            XCTAssertEqual(try line(blocked), .init(text: "Review access options", spoken: "Review access options",
+                                                    icon: .blocked), blocked)
         }
-        for none in ["too-early", "fits", "one-long", "no-pattern", "set-aside",
-                     "early-look", "early-look-claude", "early-look-blocked", "early-look-why"] {
-            XCTAssertNil(try line(none), none)
+        XCTAssertEqual(try line("fits"), .init(text: "Keep Plus", spoken: "Keep Plus"))
+        for name in ["too-early", "one-long", "no-pattern"] {
+            XCTAssertEqual(try line(name)?.text, "Keep Plus for now", name)
         }
+        XCTAssertEqual(try line("early-look-claude")?.text, "Keep Pro for now")
+        XCTAssertNil(try line("set-aside"), "set aside: the plan alone")
+    }
+
+    /// An active `Not now` hides the row's recommendation under every answer, Never included;
+    /// Undo brings it back, Never's own recommendation alone.
+    func testNotNowHidesTheRowUnderEveryAnswer() throws {
+        let table = try PlanCheckTestTable.load()
+        let set = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table))
+        XCTAssertNotNil(set.result.state.heldNotNow)
+        for answer in WorkAnswer.allCases {
+            let f = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table, choices: [.answer(answer)]))
+            XCTAssertNotNil(f.result.state.heldNotNow, "\(answer): still set aside")
+            XCTAssertNil(f.panel.line, "\(answer): the plan alone")
+        }
+        let undone = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table,
+                                                             choices: [.answer(.never), .undoNotNow]))
+        let never = try XCTUnwrap(PlanCheckFixtures.fixture("five-hour-you-pay", table: table,
+                                                            choices: [.answer(.never)]))
+        XCTAssertNotNil(undone.panel.line, "Undo brings it back")
+        XCTAssertEqual(undone.panel.line, never.panel.line, "Never's recommendation alone")
     }
 
     // MARK: The drawn popover
@@ -82,10 +105,8 @@ final class PlanCheckLineViewTests: XCTestCase {
         window.appearance = NSAppearance(named: .aqua)
         window.contentView = hosting
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         defer { window.contentView = nil }
-        let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let rep = try PlanCheckSnapshots.settled(hosting)
         let data = try XCTUnwrap(rep.bitmapData)
         return (0..<rep.pixelsHigh).map { Data(bytes: data + $0 * rep.bytesPerRow, count: rep.bytesPerRow) }
     }
@@ -109,8 +130,7 @@ final class PlanCheckLineViewTests: XCTestCase {
     }
 
     private var line: PlanCheckPopoverLine {
-        .init(tool: .claude, account: claudeKey, text: "Your 5-hour limit keeps running out ›",
-              spoken: "Your 5-hour limit keeps running out")
+        .init(tool: .claude, account: claudeKey, text: "Consider upgrading", spoken: "Consider upgrading")
     }
 
     private func without(recommendation state: ClaudeDisplayState, local: Bool = true) -> ClaudeDisplayState {
@@ -118,60 +138,106 @@ final class PlanCheckLineViewTests: XCTestCase {
                            otherLimits: state.otherLimits, localActivity: local ? state.localActivity : nil)
     }
 
-    /// Where the line went into `plain`: the first row that differs, provided every row from
-    /// there on reappears in `lined` moved down by the line's height. Heights are fractional, so
-    /// a row may land one row either side. Nil when the drawings differ in any other way.
-    private func insertion(_ plain: [Data], _ lined: [Data]) -> Int? {
-        let height = lined.count - plain.count
-        guard height > 0 else { return nil }
-        let top = firstDifference(plain, lined)
-        let moved = (top..<plain.count).filter { y in
-            (-1...1).contains { d in
-                let i = y + height + d
-                return i >= 0 && i < lined.count && same(plain[y], lined[i])
+    /// Where the plan row is, in points from the top of the drawn view: the first and last height
+    /// at which a click at `x` opens Plan Check (the row is the only thing that does), and the
+    /// view's own height.
+    private func rowSpan(vm: AppViewModel, x: CGFloat = 60,
+                         _ make: (@escaping () -> Void) -> some View) throws -> (top: CGFloat, bottom: CGFloat, height: CGFloat) {
+        var opened = 0
+        let hosting = NSHostingView(rootView: AnyView(make({ opened += 1 })
+            .environmentObject(vm).frame(width: PopoverView.width).fixedSize(horizontal: false, vertical: true)))
+        hosting.frame = NSRect(x: 0, y: 0, width: PopoverView.width, height: 10)
+        let points = max(1, hosting.fittingSize.height)
+        hosting.frame.size.height = points
+        let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        _ = NSApplication.shared
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        var hits: [CGFloat] = []
+        for top in stride(from: CGFloat(1), through: points - 1, by: 2) {
+            let before = opened
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: points - top), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
             }
+            if opened > before { hits.append(top) }
         }
-        return Double(moved.count) >= Double(plain.count - top) * 0.98 ? top : nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        let first = try XCTUnwrap(hits.first, "no plan row")
+        let last = try XCTUnwrap(hits.last)
+        XCTAssertEqual(CGFloat(hits.count), (last - first) / 2 + 1, "one unbroken row")
+        return (first, last, points)
     }
 
-    /// Drawn with and without the line, the line is a band put in whole: below the recommendation,
-    /// with the whole usage breakdown after it. With no recommendation, the same.
-    func testItsPlace() throws {
+    /// Ruling 37: the plan row sits below the limits and above `Forecast details` / `Reading
+    /// details`, inside the overview, with advice and without, with a recommendation section or
+    /// without one. With the limits left out it moves up by their height and still sits above the
+    /// details; while the tab loads or idles there is nothing above it, and it is first.
+    func testItsPlaceIsBelowTheLimits() throws {
         let vm = AppViewModel()
         let full = claudeState(recommendation: true)
-        XCTAssertNotNil(full.recommendation)
-        let bare = without(recommendation: full)
-        func noUsage(_ state: ClaudeDisplayState) -> ClaudeDisplayState {
-            ClaudeDisplayState(dot: state.dot, phase: state.phase, header: state.header,
-                               recommendation: state.recommendation,
-                               recommendationSeverity: state.recommendationSeverity,
-                               otherLimits: state.otherLimits)
-        }
-        // A section's own spacing, in rows, which the measures below may count on either side.
-        let spacing = 24
-
-        for (name, state) in [("with a recommendation", full), ("without one", bare)] {
-            let plain = try rows(claude(state, line: nil), vm: vm)
-            let lined = try rows(claude(state, line: line), vm: vm)
-            let at = try XCTUnwrap(insertion(plain, lined), "\(name): the line is one band put in")
-            let usageHeight = plain.count - (try rows(claude(noUsage(state), line: nil), vm: vm)).count
-            XCTAssertGreaterThan(usageHeight, 100, name)
-            XCTAssertLessThanOrEqual(at, plain.count - usageHeight + spacing, "\(name): above the usage breakdown")
-            if state.recommendation != nil {
-                let noRec = try rows(claude(bare, line: nil), vm: vm)
-                let recStart = firstDifference(noRec, plain)
-                let recHeight = plain.count - noRec.count
-                XCTAssertGreaterThan(recHeight, 100)
-                XCTAssertGreaterThanOrEqual(at, recStart + recHeight - spacing, "below the whole recommendation")
-            } else {
-                let rec = try rows(claude(full, line: nil), vm: vm)
-                XCTAssertLessThanOrEqual(abs(at - firstDifference(plain, rec)), spacing,
-                                         "where a recommendation would start")
+        XCTAssertFalse(full.otherLimits?.isEmpty ?? true, "the fixture has limit rows")
+        for advice in [line, nil] as [PlanCheckPopoverLine?] {
+            for state in [full, without(recommendation: full)] {
+                let name = "advice \(advice != nil), recommendation \(state.recommendation != nil)"
+                let limited = try rowSpan(vm: vm) { ClaudePopoverContent(state: state, planCheckLine: advice, onOpenPlanCheck: $0) }
+                let bare = try rowSpan(vm: vm) {
+                    ClaudePopoverContent(state: ClaudeDisplayState(dot: state.dot, phase: .content, header: state.header,
+                                                                   recommendation: state.recommendation,
+                                                                   localActivity: state.localActivity),
+                                         planCheckLine: advice, onOpenPlanCheck: $0)
+                }
+                let limitsHeight = limited.height - bare.height
+                XCTAssertGreaterThan(limitsHeight, 20, name)
+                XCTAssertEqual(limited.top - bare.top, limitsHeight, accuracy: 3, "\(name): right under the limits")
+                XCTAssertGreaterThan(bare.top, 90, "\(name): under the hero and its lines")
+                // The header alone: the same distance down to its end, where the details are.
+                let header = ClaudeDisplayState(dot: state.dot, phase: .content, header: state.header,
+                                                otherLimits: state.otherLimits)
+                let alone = try rowSpan(vm: vm) { ClaudePopoverContent(state: header, planCheckLine: advice, onOpenPlanCheck: $0) }
+                XCTAssertEqual(alone.top, limited.top, accuracy: 1, name)
+                XCTAssertGreaterThan(alone.height - alone.bottom, 24, "\(name): the details row under it")
+                XCTAssertLessThan(alone.height - alone.bottom, 50, "\(name): only the details row under it")
             }
         }
+        for phase in [PopoverPhase.loading, .idle] {
+            for (tool, span) in [("Claude", try rowSpan(vm: vm) {
+                                    ClaudePopoverContent(state: ClaudeDisplayState(dot: .grey, phase: phase),
+                                                         planCheckLine: line, onOpenPlanCheck: $0) }),
+                                 ("Codex", try rowSpan(vm: vm) {
+                                    CodexPopoverContent(state: CodexDisplayState(dot: .grey, phase: phase),
+                                                        planCheckLine: line, onOpenPlanCheck: $0) })] {
+                XCTAssertLessThan(span.top, 8, "\(tool) \(phase): first")
+            }
+        }
+        // Without the plan row (previews and pictures) it is not drawn.
+        XCTAssertEqual(try rows(ClaudePopoverContent(state: full), vm: vm),
+                       try rows(ClaudePopoverContent(state: full, planCheckLine: line), vm: vm))
     }
 
-    /// Codex's tab puts it in the same place: one band, above the usage breakdown.
+    /// Ruling 37: with advice the plan is a badge on the quota title's line; without advice that
+    /// line names no plan (the row does). The drawings differ first on the title line.
+    func testThePlanBadgeBesideTheTitle() throws {
+        let vm = AppViewModel()
+        let state = without(recommendation: claudeState(recommendation: false), local: false)
+        let keep = PlanCheckPopoverLine(tool: .claude, account: claudeKey, text: "Keep Pro", spoken: "Keep Pro")
+        let quiet = try rows(ClaudePopoverContent(state: state, onOpenPlanCheck: {}), vm: vm)
+        let badged = try rows(ClaudePopoverContent(state: state, planCheckLine: keep, onOpenPlanCheck: {}), vm: vm)
+        let preview = try rows(ClaudePopoverContent(state: state), vm: vm)
+        let scale = CGFloat(quiet.count) / NSHostingView(rootView: AnyView(ClaudePopoverContent(state: state, onOpenPlanCheck: {})
+            .environmentObject(vm).frame(width: PopoverView.width).fixedSize(horizontal: false, vertical: true))).fittingSize.height
+        XCTAssertLessThan(CGFloat(firstDifference(quiet, badged)) / scale, 34, "the badge on the title line")
+        XCTAssertLessThan(CGFloat(firstDifference(preview, quiet)) / scale, 34, "no plan beside the title without advice")
+    }
+
+    /// Codex's tab puts it in the same place: below its limits, above the details.
     func testItsPlaceOnCodex() throws {
         let vm = AppViewModel()
         let snapshot = QuotaSnapshot(
@@ -183,29 +249,35 @@ final class PlanCheckLineViewTests: XCTestCase {
                                 isEstimate: false, pollCount: 10)
         let base = DisplayFormatter.codex(state: .healthy, snapshot: snapshot, forecast: forecast,
                                           pollAsOf: now.addingTimeInterval(-35), now: now)
-        let state = CodexDisplayState(dot: base.dot, phase: .content, header: base.header,
-                                      windowGrain: base.windowGrain, otherLimits: base.otherLimits,
-                                      localActivity: Stub.local(tool: .codex, tokens: "1.2M", sessions: "4 threads"))
-        let codexLine = PlanCheckPopoverLine(tool: .codex, account: codexKey, text: "Your weekly limit keeps running out ›",
-                                             spoken: "Your weekly limit keeps running out")
-        let plain = try rows(CodexPopoverContent(state: state), vm: vm)
-        let lined = try rows(CodexPopoverContent(state: state, planCheckLine: codexLine), vm: vm)
-        let noUsage = try rows(CodexPopoverContent(state: CodexDisplayState(
-            dot: base.dot, phase: .content, header: base.header, windowGrain: base.windowGrain,
-            otherLimits: base.otherLimits)), vm: vm)
-        let at = try XCTUnwrap(insertion(plain, lined))
-        XCTAssertLessThanOrEqual(at, noUsage.count + 24, "above the usage breakdown")
+        XCTAssertFalse(base.otherLimits?.isEmpty ?? true, "the fixture has limit rows")
+        let codexLine = PlanCheckPopoverLine(tool: .codex, account: codexKey, text: "Consider upgrading",
+                                             spoken: "Consider upgrading", reason: "Your weekly limit ran out in 2 of the last 4 weeks.")
+        for advice in [codexLine, nil] as [PlanCheckPopoverLine?] {
+            let limited = try rowSpan(vm: vm) {
+                CodexPopoverContent(state: CodexDisplayState(dot: base.dot, phase: .content, header: base.header,
+                                                             windowGrain: base.windowGrain, otherLimits: base.otherLimits),
+                                    planCheckLine: advice, onOpenPlanCheck: $0)
+            }
+            let bare = try rowSpan(vm: vm) {
+                CodexPopoverContent(state: CodexDisplayState(dot: base.dot, phase: .content, header: base.header,
+                                                             windowGrain: base.windowGrain),
+                                    planCheckLine: advice, onOpenPlanCheck: $0)
+            }
+            let limitsHeight = limited.height - bare.height
+            XCTAssertGreaterThan(limitsHeight, 20)
+            XCTAssertEqual(limited.top - bare.top, limitsHeight, accuracy: 3, "right under the limits")
+            XCTAssertGreaterThan(limited.height - limited.bottom, 24, "the details row under it")
+            XCTAssertLessThan(limited.height - limited.bottom, 50, "only the details row under it")
+        }
     }
 
-    /// Not while loading, idle or setting up: the drawing is the same with the line given.
-    /// Not for another account, nor under a forced menu-bar fixture.
+    /// Not for another account, nor under a forced menu-bar fixture; not in setup, which has no
+    /// plan row.
     func testWhenItIsNotDrawn() throws {
         let vm = AppViewModel()
-        for phase in [PopoverPhase.loading, .idle, .firstRun] {
-            let state = ClaudeDisplayState(dot: .grey, phase: phase)
-            XCTAssertEqual(try rows(claude(state, line: nil), vm: vm), try rows(claude(state, line: line), vm: vm),
-                           "\(phase)")
-        }
+        let setup = ClaudeDisplayState(dot: .grey, phase: .firstRun)
+        XCTAssertEqual(try rows(ClaudePopoverContent(state: setup, onOpenPlanCheck: {}), vm: vm),
+                       try rows(ClaudePopoverContent(state: setup, planCheckLine: line, onOpenPlanCheck: {}), vm: vm))
 
         var model = self.model()
         XCTAssertEqual(model.planCheckLine(.claude), line)
@@ -306,16 +378,15 @@ final class PlanCheckLineViewTests: XCTestCase {
         XCTAssertFalse(try endsWithFooter(welcome), "welcome")
     }
 
-    /// Each half of the footer is its own button: a click on the left opens History, on the right
-    /// the Plan check on the tab shown. In a popover too short for its content, both are still
-    /// there after scrolling to the end.
-    func testTheFooterHasBothActions() throws {
-        func clicks(_ x: CGFloat, maxHeight: CGFloat? = nil) throws -> (history: Int, plan: [Tool]) {
+    /// The footer is History alone (ruling 28 g): a click anywhere on it opens History, never
+    /// Plan Check.
+    func testTheFooterIsHistoryAlone() throws {
+        func clicks(_ x: CGFloat) throws -> (history: Int, plan: [Tool?]) {
             let vm = model()
             vm.activeTab = .codex
             vm.codexState = CodexDisplayState(dot: .grey, phase: .idle)
             var history = 0
-            var plan: [Tool] = []
+            var plan: [Tool?] = []
             vm.onOpenHistory = { _ in history += 1 }
             vm.onOpenPlanCheck = { plan.append($0) }
             let hosting = NSHostingView(rootView: PopoverFooterView().environmentObject(vm)
@@ -341,21 +412,112 @@ final class PlanCheckLineViewTests: XCTestCase {
             window.contentView = nil
             return (history, plan)
         }
-        let left = try clicks(40)
-        XCTAssertEqual(left.history, 1, "History")
-        XCTAssertEqual(left.plan, [])
-        let right = try clicks(PopoverView.width - 40)
-        XCTAssertEqual(right.history, 0)
-        XCTAssertEqual(right.plan, [.codex], "Plan check, on the tab shown")
+        for x in [40, PopoverView.width - 40] {
+            let c = try clicks(x)
+            XCTAssertEqual(c.history, 1, "History at \(x)")
+            XCTAssertEqual(c.plan, [], "no Plan Check in the footer")
+        }
+    }
+
+    /// The plan row's words: the tool and the plan the header names.
+    func testThePlanRowWords() {
+        XCTAssertEqual(PlanCheckDisplay.popoverRowTitle(.claude, plan: "Max"), "Claude · Max")
+        XCTAssertEqual(PlanCheckDisplay.popoverRowTitle(.codex, plan: "Pro 100"), "Codex · Pro 100")
+        XCTAssertEqual(PlanCheckDisplay.popoverRowTitle(.codex, plan: ""), "Codex")
+        XCTAssertEqual(PlanCheckDisplay.popoverRowTitle(.claude, plan: nil), "Claude")
+    }
+
+    /// Ruling 32: the whole plan row is the one way into Plan Check per tool. Across the advice,
+    /// the reason under it and `Plan Check ›`, every click in the row opens it once; card and quiet row.
+    func testTheWholeRowOpens() throws {
+        let vm = AppViewModel()
+        let state = without(recommendation: claudeState(recommendation: true))
+        let reasoned = PlanCheckPopoverLine(tool: .claude, account: claudeKey, text: "Consider upgrading",
+                                            spoken: "Consider upgrading",
+                                            reason: "Your weekly limit ran out in 2 of the last 4 weeks.")
+        for advice in [reasoned, nil] as [PlanCheckPopoverLine?] {
+            let span = try rowSpan(vm: vm) { ClaudePopoverContent(state: state, planCheckLine: advice, onOpenPlanCheck: $0) }
+            var opened = 0
+            let hosting = NSHostingView(rootView: AnyView(ClaudePopoverContent(state: state, planCheckLine: advice,
+                                                                               onOpenPlanCheck: { opened += 1 })
+                .environmentObject(vm).frame(width: PopoverView.width).fixedSize(horizontal: false, vertical: true)))
+            hosting.frame = NSRect(x: 0, y: 0, width: PopoverView.width, height: span.height)
+            let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = hosting
+            _ = NSApplication.shared
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil); window.contentView = nil }
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            var clicks = 0
+            for y in stride(from: span.top + 1, through: span.bottom - 1, by: 4) {
+                for x in stride(from: CGFloat(20), through: PopoverView.width - 20, by: 40) {
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let event = try XCTUnwrap(NSEvent.mouseEvent(
+                            with: type, location: NSPoint(x: x, y: span.height - y), modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                        window.sendEvent(event)
+                    }
+                    clicks += 1
+                }
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertGreaterThan(clicks, 10)
+            XCTAssertEqual(opened, clicks, "every click in the row opens Plan Check once, advice \(advice != nil)")
+        }
+    }
+
+    /// The plan row, below the limits, opens that tool's tab (ruling 31), on each tab.
+    func testThePlanRowButtonOpensThatToolsTab() throws {
+        func press(_ tab: Tool) throws -> [Tool?] {
+            let vm = model()
+            vm.codexState = CodexDisplayState(dot: vm.claudeState.dot, phase: .content, header: vm.claudeState.header)
+            vm.activeTab = tab
+            var plan: [Tool?] = []
+            vm.onOpenPlanCheck = { plan.append($0) }
+            let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
+            hosting.frame = NSRect(x: 0, y: 0, width: PopoverView.width, height: 700)
+            // Ordered in, so it takes clicks, but far off every screen.
+            let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = hosting
+            _ = NSApplication.shared
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil); window.contentView = nil }
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            // The plan row is below the limits; the whole row is the button. Clicks down the
+            // popover at `Plan Check ›` until one lands on it.
+            search: for top in stride(from: CGFloat(36), through: 660, by: 3) {
+                for x in [PopoverView.width - 50] {
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let event = try XCTUnwrap(NSEvent.mouseEvent(
+                            with: type, location: NSPoint(x: x, y: 700 - top), modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                        window.sendEvent(event)
+                    }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                    if !plan.isEmpty { break search }
+                }
+            }
+            return plan
+        }
+        XCTAssertEqual(try press(.claude), [.claude])
+        XCTAssertEqual(try press(.codex), [.codex])
     }
 
     /// In a popover too short for its content, the footer is at the end of the scroll: scrolled
-    /// there, `Plan check ›` is drawn and takes the click.
+    /// there, it is drawn and takes the click, and it opens History.
     func testTheFooterAfterScrolling() throws {
         let vm = model()
         vm.popoverMaxHeight = 300
-        var plan: [Tool] = []
+        var plan: [Tool?] = []
+        var history = 0
         vm.onOpenPlanCheck = { plan.append($0) }
+        vm.onOpenHistory = { _ in history += 1 }
         let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
         hosting.frame = NSRect(x: -20_000, y: -20_000, width: PopoverView.width, height: 300)
         let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -383,6 +545,28 @@ final class PlanCheckLineViewTests: XCTestCase {
             window.sendEvent(event)
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
-        XCTAssertEqual(plan, [.claude], "the last rows are the footer, and its right half is Plan check")
+        XCTAssertEqual(history, 1, "the last rows are the footer, and it is History")
+        XCTAssertEqual(plan, [])
+    }
+
+    /// The plan row is the way in while the tab loads or idles too; not before the tool
+    /// is found.
+    func testThePlanRowInLoadingAndIdle() throws {
+        let vm = AppViewModel()
+        let open = {}
+        for phase in [PopoverPhase.loading, .idle] {
+            let plainClaude = try rows(ClaudePopoverContent(state: ClaudeDisplayState(dot: .grey, phase: phase)), vm: vm)
+            let rowClaude = try rows(ClaudePopoverContent(state: ClaudeDisplayState(dot: .grey, phase: phase),
+                                                          onOpenPlanCheck: open), vm: vm)
+            XCTAssertGreaterThan(rowClaude.count, plainClaude.count, "Claude \(phase)")
+            let plainCodex = try rows(CodexPopoverContent(state: CodexDisplayState(dot: .grey, phase: phase)), vm: vm)
+            let rowCodex = try rows(CodexPopoverContent(state: CodexDisplayState(dot: .grey, phase: phase),
+                                                        onOpenPlanCheck: open), vm: vm)
+            XCTAssertGreaterThan(rowCodex.count, plainCodex.count, "Codex \(phase)")
+        }
+        let first = try rows(ClaudePopoverContent(state: ClaudeDisplayState(dot: .grey, phase: .firstRun)), vm: vm)
+        let firstRow = try rows(ClaudePopoverContent(state: ClaudeDisplayState(dot: .grey, phase: .firstRun),
+                                                     onOpenPlanCheck: open), vm: vm)
+        XCTAssertEqual(first.count, firstRow.count)
     }
 }

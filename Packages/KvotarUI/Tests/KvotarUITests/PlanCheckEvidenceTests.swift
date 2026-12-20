@@ -244,18 +244,7 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (result, p) = try panel(r)
         XCTAssertEqual(result.conclusion, .fiveHourKeepsRunningOut(days: 3))
         XCTAssertEqual(p.sentences.first, "It closed Claude on 3 of the last 30 days, for about 3h 3m in total.")
-        XCTAssertEqual(p.why.stops.first?.value, "limit spent · continued on usage credits")
-    }
-
-    func testBarsUseReadingsInsideTheWeek() throws {
-        let (_, p) = try panel(boundaryHistory(unread: false))
-        guard case .weeks(let bars, _)? = p.chart else { return XCTFail("rule 3 draws the weeks") }
-        XCTAssertEqual(bars.map(\.value), ["100% used", "100% used", "10% used", "24% used"],
-                       "the week before the reset keeps its own 10 %, not the 24 % read after it")
-        let (_, unread) = try panel(boundaryHistory(unread: true))
-        guard case .weeks(let empty, _)? = unread.chart else { return XCTFail("rule 3 draws the weeks") }
-        XCTAssertEqual(empty[2].value, "No readings")
-        XCTAssertNil(empty[2].percent, "no bar, never zero")
+        XCTAssertEqual(p.why.stops.first?.value, "limit spent · usage credits were available")
     }
 
     // MARK: Words of single rules
@@ -320,10 +309,29 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertEqual(note, "At your price, Go would not cost less.")
         XCTAssertEqual(label, "Compare plans")
         XCTAssertEqual(opens, .comparison)
-        // Nowhere else, though rules 8 to 10 and 12 to 16 have something to compare.
+        // Nowhere else, though rules 8 to 10 and 12 to 16 have something to compare. (A company
+        // account with nothing to ask has a plain link to a neutral request instead.)
         for f in PlanCheckFixtures.all(table: try PlanCheckTestTable.load()) {
-            if case .link = f.panel.advice { XCTFail("\(f.name) has a plain link") }
+            if case .link(_, _, .comparison) = f.panel.advice { XCTFail("\(f.name) has a plain link") }
+            if case .link(_, _, .request) = f.panel.advice {
+                XCTAssertEqual(f.panel.request?.neutral, true, f.name)
+            }
         }
+    }
+
+    /// Review c2-2, known gap: a price in another currency than the smaller plan's establishes no
+    /// order, so nothing says which costs less; the plain link stays.
+    func testAPriceInAnotherCurrencyClaimsNoOrder() throws {
+        let r = codex()
+        r.history()
+        let (result, p) = try panel(r, state: .init(enteredPrice: .init(amount: "8", currency: "EUR", rows: ["codex-plus"],
+                                                                        word: "plus", at: at - 600)))
+        XCTAssertEqual(result.action, .none(.pricesNotComparable))
+        guard case .link(let note, let label, let opens) = p.advice else { return XCTFail("\(p.advice)") }
+        XCTAssertEqual(note, "Your price is in another currency than Go’s, so Kvotar can’t say which costs less.")
+        XCTAssertFalse(note?.contains("not cost less") ?? true)
+        XCTAssertEqual(label, "Compare plans")
+        XCTAssertEqual(opens, .comparison)
     }
 
     func testAPriceBelongsToItsPlan() throws {
@@ -416,9 +424,10 @@ final class PlanCheckEvidenceTests: XCTestCase {
         XCTAssertFalse(all.contains("weekly limit’s scheduled reset"), all)
     }
 
-    /// The same block in a company request about the 5-hour limit: its reset line is the 5-hour
-    /// limit's, not the weekly's.
-    func testTheRequestNamesItsReset() throws {
+    /// The same block in a company request about the 5-hour limit: the request carries no reset
+    /// line (the week lines carry the dates, coordinator c10); the block box still names the
+    /// 5-hour limit's.
+    func testTheRequestCarriesNoReset() throws {
         let r = codex()
         r.history()
         for d in [50.0, 53, 56] { r.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
@@ -430,9 +439,10 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (result, p) = try panel(r, asOf: end + hour + 30 * minute, state: .init(payer: .init(.company, at: at)))
         guard case .fiveHourKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
         let readings = try XCTUnwrap(p.request?.facts.readings)
-        let resets = readings.filter { $0.contains("scheduled reset") }
-        XCTAssertEqual(resets.count, 1, readings.description)
-        XCTAssertTrue(resets.first?.hasPrefix("The 5-hour limit’s scheduled reset is") == true, readings.description)
+        XCTAssertFalse(readings.contains { $0.contains("scheduled reset") }, readings.description)
+        XCTAssertFalse(readings.isEmpty)
+        XCTAssertTrue(p.blockBox?.sentence.hasPrefix("The 5-hour limit’s scheduled reset is") == true,
+                      p.blockBox?.sentence ?? "no box")
     }
 
     /// A block now, with both limits full and the weekly's reset the later: the Wait row is there,
@@ -472,8 +482,10 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (result, p) = try panel(r, state: .init(payer: .init(.company, at: at)))
         guard case .fiveHourKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
         let readings = try XCTUnwrap(p.request?.facts.readings)
-        XCTAssertFalse(readings.contains { $0.contains("weekly limit read 100%") }, readings.description)
-        XCTAssertEqual(readings.filter { $0.hasSuffix(": the 5-hour limit read 100%.") }.count, 3, readings.description)
+        XCTAssertFalse(readings.contains { $0.contains("weekly") }, readings.description)
+        XCTAssertTrue(readings.allSatisfy { !$0.contains("reached 100%") || $0.contains("the 5-hour limit reached 100% on") },
+                      readings.description)
+        XCTAssertEqual(reachedDays(readings), 3, readings.description)
     }
 
     /// The weekly limit ran out in two weeks, each time with the 5-hour limit full too and its reset
@@ -492,17 +504,18 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (result, p) = try panel(r, state: .init(payer: .init(.company, at: at)))
         guard case .weeklyKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
         let readings = try XCTUnwrap(p.request?.facts.readings)
-        XCTAssertEqual(readings.filter { $0.hasSuffix(": the weekly limit read 100%.") }.count, 2, readings.description)
-        XCTAssertFalse(readings.contains { $0.contains("5-hour limit read 100%") }, readings.description)
+        XCTAssertEqual(readings.filter { $0.hasPrefix("Week to ") && $0.contains(": reached 100% on") }.count, 2,
+                       readings.description)
+        XCTAssertFalse(readings.contains { $0.contains("5-hour") }, readings.description)
     }
 
     /// A Team account whose weekly limit ran out in two weeks while work went on with credits.
-    private func runOutsOnCredits() -> F.Recorder {
+    private func runOutsOnCredits(weeks: [Int] = [1, 2]) -> F.Recorder {
         let r = claude()
         let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
                             currencyExponent: 2)
         r.history(plan: "team", organizationType: "claude_team", extra: on)
-        for k in [0, 2] {
+        for k in weeks {
             let d = F.deadline(week: k) + 4 * hour
             var t = d - 30 * minute
             while t < d {
@@ -514,13 +527,22 @@ final class PlanCheckEvidenceTests: XCTestCase {
         return r
     }
 
+    func testOneClosedHitAndOneOpenHitDoNotTriggerARecurringRequest() throws {
+        let (result, panel) = try panel(runOutsOnCredits(weeks: [0, 2]))
+        XCTAssertEqual(result.conclusion.rule, 16)
+        XCTAssertEqual(result.weeklyHistory.open?.observed, 100)
+        XCTAssertEqual(panel.request?.neutral, true, "no inferred need: only the neutral question")
+        XCTAssertEqual(panel.request?.facts.readings, [])
+    }
+
     /// Run-outs that closed nothing are still the cause: each is a line the request may carry.
     func testRunOutsOnCreditsAreReadings() throws {
         let (result, p) = try panel(runOutsOnCredits())
         guard case .weeklyKeepsRunningOut = result.conclusion else { return XCTFail("\(result.conclusion)") }
         let readings = try XCTUnwrap(p.request?.facts.readings)
         XCTAssertEqual(readings.count, 2, readings.description)
-        XCTAssertTrue(readings.allSatisfy { $0.hasSuffix(": the weekly limit read 100%.") }, readings.description)
+        XCTAssertTrue(readings.allSatisfy { $0.hasPrefix("Week to ") && $0.contains(": reached 100% on") && !$0.contains("access") },
+                      readings.description)
     }
 
     /// A 5-hour block now has nothing to do with a weekly request: its reset isn't carried.
@@ -712,10 +734,17 @@ final class PlanCheckEvidenceTests: XCTestCase {
     }
 
     /// Claude at 100 % from `from` to the reset at `d`, credits paying throughout when `on`.
-    private func full(_ r: F.Recorder, from: TimeInterval, to d: TimeInterval, extra: ExtraUsage?) {
+    /// With `spending`, each reading at 100 % shows a dollar more of credits than the one before.
+    private func full(_ r: F.Recorder, from: TimeInterval, to d: TimeInterval, extra: ExtraUsage?,
+                      spending: Bool = false) {
         var t = from
+        var extra = extra
         while t < d {
             r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), extra: extra, at: t), at: t)
+            if spending, let e = extra {
+                extra = ExtraUsage(isEnabled: true, monthlyLimit: e.monthlyLimit, usedCredits: (e.usedCredits ?? 0) + 1,
+                                   currency: e.currency, currencyExponent: 2)
+            }
             t += 4 * hour
         }
         r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(0, d + 7 * day), extra: extra, at: d + minute),
@@ -733,13 +762,70 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let r = claude()
         let d = F.deadline(week: 3)
         r.history(plan: "pro", extra: creditsOn, skip: { t in t >= 32 * self.day && t <= d })
-        full(r, from: 32 * day, to: d, extra: creditsOn)
+        full(r, from: 32 * day, to: d, extra: creditsOn, spending: true)
         for asOf in [60 * day, end] {
             let (result, p) = try panel(r, asOf: asOf)
             XCTAssertEqual(result.conclusion, .weeklyOnce(.ranOut), "day \(asOf / day)")
             XCTAssertEqual(p.sentences, ["It reached 100% on \(Fmt.monthDay(F.base + 32 * day)), and work went on with usage credits."],
                            "day \(asOf / day)")
         }
+    }
+
+    /// Ruling 29 d: the same week with credits on but their spending flat says they were
+    /// available, never that work went on with them: in the finding, the week's detail and the
+    /// stop's row alike; with spending rising, all three say work went on with them.
+    func testCreditsOnButNotSpentAreOnlyAvailable() throws {
+        let d = F.deadline(week: 3)
+        for spending in [false, true] {
+            let r = claude()
+            r.history(plan: "pro", extra: creditsOn, skip: { t in t >= 32 * self.day && t <= d })
+            full(r, from: 32 * day, to: d, extra: creditsOn, spending: spending)
+            // Read on day 60, while the stop is inside the 30 days and so has its row.
+            let (result, p) = try panel(r, asOf: 60 * day)
+            XCTAssertEqual(result.conclusion, .weeklyOnce(.ranOut))
+            let day32 = Fmt.monthDay(F.base + 32 * day)
+            let detail = try XCTUnwrap(p.limits.first { $0.name == "Weekly" }?.bars
+                .first { $0.detail?.lines.contains { $0.contains("It reached 100%") } == true }?.detail?.lines)
+            if spending {
+                XCTAssertEqual(p.sentences, ["It reached 100% on \(day32), and work went on with usage credits."])
+                XCTAssertTrue(detail.contains("Work went on with usage credits."), "\(detail)")
+                XCTAssertEqual(p.why.stops.first?.value, "limit spent · continued on usage credits")
+            } else {
+                XCTAssertEqual(p.sentences, ["It reached 100% on \(day32).", "Usage credits were available."])
+                XCTAssertTrue(detail.contains("Usage credits were available."), "\(detail)")
+                XCTAssertFalse(detail.contains("Work went on with usage credits."), "\(detail)")
+                XCTAssertEqual(p.why.stops.first?.value, "limit spent · usage credits were available")
+            }
+        }
+    }
+
+    /// The meter held at $10 through the stop, a minute before the reset included; the first
+    /// clear reading, ten hours after the reset, shows $14. The readings can't place that rise
+    /// inside the stop: the finding, the week's detail and the stop's row say credits were
+    /// available.
+    func testARiseFirstSeenAfterTheResetIsOnlyAvailable() throws {
+        let d = F.deadline(week: 3)
+        let r = claude()
+        let on = creditsOn
+        let later = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 14, currency: "USD", currencyExponent: 2)
+        r.history(plan: "pro", credits: { t in t > d ? later : on },
+                  skip: { t in t >= 32 * self.day && t <= d + 10 * self.hour })
+        var t = 32 * day
+        while t < d {
+            r.write(r.claude(five: L(5, t + 5 * hour), weekly: L(100, d), extra: creditsOn, at: t), at: t)
+            t += 4 * hour
+        }
+        r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(100, d), extra: creditsOn, at: d - minute), at: d - minute)
+        r.write(r.claude(five: L(5, d + 15 * hour), weekly: L(0, d + 7 * day), extra: later, at: d + 10 * hour),
+                at: d + 10 * hour)
+        let (result, p) = try panel(r, asOf: 60 * day)
+        XCTAssertEqual(result.conclusion, .weeklyOnce(.ranOut))
+        let day32 = Fmt.monthDay(F.base + 32 * day)
+        XCTAssertEqual(p.sentences, ["It reached 100% on \(day32).", "Usage credits were available."])
+        let detail = try XCTUnwrap(p.limits.first { $0.name == "Weekly" }?.bars
+            .first { $0.detail?.lines.contains { $0.contains("It reached 100%") } == true }?.detail?.lines)
+        XCTAssertFalse(detail.contains("Work went on with usage credits."), "\(detail)")
+        XCTAssertEqual(p.why.stops.first?.value, "limit spent · usage credits were available")
     }
 
     /// The week to day 38 closed access with no credits; the week to day 52 went on with credits.
@@ -782,8 +868,8 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (result, p) = try panel(staleAfterReset(fullWeeks: [F.deadline(week: 2), F.deadline(week: 3)]),
                                     state: .init(payer: .init(.company, at: at)))
         XCTAssertEqual(result.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
-        guard case .weeks(let bars, _)? = p.chart else { return XCTFail("rule 3 draws the weeks") }
-        XCTAssertEqual(bars.map { $0.ranOut }, [true, true, false, false], bars.map { $0.value }.description)
+        let bars = try XCTUnwrap(p.limits.first { $0.limit == .accountWeekly }).bars.suffix(4)
+        XCTAssertEqual(bars.map { $0.ranOut }, [true, true, false, false], bars.map { $0.short }.description)
         let staleDay = Fmt.monthDay(F.base + F.deadline(week: 1))
         let readings = try XCTUnwrap(p.request?.facts.readings)
         XCTAssertFalse(readings.contains { $0.contains(staleDay) }, readings.description)
@@ -791,7 +877,7 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (once, q) = try panel(staleAfterReset(fullWeeks: [F.deadline(week: 2)]),
                                   state: .init(payer: .init(.company, at: at)))
         XCTAssertNotEqual(once.conclusion.rule, 3, "\(once.conclusion)")
-        XCTAssertFalse(PlanCheckLine.visible(once, now: F.base + end), "\(once.action)")
+        if case .request = once.action { XCTFail("no request from one week: \(once.action)") }
         let later = q.request?.facts.readings ?? []
         XCTAssertFalse(later.contains { $0.contains(staleDay) }, later.description)
     }
@@ -832,7 +918,7 @@ final class PlanCheckEvidenceTests: XCTestCase {
         r.write(r.claude(five: L(5, d + 5 * hour), weekly: L(2, d + 7 * day), extra: on, at: d + 10 * minute),
                 at: d + 10 * minute)
         let (_, p) = try panel(r, state: .init())
-        let sentence = "A limit reached 100% on \(Fmt.monthDay(F.base + d)), and work went on with usage credits."
+        let sentence = "A limit reached 100% on \(Fmt.monthDay(F.base + d)). Usage credits were available."
         XCTAssertEqual(p.sentences, [sentence])
         XCTAssertEqual(p.why.stops.map(\.label), ["\(Fmt.monthDay(F.base + d)) · \(Fmt.clock(F.base + d + 30))"],
                        "the row names no window")
@@ -863,7 +949,7 @@ final class PlanCheckConditionTests: XCTestCase {
 }
 
 /// One count across the window: the 30-day chart draws every closing the count holds, and the
-/// heading counts coverage on the four weeks Why lists.
+/// assessment counts coverage on the same weeks Why lists.
 final class PlanCheckOneCountTests: XCTestCase {
     typealias F = PlanCheckFixtures
     typealias L = F.L
@@ -898,7 +984,10 @@ final class PlanCheckOneCountTests: XCTestCase {
         let p = try parts(r)
         let why = try XCTUnwrap(p.coverage().first)
         let met = Int(why.prefix { $0.isNumber }) ?? -1
-        XCTAssertEqual(p.watchedInLastFour, met, why)
+        let assessment = p.result.weeklyHistory.assessment
+        let watched = Set(p.evidence.watchedWeeks)
+        XCTAssertEqual(assessment.filter { watched.contains($0.period) }.count, met, why)
+        XCTAssertEqual(assessment.count, PlanCheckRules.assessmentWeeks)
     }
 }
 
@@ -923,10 +1012,11 @@ final class PlanCheckModelLimitTests: XCTestCase {
         XCTAssertEqual(result.evidence.modelLimit?.occurrence, 2, "the second of the name; occurrences count from 1")
         let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true, planBadge: nil,
                                                                   table: table, now: F.base + F.end))
-        guard case .weeks(let bars, _)? = panel.chart else { return XCTFail("a weeks chart") }
-        XCTAssertEqual(bars.filter(\.ranOut).count, 2, bars.description)
-        XCTAssertEqual(panel.request?.facts.readings.filter { $0.contains("Fable weekly limit read 100%") }.count, 2,
-                       panel.request?.facts.readings.description ?? "no request")
+        let fable = try XCTUnwrap(panel.limits.first { $0.limit == result.evidence.modelLimit })
+        XCTAssertEqual(fable.bars.filter(\.ranOut).count, 2, fable.bars.map(\.short).description)
+        let readings = panel.request?.facts.readings ?? []
+        XCTAssertTrue(readings.allSatisfy { $0.contains("the Fable weekly limit reached 100% on") }, readings.description)
+        XCTAssertEqual(reachedDays(readings), 2, readings.description)
     }
 
     /// One hit by the second of two same-name limits: its date is the one said.
@@ -1027,5 +1117,16 @@ final class PlanCheckBoundTests: XCTestCase {
         let sentence = p.tightSentence(week)
         XCTAssertFalse(sentence.contains("with more than a day to go") && sentence.hasPrefix("The weekly limit was reset at"),
                        sentence)
+    }
+}
+
+/// How many days the request's week lines say a limit reached 100% on: `reached 100% on Mar 17,
+/// Mar 18 and Mar 19` is three.
+func reachedDays(_ readings: [String]) -> Int {
+    readings.reduce(0) { total, line in
+        line.components(separatedBy: "reached 100% on ").dropFirst().reduce(total) { n, rest in
+            let clause = rest.components(separatedBy: ";").first ?? ""
+            return n + clause.components(separatedBy: " and ").flatMap { $0.components(separatedBy: ", ") }.count
+        }
     }
 }

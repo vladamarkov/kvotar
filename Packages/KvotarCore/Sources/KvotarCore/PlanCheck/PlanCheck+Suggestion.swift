@@ -81,6 +81,9 @@ extension PlanCheckResult {
         case pendingChange
         /// Rule 11: only the entered price kept a smaller plan out. A plain `Compare plans` link.
         case smallerNotCheaperAtYourPrice
+        /// Rule 11: the entered price is in another currency than the smaller plan's, so neither
+        /// is known to cost less. A plain `Compare plans` link, with no order claimed.
+        case pricesNotComparable
     }
 
     public enum Action: Sendable, Equatable {
@@ -263,9 +266,9 @@ extension PlanCheck {
                   let small = smallPrice.value else { return .none(nil) }
             let choice = PlanCheckResult.PlanChoice(rowID: smaller.id, price: smallPrice, entered: nil)
             if let entered, let mine = entered.value {
-                guard entered.currency == smallPrice.currency, small < mine else {
-                    return .none(.smallerNotCheaperAtYourPrice)
-                }
+                // Two currencies give no order: neither is known to cost less.
+                guard entered.currency == smallPrice.currency else { return .none(.pricesNotComparable) }
+                guard small < mine else { return .none(.smallerNotCheaperAtYourPrice) }
                 return .compare(.init(options: [.smaller(choice, difference: nil), .keep(current)],
                                       ranked: true, stronger: false, spend: nil))
             }
@@ -328,15 +331,79 @@ extension PlanCheck {
                          largerRowID: larger.row.id)
         }
 
-        /// `Never` removes the action, except under rule 11; `Not now` sets it aside.
+        /// `Not now` sets the action aside, under every answer, Never included, until Undo;
+        /// otherwise `Never` removes it, except under rule 11.
         func hidden(notNow: Bool) -> PlanCheckResult.Hidden? {
-            if answer == .never, !isRoom { return .never }
-            return notNow ? .notNow : nil
+            if notNow { return .notNow }
+            return answer == .never && !isRoom ? .never : nil
         }
 
         var isRoom: Bool {
             if case .roomToSpare = conclusion { return true }
             return false
         }
+    }
+}
+
+extension PlanCheckResult {
+    public enum DowngradeFit: Equatable, Sendable {
+        /// No current ratio for a limit checked, or the plan isn't eligible to be checked.
+        case unknown, additionalLimits
+        /// A limit of today's plan has no record: missing, never unused.
+        case notRead(PlanCheckLimit)
+        /// A limit wasn't watched through all eight weeks, or a week's most is unknown.
+        case notWatched(PlanCheckLimit)
+        case insufficientMargin
+        /// Each checked limit's allowance on the current plan over the target's, and whether any
+        /// of them is derived rather than stated.
+        case enoughRoom(weekly: Double, fiveHour: Double, estimated: Bool)
+    }
+
+    /// A comparison is available earlier than a recommendation. Only a cheaper, personal
+    /// alternative already eligible under the eight-week rule can pass this second check.
+    public func downgradeFit(to target: String, in plans: PlanTable?) -> DowngradeFit {
+        guard case .roomToSpare(.toSpare) = conclusion, case .compare(let comparison) = action,
+              comparison.options.contains(where: {
+                  if case .smaller(let choice, _) = $0 { return choice.rowID == target }
+                  return false
+              }),
+              let plans, let current = plan.row, current.smaller.planId == target,
+              plans.version == table?.version, plans.checked == table?.checked else { return .unknown }
+        // One ratio for each limit checked, stated or derived, current, never stale or in conflict.
+        guard case .value(let weeklyRatio, let weeklyBasis) = plans.ratio(
+                  from: target, to: current.id, limit: "weekly", asOf: asOf),
+              case .value(let fiveRatio, let fiveBasis) = plans.ratio(
+                  from: target, to: current.id, limit: "five_hour", asOf: asOf),
+              weeklyRatio > 1, fiveRatio > 1 else { return .unknown }
+
+        // The eight comparable rows of the record, older rows of the plan now included (ruling
+        // 13), and the open week's new readings.
+        let limits = weeklyHistory.limits
+        guard limits.contains(where: { $0.limit.isAccount && $0.limit.isWeekly }) else { return .notRead(.accountWeekly) }
+        guard limits.contains(where: { $0.limit.isFiveHour }) else { return .notRead(.accountFiveHour) }
+        let full = Double(100 - PlanCheckRules.requiredSparePercent)
+        for record in limits {
+            let id = record.limit
+            // The share of the target's allowance, unrounded: 80 % passes, 80.01 % does not.
+            let ratio = id.isWeekly ? weeklyRatio : fiveRatio
+            guard id.isAccount, id.isWeekly || id.isFiveHour else { return .additionalLimits }
+            // Only weeks that ran their full length: a Codex window cut short says nothing of
+            // whether a smaller allowance would have lasted.
+            let closed = Array(record.completed.lazy.filter(\.period.isFull).prefix(PlanCheckRules.assessmentWeeks))
+            guard closed.count == PlanCheckRules.roomWeeks, closed.allSatisfy(\.covered) else { return .notWatched(id) }
+            var bounds = closed.map { ($0.highPeak, id.isWeekly ? $0.atMost : 0) }
+            if let open = evidence.weeks.limit(id)?.weeks.first(where: { $0.week.isOpen && $0.isRead }) {
+                // The weekly sum only, as in the completed weeks: short windows renewed on
+                // schedule are separate allowances, never added up.
+                bounds.append((open.highPeak, id.isWeekly ? open.highSum : 0))
+            }
+            for (peak, sum) in bounds {
+                guard let peak, peak.isFinite, let sum else { return .notWatched(id) }
+                // Upper bounds may rule a switch out, never appear as measured use.
+                guard peak * ratio <= full, sum * ratio <= full else { return .insufficientMargin }
+            }
+        }
+        return .enoughRoom(weekly: weeklyRatio, fiveHour: fiveRatio,
+                           estimated: weeklyBasis == .derived || fiveBasis == .derived)
     }
 }

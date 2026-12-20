@@ -58,7 +58,7 @@ final class HistoryStopRecordTests: XCTestCase {
 
     // MARK: Readings
 
-    private enum Credits { case on, off }
+    private enum Credits { case on, off, spent(Decimal) }
 
     /// A Claude reading: the weekly at `weekly` %, its reset fixed at `weeklyReset`, the five-hour
     /// window at 40 % with a reset of its own; usage credits on (paying once a limit is spent)
@@ -70,6 +70,8 @@ final class HistoryStopRecordTests: XCTestCase {
         switch credits {
         case .on: extra = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10,
                                      currency: "USD", currencyExponent: 2)
+        case .spent(let spent): extra = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: spent,
+                                                   currency: "USD", currencyExponent: 2)
         case .off: extra = ExtraUsage(isEnabled: false, currency: "USD", currencyExponent: 2)
         }
         return QuotaSnapshot(
@@ -358,12 +360,59 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(claude.limitBlocks.count, 1)
         let block = try XCTUnwrap(claude.limitBlocks.first)
         XCTAssertTrue(block.continuedOnCredits)
+        XCTAssertFalse(block.creditsRose, "credits on at a flat figure: available, not spent")
         XCTAssertEqual(block.firedAt, now.addingTimeInterval(-4 * 3_600))
         XCTAssertEqual(block.limit?.slot, "primary")
         XCTAssertEqual(block.windowSeconds, 18_000)
         XCTAssertEqual(claude.limitHitCount, 0)
         XCTAssertNil(claude.lastLimitHitAt)
         XCTAssertTrue(claude.days.allSatisfy { !$0.hitLimit })
+    }
+
+    /// Ruling 29 d: work went on with credits only where credit spending rose while it held.
+    func testAStopOnUsageCreditsSaysWhetherSpendingRose() async throws {
+        let now = wednesday
+        let fiveReset = now.addingTimeInterval(-2 * 3_600)
+        let weeklyReset = now.addingTimeInterval(3 * 86_400)
+        try await poll(claudeReading(weekly: 50, weeklyReset: weeklyReset, five: 70, fiveReset: fiveReset),
+                       from: now.addingTimeInterval(-5 * 3_600))
+        try await poll(claudeReading(weekly: 50, weeklyReset: weeklyReset, five: 100, fiveReset: fiveReset),
+                       from: now.addingTimeInterval(-4 * 3_600),
+                       to: now.addingTimeInterval(-3.5 * 3_600))
+        try await poll(claudeReading(weekly: 50, weeklyReset: weeklyReset, five: 100, fiveReset: fiveReset,
+                                     credits: .spent(14)),
+                       from: now.addingTimeInterval(-3.5 * 3_600 + 120),
+                       to: now.addingTimeInterval(-3 * 3_600))
+        try await poll(claudeReading(weekly: 52, weeklyReset: weeklyReset, five: 0,
+                                     fiveReset: fiveReset.addingTimeInterval(18_000), credits: .spent(14)),
+                       from: now.addingTimeInterval(-2 * 3_600 + 120))
+
+        let claude = try await report(.claude, now: now)
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertTrue(block.continuedOnCredits)
+        XCTAssertTrue(block.creditsRose)
+    }
+
+    /// A rise the readings can't place inside the stop is no rise: the meter held at $10 from
+    /// before the weekly run-out to a minute before its reset, and the first clear reading, ten
+    /// hours after the reset, shows $14. That rise could all have come after the reset.
+    func testARiseFirstSeenAfterTheStopIsCreditsAvailable() async throws {
+        let now = wednesday
+        let weeklyReset = now.addingTimeInterval(-10 * 3_600)
+        let fiveReset = weeklyReset.addingTimeInterval(-3_600)
+        try await poll(claudeReading(weekly: 90, weeklyReset: weeklyReset, five: 20, fiveReset: fiveReset),
+                       from: weeklyReset.addingTimeInterval(-3 * 3_600))
+        try await poll(claudeReading(weekly: 100, weeklyReset: weeklyReset, five: 20, fiveReset: fiveReset),
+                       from: weeklyReset.addingTimeInterval(-2 * 3_600),
+                       to: weeklyReset.addingTimeInterval(-60))
+        try await poll(claudeReading(weekly: 3, weeklyReset: weeklyReset.addingTimeInterval(7 * 86_400),
+                                     five: 0, fiveReset: now.addingTimeInterval(3_600), credits: .spent(14)),
+                       from: now)
+
+        let claude = try await report(.claude, now: now.addingTimeInterval(60))
+        let block = try XCTUnwrap(claude.limitBlocks.first)
+        XCTAssertTrue(block.continuedOnCredits)
+        XCTAssertFalse(block.creditsRose, "first seen after the stop: available, not spent")
     }
 
     // MARK: Old rows

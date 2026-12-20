@@ -31,7 +31,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         let (controller, _, presented) = make()
         controller.show(tool: .codex)
         let window = try XCTUnwrap(controller.windowForTesting)
-        XCTAssertEqual(window.title, "Plan check")
+        XCTAssertEqual(window.title, "Plan Check", "the header's words")
         XCTAssertEqual(window.minSize, NSSize(width: 460, height: 420))
         XCTAssertFalse(window.isReleasedWhenClosed, "closing hides it")
         XCTAssertEqual(controller.viewModel.selected, .codex)
@@ -41,6 +41,29 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         XCTAssertEqual(controller.viewModel.selected, .claude)
         XCTAssertEqual(presented(), 2)
         window.close()
+    }
+
+    /// The footer's entry (no tool) opens the Overview with two tools; a line's opens its tool,
+    /// and the footer again comes back to the Overview (ruling 25 b).
+    func testTheFooterOpensTheOverviewAndALineItsTool() async throws {
+        let (controller, _, _) = make()
+        controller.show()
+        XCTAssertTrue(controller.viewModel.showsOverview)
+        controller.show(tool: .codex)
+        XCTAssertFalse(controller.viewModel.showsOverview)
+        XCTAssertEqual(controller.viewModel.page, .tool(.codex))
+        controller.show()
+        XCTAssertEqual(controller.viewModel.page, .overview)
+        controller.windowForTesting?.close()
+    }
+
+    /// Closing the window takes the user's open of `Who pays and cost details` with it.
+    func testClosingForgetsTheDetailsChoice() throws {
+        let (controller, _, _) = make()
+        controller.show()
+        controller.viewModel.detailsOpen = true
+        controller.windowForTesting?.close()
+        XCTAssertFalse(controller.viewModel.detailsOpen)
     }
 
     func testReadOnOpenAndFocus() async throws {
@@ -77,7 +100,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         controller.show(tool: .codex)
         await settle()
         XCTAssertEqual(vm.selected, .codex)
-        XCTAssertEqual(vm.content, .noReadings("No readings of Codex yet."))
+        XCTAssertEqual(vm.content, .noReadings("No Codex limit readings yet"))
         let before = await script.count
 
         vm.accountChanged(.codex, to: AccountKey(rawValue: "codex:synthetic-window"))
@@ -104,6 +127,178 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         XCTAssertFalse(controller.viewModel.showsToolSwitch, "no switch")
         XCTAssertEqual(controller.viewModel.selected, .codex, "Claude's panel gives way")
         XCTAssertEqual(controller.viewModel.tools, [.codex])
+        controller.windowForTesting?.close()
+    }
+
+    // MARK: Where it opens (ruling 31)
+
+    private let laptop = CGRect(x: 0, y: 0, width: 1512, height: 945)
+    private let second = CGRect(x: 1512, y: 0, width: 1920, height: 1055)
+
+    /// A controller over two synthetic displays whose open state the test sets, since the window
+    /// never goes on screen.
+    private func placed(screens: @escaping () -> [CGRect]) -> (PlanCheckWindowController, (Bool) -> Void) {
+        let vm = PlanCheckViewModel(tools: [.claude], load: { _, _ in throw CancellationError() },
+                                    save: { _, _, _ in }, copy: { _ in true })
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        var open = false
+        let laptop = self.laptop
+        let controller = PlanCheckWindowController(
+            viewModel: vm, refresher: refresher, present: { _ in open = true }, isOpen: { _ in open },
+            screens: { PlanCheckPlacement.Screens(main: laptop, all: screens()) })
+        return (controller, { open = $0 })
+    }
+
+    private func item(atX x: CGFloat, on screen: CGRect) -> PlanCheckPlacement.Anchor {
+        .init(source: .menuBarItem, frame: CGRect(x: x, y: screen.maxY + 4, width: 60, height: 24), screen: screen)
+    }
+
+    /// A window that was moved and resized, then closed, opens under the item again, the size kept.
+    func testAClosedWindowOpensUnderTheItemWithItsSize() throws {
+        let (controller, setOpen) = placed(screens: { [self.laptop, self.second] })
+        controller.show(tool: .claude, from: item(atX: 700, on: laptop))
+        let window = try XCTUnwrap(controller.windowForTesting)
+        XCTAssertEqual(window.frame.midX, 730, "centred under the item")
+        XCTAssertEqual(window.frame.maxY, laptop.maxY - PlanCheckPlacement.gapBelowMenuBar)
+
+        window.setFrame(CGRect(x: 40, y: 60, width: 700, height: 600), display: false)
+        window.close()
+        setOpen(false)
+        controller.show(tool: .claude, from: item(atX: 2400, on: second))
+        XCTAssertEqual(window.frame.size, CGSize(width: 700, height: 600), "the size is kept")
+        XCTAssertEqual(window.frame.midX, 2430, "under the item clicked, on its display")
+        XCTAssertEqual(window.frame.maxY, second.maxY - PlanCheckPlacement.gapBelowMenuBar)
+        window.close()
+    }
+
+    /// Opened from the Kvotar window, which closes: level with it and centred on it.
+    func testFromTheKvotarWindow() throws {
+        let (controller, _) = placed(screens: { [self.laptop] })
+        let kvotar = CGRect(x: 200, y: 300, width: 360, height: 520)
+        controller.show(from: .init(source: .kvotarWindow, frame: kvotar, screen: laptop))
+        let frame = try XCTUnwrap(controller.windowForTesting).frame
+        XCTAssertEqual(frame.maxY, kvotar.maxY)
+        XCTAssertEqual(frame.midX, kvotar.midX)
+        controller.windowForTesting?.close()
+    }
+
+    /// Nothing to open against (the debug fixture's own open): centred on the main screen.
+    func testNoAnchorCentresOnTheMainScreen() throws {
+        let (controller, _) = placed(screens: { [self.laptop] })
+        controller.show()
+        let frame = try XCTUnwrap(controller.windowForTesting).frame
+        XCTAssertEqual(frame.midX, laptop.midX)
+        XCTAssertEqual(frame.midY, laptop.midY, accuracy: 0.5, "AppKit keeps whole points")
+        controller.windowForTesting?.close()
+    }
+
+    /// An open window is raised where the user left it, on another display too; once that
+    /// display is gone, it is placed again under the item.
+    func testAnOpenWindowStaysWhereItIsUnlessItCannotBeReached() throws {
+        var displays = [laptop, second]
+        let (controller, _) = placed(screens: { displays })
+        controller.show(tool: .claude, from: item(atX: 700, on: laptop))
+        let window = try XCTUnwrap(controller.windowForTesting)
+        let moved = CGRect(x: 2000, y: 200, width: 640, height: 688)
+        window.setFrame(moved, display: false)
+
+        controller.show(tool: .claude, from: item(atX: 300, on: laptop))
+        XCTAssertEqual(window.frame, moved, "raised where it is")
+
+        displays = [laptop]
+        controller.show(tool: .claude, from: item(atX: 300, on: laptop))
+        XCTAssertEqual(window.frame.midX, 330, "recovered under the item")
+        XCTAssertEqual(window.frame.size, moved.size)
+        window.close()
+    }
+
+    /// The display under the laptop is unplugged with the window on it, leaving one point of its
+    /// top edge on the laptop: it is placed again, and the page it shows stays.
+    func testAWindowWithOnlyAStripShowingIsRecovered() throws {
+        let lower = CGRect(x: 0, y: -1080, width: 1920, height: 1080)
+        var displays = [laptop, lower]
+        let (controller, _) = placed(screens: { displays })
+        controller.show(tool: .claude, from: item(atX: 700, on: laptop))
+        let window = try XCTUnwrap(controller.windowForTesting)
+        let strip = CGRect(x: 400, y: -687, width: 640, height: 688)
+        window.setFrame(strip, display: false)
+
+        controller.show(tool: .claude, from: item(atX: 380, on: laptop))
+        XCTAssertEqual(window.frame, strip, "its title bar is on the lower display")
+
+        displays = [laptop]
+        controller.show(tool: .claude, from: item(atX: 380, on: laptop))
+        XCTAssertEqual(window.frame.midX, 410, "recovered under the item")
+        XCTAssertEqual(window.frame.maxY, laptop.maxY - PlanCheckPlacement.gapBelowMenuBar)
+        XCTAssertEqual(window.frame.size, strip.size)
+        XCTAssertEqual(controller.viewModel.page, .tool(.claude))
+        window.close()
+    }
+
+    // MARK: Raised, not reset (ruling 31 e)
+
+    /// A controller over `vm` whose window counts as open once shown, until the test says not.
+    private func raised(_ vm: PlanCheckViewModel) -> (PlanCheckWindowController, (Bool) -> Void) {
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        var open = false
+        let laptop = self.laptop
+        let controller = PlanCheckWindowController(
+            viewModel: vm, refresher: refresher, present: { _ in open = true }, isOpen: { _ in open },
+            screens: { PlanCheckPlacement.Screens(main: laptop, all: [laptop]) })
+        return (controller, { open = $0 })
+    }
+
+    /// With the window open or minimised, `Plan Check ›` raises it and changes no page: not to the
+    /// tool it names, not to the first page. Closed, it opens as before.
+    func testAnOpenWindowKeepsItsPage() throws {
+        let vm = PlanCheckViewModel(tools: [.claude, .codex], load: { _, _ in throw CancellationError() },
+                                    save: { _, _, _ in }, copy: { _ in true })
+        let (controller, setOpen) = raised(vm)
+        controller.show()
+        XCTAssertEqual(controller.viewModel.page, .overview)
+        controller.show(tool: .codex)
+        XCTAssertEqual(controller.viewModel.page, .overview, "the Overview stays")
+
+        controller.viewModel.select(.codex)
+        controller.show()
+        XCTAssertEqual(controller.viewModel.page, .tool(.codex), "a tab is not sent to the Overview")
+        controller.show(tool: .claude)
+        XCTAssertEqual(controller.viewModel.page, .tool(.codex), "nor to another tab")
+
+        controller.windowForTesting?.close()
+        setOpen(false)
+        controller.show(tool: .claude)
+        XCTAssertEqual(controller.viewModel.page, .tool(.claude), "closed, it opens on the tool named")
+        setOpen(false)
+        controller.show()
+        XCTAssertEqual(controller.viewModel.page, .overview, "or on the first page")
+        controller.windowForTesting?.close()
+    }
+
+    /// An open sheet with an edited draft stays as it is through the button, whichever tool it names.
+    func testAnOpenWindowKeepsItsSheetAndDraft() throws {
+        // The bundled `Resources/plans.json`, read from the repository.
+        var url = URL(fileURLWithPath: #filePath)
+        url.deleteLastPathComponent()
+        url.deleteLastPathComponent()
+        let table = try JSONDecoder().decode(PlanTable.self,
+                                             from: Data(contentsOf: url.appendingPathComponent("Resources/plans.json")))
+        let state = try XCTUnwrap(PlanCheckPreviews.state("request-replace", table: table))
+        let vm = state.viewModel
+        let (controller, _) = raised(vm)
+        let tool = vm.selected
+        let other: Tool = tool == .claude ? .codex : .claude
+        XCTAssertEqual(vm.sheet, .request)
+        let draft = try XCTUnwrap(vm.draft)
+        controller.show(tool: tool)
+        controller.show(tool: other)
+        controller.show()
+        XCTAssertEqual(vm.page, .tool(tool))
+        XCTAssertEqual(vm.sheet, .request, "the sheet stays open")
+        XCTAssertEqual(vm.draft, draft, "the draft stays")
+        XCTAssertTrue(vm.amountOpen)
         controller.windowForTesting?.close()
     }
 

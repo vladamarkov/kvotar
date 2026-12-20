@@ -6,8 +6,11 @@ import Foundation
 /// its smaller and larger neighbour, whether it can buy usage credits, and the pages each fact was
 /// read from. Nothing about which limits a plan has is in the file.
 ///
-/// Only the pairs the providers' pages compare are stated, in `largerLimits`, and only the plans a
-/// page says one saved reset renews several limits for, in `savedResets`.
+/// Only the pairs the providers' pages compare are stated, in `largerLimits`, which says which limits
+/// are larger and nothing about how much; how much is in `planRatios`, one ratio per directed pair
+/// and limit, with its source and date. `savedResets` lists the limits a page says one saved reset
+/// restores to 100 % on each plan; `absentLimits` a limit a plan does not have, and on what
+/// condition; `creditOnlyModels` a model a plan pays for with credits.
 public struct PlanTable: Sendable, Equatable, Decodable {
 
     /// A field value a row matches: the provider sends strings and flags.
@@ -150,7 +153,8 @@ public struct PlanTable: Sendable, Equatable, Decodable {
         }
     }
 
-    /// The limits a larger plan is stated to have more of than a smaller one, for exactly one pair.
+    /// The limits a larger plan is stated to have more of than a smaller one, for exactly one pair:
+    /// an order only, never a size. How much larger is a `PlanRatio`.
     public struct LargerLimits: Sendable, Equatable, Decodable {
         public let from: String
         public let to: String
@@ -159,7 +163,50 @@ public struct PlanTable: Sendable, Equatable, Decodable {
         public let source: Source
     }
 
-    /// One saved reset renews all of `limits` on `plan`, as a page states.
+    /// One limit's allowance on `to` divided by that on `from` (ruling 3). `stated`: a page gives
+    /// the ratio; `derived`: two published figures for the same limit and the same base give it,
+    /// and it is always shown as an estimate.
+    public struct PlanRatio: Sendable, Equatable, Decodable {
+        public enum Basis: String, Sendable, Equatable, Decodable { case stated, derived }
+        public let from: String
+        public let to: String
+        /// `five_hour` or `weekly`.
+        public let limit: String
+        /// A model's own limit (`Fable`); nil for the account's limit. One never stands for the
+        /// other.
+        public let model: String?
+        public let ratio: Double
+        public let basis: Basis
+        public let source: Source
+    }
+
+    /// A ratio looked up for a directed pair: a number, or why there is none.
+    public enum RatioLookup: Sendable, Equatable {
+        public enum Missing: Sendable, Equatable { case missing, stale, conflicting }
+        case value(Double, basis: PlanRatio.Basis)
+        case none(Missing)
+
+        public var value: Double? { if case .value(let v, _) = self { return v } else { return nil } }
+    }
+
+    /// A limit a plan does not have, on a condition the page names (`verified_account`): said as
+    /// such, never as "unlimited".
+    public struct AbsentLimit: Sendable, Equatable, Decodable {
+        public let plan: String
+        public let limit: String
+        public let condition: String
+        public let source: Source
+    }
+
+    /// A model a plan pays for with usage credits rather than its allowance.
+    public struct CreditOnlyModel: Sendable, Equatable, Decodable {
+        public let plan: String
+        public let model: String
+        public let source: Source
+    }
+
+    /// One saved reset restores all of `limits` on `plan` to 100 %, as a page states: it renews them
+    /// together, and each from zero. A model limit is never among them.
     public struct SavedResetStatement: Sendable, Equatable, Decodable {
         public let plan: String
         public let limits: [String]
@@ -172,14 +219,58 @@ public struct PlanTable: Sendable, Equatable, Decodable {
     public let plans: [Row]
     public let largerLimits: [LargerLimits]
     public let savedResets: [SavedResetStatement]
+    public let planRatios: [PlanRatio]
+    public let absentLimits: [AbsentLimit]
+    public let creditOnlyModels: [CreditOnlyModel]
 
     enum CodingKeys: String, CodingKey {
         case version, checked, plans
         case largerLimits = "larger_limits"
         case savedResets = "saved_resets"
+        case planRatios = "plan_ratios"
+        case absentLimits = "absent_limits"
+        case creditOnlyModels = "credit_only_models"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        checked = try c.decode(String.self, forKey: .checked)
+        plans = try c.decode([Row].self, forKey: .plans)
+        largerLimits = try c.decode([LargerLimits].self, forKey: .largerLimits)
+        savedResets = try c.decode([SavedResetStatement].self, forKey: .savedResets)
+        planRatios = try c.decodeIfPresent([PlanRatio].self, forKey: .planRatios) ?? []
+        absentLimits = try c.decodeIfPresent([AbsentLimit].self, forKey: .absentLimits) ?? []
+        creditOnlyModels = try c.decodeIfPresent([CreditOnlyModel].self, forKey: .creditOnlyModels) ?? []
     }
 
     public func row(_ id: String) -> Row? { plans.first { $0.id == id } }
+
+    /// One limit's allowance on `to` over that on `from`: a stated or derived ratio for the pair
+    /// in either direction, read within the staleness limit. Two entries that disagree, or one
+    /// past the limit, give no number; so does a pair nobody listed. A model's ratio is read in
+    /// the listed direction only: use `modelRatio`.
+    public func ratio(from: String, to: String, limit: String, model: String? = nil, asOf: Date) -> RatioLookup {
+        let found = planRatios.compactMap { r -> (Double, PlanRatio)? in
+            guard r.limit == limit, r.model == model, r.ratio > 0, r.ratio.isFinite,
+                  r.source.supports.contains("plan_ratios") else { return nil }
+            if r.from == from && r.to == to { return (r.ratio, r) }
+            if model == nil, r.from == to && r.to == from { return (1 / r.ratio, r) }
+            return nil
+        }
+        guard let first = found.first else { return .none(.missing) }
+        if found.contains(where: { abs($0.0 - first.0) > 1e-9 * first.0 }) { return .none(.conflicting) }
+        guard found.allSatisfy({ r in
+            PlanTable.ageInDays(of: r.1.source.readOn, asOf: asOf).map { (0...Self.stalenessLimitDays).contains($0) } ?? false
+        }) else { return .none(.stale) }
+        return .value(first.0, basis: found.contains { $0.1.basis == .derived } ? .derived : .stated)
+    }
+
+    /// A model's weekly allowance on `target` over that on `current`, only where the table lists
+    /// the pair from `current` to `target` (ruling 28 e: Fable, Max → Ultra); never the reverse.
+    public func modelRatio(current: String, target: String, model: String, asOf: Date) -> RatioLookup {
+        ratio(from: current, to: target, limit: "weekly", model: model, asOf: asOf)
+    }
 
     /// How old the table may be, in whole UTC days, before its pages must be read again.
     public static let stalenessLimitDays = 90

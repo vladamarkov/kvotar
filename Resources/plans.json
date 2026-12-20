@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "checked": "2026-12-16",
   "plans": [
     {
@@ -811,6 +811,19 @@
   ],
   "saved_resets": [
     {
+      "plan": "codex-go",
+      "limits": [
+        "monthly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex",
+        "read_on": "2026-12-16",
+        "supports": [
+          "saved_resets"
+        ]
+      }
+    },
+    {
       "plan": "codex-plus",
       "limits": [
         "five_hour",
@@ -821,6 +834,175 @@
         "read_on": "2026-12-16",
         "supports": [
           "saved_resets"
+        ]
+      }
+    },
+    {
+      "plan": "codex-pro-100",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex",
+        "read_on": "2026-12-16",
+        "supports": [
+          "saved_resets"
+        ]
+      }
+    },
+    {
+      "plan": "codex-pro-200",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex",
+        "read_on": "2026-12-16",
+        "supports": [
+          "saved_resets"
+        ]
+      }
+    },
+    {
+      "plan": "codex-pro-500",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex",
+        "read_on": "2026-12-16",
+        "supports": [
+          "saved_resets"
+        ]
+      }
+    },
+    {
+      "plan": "codex-business-premium",
+      "limits": [
+        "weekly"
+      ],
+      "source": {
+        "url": "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex",
+        "read_on": "2026-12-16",
+        "supports": [
+          "saved_resets"
+        ]
+      }
+    }
+  ],
+  "plan_ratios": [
+    {
+      "from": "claude-pro",
+      "to": "claude-max",
+      "limit": "weekly",
+      "ratio": 5,
+      "basis": "stated",
+      "source": {
+        "url": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "plan_ratios"
+        ]
+      }
+    },
+    {
+      "from": "claude-pro",
+      "to": "claude-max",
+      "limit": "five_hour",
+      "ratio": 5,
+      "basis": "stated",
+      "source": {
+        "url": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "plan_ratios"
+        ]
+      }
+    },
+    {
+      "from": "claude-pro",
+      "to": "claude-ultra",
+      "limit": "weekly",
+      "ratio": 10,
+      "basis": "stated",
+      "source": {
+        "url": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "plan_ratios"
+        ]
+      }
+    },
+    {
+      "from": "claude-max",
+      "to": "claude-ultra",
+      "limit": "weekly",
+      "ratio": 2,
+      "basis": "derived",
+      "source": {
+        "url": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "plan_ratios"
+        ],
+        "note": "Max is five times and Ultra 10 times the Pro allowance: 10 / 5."
+      }
+    },
+    {
+      "from": "claude-max",
+      "to": "claude-ultra",
+      "limit": "weekly",
+      "model": "Fable",
+      "ratio": 2,
+      "basis": "derived",
+      "source": {
+        "url": "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan",
+        "read_on": "2026-12-19",
+        "supports": [
+          "plan_ratios"
+        ],
+        "note": "Both plans let Fable use up to 50% of the weekly limit, and Ultra's weekly limit is twice Max's (https://claude.com/pricing, read 2026-12-19): 2, an estimate."
+      }
+    },
+    {
+      "from": "claude-team-standard",
+      "to": "claude-team-premium",
+      "limit": "five_hour",
+      "ratio": 5,
+      "basis": "derived",
+      "source": {
+        "url": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "plan_ratios"
+        ],
+        "note": "Standard is 1.25x and Premium 6.25x the Pro plan's per-session allowance: 6.25 / 1.25."
+      }
+    }
+  ],
+  "absent_limits": [
+    {
+      "plan": "claude-ultra",
+      "limit": "five_hour",
+      "condition": "verified_account",
+      "source": {
+        "url": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "absent_limits"
+        ]
+      }
+    }
+  ],
+  "credit_only_models": [
+    {
+      "plan": "claude-pro",
+      "model": "Fable",
+      "source": {
+        "url": "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan",
+        "read_on": "2026-12-16",
+        "supports": [
+          "credit_only_models"
         ]
       }
     }

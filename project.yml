@@ -98,6 +98,8 @@ targets:
       # The Plan check window: one window, hidden on close, read on open and focus, shown through a
       # seam that puts nothing on screen; and the rule for its keys.
       - path: App/PlanCheckWindowController.swift
+      # Where it opens: against the surface the click came from, inside the usable screen.
+      - path: App/PlanCheckPlacement.swift
       - path: App/PlanCheckKeyRule.swift
       # Where a choice is written: the account it was clicked for.
       - path: App/PlanCheckSaving.swift

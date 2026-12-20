@@ -231,8 +231,9 @@ public struct HistoryReport: Sendable, Equatable {
         /// `limitWhenOpen` is the limit spent in the stop's first reading, named only when no
         /// closing is in the slice; `openFromSignal` says it is only a fallback name.
         public init(stopStartedAt: Date, closings: [Closing], limitWhenOpen: StopReader.Limit?,
-                    openFromSignal: Bool = false) {
+                    openFromSignal: Bool = false, creditsRose: Bool = false) {
             self.isRecorded = true
+            self.creditsRose = creditsRose
             self.closings = closings
             self.stopStartedAt = stopStartedAt
             self.firedAt = closings.first?.startAt ?? stopStartedAt
@@ -252,6 +253,9 @@ public struct HistoryReport: Sendable, Equatable {
         /// A recorded stop whose access never closed in the slice: the limit was spent and work
         /// went on, paid for by usage credits. It is listed, and counted nowhere.
         public var continuedOnCredits: Bool { isRecorded && closings.isEmpty }
+        /// Credit spending rose while it held (ruling 29 d): only then is work said to have gone
+        /// on with credits; otherwise credits were only available.
+        public private(set) var creditsRose = false
 
         /// Counted as a block: an old row, or a recorded stop with a closing in the slice.
         public var isCounted: Bool { !continuedOnCredits }

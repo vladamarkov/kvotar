@@ -174,8 +174,9 @@ final class HistoryExperienceStopRecordTests: XCTestCase {
         let all = pages([tool])
         XCTAssertNil(all.hardBlocks.chart, "no mark on the hour chart")
         XCTAssertNil(all.hardBlocks.patternNote)
+        // Ruling 29 d: no credit spending rose while it held, so credits were only available.
         XCTAssertEqual(all.hardBlocks.rows.first?.row.value,
-                       "limit spent · continued on usage credits")
+                       "limit spent · usage credits were available")
         // The window around the stop is drawn, so the missing link is the rule's doing.
         let point = try XCTUnwrap(all.quota.sections.first?.points.first)
         XCTAssertNil(point.detail.blockLink, "no Recorded block link")

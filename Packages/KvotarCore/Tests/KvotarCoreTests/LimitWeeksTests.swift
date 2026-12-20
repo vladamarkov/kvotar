@@ -10,12 +10,26 @@ final class LimitWeeksTests: PlanCheckTestCase {
     private let fiveHour = PlanCheckLimit(slot: "primary", seconds: 18_000)
     private let minute: TimeInterval = 60
 
+    /// `windows`: read Codex's own windows, as the plan check does, for a test of how a window's
+    /// early end is classified.
     private func read(_ tool: Tool = .codex, _ account: AccountKey? = nil,
-                      asOf: TimeInterval) async throws -> (PlanOnRecord, LimitWeeks) {
+                      asOf: TimeInterval, windows: Bool = false) async throws -> (PlanOnRecord, LimitWeeks) {
         let r = try await runs(tool, account)
         let record = PlanOnRecord.read(runs: r, tool: tool, table: table, asOf: date(asOf))
+        // The mechanics on 7-day weeks counted back from the time of asking; which weeks Codex
+        // reads is CodexWindowWeeksTests' subject.
+        let now = Int(date(asOf).timeIntervalSince1970)
         return (record, LimitWeeks.read(runs: r, record: record, table: table, tool: tool,
-                                        asOf: date(asOf)))
+                                        asOf: date(asOf),
+                                        givenWeeks: tool == .codex && !windows ? rolling(now) : nil))
+    }
+
+    /// Seven-day weeks back from `now`, the newest ending one second after it.
+    private func rolling(_ now: Int) -> [LimitWeeks.Week] {
+        let w = PlanCheckRules.weekSeconds
+        return (0..<LimitWeeks.weeksRead).map { k in
+            LimitWeeks.Week(start: now + 1 - w * (k + 1), end: now + 1 - w * k, isOpen: false)
+        }
     }
 
     private func key(_ name: String) -> AccountKey { AccountKey(rawValue: "codex:synthetic-\(name)") }
@@ -87,15 +101,18 @@ final class LimitWeeksTests: PlanCheckTestCase {
 
         let (_, found) = try await read(asOf: 28 * day)
         let weeks = try XCTUnwrap(found.limit(weekly)?.weeks)
-        XCTAssertEqual(weeks.prefix(4).map(\.mark), [nil, .tight, .rescued, .ranOut])
+        // Ruling 23c: the provider's count proves the saved reset was used, never pressure on its
+        // own; week 2 is tight by its proven sum, 60 and 45 from zero.
+        XCTAssertEqual(weeks.prefix(4).map(\.mark), [nil, .tight, .tight, .ranOut])
         XCTAssertEqual(weeks[3].hits, 1)
-        XCTAssertEqual(weeks[2].rescueUsedAt, 60)
+        XCTAssertNil(weeks[2].rescueUsedAt)
         XCTAssertEqual(found.earlyResets.map(\.savedReset), [.proven])
         XCTAssertEqual(found.earlyResets.first?.afterLow, 45)
     }
 
     func testSumsOverResetsEdgesAndCorrections() async throws {
-        // A correction: 10, 50, 48, 55 in one window. The low sum waits until 50 is passed.
+        // A correction: 10, 50, 48, 55 in one window that began inside the week, so the 10 is
+        // the week's too. The low sum waits until 50 is passed.
         let a = key("correction")
         for (n, used) in [10.0, 50, 48, 55].enumerated() {
             let at = 22 * day + TimeInterval(n) * day
@@ -103,7 +120,7 @@ final class LimitWeeksTests: PlanCheckTestCase {
         }
         var (_, found) = try await read(.codex, a, asOf: 28 * day)
         var week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
-        XCTAssertEqual(week.lowSum, 45)
+        XCTAssertEqual(week.lowSum, 55)
         XCTAssertEqual(week.highSum, 57)
 
         // Over a reset: 30, 80, then a new window from 20 to 35.
@@ -318,7 +335,8 @@ final class LimitWeeksTests: PlanCheckTestCase {
                       savedBefore: SavedResets? = SavedResets(count: 2, complete: true),
                       savedAfter: SavedResets? = SavedResets(count: 1, complete: true),
                       gap: TimeInterval = 120, bAt: TimeInterval? = nil, plan: String = "plus",
-                      five: Bool = false, model: Bool = false) async throws -> [LimitWeeks.EarlyReset] {
+                      five: Bool = false, model: Bool = false,
+                      windows: Bool = false) async throws -> [LimitWeeks.EarlyReset] {
         let account = key(name)
         let at = bAt ?? 5 * day + gap
         try await write(codex(five: five ? L(50, 5 * day + hour) : nil,
@@ -333,7 +351,7 @@ final class LimitWeeksTests: PlanCheckTestCase {
             try await write(codex(weekly: L(used, at + 7 * day), plan: plan, account: account, at: t),
                             at: t)
         }
-        return try await read(.codex, account, asOf: 14 * day).1.earlyResets
+        return try await read(.codex, account, asOf: 14 * day, windows: windows).1.earlyResets
             .filter { $0.limit == weekly }
     }
 
@@ -392,26 +410,267 @@ final class LimitWeeksTests: PlanCheckTestCase {
         XCTAssertEqual(found.first?.fellWith.count, 2)
     }
 
+    /// A Codex window cut short (docs/spec/plan-check-v2.md, "Weeks"), on Codex's own windows:
+    /// pressure at 90 % or more just before the end, whatever was used after it. The provider's
+    /// count proves a saved reset was used, never pressure on its own (ruling 23c).
     func testTheRescueTest() async throws {
-        var found = try await pair("at-90", before: 90)
+        var found = try await pair("at-90", before: 90, windows: true)
         XCTAssertEqual(found.map(\.rescue), [.proven])
-        found = try await pair("60-41", after: [(7 * day, 41)])
-        XCTAssertEqual(found.map(\.rescue), [.proven])
-        found = try await pair("60-40", after: [(7 * day, 40)])
-        XCTAssertEqual(found.map(\.rescue), [nil], "100 is not above 100")
-        // 40 % at 00:24 before the old deadline, 42 % at 00:32 after it, in one run: possible.
+        found = try await pair("60-41", after: [(7 * day, 41)], windows: true)
+        XCTAssertEqual(found.map(\.rescue), [nil], "the count proves use, not pressure")
+        XCTAssertEqual(found.map(\.savedReset), [.proven])
+        found = try await pair("60-40", after: [(7 * day, 40)], windows: true)
+        XCTAssertEqual(found.map(\.rescue), [nil], "the count proves use, not pressure")
+        // 40 % at 00:24 before the old deadline, 42 % at 00:32 after it, in one run.
         let deadline = 10 * day + 30 * minute
         found = try await pair("60-40-42", after: [(deadline - 6 * minute, 40),
-                                                   (deadline + 2 * minute, 42)])
-        XCTAssertEqual(found.map(\.rescue), [.possible])
+                                                   (deadline + 2 * minute, 42)], windows: true)
+        XCTAssertEqual(found.map(\.rescue), [nil], "the count proves use, not pressure")
         XCTAssertEqual(found.first?.afterLow, 40)
         XCTAssertEqual(found.first?.afterHigh, 42)
-        // No count at all: a rescue that passes is possible, never proven.
-        found = try await pair("no-counts", before: 95, savedBefore: nil, savedAfter: nil)
-        XCTAssertEqual(found.map(\.rescue), [.possible])
+        // No count at all: 95 % just before the end is pressure on its own.
+        found = try await pair("no-counts", before: 95, savedBefore: nil, savedAfter: nil, windows: true)
+        XCTAssertEqual(found.map(\.rescue), [.proven])
+        XCTAssertEqual(found.first?.windowEnd?.percent, 95)
+        // 60 % and no count: an early end, counted neither way.
+        found = try await pair("no-counts-60", before: 60, savedBefore: nil, savedAfter: nil, windows: true)
+        XCTAssertEqual(found.map(\.rescue), [nil])
+        XCTAssertEqual(found.first?.windowEnd?.pressure, false)
         // Across the deadline: a plain renewal.
-        found = try await pair("renewal", before: 95, bAt: 10 * day + hour)
+        found = try await pair("renewal", before: 95, bAt: 10 * day + hour, windows: true)
         XCTAssertEqual(found, [])
+    }
+
+    // MARK: Usage across a reset (docs/spec/plan-check-v2.md, "Usage across a reset")
+
+    /// 0 → 84 → `after` → 46 in one week, the fall two minutes after the 84 and long before the old
+    /// deadline. `saved`: the provider's count proves a saved reset was used; `plan` its plan.
+    private func acrossReset(_ name: String, after: Double, saved: Bool = false,
+                             plan: String = "plus") async throws -> (LimitWeeks.LimitWeek, LimitWeeks.EarlyReset) {
+        let account = key(name)
+        let fall = 9 * day + 2 * minute
+        for (at, used, reset, count) in [(8 * day, 0.0, 12 * day, 2), (9 * day, 84, 12 * day, 2),
+                                         (fall, after, fall + 7 * day, 1), (10 * day, 46, fall + 7 * day, 1)] {
+            try await write(codex(weekly: L(used, reset), plan: plan, account: account,
+                                  saved: saved ? SavedResets(count: count, complete: true) : nil, at: at),
+                            at: at)
+        }
+        let (_, found) = try await read(.codex, account, asOf: 14 * day)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        let early = try XCTUnwrap(found.earlyResets.first { $0.limit == weekly })
+        return (week, early)
+    }
+
+    /// 84 → 35 → 46 with nothing proving where the refill started: at least 95 (84 and the later
+    /// 11), at most 130.
+    func testAnUnprovenRefillProvesOnlyTheLowerTotal() async throws {
+        let (week, early) = try await acrossReset("unproven", after: 35)
+        XCTAssertEqual(week.lowSum, 95)
+        XCTAssertEqual(week.highSum, 130, "the upper bound only")
+        XCTAssertNil(week.mark, "no tight mark from an unproven refill")
+        XCTAssertTrue(week.possiblyTight, "the upper bound withholds reassurance")
+        XCTAssertFalse(week.isLow(below: PlanCheckRules.roomPercent))
+        XCTAssertEqual(early.savedReset, .unknown)
+        XCTAssertFalse(early.refillProven)
+        XCTAssertEqual(early.afterProven, 11)
+        XCTAssertNil(early.rescue, "84 % before the window ended, nothing proven: an early end only")
+        XCTAssertNil(early.crossing, "no projected crossing without one in the reconstruction")
+    }
+
+    /// A saved reset the provider's count proves, on a limit the plan table says it restores to
+    /// 100 %, refills from zero: 84 → 35 → 46 is 130. On a plan the table names for the weekly
+    /// limit alone, the same; on one it names for nothing, only the bounds.
+    func testAProvenSavedResetOnACoveredLimitRefillsFully() async throws {
+        for plan in ["plus", "pro"] {
+            let (week, early) = try await acrossReset("covered-" + plan, after: 35, saved: true, plan: plan)
+            XCTAssertEqual(early.savedReset, .proven, plan)
+            XCTAssertTrue(early.refillProven, plan)
+            XCTAssertEqual(week.lowSum, 130, plan)
+            // Ruling 23c: the count proves use, never pressure on its own; the sum makes it tight.
+            XCTAssertEqual(week.mark, .tight, plan)
+            XCTAssertNil(early.rescue, plan)
+            // From zero, 35 already used two minutes later: 84 and 35 pass 100 there.
+            XCTAssertEqual(early.crossing, .init(after: time(9 * day), by: time(9 * day + 2 * minute)), plan)
+        }
+        let (week, early) = try await acrossReset("not-covered", after: 35, saved: true, plan: "team")
+        XCTAssertEqual(early.savedReset, .proven, "one limit fell, so the count alone proves it")
+        XCTAssertFalse(early.refillProven, "but nothing says how much came back")
+        XCTAssertEqual(week.lowSum, 95)
+        XCTAssertNil(early.rescue, "the count proves a saved reset was used, never pressure on its own")
+    }
+
+    /// 84 → 0 → 46: the recorded zero proves the refill, so 130 is proven before the old
+    /// deadline, and the crossing lies between the 0 and the 46. Who reset it stays unknown.
+    func testARecordedZeroProvesTheWholeTotal() async throws {
+        let (week, early) = try await acrossReset("zero", after: 0)
+        XCTAssertEqual(week.lowSum, 130)
+        XCTAssertEqual(week.mark, .tight, "a proven sum above 100, and no proven saved reset")
+        XCTAssertTrue(early.refillProven)
+        XCTAssertEqual(early.afterProven, 46)
+        XCTAssertNil(early.rescue, "84 % before the window ended, nothing proven: an early end only")
+        XCTAssertEqual(early.crossing, .init(after: time(9 * day + 2 * minute), by: time(10 * day)))
+    }
+
+    // Review c1, case 1: two proven saved resets before one deadline add up through it.
+    /// Pro weekly 0 → 60 → 0 → 30 → 0 → 20 before one deadline, each fall a proven saved reset:
+    /// 110 proven before the deadline, so one rescued week, the crossing between the last 0 and
+    /// the 20. With the 20 past the deadline, 90: no rescue and no crossing.
+    func testProvenUseAddsUpThroughTheOriginalDeadline() async throws {
+        for (name, last) in [("through", 57 * day), ("past", 58 * day + hour)] {
+            let account = key("two-saved-" + name)
+            let deadline = 58 * day
+            for (at, used, count, reset) in [(54 * day, 0.0, 2, deadline), (55 * day, 60, 2, deadline),
+                                             (55 * day + 2 * minute, 0, 1, deadline), (56 * day, 30, 1, deadline),
+                                             (56 * day + 2 * minute, 0, 0, deadline),
+                                             (last, 20, 0, last > deadline ? 65 * day : deadline)] {
+                try await write(codex(weekly: L(used, reset), plan: "pro", account: account,
+                                      saved: SavedResets(count: count, complete: true), at: at), at: at)
+            }
+            let (_, found) = try await read(.codex, account, asOf: 60 * day)
+            let first = try XCTUnwrap(found.earlyResets.first { $0.limit == weekly })
+            let week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+            if last < deadline {
+                XCTAssertEqual(first.afterProven, 50, name)
+                XCTAssertEqual(first.rescue, .proven, name)
+                XCTAssertEqual(first.crossing, .init(after: time(56 * day + 2 * minute), by: time(57 * day)), name)
+                XCTAssertEqual(week.mark, .rescued, name)
+                XCTAssertEqual(week.hits, 1, "one rescued week")
+            } else {
+                XCTAssertEqual(first.afterProven, 30, name)
+                XCTAssertNil(first.rescue, name)
+                XCTAssertNil(first.crossing, name)
+            }
+        }
+    }
+
+    // Review c1, case 2: no crossing without one.
+    /// A zero read after its own reported deadline proves nothing; and a meter already at 100
+    /// before the reset has no crossing after it.
+    func testACrossingNeedsAUsableBaselineAndARiseFromBelowFull() async throws {
+        let late = key("late-zero")
+        for (at, used, reset) in [(54 * day, 0.0, 59 * day), (55 * day - hour, 84, 59 * day),
+                                  (55 * day, 0, 55 * day - 2 * minute), (56 * day, 46, 59 * day)] {
+            try await write(codex(weekly: L(used, reset), account: late, at: at), at: at)
+        }
+        var (_, found) = try await read(.codex, late, asOf: 60 * day)
+        let early = try XCTUnwrap(found.earlyResets.first { $0.limit == weekly })
+        XCTAssertFalse(early.refillProven)
+        XCTAssertEqual(early.afterProven, 0)
+        XCTAssertNil(early.crossing)
+        XCTAssertEqual(found.limit(weekly)?.weeks.first?.lowSum, 84)
+
+        let full = key("full-then-zero")
+        for (at, used) in [(54 * day, 0.0), (55 * day, 100), (55 * day + 2 * minute, 0)] {
+            try await write(codex(weekly: L(used, 59 * day), account: full, at: at), at: at)
+        }
+        (_, found) = try await read(.codex, full, asOf: 60 * day)
+        XCTAssertNil(found.earlyResets.first { $0.limit == weekly }?.crossing,
+                     "the hit was already seen before the reset")
+    }
+
+    // Review c1, case 3: a correction across a rolling edge.
+    /// 84 before the edge, 82 after it, 84, a recorded zero, 99 an hour before the deadline: the
+    /// recovery from 82 is the correction's, so only 99 is proven this week, and it is not tight.
+    func testACorrectionAcrossAnEdgeKeepsItsThreshold() async throws {
+        for (at, used) in [(53 * day - 2 * minute, 84.0), (53 * day + 2 * minute, 82), (54 * day, 84),
+                           (55 * day, 0), (58 * day - hour, 99)] {
+            try await write(codex(weekly: L(used, 58 * day), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: 60 * day)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.lowSum, 99)
+        XCTAssertNil(week.mark)
+    }
+
+    // Review c2, case 10: the fall before the edge, the unchanged reading across it.
+    /// 84 and 82 four and two minutes before the edge, 82 again two minutes after, 84, a recorded
+    /// zero, 99 an hour before the deadline: the recovery to 84 is the correction's, so only 99
+    /// is proven this week, and it is not tight.
+    func testACorrectionBeforeTheEdgeKeepsItsThresholdThroughAnUnchangedReading() async throws {
+        for (at, used) in [(53 * day - 4 * minute, 84.0), (53 * day - 2 * minute, 82), (53 * day + 2 * minute, 82),
+                           (54 * day, 84), (55 * day, 0), (58 * day - hour, 99)] {
+            try await write(codex(weekly: L(used, 58 * day), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: 60 * day)
+        let week = try XCTUnwrap(found.limit(weekly)?.weeks.first)
+        XCTAssertEqual(week.lowSum, 99)
+        XCTAssertNil(week.mark)
+    }
+
+    // Review c1, gap 2 (ruling 7): Go's monthly limit is left out of proven refills until its
+    // meter is known; the table's statement for it proves nothing yet.
+    /// Go, monthly 0 → 84 → 35 → 46 with a clean count 2 → 1: bounds, never a full refill.
+    func testGoMonthlyIsNoProvenRefill() async throws {
+        let account = key("go-monthly")
+        let reset = 80 * day
+        for (at, used, count) in [(54 * day, 0.0, 2), (55 * day, 84, 2), (55 * day + 2 * minute, 35, 1),
+                                  (56 * day, 46, 1)] {
+            let monthly = MonthlyLimit(limitAmount: 1_000, usedAmount: used * 10,
+                                       remainingPercent: Int(100 - used), resetsAt: base + reset)
+            try await write(codex(five: L(5, at + 5 * hour), weekly: L(10, 59 * day), plan: "go",
+                                  account: account, monthly: monthly,
+                                  saved: SavedResets(count: count, complete: true), at: at), at: at)
+        }
+        let (_, found) = try await read(.codex, account, asOf: 60 * day)
+        XCTAssertFalse(found.earlyResets.contains { $0.limit.isMonthly && $0.refillProven })
+        if let month = found.limits.first(where: { $0.id.isMonthly })?.weeks.first {
+            XCTAssertEqual(month.lowSum, 95)
+            XCTAssertEqual(month.highSum, 130)
+        }
+    }
+
+    /// A scheduled renewal starts a new period: the old one ends at its deadline with what it
+    /// had, and the new one counts from zero.
+    func testAScheduledRenewalStartsANewPeriod() async throws {
+        for (at, used, reset) in [(8 * day, 0.0, 9 * day), (9 * day - hour, 84, 9 * day),
+                                  (9 * day + hour, 20, 16 * day)] {
+            try await write(codex(weekly: L(used, reset), at: at), at: at)
+        }
+        let (_, found) = try await read(asOf: 14 * day)
+        XCTAssertEqual(found.earlyResets, [])
+        XCTAssertEqual(found.limit(weekly)?.weeks.first?.lowSum, 104)
+    }
+
+    /// A model-only reset leaves the account's weekly limit as it was, and each limit keeps its
+    /// own deadline and weeks.
+    func testAModelResetNeverAddsToTheAccountLimit() async throws {
+        let fable = PlanCheckLimit(slot: "secondary", model: "fable", seconds: 604_800)
+        let account = AccountKey(rawValue: "claude:synthetic-fable")
+        let overall = 12 * day
+        for (at, used, model, modelReset) in [(8 * day, 10.0, 80.0, 11 * day), (9 * day, 30, 80, 11 * day),
+                                              (9 * day + 2 * minute, 30, 0, 16 * day),
+                                              (10 * day, 40, 20, 16 * day)] {
+            try await write(claude(weekly: L(used, overall),
+                                   models: [M(key: "fable", used: model, reset: modelReset)],
+                                   account: account, at: at), at: at)
+        }
+        let (_, found) = try await read(.claude, account, asOf: 10 * day + hour)
+        let claudeWeekly = PlanCheckLimit(slot: "secondary", seconds: nil)
+        XCTAssertEqual(found.earlyResets.map(\.limit), [fable])
+        XCTAssertEqual(found.earlyResets.first?.fellWith, [fable])
+        let account0 = try XCTUnwrap(found.limit(claudeWeekly)?.weeks.first)
+        XCTAssertEqual(account0.lowSum, 40, "0 at the week's start → 40, nothing from the model's reset")
+        XCTAssertEqual(account0.week.end, time(overall))
+        let model0 = try XCTUnwrap(found.limit(fable)?.weeks.first)
+        XCTAssertEqual(model0.week.end, time(16 * day), "the model's own deadline")
+    }
+
+    /// Claude's Fable reset gives back only Fable's share, so the overall reading can fall part
+    /// of the way. That fall is no refill from zero: it adds nothing to overall use.
+    func testAPartialFallWithAModelResetAddsNothingOverall() async throws {
+        let account = AccountKey(rawValue: "claude:synthetic-partial")
+        for (at, used, model, modelReset) in [(8 * day, 10.0, 60.0, 11 * day), (9 * day, 50, 80, 11 * day),
+                                              (9 * day + 2 * minute, 40, 0, 16 * day),
+                                              (10 * day, 45, 5, 16 * day)] {
+            try await write(claude(weekly: L(used, 12 * day),
+                                   models: [M(key: "fable", used: model, reset: modelReset)],
+                                   account: account, at: at), at: at)
+        }
+        let (_, found) = try await read(.claude, account, asOf: 10 * day + hour)
+        let overall = try XCTUnwrap(found.limit(PlanCheckLimit(slot: "secondary", seconds: nil))?.weeks.first)
+        XCTAssertEqual(overall.lowSum, 55, "0 at the week's start → 50, then only the rise from 40 to 45")
+        XCTAssertEqual(overall.highSum, 95, "the upper bound reads the fall as a refill")
+        XCTAssertTrue(found.earlyResets.allSatisfy { !$0.refillProven || $0.limit.model != nil })
     }
 
     // MARK: Watched
