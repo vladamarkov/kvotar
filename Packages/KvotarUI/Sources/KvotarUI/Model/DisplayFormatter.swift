@@ -2897,10 +2897,11 @@ public enum DisplayFormatter {
             case .codex:
                 // D-119 (STEP_189): the figure is named by what produced it — the rise between
                 // two consecutive polls — not by a cadence the poll clock no longer keeps.
-                let jump = fastBurnDelta.map {
-                    "Usage jumped +\(Fmt.percent($0)) since the last check."
-                }
-                    ?? "Usage is climbing quickly."
+                // The state is held for calm polls after the jump (de-escalation), so the newest
+                // delta can be small or absent here: name a figure only when it is itself a jump.
+                let jump = fastBurnDelta.flatMap { StateEngine.isFastBurnJump($0) ? $0 : nil }
+                    .map { "Usage jumped +\(Fmt.percent($0)) since the last check." }
+                    ?? "Usage jumped recently."
                 let pace = forecast?.runwayMinutes
                     .map { " At this pace the window exhausts \(Fmt.estimatedStop($0, from: now))." }
                     ?? ""

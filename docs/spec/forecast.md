@@ -93,8 +93,8 @@ hour. (`sampleMaxAge`; tests `testShortSleepGapKeepsAnchor`, `testSamplesOlderTh
 `record`: `forecast(for:)`, which the local-change and poll-failure paths call without a new
 sample, reads the buffer as it is, so between polls it can hold samples past the hour.
 
-**The buffer is cleared when the window changes:** when the used percent falls, or when the
-reset moves later by more than 60 s. Those samples belong to another window. It is also cleared
+**The buffer is cleared when the window changes:** when the used percent falls, when the
+reset moves later by more than 60 s, or when a withdrawn window comes back (below). Those samples belong to another window. It is also cleared
 when, after a live success, the app first switches to the stale render, so stale samples never seed
 the rate after recovery. After a launch the restore has already registered the stale render, so a
 run of failed polls before the first success never clears the seeded buffer (see *Rows by
@@ -102,6 +102,73 @@ evaluation path*).
 (`ForecastEngine.record`, `reset(tool:)`; `PollCoordinator.evaluateStaleness`; tests
 `testWindowResetClearsBufferAndRestartsCleanly`, `testResetsAtAdvanceClearsBuffer`,
 `testResetsAtJitterDoesNotClearBuffer`, `testResetClearsBufferForTool`)
+
+**A withdrawn window's zero is no baseline for its return.** A provider can take a window away
+while it is still open and bring it back: a weekly reads 46 %, then 0 % with no reset time (the
+not-started shape), then 46 % again. Without a rule the 0 → 46 pair read as a 46-point rise: it
+raised Fast burn spike, sent the fast-burn notification and gave a runway of about two minutes.
+
+- **Which reading is a withdrawal is the state engine's call.** In the live path the poll driver
+  reads the clock once per poll and, at that instant, asks `StateEngine.withdrawnReset` before the
+  state engine evaluates the reading. The answer is the reset time R of the window the reading
+  withdraws, exactly what `evaluate` then records as `window_demolished`: a remembered reset that
+  nothing advanced and that is not past by more than the 60 s tolerance, and a not-started reading
+  ([quota readings](quota-readings.md)). The poll driver hands R to `record`.
+- **The forecast keeps R as the tool's withdrawn deadline**, apart from the burn samples. The state
+  engine's anchor is gone after the first withdrawal, so the deadline is what remembers that the
+  window is still away. While a deadline is kept and R is not past by more than the tolerance,
+  every not-started zero counts as a withdrawal. The deadline is forgotten when a dated reading
+  arrives (the window came back, or a new one is dated), and once R is past by more than the
+  tolerance; an undated positive reading keeps it. A stale recovery clears the burn samples but
+  keeps the deadline, so a zero after the recovery is still judged against the window that was
+  taken away. An account change clears it, so another account's withdrawal never marks this one's
+  zero.
+- **A withdrawal is distrusted only when it hides a fall:** the buffer is empty, the newest sample
+  is above 0 %, or the newest sample is itself a withdrawn zero. Such a zero is a *withdrawn
+  zero*. After a measured 0 % the zero is the same evidence again and stays a baseline, so dated
+  0 %, then the same window with an unreadable reset, then dated 25 % still reports the 25-point
+  rise.
+- **When the newest sample is a withdrawn zero and the next reading has a reset time or a positive
+  used percent, both the buffer and the untrimmed ring start fresh on that reading**, the same as
+  a rollover. Nothing was measured from zero. So 46 % dated R, 0 %, 46 % undated, 0 %, 46 % dated R
+  measures no rise, while a rise between two undated positive readings (46 % then 70 %) is
+  measured. This also covers the expired window coming back at the reset boundary: 46 % just
+  before R, 0 % at R + 30 s, 46 % dated R again.
+- The withdrawn reading itself is still recorded and buffered. A not-started zero that is not a
+  withdrawal (no reset known, or past the deadline) is an ordinary start and stays a baseline, so
+  a first rise after a real start can still warn: 46 % just before R, 0 % at R + 30 s, 0 % at
+  R + 150 s, then 25 % reports the 25-point rise from the second zero.
+- The launch replay (`seed`) has no state engine. It infers the state engine's test from the
+  replayed rows (a not-started reading while the last reset seen is not past by more than the
+  tolerance) and keeps the deadline by the same rules.
+
+Two limitations are accepted. A relaunch between the withdrawn zero and the return, when neither
+the saved hour nor the restored state knows the old reset, cannot tell the zero was withdrawn, and
+the false jump can fire once, as before. An early refill by the provider (a not-started zero while
+the old reset is still ahead) followed at once by a first reading of 20 % or more with no reset
+time is a real jump that is not reported; a dated first reading clears the buffer through the
+later reset anyway.
+(`ForecastEngine.startsFresh`, `isWithdrawnZero`, `liveDeadline`,
+`record(snapshot:at:tables:withdrawnReset:)`, `reset(tool:keepingWithdrawnDeadline:)`;
+`StateEngine.withdrawnReset`, `anchorOutcome`; `PollCoordinator`; tests
+`testWithdrawnWindowReturningIsNotARise`, `testWithdrawnWindowReturningWithoutAResetLive`,
+`testWithdrawnWindowReturningWithoutAResetSeed`, `testSeedKeepsOnlyTheSegmentAfterAWithdrawnZero`,
+`testSeedEndingOnAWithdrawnZeroThenALiveReturn`, `testOrdinaryStartAfterThePastResetIsUnchanged`,
+`testOrdinaryStartWithNoKnownResetIsUnchanged`, `testRealRisesStillMeasure`,
+`testAWithdrawalAfterAMeasuredZeroKeepsTheRiseLive`, `testAWithdrawalAfterAMeasuredZeroKeepsTheRiseSeed`,
+`testAnExpiredWindowReturningAtTheBoundaryIsNotARise`,
+`testASecondWithdrawalBeforeTheReturnIsNotARise`, `testTwoWithdrawnZerosInARowThenTheReturnIsNotARise`,
+`testARiseBetweenUndatedPositiveReadingsIsMeasured`,
+`testAZeroPastTheDeadlineIsAnOrdinaryStart`,
+`testStaleRecoveryKeepsTheDeadlineAndAnAccountChangeDoesNot`,
+`testWithdrawalAndReturnRaisesNoSpikeAndSendsNoNotification`,
+`testARealJumpIsRaisedHeldAndReleased`, `testTheQueryMatchesWhatEvaluateRecords`,
+`testAnotherAccountsAnchorNeverMarksAWithdrawal`,
+`testStaleRecoveryThenWithdrawnZeroThenReturnRaisesNoSpike`,
+`testWithdrawnBeforeStaleRecoveryThenZeroThenReturnRaisesNoSpike`,
+`testTheWithdrawalQuestionAndTheEvaluationShareOneInstant`,
+`testStaleRecoveryThenARealRiseStillRaisesTheSpike`,
+`testAnotherAccountsOpenWindowDoesNotMarkTheZeroWithdrawn`)
 
 **How much the buffer keeps depends on the window's width.** One point of a week is a much larger
 claim than one point of five hours, so a window of a day or wider (`longWindowFrom`, 86,400 s)
