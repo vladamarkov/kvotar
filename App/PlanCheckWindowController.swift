@@ -76,7 +76,21 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow() -> NSWindow {
         let view = PlanCheckView(viewModel: viewModel, retry: { [weak refresher] in refresher?.windowOpened() })
-        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        // SwiftUI never sizes this window or sets its limits: the size set below, the size the
+        // user gives it and its minimum hold. A window sized to its content can be asked for a fractional height it
+        // cannot take, which made AppKit resize on every pass until it ended the app (first seen
+        // with Xcode 27.3). The hosting view sits inside a plain view, because as the window's
+        // content view it replaces the window's minimum and maximum with the content's own on
+        // every constraints pass, whatever its sizing options.
+        let hosting = NSHostingController(rootView: view)
+        hosting.sizingOptions = []
+        let container = NSViewController()
+        container.view = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 660))
+        container.addChild(hosting)
+        hosting.view.frame = container.view.bounds
+        hosting.view.autoresizingMask = [.width, .height]
+        container.view.addSubview(hosting.view)
+        let window = NSWindow(contentViewController: container)
         window.title = PlanCheckDisplay.windowTitle
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 640, height: 660))

@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 import KvotarCore
 import KvotarUI
 
@@ -40,6 +41,35 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         XCTAssertTrue(controller.windowForTesting === window, "the same window comes back")
         XCTAssertEqual(controller.viewModel.selected, .claude)
         XCTAssertEqual(presented(), 2)
+        window.close()
+    }
+
+    /// SwiftUI never sizes the window or sets its limits: the hosting controller reports no size,
+    /// and over later layout passes the window keeps the size it was given and its own minimum
+    /// and maximum. As the window's content view, SwiftUI's hosting view replaced them with the
+    /// content's own (0 × 28 and no maximum) on the first pass; and a window sized to its content
+    /// can be asked for a fractional height it cannot take, which made AppKit resize on every pass
+    /// until it ended the app (Xcode 27.3).
+    func testSwiftUINeverSizesTheWindow() throws {
+        let (controller, _, _) = make()
+        controller.show(tool: .claude)
+        let window = try XCTUnwrap(controller.windowForTesting)
+        let hosting = try XCTUnwrap(window.contentViewController?.children.first as? NSHostingController<PlanCheckView>)
+        XCTAssertEqual(hosting.sizingOptions, [])
+        let frame = window.frame, maxSize = window.maxSize
+        for _ in 0..<4 {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(hosting.preferredContentSize, .zero, "no size asked for")
+        XCTAssertEqual(window.frame, frame, "the size it was given stays")
+        XCTAssertEqual(window.minSize, NSSize(width: 460, height: 420))
+        XCTAssertEqual(window.maxSize, maxSize, "nor a maximum")
+        XCTAssertEqual(hosting.view.frame, window.contentView?.bounds, "the page fills the window")
+        window.setContentSize(NSSize(width: 720, height: 500))
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(hosting.view.frame.size, NSSize(width: 720, height: 500), "and follows a resize")
         window.close()
     }
 
