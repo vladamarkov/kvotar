@@ -252,7 +252,7 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | 4 | `Usage breakdown` disclosure, open by default | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
 | 5 | `Estimated token value` disclosure, closed by default | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
 | 6 | Credits: `Usage credits` disclosure (Claude) or `Credits / spend` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
-| 8 | The footer: `History · last 30 days ›` and `Plan check ›` | Always | This page, below |
+| 8 | The footer: `History · last 30 days ›` | Always | This page, below |
 
 (`Packages/KvotarUI/Sources/KvotarUI/Views/ClaudePopoverContent.swift`,
 `Packages/KvotarUI/Sources/KvotarUI/Views/CodexPopoverContent.swift`, `PopoverView`)
@@ -570,12 +570,13 @@ Both links close the active surface (popover or app window) before History opens
 (`App/AppDelegate.swift`: `viewModel.onOpenHistory`)
 
 - **The footer** is one band on the chrome band, in supporting text: `History · last 30 days`
-  with a chevron, a hairline, and `Plan check ›`. Each is its own button with its own hit and hover
-  area, darker blue under the pointer (`PopoverFooterView`). It sits inside the scroll body, also
-  on the loading and idle cards, and not under a setup card or the welcome. `History` opens
-  History with no destination, which today is the weekly recap (`AppViewModel.openHistory`;
-  `HistoryViewModel.prepareForOpen`); its label is to change (Decided 1). `Plan check ›` opens the
-  Plan check window on the tool of the tab shown (`AppViewModel.openPlanCheck`).
+  with a chevron, one button with its own hit and hover area, darker blue under the pointer
+  (`PopoverFooterView`). It sits inside the scroll body, also on the loading and idle cards, and
+  not under a setup card or the welcome. `History` opens History with no destination, which today
+  is the weekly recap (`AppViewModel.openHistory`; `HistoryViewModel.prepareForOpen`); its label is
+  to change (Decided 1). The footer holds no Plan Check link: the plan row below the limits opens
+  Plan Check on that tool's page ([Plan Check v2](plan-check-v2.md#implementation-status),
+  ruling 37).
 - **`N more projects ›` on `Today`** opens History on this tool's local day, at the project
   breakdown. The day is the one the section's report describes, so the click and the numbers
   above it cannot name different days; with no report it is today.

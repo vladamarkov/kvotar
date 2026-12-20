@@ -9,14 +9,15 @@ the line of their change.
   it back, and a held jump warning reads `Usage jumped recently.` instead of `+0%`.
 - Estimated token value prices `gpt-6.3-astra` at its published rates ($8.00 input, $0.40
   cached input, $40.00 output per million tokens) instead of the Codex fallback.
-- A new Plan Check window has an Overview and a page for each tool. From your recorded limits and
-  your own answers, it recommends keeping your plan or considering a larger or smaller one, extra
-  credits, or asking your company, with the readings behind it. `Compare plans` sets the plans
-  side by side, and you can say who pays and the prices you pay. It sends nothing.
+- A new Plan Check window has a page for each tool, and an Overview when you use both. From your
+  recorded limits and your own answers, it recommends keeping your plan or considering a larger or
+  smaller one, extra credits, or asking your company, with the readings behind it. `Compare plans`
+  sets the plans side by side, and you can say who pays and the prices you pay. It sends nothing.
 - The popover shows the Plan Check's recommendation in a row below the limits, with one reason
   under a suggestion to change plans, and the plan beside the quota title; without a
-  recommendation the row names the plan. The whole row is one button that opens Plan Check for
-  that tool. A suggestion can be hidden in the Plan Check window.
+  recommendation the row names the plan. The whole row is one button that opens Plan Check on
+  that tool's page; a Plan Check window already open or minimised is brought forward as it is. A
+  suggestion can be hidden in the Plan Check window.
 - An extended diagnostics file can now include your Plan check choices, and Kvotar asks once before
   it saves one.
 - History's Hard blocks now lists every time a limit stopped a tool, also with Over quota
