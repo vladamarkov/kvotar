@@ -84,7 +84,23 @@ agreement.
   point to private records; [docs/REFERENCES.md](docs/REFERENCES.md) explains them. Do not invent new
   IDs; explain the reason in the comment instead.
 - Keep changes small and in the style of the surrounding code.
-- Before handing off, run `make test` and `make check`, and say what passed, failed or was skipped.
+
+## Checks during development and before delivery
+
+- **Intermediate work, including the first implementation and fixes.** Run the affected test
+  classes and relevant regression cases, including callers and related behavior in other targets.
+  Use `swift test --filter` for packages and `-only-testing` for app tests. Check that the intended
+  tests actually ran and passed. Record the revision, selection, results and what remains untested.
+  Independent review and an authorized preview can start on this evidence. Label it **focused**.
+- **Sensitive changes.** Run the full checks before review or preview on each changed candidate
+  affecting credentials, network or polling behavior, privacy, diagnostics, migrations, stored
+  data integrity, account isolation or the safety rules. Do the same for changes to test machinery
+  or when you cannot bound the impact or verify it with focused tests.
+- **Final handoff.** Run `make check && make test` once on the exact code candidate before
+  presenting it for approval, handing off a completed step, merging or opening a PR. Report what
+  passed, failed or was skipped. Reuse a verified passing run on that unchanged revision.
+  A fix or merge creates a new candidate. Earlier results cannot clear it for delivery.
+  A docs-only change runs `make check` alone, as in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## How a change lands
 
