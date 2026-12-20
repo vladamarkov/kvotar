@@ -16,10 +16,7 @@ that branch is on the main branch.
 
 ## Questions for owner
 
-1. **Earlier readings in the Limits table.** Plan Check counts limit readings a tool kept before
-   Kvotar watched it. This page counts them the same way (see *One record, many dates*). They can
-   prove a high reading, never a stop. Confirm that History should show them, with the coverage
-   line saying where they start.
+None open.
 
 ## Decided
 
@@ -46,6 +43,10 @@ The maintainer's rulings, 19 and 20 December 2026.
 11. **Tool names in the app's tool colours,** blue for Claude and teal for Codex, as the first-run
     window draws them. Not the prototype's orange: amber means elevated across the app, and an
     orange name beside the amber `Partial history` mark reads as a warning about one tool.
+
+12. **Earlier readings count.** Limit readings a tool kept before Kvotar watched it are counted
+    as the plan check counts them, so the two windows agree on every week. They can prove a high
+    reading, never a stop; the coverage line says where each kind of record starts.
 
 ## Why it exists
 
