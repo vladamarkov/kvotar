@@ -19,6 +19,10 @@ public actor StateEngine {
     static let badTimingUtil = 85.0
     static let badTimingResetDistanceMin = 90.0
     static let fastBurnDeltaPct = 20.0
+    /// Whether a rise between two consecutive polls is big enough to raise rank 6. Public so the
+    /// popover's fast-burn sentence names a figure on exactly the polls that would raise the
+    /// state, and not on the calm polls the state is merely held through.
+    public static func isFastBurnJump(_ delta: Double) -> Bool { delta >= fastBurnDeltaPct }
     static let offMachineBurnDeltaPct = 2.0
     static let overQuotaUtil = 100.0
     /// The amber boundary on the low-allowance shape (§13 REV-59 amendment, UI Spec D-60). With
@@ -162,6 +166,33 @@ public actor StateEngine {
     }
 
     public func currentState(for tool: Tool) -> AppState? { currentStates[tool] }
+
+    /// The reset time of the live window `snapshot` withdraws, read at `now`, or nil when it
+    /// withdraws none: exactly what `evaluate` would record as `window_demolished`. Read-only — it
+    /// changes no anchor, so the poll driver asks it *before* evaluating, at the same instant, and
+    /// hands the answer to `ForecastEngine.record`, which keeps it as the withdrawn deadline.
+    public func withdrawnReset(tool: Tool, snapshot: QuotaSnapshot, now: Date) -> Date? {
+        let old = lastPrimaryResetsAt[tool]
+        let outcome = Self.anchorOutcome(old: old, raw: snapshot.primaryResetsAt,
+                                         unanchored: snapshot.primaryWindowIsUnanchored, now: now)
+        return outcome.demolished ? old : nil
+    }
+
+    /// The three ways a remembered anchor can end, decided in one place for `detectWindowReset`
+    /// and `withdrawnReset`. All false without a remembered anchor.
+    static func anchorOutcome(old: Date?, raw: Date?, unanchored: Bool,
+                              now: Date) -> (advanced: Bool, expired: Bool, demolished: Bool) {
+        guard let old else { return (false, false, false) }
+        let advanced = raw.map { $0.timeIntervalSince(old) > resetJitterTolerance } ?? false
+        let expired = now.timeIntervalSince(old) > resetJitterTolerance
+        // Third branch (REV-64 §5): the provider **withdrew** a live window. Neither of the
+        // clauses above fits — the adapter nulled the anchor upstream so nothing advanced, and
+        // the remembered anchor is still in the future so nothing expired. Both stayed false
+        // on 2026-08-13, so no row was written **and** the anchor was never cleared; the corpse
+        // then served as the "before" half of the next real reset six hours later.
+        let demolished = !advanced && !expired && unanchored
+        return (advanced, expired, demolished)
+    }
 
     /// Evaluates one tool. Records poll recency (for the TTL), detects a window reset, classifies
     /// via the §13 priority list, and — when the state changed — returns the `StateChange`, writes
@@ -364,22 +395,11 @@ public actor StateEngine {
         // Read before this evaluation refreshes the slot: on the advance-clause fire the
         // current snapshot's utilization already belongs to the NEW window.
         let utilAtCrossing = lastLivePrimaryUsedPct[tool]
-        var reset = false
-        var advanced = false
-        var demolished = false
         let old = lastPrimaryResetsAt[tool]
-        if let old {
-            advanced = raw.map { $0.timeIntervalSince(old) > Self.resetJitterTolerance } ?? false
-            let expired = inputs.now.timeIntervalSince(old) > Self.resetJitterTolerance
-            // Third branch (REV-64 §5): the provider **withdrew** a live window. Neither of the
-            // clauses above fits — the adapter nulled the anchor upstream so nothing advanced, and
-            // the remembered anchor is still in the future so nothing expired. Both stayed false
-            // on 2026-08-13, so no row was written **and** the anchor was never cleared; the corpse
-            // then served as the "before" half of the next real reset six hours later.
-            demolished = !advanced && !expired
-                && inputs.snapshot?.primaryWindowIsUnanchored == true
-            reset = advanced || expired || demolished
-        }
+        let (advanced, expired, demolished) = Self.anchorOutcome(
+            old: old, raw: raw, unanchored: inputs.snapshot?.primaryWindowIsUnanchored == true,
+            now: inputs.now)
+        let reset = advanced || expired || demolished
         if rawIsLive {
             lastPrimaryResetsAt[tool] = raw
         } else if reset {
@@ -619,7 +639,7 @@ public actor StateEngine {
         // recent (STEP_189). The input is bounded by `ForecastEngine.fastBurnMaxPollGap`, so the
         // rank no longer depends on two polls happening to land inside a 2-minute wall clock —
         // which at the 120s base (REV-89) they rarely do.
-        if let delta = inputs.fastBurnDelta, delta >= Self.fastBurnDeltaPct {
+        if let delta = inputs.fastBurnDelta, Self.isFastBurnJump(delta) {
             return .fastBurnSpike
         }
 

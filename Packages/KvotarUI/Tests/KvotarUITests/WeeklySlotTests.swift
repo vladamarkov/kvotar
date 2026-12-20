@@ -804,10 +804,11 @@ final class WeeklySlotTests: XCTestCase {
 
     // MARK: A five-hour window with no reset
 
-    /// **A five-hour window with no reset keeps the item's width when the weekly slot clears**:
-    /// `CL 100% wk30%` → `CL 100%` has no countdown to fall back to, and the slot column stays
-    /// at the width it reserved, single and stacked.
-    func testAResetLessFiveHourKeepsTheWidthWhenTheSlotClears() {
+    /// **A five-hour window with no reset drops the slot column when the weekly slot clears**
+    /// (issue #41): `CL 100% wk30%` → `CL 100%` has no countdown to fall back to, so with no row
+    /// drawing a slot the empty column goes and the item narrows — single, and stacked beside a
+    /// peer that has none either. Beside a peer with a countdown the column stays, at one width.
+    func testAResetLessFiveHourDropsTheSlotColumnWhenTheWeeklySlotClears() {
         for tool in Tool.allCases {
             func notStarted(weekLeft: TimeInterval) -> ToolMenuBarDisplay {
                 let base = reading(tool, primaryUsed: 0, weeklyUsed: 70, weekLeft: weekLeft)
@@ -826,20 +827,51 @@ final class WeeklySlotTests: XCTestCase {
             XCTAssertEqual(during.fullString, "\(tool.menuBarPrefix) 100% wk30%", "\(tool)")
             XCTAssertEqual(after.fullString, "\(tool.menuBarPrefix) 100%", "\(tool)")
             XCTAssertEqual(after.timeSlotReserve, during.timeSlotReserve, "\(tool)")
-            let peer = bar(reading(tool == .claude ? .codex : .claude, weeklyUsed: 10,
-                                   weekLeft: 4 * day)).menu
-            for mode in ["single", "stacked"] {
-                let widths = [during, after].map { m -> CGFloat in
-                    reserved(mode == "single"
-                        ? DisplayFormatter.menuBarRender(
-                            mode: tool == .claude ? .claudeOnly : .codexOnly,
-                            claude: tool == .claude ? m : nil, codex: tool == .codex ? m : nil)
-                        : DisplayFormatter.menuBarRender(
-                            mode: .bothStacked, claude: tool == .claude ? m : peer,
-                            codex: tool == .codex ? m : peer))
-                }
-                XCTAssertEqual(widths[0], widths[1], "\(tool) \(mode)")
+            let other: Tool = tool == .claude ? .codex : .claude
+            let counting = bar(reading(other, weeklyUsed: 10, weekLeft: 4 * day)).menu
+            let idlePeer = DisplayFormatter.toolMenuBar(
+                tool: other, state: .healthy,
+                snapshot: QuotaSnapshot(tool: other, primaryUsedPct: 0, primaryResetsAt: nil,
+                                        primaryWindowSeconds: 18_000, secondaryUsedPct: 10,
+                                        secondaryResetsAt: now.addingTimeInterval(4 * day),
+                                        rateLimitReached: false,
+                                        extraUsage: other == .claude ? .disabled : nil,
+                                        source: other == .claude ? .oauth : .appServerRPC,
+                                        planType: other == .claude ? "max" : "plus"),
+                forecast: nil, now: now)
+            func width(_ m: ToolMenuBarDisplay, peer: ToolMenuBarDisplay?) -> CGFloat {
+                reserved(peer == nil
+                    ? DisplayFormatter.menuBarRender(
+                        mode: tool == .claude ? .claudeOnly : .codexOnly,
+                        claude: tool == .claude ? m : nil, codex: tool == .codex ? m : nil)
+                    : DisplayFormatter.menuBarRender(
+                        mode: .bothStacked, claude: tool == .claude ? m : peer,
+                        codex: tool == .codex ? m : peer))
             }
+            XCTAssertGreaterThan(width(during, peer: nil), width(after, peer: nil),
+                                 "\(tool) single: no slot on any row, so no empty column")
+            XCTAssertGreaterThan(width(during, peer: idlePeer), width(after, peer: idlePeer),
+                                 "\(tool) stacked beside a peer with no countdown either")
+            XCTAssertEqual(width(during, peer: counting), width(after, peer: counting),
+                           "\(tool) stacked beside a peer with a countdown: the column stays")
+        }
+    }
+
+    /// **The column returns at its reserved width when a countdown appears**, so the width
+    /// changes only when a slot appears or disappears, never as the countdown runs.
+    func testACountdownBringsTheSlotColumnBackAtItsReservedWidth() {
+        for tool in Tool.allCases {
+            func single(_ m: ToolMenuBarDisplay) -> CGFloat {
+                reserved(DisplayFormatter.menuBarRender(
+                    mode: tool == .claude ? .claudeOnly : .codexOnly,
+                    claude: tool == .claude ? m : nil, codex: tool == .codex ? m : nil))
+            }
+            let short = bar(reading(tool, weeklyUsed: 10, weekLeft: 4 * day,
+                                    primaryResetMinutes: 5)).menu
+            let long = bar(reading(tool, weeklyUsed: 10, weekLeft: 4 * day,
+                                   primaryResetMinutes: 250)).menu
+            XCTAssertEqual([short.timeSlot, long.timeSlot], ["↻5m", "↻4h10m"], "\(tool)")
+            XCTAssertEqual(single(short), single(long), "\(tool): one width as it counts down")
         }
     }
 }

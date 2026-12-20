@@ -21,6 +21,8 @@ public struct PopoverView: View {
     /// between hugging and capping (STEP_179).
     @State private var contentHeight: CGFloat = 0
     @State private var tabBarHeight: CGFloat = 0
+    /// The whole popover's own height, before `body` rounds it up to whole points.
+    @State private var naturalHeight: CGFloat = 0
     /// Pointer feedback on the two clickable chrome rows (STEP_180 — REV-92 §4 names a neutral
     /// hover fill, and neither row had any hover state before). Transient view state only.
     @State private var hoveredTab: Tool?
@@ -61,6 +63,17 @@ public struct PopoverView: View {
             }
         }
         .frame(width: Self.width)
+        // Whole points. The app window sizes itself to this view, and a window's frame is
+        // always whole points: at a fractional height (662.5) the window comes out half a point
+        // short, the hosting view counts the half point left under the titlebar as a safe-area
+        // inset and asks for that much more, and AppKit resizes again on every pass until it
+        // raises "more Update Constraints in Window passes than there are views in the window",
+        // which ends the app at launch (first seen with Xcode 27.3). Rounded up, the window can
+        // take the height exactly and the first pass settles it. Top-aligned, so the extra
+        // fraction of a point falls below the content, on the card background.
+        .fixedSize(horizontal: false, vertical: true)
+        .measuring { naturalHeight = $0 }
+        .frame(height: naturalHeight > 0 ? naturalHeight.rounded(.up) : nil, alignment: .top)
         .background(Theme.card)
     }
 

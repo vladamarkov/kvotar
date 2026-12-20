@@ -20,10 +20,102 @@ public enum MenuBarDisplayMode: String, Sendable, CaseIterable {
     /// Picker label (interim right-click submenu now; Settings window in Step 30).
     public var label: String {
         switch self {
-        case .bothStacked: return "Both (stacked)"
+        case .bothStacked: return "Both"
         case .claudeOnly:  return "Claude only"
         case .codexOnly:   return "Codex only"
         }
+    }
+}
+
+/// How the menu-bar item draws each tool's reading. Independent of `MenuBarDisplayMode`, which
+/// picks *which* tools are drawn. Raw values are the persisted `settings.menu_bar_style` strings;
+/// an absent or unknown row reads as `.classic`, today's text.
+///
+/// - `classic`: the text string, `CL 62% ↻1h52m`, with its status dot.
+/// - `paceBars`: per tool, a bar of the quota left with a tick at the time left before the reset.
+/// - `paceRings`: per tool, two concentric rings: quota left outside, time left inside.
+///
+/// The gauge styles draw the same reading as the text: the same owning limit, the same tier
+/// colour and the same warning word, taken from `MenuBarGauge`.
+public enum MenuBarStyle: String, Sendable, CaseIterable {
+    case classic
+    case paceBars = "pace_bars"
+    case paceRings = "pace_rings"
+
+    /// The `settings` table key. An absent row reads as `.classic`.
+    public static let settingsKey = "menu_bar_style"
+
+    /// Picker label in the right-click submenu.
+    public var label: String {
+        switch self {
+        case .classic:   return "Text"
+        case .paceBars:  return "Pace Bars"
+        case .paceRings: return "Pace Rings"
+        }
+    }
+}
+
+/// The numbers a gauge style draws for one tool, derived from the same reading as the text row.
+///
+/// `left` is the fraction of the **owning** limit still available: the limit the text row shows
+/// (the five-hour window, or the weekly or monthly while it owns the warning). `timeLeft` is the
+/// fraction of that limit's window still to run before it resets. Quota past the time mark is on
+/// pace to last; the colour, though, is always the reading's own verdict (`tone`), which also
+/// weighs the recent burn rate, never the mark.
+public struct MenuBarGauge: Sendable, Equatable {
+    /// The fill's colour, and the word's unless `wordTone` says otherwise.
+    public enum Tone: Sendable, Equatable {
+        /// Lasts, or nothing to warn about: the menu bar's own ink.
+        case calm
+        /// A limit ahead of its pace: amber.
+        case ahead
+        /// Runs out before the reset, or has: red.
+        case critical
+        /// A cached reading: grey.
+        case stale
+    }
+
+    /// What surrounds the gauge, for the states a fill cannot say.
+    public enum Frame: Sendable, Equatable {
+        /// An ordinary track.
+        case plain
+        /// A faint empty track with a red outline: a limit is spent, so an empty gauge never
+        /// looks calm.
+        case blocked
+        /// A blue outline: Kvotar knows there is no window right now.
+        case noWindow
+        /// A dashed grey outline: no reading yet, or none Kvotar can use.
+        case noReading
+    }
+
+    /// 0…1, or `nil` when there is nothing to fill.
+    public let left: Double?
+    /// 0…1, or `nil` when the reset is not known or the reading is stale: no time mark.
+    public let timeLeft: Double?
+    public let tone: Tone
+    public let frame: Frame
+    /// The word beside the gauge — `~11m`, `↻3h10m`, `↻38h`, `wk`, `wk ↻3d`, `mo ↻17d`,
+    /// `€ ↻38h`, `——`, `––`, `…` — or `nil` while the row is calm.
+    public let word: String?
+    /// The word's colour where it differs from the fill's: red while credits pay beside an
+    /// ordinary track, grey for a stale monthly's reset.
+    public let wordTone: Tone
+
+    public init(left: Double?, timeLeft: Double?, tone: Tone, frame: Frame = .plain,
+                word: String?, wordTone: Tone? = nil) {
+        self.left = left.map { min(max($0, 0), 1) }
+        self.timeLeft = timeLeft.map { min(max($0, 0), 1) }
+        self.tone = tone
+        self.frame = frame
+        self.word = word
+        self.wordTone = wordTone ?? tone
+    }
+
+    /// This gauge while usage credits pay for the spent limit: an ordinary track and tick, so it
+    /// does not look blocked — the user can still work — and the word in the charging colour.
+    public func paying(word: String) -> MenuBarGauge {
+        MenuBarGauge(left: left, timeLeft: timeLeft, tone: .calm, frame: .plain, word: word,
+                     wordTone: .critical)
     }
 }
 
@@ -150,6 +242,8 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
         public let percentText: String
         public let glyph: MoneyGlyph
         public let percentTone: MenuBarPercentTone
+        /// The quota gauge under the replacement, for the gauge styles.
+        public var gauge: MenuBarGauge? = nil
     }
 
     /// This render with the charging replacement taken back: the percentage, its ink and the
@@ -161,6 +255,18 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
                                   moneySymbol: moneySymbol, longLimits: longLimits,
                                   timeSlotTone: timeSlotTone, timeSlotReserve: timeSlotReserve,
                                   percentTone: under.percentTone)
+            .with(gauge: under.gauge)
+    }
+
+    /// The same reading as numbers, for the gauge styles (`MenuBarStyle`). Set by the formatter;
+    /// `nil` on a display built by hand (previews, tests), which the gauge styles draw as text.
+    public private(set) var gauge: MenuBarGauge?
+
+    /// This display with its gauge attached.
+    public func with(gauge: MenuBarGauge?) -> ToolMenuBarDisplay {
+        var copy = self
+        copy.gauge = gauge
+        return copy
     }
 
     /// The §2.1 reminder strings this tool cycles through while a long limit carries a warning
@@ -290,6 +396,8 @@ public struct MenuBarRender: Sendable, Equatable {
         public let moneySymbol: String
         /// How a step **into** this line is drawn (§2.4a). `.animated` is the ordinary case.
         public let transition: Transition
+        /// The reading as numbers, for the gauge styles. `nil` on a line built from a bare string.
+        public let gauge: MenuBarGauge?
 
         /// What the view draws. An out-of-range index falls back to steady rather than trapping:
         /// the schedule and the reminder list are computed on different cycles, and a menu bar
@@ -313,7 +421,7 @@ public struct MenuBarRender: Sendable, Equatable {
         public init(steady: String, reminders: [String] = [], reminderIndex: Int? = nil,
                     dot: StatusDot? = nil, glyph: MoneyGlyph = .none,
                     moneySymbol: String = "$", transition: Transition = .animated,
-                    fields: Fields? = nil, pulseUntil: Date? = nil) {
+                    fields: Fields? = nil, pulseUntil: Date? = nil, gauge: MenuBarGauge? = nil) {
             self.steady = steady
             self.reminders = reminders
             self.reminderIndex = reminderIndex
@@ -323,6 +431,7 @@ public struct MenuBarRender: Sendable, Equatable {
             self.transition = transition
             self.fields = fields
             self.pulseUntil = pulseUntil
+            self.gauge = gauge
         }
 
         /// Whether the steady weekly slot is what this line shows right now.
@@ -374,14 +483,14 @@ public struct MenuBarRender: Sendable, Equatable {
         public func showingReminder(_ index: Int?) -> TextLine {
             TextLine(steady: steady, reminders: reminders, reminderIndex: index,
                      dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition,
-                     fields: fields, pulseUntil: pulseUntil)
+                     fields: fields, pulseUntil: pulseUntil, gauge: gauge)
         }
 
         /// This line with the steady weekly slot's onset pulse ending at `until`.
         public func pulsing(until: Date?) -> TextLine {
             TextLine(steady: steady, reminders: reminders, reminderIndex: reminderIndex,
                      dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition,
-                     fields: fields, pulseUntil: until)
+                     fields: fields, pulseUntil: until, gauge: gauge)
         }
     }
 
@@ -410,14 +519,26 @@ public struct MenuBarRender: Sendable, Equatable {
     }
 
     public let content: Content
+    /// How each line is drawn (`MenuBarStyle`). Part of the value, so a style change re-measures
+    /// the item like any other change.
+    public let style: MenuBarStyle
 
-    public init(content: Content) {
+    public init(content: Content, style: MenuBarStyle = .classic) {
         self.content = content
+        self.style = style
     }
 
     /// The ordinary case — at least one tool detected.
-    public init(lines: [TextLine]) {
+    public init(lines: [TextLine], style: MenuBarStyle = .classic) {
         self.content = .tools(lines: lines)
+        self.style = style
+    }
+
+    /// Whether the lines are drawn as gauges: a gauge style, and every line carrying its numbers.
+    /// A line built by hand has none, and falls back to text rather than drawing an empty gauge.
+    public var drawsGauges: Bool {
+        guard style != .classic, case .tools(let lines) = content, !lines.isEmpty else { return false }
+        return lines.allSatisfy { $0.gauge != nil }
     }
 
     /// Text lines — empty in every non-`tools` state.
@@ -437,7 +558,7 @@ public struct MenuBarRender: Sendable, Equatable {
         guard case .tools(let lines) = content, lines.indices.contains(lineIndex) else { return self }
         var updated = lines
         updated[lineIndex] = lines[lineIndex].showingReminder(index)
-        return MenuBarRender(lines: updated)
+        return MenuBarRender(lines: updated, style: style)
     }
 
     /// A copy with one line's steady weekly slot pulsing until `until` — the schedule's other
@@ -446,6 +567,6 @@ public struct MenuBarRender: Sendable, Equatable {
         guard case .tools(let lines) = content, lines.indices.contains(lineIndex) else { return self }
         var updated = lines
         updated[lineIndex] = lines[lineIndex].pulsing(until: until)
-        return MenuBarRender(lines: updated)
+        return MenuBarRender(lines: updated, style: style)
     }
 }

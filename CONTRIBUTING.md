@@ -27,8 +27,9 @@ The pull request follows [.github/pull_request_template.md](.github/pull_request
 
 1. **Summary**: what changes and why. A short diff sketch or tree is fine when it says it better
    than prose.
-2. **Checks**: `make test` and `make check` and their results. A docs-only change runs `make check`
-   alone.
+2. **Checks** for the final revision. Report `make check` and `make test` results. A docs-only
+   change runs `make check` alone. See [AGENTS.md](AGENTS.md#checks-during-development-and-before-delivery)
+   for when focused tests are enough during development.
 3. **Proof using synthetic data only**, saying what was and was not proven
    ([.github/pr-proof/README.md](.github/pr-proof/README.md)).
 4. **Risk**: whether a revert restores the old behaviour cleanly, and what a user would notice.

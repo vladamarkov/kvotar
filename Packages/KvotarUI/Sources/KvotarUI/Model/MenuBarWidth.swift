@@ -40,6 +40,7 @@ public enum MenuBarWidth {
         guard case .tools(let lines) = render.content else { return render }
         guard lines.contains(where: { $0.reminderIndex != nil || $0.pulseUntil != nil })
         else { return render }
-        return MenuBarRender(lines: lines.map { $0.showingReminder(nil).pulsing(until: nil) })
+        return MenuBarRender(lines: lines.map { $0.showingReminder(nil).pulsing(until: nil) },
+                             style: render.style)
     }
 }

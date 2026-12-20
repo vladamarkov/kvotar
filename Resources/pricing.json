@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "updated": "2026-12-02",
   "models": {
     "claude-fable-5-2": {
@@ -342,6 +342,14 @@
       "cache_write_5m_per_mtok": 1.00,
       "cache_write_1h_per_mtok": 1.60,
       "cache_read_per_mtok": 0.08,
+      "currency": "USD"
+    },
+    "gpt-6.3-astra": {
+      "provider": "codex",
+      "input_per_mtok": 8.00,
+      "output_per_mtok": 40.00,
+      "cache_creation_per_mtok": 0.40,
+      "cache_read_per_mtok": 0.40,
       "currency": "USD"
     },
     "gpt-6.2-astra": {

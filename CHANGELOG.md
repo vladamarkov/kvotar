@@ -5,22 +5,20 @@ the line of their change.
 
 ## Unreleased
 
-- A new Plan check window looks at your own readings for each tool and gives one conclusion, such as
-  "Your 5-hour limit keeps running out", with the readings and the rule behind it and at most one
-  suggestion. If your company pays, it writes a request you can copy. It never says a plan would be
-  enough, and it sends nothing. In the first weeks, older readings can give an early look when the
-  weekly limit reached 100% in two or more of the last four weeks.
+- Kvotar no longer warns of a usage jump when Codex briefly withdraws a weekly limit and brings
+  it back, and a held jump warning reads `Usage jumped recently.` instead of `+0%`.
+- Estimated token value prices `gpt-6.3-astra` at its published rates ($8.00 input, $0.40
+  cached input, $40.00 output per million tokens) instead of the Codex fallback.
+- A new Plan Check window has an Overview and a page for each tool. From your recorded limits and
+  your own answers, it recommends keeping your plan or considering a larger or smaller one, extra
+  credits, or asking your company, with the readings behind it. `Compare plans` sets the plans
+  side by side, and you can say who pays and the prices you pay. It sends nothing.
 - The popover shows the Plan Check's recommendation in a row below the limits, with one reason
   under a suggestion to change plans, and the plan beside the quota title; without a
   recommendation the row names the plan. The whole row is one button that opens Plan Check for
   that tool. A suggestion can be hidden in the Plan Check window.
 - An extended diagnostics file can now include your Plan check choices, and Kvotar asks once before
   it saves one.
-- Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period
-  figures can rise once after this update. A past session whose compressed file names another
-  account now counts for that account, so it can leave the first account's figures.
-- A notification and the popover now show the same `% left` for a limit; the notification could
-  read one percent higher.
 - History's Hard blocks now lists every time a limit stopped a tool, also with Over quota
   notifications off and for Spend control, and says how long access was closed where Kvotar saw
   it (`closed about 2h`, `still closed`, `length unknown`). A spent limit that work went on past,
@@ -32,6 +30,25 @@ the line of their change.
   read once and marked with where it came from: Codex's earlier limit windows, from its own
   records, and the Claude desktop app's earlier readings, as dots. Where Claude has no such
   records but older Claude Code work, it says when its limit history starts.
+
+## [0.3.0 beta.16 (25)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.16) — 2026-12-18
+
+- The menu bar can draw each tool as Pace Bars or Pace Rings: the quota left against the time
+  left before its reset, plain while calm, with the time or limit beside it when not. Pick it under
+  `Menu bar display` → `Style`; Text stays the default, and `Both (stacked)` is now `Both`.
+  (Nikola Zivanovic)
+- When no row in the menu bar has a countdown, for example before any window has started, the
+  item no longer keeps an empty column for one; it takes the room back when a countdown appears.
+  (Nikola Zivanovic)
+- Opening Kvotar from Finder or Spotlight, or choosing **Open in Window**, no longer quits the app
+  a couple of seconds later. A build made with Xcode 27.3 did that whenever the window's content
+  came to a fraction of a point in height.
+  (Nikola Zivanovic)
+- Codex sessions that Codex has compressed (older than a week) now count in local usage; long-period
+  figures can rise once after this update. A past session whose compressed file names another
+  account now counts for that account, so it can leave the first account's figures.
+- A notification and the popover now show the same `% left` for a limit; the notification could
+  read one percent higher.
 
 ## [0.3.0 beta.15 (24)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.15) — 2026-12-11
 

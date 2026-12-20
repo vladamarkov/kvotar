@@ -175,7 +175,11 @@ struct MenuBarLayers: View {
             case .nothingDetected:
                 undetectedMark
             case .tools(let lines):
-                if headlineWidth != nil,
+                if render.drawsGauges {
+                    // The gauge styles (`MenuBarStyle`): one gauge per tool, in every phase. The
+                    // gauge never cycles like the monthly reminder; its word holds instead.
+                    MenuBarGaugeRows(lines: lines, style: render.style, motion: motion)
+                } else if headlineWidth != nil,
                    let focus = lines.firstIndex(where: { $0.reminderIndex != nil }) {
                     // **Variant D** (REV-98 §2.4 — STEP_203). For its five seconds the item is
                     // one vertically-centred line naming the limit and what is left of it, at up
@@ -202,13 +206,15 @@ struct MenuBarLayers: View {
                         // the ~13pt system items. Keeps the dense instrument look the old 12.5pt
                         // row lacked, without the stack's orphaned time slot (the in-situ verdict
                         // on D-106). The §1.6 glyph stays appended after the string, as everywhere.
-                        MenuBarLineView(line: lines[0], size: 11, dotDiameter: 6, motion: motion)
+                        MenuBarLineView(line: lines[0], size: 11, dotDiameter: 6, motion: motion,
+                                        slotColumnShown: Self.anySlot(lines))
                     default:
                         // Both-stacked: two ~9pt rows, a status dot each (§1.0).
                         VStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                                 MenuBarLineView(line: line, size: 9, dotDiameter: 5, motion: motion,
-                                                percentTemplates: lines.compactMap(\.fields?.percent))
+                                                percentTemplates: lines.compactMap(\.fields?.percent),
+                                                slotColumnShown: Self.anySlot(lines))
                             }
                         }
                     }
@@ -217,6 +223,13 @@ struct MenuBarLayers: View {
         }
         .padding(.horizontal, 4)
         .frame(maxHeight: .infinity)
+    }
+
+    /// Whether any row draws a slot — a countdown, a runway, the weekly slot. Only then does the
+    /// slot column, and the width it reserves, appear at all (issue #41): with no countdown on any
+    /// row, the item draws no empty column.
+    static func anySlot(_ lines: [MenuBarRender.TextLine]) -> Bool {
+        lines.contains { $0.fields?.slot != nil }
     }
 
     /// The size the headline may shrink *to* — its display mode's ordinary row size. It never
@@ -249,6 +262,9 @@ struct MenuBarLineView: View {
     /// The other rows' percentages, so the percentage column is as wide as the widest one shown
     /// and a held `⚠wk 9%` does not push its slot past the peer row's.
     var percentTemplates: [String] = []
+    /// Whether any displayed row draws a slot (`MenuBarLayers.anySlot`). While one does, every
+    /// row's slot column keeps its reserve; while none does, the empty column is dropped.
+    var slotColumnShown: Bool = true
 
     /// Reduced motion keeps the colour and drops the pulse (REV-97 §2.8): the reminder carries
     /// information, and the pulse only draws the eye to it.
@@ -333,10 +349,11 @@ struct MenuBarLineView: View {
                           ? .system(size: size, weight: .semibold).monospacedDigit() : font)
                     .foregroundStyle(percentInk(fields.percentTone))
             }
-            // The column stays while it has a width to keep, even with nothing in it — a
-            // five-hour window with no reset has no countdown to fall back to when a weekly
-            // slot clears, and the item must not narrow then.
-            if fields.slot != nil || !fields.slotReserve.isEmpty {
+            // The column keeps its reserve, even with nothing in it, while any row draws a slot,
+            // so a countdown running down or an hour boundary moves nothing. When no row has a
+            // slot — a window not started on every tool — the empty column goes (issue #41), and
+            // it returns, at its reserved width, when a countdown appears.
+            if fields.slot != nil || (slotColumnShown && !fields.slotReserve.isEmpty) {
                 ZStack(alignment: .leading) {
                     ForEach(Self.distinct(fields.slotReserve), id: \.self) { Text($0).font(font).hidden() }
                     if let slot = fields.slot { slotText(slot, tone: fields.slotTone) }

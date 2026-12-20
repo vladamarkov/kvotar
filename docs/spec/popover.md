@@ -279,6 +279,10 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 - **Hug, then cap.** The body takes its natural height while it fits, and is capped at the budget
   less the tab bar's height once it does not (`PopoverViewport.bodyHeight`). Before the content
   has measured itself, or with no budget at all (previews, snapshots, tests), no frame is applied.
+- **Whole points.** The view rounds its own height up to the next whole point, top-aligned, so the
+  spare fraction falls on the card below the content. Reason: a window's frame is whole points; at
+  a fractional height the app window and its hosting view disagreed by half a point, AppKit resized
+  the window on every pass, and the app ended at launch (first seen with Xcode 27.3).
 - **The popover's budget** is the room between the menu-bar button's bottom edge and the bottom
   of the screen's visible area (which excludes the Dock), less a 16 pt margin for the arrow and
   shadow, and never below 240 pt (`PopoverViewport.availableHeight`, `bottomMargin`,
@@ -300,6 +304,7 @@ Tests: `PopoverViewportTests` (`testAvailableHeightIsTheRoomUnderTheStatusItem`,
 `testAvailableHeightNeverFallsBelowTheFloor`, `testWindowBudgetAlwaysCaps`,
 `testShortContentHugs`, `testLongContentIsCappedBelowTheTabBar`,
 `testNoTabBarSpendsTheWholeBudget` and the rest), `AppViewModelViewportTests`,
+`PopoverWholePointHeightTests`,
 `PopoverCompositionSnapshots.testWriteConstrainedViewportSnapshots` (writes images only when
 `KVOTAR_SNAPSHOT_DIR` is set).
 
@@ -346,7 +351,7 @@ A short piece of advice, one to three sentences, in a tinted box with a warning 
 | Spend control with a monthly limit | Claude | danger | `Monthly spend limit reached — ask your workspace admin. Resets Aug 1.` |
 | Spend control, otherwise | Codex (and, if reachable, Claude without a monthly limit) | danger | `Spend control limit reached. New Codex requests may be blocked until credits are replenished.` |
 | Fast burn spike | Claude | warning | `2 subagents running on claude-sonnet-4-6 are driving fast usage. If unexpected, check Claude Code for a runaway tool loop.`; without both a subagent count and a model, `Usage is climbing quickly. If unexpected, check Claude Code for a runaway tool loop.` |
-| Fast burn spike | Codex | warning | `Usage jumped +21% since the last check. If unexpected, check Codex for a runaway loop. At this pace the window exhausts in ~38m.` (without a jump the first sentence reads `Usage is climbing quickly.`; the pace clause drops out when unknown) |
+| Fast burn spike | Codex | warning | `Usage jumped +21% since the last check. If unexpected, check Codex for a runaway loop. At this pace the window exhausts in ~38m.` (the figure needs a jump of at least 20 points between the last two checks, the same test that raises the state; otherwise, while the warning is held after the jump, the first sentence reads `Usage jumped recently.`; the pace clause drops out when unknown. Tests `testCodexFastBurnFigureOnlyForAJump`, `testFastBurnDeltaNilOnAStalePair`, `testFastBurnDeltaReportsBelowThresholdRisesFaithfully`) |
 | Off-machine burn | Claude | warning | `Claude Code is idle on this machine. Usage may be from Claude Desktop here, claude.ai, mobile, or Claude Code on another machine.` |
 | Off-machine burn | Codex | warning | `Codex is idle on all local surfaces. Usage is likely from another machine or Codex Web. 13% left · resets at 4:10 pm.` (the last sentence needs the percent and the reset) |
 | Multi-surface | Codex | warning | `Desktop and CLI are both active. Desktop is the primary driver at ~0.8% / min. At this combined pace the window exhausts in ~1h12m.` |
@@ -681,7 +686,8 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
   `Packages/KvotarUI/Sources/KvotarUI/Views/Sections/RecommendationSectionView.swift`,
   `LocalActivitySectionView.swift`.
 - Tests: `AppViewModelTests` (default tab, detection, setup), `PopoverViewportTests`,
-  `AppViewModelViewportTests`, `AppViewModelGlanceTests`, `DisplayFormatterLocalActivityTests`,
-  `DisplayFormatterLowAllowanceTests`, the recommendation tests in `DisplayFormatterTests`,
-  `ThemeContrastTests`, `AppTests/QuotaSurfacePresenterTests.swift`; env-gated
-  `PopoverCompositionSnapshots` (`KVOTAR_SNAPSHOT_DIR`).
+  `AppViewModelViewportTests`, `PopoverWholePointHeightTests`, `AppViewModelGlanceTests`,
+  `DisplayFormatterLocalActivityTests`, `DisplayFormatterLowAllowanceTests`, the recommendation
+  tests in `DisplayFormatterTests`, `ThemeContrastTests`,
+  `AppTests/QuotaSurfacePresenterTests.swift`; env-gated `PopoverCompositionSnapshots`
+  (`KVOTAR_SNAPSHOT_DIR`).
