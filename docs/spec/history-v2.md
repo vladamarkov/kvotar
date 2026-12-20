@@ -16,13 +16,9 @@ that branch is on the main branch.
 
 ## Questions for owner
 
-1. **Tool colours in the dark look.** The agreed prototype draws Claude in warm orange and Codex in
-   teal. The rest of the app draws Claude blue and Codex green
-   (`Packages/KvotarUI/Sources/KvotarUI/Views/History/HistoryTheme.swift`). Keep the prototype's
-   colours, or use the app's two colours on the dark background?
-2. **Light appearance.** The agreed look is dark on every Mac, whatever the system appearance.
+1. **Light appearance.** The agreed look is dark on every Mac, whatever the system appearance.
    Confirm that no light version is wanted.
-3. **Earlier readings in the Limits table.** Plan Check counts limit readings a tool kept before
+2. **Earlier readings in the Limits table.** Plan Check counts limit readings a tool kept before
    Kvotar watched it. This page counts them the same way (see *One record, many dates*). They can
    prove a high reading, never a stop. Confirm that History should show them, with the coverage
    line saying where they start.
@@ -48,6 +44,9 @@ The maintainer's rulings, 19 and 20 December 2026.
 8. **The dark look,** on every Mac (see *The look*).
 9. **Sharing is out.** Sending a report to a lead is a separate decision with its own rules.
 10. **The losses are accepted** (see *What goes away*).
+11. **Tool names in the app's tool colours,** blue for Claude and teal for Codex, as the first-run
+    window draws them. Not the prototype's orange: amber means elevated across the app, and an
+    orange name beside the amber `Partial history` mark reads as a warning about one tool.
 
 ## Why it exists
 
@@ -221,7 +220,8 @@ Dark on every Mac. The window keeps its title bar; everything under it uses thes
 | Table panel | White at 3 % over the page, 1 px border at `#B8DBEF` 15 %, 10 pt corners |
 | Text | `#FFF6E4`; secondary `#B7CEDA`; notes `#8FA7B6` |
 | Eyebrow and the `Partial history` mark | `#FFC074` |
-| Tool names | Claude `#E8956B`, Codex `#70E6DE` (Questions for owner, item 1) |
+| Tool names | Claude `#6FB0EE`, Codex `#5EC4B6`: the dark values of the app's two tool colours (`Theme.claudeAccent`, `Theme.codexAccent`), fixed, not following the system appearance |
+| The Plan Check link | The text colour, never a tool's colour |
 | Type | The system monospaced font for the eyebrow, headline, labels and values; the system font for the title and the switch. Headline 31 pt semibold; values 15 pt; the token figure 20 pt semibold; labels and notes 13 pt |
 
 Nothing on the page carries meaning by colour alone. There is no picture and no decoration.
