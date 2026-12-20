@@ -2318,21 +2318,23 @@ final class PollCoordinator {
             // `ShadowTables.empty`, which resolves to the shipped prior — an evaluation never
             // waits on a rebuild.
             let blendTables = shadowTables[tool] ?? .empty
-            let recordedAt = Date()
             // The poll's one instant: an arrival already wrote the reading with its own clock
             // reading, and the evaluation judges the reading by that same instant, so a reset passing
             // between two clocks cannot make the state and the stored record disagree. The
-            // withdrawal question below and the evaluation that follows read it too, or one could
-            // see a withdrawal and the other an expiry a moment later at the reset boundary.
+            // withdrawal question below, the forecast's sample and its shadow, and the evaluation
+            // that follows read it too, or one could see a withdrawal and another an expiry a
+            // moment later at the reset boundary: a switch back that finishes after the cutoff
+            // would otherwise expire the withdrawn deadline the account's history restored, and
+            // its zero would become the baseline of a false jump.
             let now = arrivalWrittenAt ?? clock()
             // Asked before `evaluate` below moves the reset anchor: the state engine is the one
             // judge of a withdrawn window, and the forecast must not measure a rise from its zero.
             let withdrawnReset = await stateEngine.withdrawnReset(tool: tool, snapshot: snapshot,
                                                                   now: now)
-            let forecastResult = await forecast.record(snapshot: snapshot, at: recordedAt,
+            let forecastResult = await forecast.record(snapshot: snapshot, at: now,
                                                        tables: blendTables,
                                                        withdrawnReset: withdrawnReset)
-            let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
+            let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120, now: now)
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.
             // 0 (confirmed idle) when there is no attribution engine, which is the safe default.
@@ -2422,8 +2424,7 @@ final class PollCoordinator {
             // evaluation's outputs from whatever tables are already in hand — never waiting on the
             // rebuild, which is a background read for a number nobody can see.
             refreshShadowTablesIfWindowMoved(tool, anchor: snapshot.primaryResetsAt)
-            let shadow = await forecast.shadow(for: snapshot, tables: blendTables,
-                                               now: recordedAt)
+            let shadow = await forecast.shadow(for: snapshot, tables: blendTables, now: now)
             await logForecast(tool: tool, snapshot: snapshot, forecast: forecastResult,
                               evaluation: evaluation, shadow: shadow, now: now)
             // §17.1 discontinuity moments (STEP_52): the consecutive-poll comparison, against

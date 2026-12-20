@@ -110,8 +110,7 @@ final class PollCoordinatorWithdrawnWindowTests: XCTestCase {
         }
     }
 
-    /// The forecast samples at the wall clock and the state engine at the coordinator's clock, so
-    /// the first success is put twelve minutes in the state engine's past and every later poll
+    /// The first success is put twelve minutes in the coordinator's past and every later poll
     /// runs at the wall clock: the failed poll then finds the reading past the TTL.
     private func goStale() async {
         await codex.enqueue(error: URLError(.notConnectedToInternet))
@@ -208,6 +207,98 @@ final class PollCoordinatorWithdrawnWindowTests: XCTestCase {
         // The forecast was told of the same withdrawal: the zero is no baseline for what follows.
         let next = try await pollCapturing(weekly(personal, used: 46, reset: nil))
         XCTAssertNil(next.fastBurnDelta, "the forecast saw the withdrawal the state engine saw")
+    }
+
+    /// Account A: 46 % dated R, then a withdrawn zero; then a reading of account B. Each at the
+    /// coordinator's clock, two to three minutes before R.
+    private func withdrawOnAThenSwitchToB(reset: Date) async {
+        clock.now = reset.addingTimeInterval(-180)
+        await poll(weekly(personal, used: 46, reset: reset))
+        clock.now = reset.addingTimeInterval(-120)
+        await poll(weekly(personal, used: 0, reset: nil))
+        clock.now = reset.addingTimeInterval(-60)
+        await poll(weekly(business, used: 10, reset: openReset))
+        XCTAssertEqual(coordinator.liveAccount[.codex], business)
+    }
+
+    /// Back on A: a second withdrawn zero, stored at R + 59 s, just inside the tolerance, while
+    /// the wall clock is already past it, as when the switch back finishes after the cutoff. The
+    /// restored history keeps R as A's withdrawn deadline, and the poll's own instant judges it,
+    /// so the zero is no baseline and the next undated 46 % is no jump.
+    func testSwitchBackWithAWithdrawnZeroJustBeforeTheCutoffRaisesNoSpike() async throws {
+        let reset = Date().addingTimeInterval(-90)
+        await withdrawOnAThenSwitchToB(reset: reset)
+
+        clock.now = reset.addingTimeInterval(59)
+        let zero = try await pollCapturing(weekly(personal, used: 0, reset: nil))
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+        XCTAssertEqual(zero.now, reset.addingTimeInterval(59))
+        clock.now = reset.addingTimeInterval(62)
+        let rise = try await pollCapturing(weekly(personal, used: 46, reset: nil))
+
+        XCTAssertNil(rise.fastBurnDelta, "no rise measured from the withdrawn zero")
+        let spikes = try await spikeTransitions()
+        XCTAssertEqual(spikes, 0)
+        XCTAssertEqual(presenter.count(.fastBurnSpike), 0)
+    }
+
+    /// The same switch back on the real clock: the zero is stored at about R + 57 s and the
+    /// switch is held up past R + 60 s before the reading is evaluated.
+    func testSwitchBackFinishingAfterTheCutoffOnTheWallClockRaisesNoSpike() async throws {
+        let reset = Date().addingTimeInterval(-57)
+        await withdrawOnAThenSwitchToB(reset: reset)
+
+        coordinator.clock = Date.init
+        coordinator.duringPublishForTesting = {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+        }
+        let zero = try await pollCapturing(weekly(personal, used: 0, reset: nil))
+        coordinator.duringPublishForTesting = nil
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+        XCTAssertLessThanOrEqual(zero.now.timeIntervalSince(reset), 60,
+                                 "the zero was stored before the cutoff")
+        XCTAssertGreaterThan(Date().timeIntervalSince(reset), 60,
+                             "the switch finished after the cutoff")
+        let rise = try await pollCapturing(weekly(personal, used: 46, reset: nil))
+
+        XCTAssertNil(rise.fastBurnDelta, "no rise measured from the withdrawn zero")
+        let spikes = try await spikeTransitions()
+        XCTAssertEqual(spikes, 0)
+        XCTAssertEqual(presenter.count(.fastBurnSpike), 0)
+    }
+
+    /// The control: the switch back and its zero well before the cutoff, on both clocks.
+    func testSwitchBackWithAWithdrawnZeroBeforeTheCutoffRaisesNoSpike() async throws {
+        let reset = Date().addingTimeInterval(-30)
+        await withdrawOnAThenSwitchToB(reset: reset)
+
+        clock.now = reset.addingTimeInterval(30)
+        await poll(weekly(personal, used: 0, reset: nil))
+        clock.now = reset.addingTimeInterval(33)
+        let rise = try await pollCapturing(weekly(personal, used: 46, reset: nil))
+
+        XCTAssertNil(rise.fastBurnDelta)
+        let spikes = try await spikeTransitions()
+        XCTAssertEqual(spikes, 0)
+        XCTAssertEqual(presenter.count(.fastBurnSpike), 0)
+    }
+
+    /// A zero that itself arrived after the cutoff is an ordinary start, not a withdrawal: the
+    /// rise from it is real and still raises the spike.
+    func testSwitchBackWithAZeroAfterTheCutoffStillCountsALaterRise() async throws {
+        let reset = Date().addingTimeInterval(-120)
+        await withdrawOnAThenSwitchToB(reset: reset)
+
+        clock.now = reset.addingTimeInterval(61)
+        await poll(weekly(personal, used: 0, reset: nil))
+        XCTAssertEqual(coordinator.liveAccount[.codex], personal)
+        clock.now = reset.addingTimeInterval(120)
+        let rise = try await pollCapturing(weekly(personal, used: 46, reset: nil))
+
+        XCTAssertEqual(rise.fastBurnDelta, 46, "the rise from a real start is measured")
+        let spikes = try await spikeTransitions()
+        XCTAssertEqual(spikes, 1)
+        XCTAssertEqual(presenter.count(.fastBurnSpike), 1)
     }
 
     /// The harness can see a spike: the same recovery followed by a real 20 → 46 rise raises it.
