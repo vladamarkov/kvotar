@@ -735,7 +735,10 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
     }
 
     /// Drawn: an answer repaints the tab in the click's turn, the save still waiting, on a heavy
-    /// record (6,697 readings) with no, four and ten weekly run-outs on credits.
+    /// record (6,697 readings) with no, four and ten weekly run-outs on credits. Each press is timed
+    /// against a draw of the same tab just before it with nothing pressed, so a slower or busier
+    /// machine moves both alike: a press takes about one and a half times the draw alone, where
+    /// working the record out again for each stop took three to five times.
     func testAnAnswerRepaintsAtOnce() async throws {
         let table = try PlanCheckTestTable.load()
         for runOuts in [0, 4, 10] {
@@ -753,18 +756,24 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
             slow.readHolds = true
 
             var times: [Double] = []
+            var reference: [Double] = []
+            func ms(_ d: Duration) -> Double { Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000 }
             var last = try draw(hosting)
             for control in [PlanCheckControl.answer(.often), .adjustment(.postponedWork), .answer(.never),
                             .answer(.once), .adjustment(.switchedModels),
                             // Ruling 30's cell: A few times with postponed work.
                             .answer(.aFewTimes), .adjustment(.postponedWork)] {
+                let still = ContinuousClock.now
+                spin(0)
+                hosting.layoutSubtreeIfNeeded()
+                XCTAssertEqual(try draw(hosting), last, "\(runOuts) run-outs: nothing pressed, nothing changed")
+                reference.append(ms(still.duration(to: .now)))
                 let start = ContinuousClock.now
                 vm.press(control)
                 spin(0)
                 hosting.layoutSubtreeIfNeeded()
                 let drawn = try draw(hosting)
-                let elapsed = start.duration(to: .now)
-                times.append(Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000)
+                times.append(ms(start.duration(to: .now)))
                 XCTAssertNotEqual(drawn, last, "\(runOuts) run-outs: \(control) repaints")
                 let company = vm.panel?.identity.payerChoice.chosen == .company
                 XCTAssertEqual(vm.panel?.question.effect, PlanCheckDisplay.answerRule(vm.panel?.question.chosen, company: company),
@@ -775,14 +784,17 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
             let cell = slow.fixture([.answer(.aFewTimes), .adjustments([.switchedModels, .postponedWork])]).panel
             XCTAssertEqual(vm.panel?.recommendation.heading, cell.recommendation.heading, "\(runOuts) run-outs")
             if runOuts > 0 { XCTAssertEqual(cell.recommendation.heading, "Consider upgrading", "\(runOuts) run-outs") }
-            print("PLAN-CHECK-ANSWER-REPAINT runOuts=\(runOuts) ms=\(times.map { String(format: "%.1f", $0) }.joined(separator: ","))")
-            // Judged by the case's median press, so one press slowed by a loaded machine doesn't
-            // decide it; no single press may take more than 250 ms.
-            let sorted = times.sorted()
-            let median = sorted.count % 2 == 1 ? sorted[sorted.count / 2]
-                : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
-            XCTAssertLessThan(median, 100, "\(runOuts) run-outs: the median click to repaint under 100 ms in a Debug build")
-            XCTAssertLessThan(sorted.last ?? 0, 250, "\(runOuts) run-outs: no click to repaint over 250 ms")
+            func list(_ v: [Double]) -> String { v.map { String(format: "%.1f", $0) }.joined(separator: ",") }
+            print("PLAN-CHECK-ANSWER-REPAINT runOuts=\(runOuts) ms=\(list(times)) draw=\(list(reference))")
+            // Judged by the case's median press against its median draw, so one press slowed by a
+            // loaded machine doesn't decide it.
+            func median(_ values: [Double]) -> Double {
+                let sorted = values.sorted()
+                return sorted.count % 2 == 1 ? sorted[sorted.count / 2]
+                    : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+            }
+            XCTAssertLessThan(median(times), 2.5 * median(reference),
+                              "\(runOuts) run-outs: the median click to repaint, against the median draw alone")
             window.contentView = nil
             await slow.releaseAll()
             await vm.idle(.claude)

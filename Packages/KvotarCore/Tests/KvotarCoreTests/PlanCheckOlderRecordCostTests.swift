@@ -5,7 +5,8 @@ import GRDB
 /// The cost of reading an account whose own runs start recently, so the early look reads many
 /// older readings: about 90,000 in the 91 days on three limits (the weekly with a few hundred
 /// hours' highest, the 5-hour, one model's weekly). A read and a reevaluate are judged in a Debug
-/// build like the repaint test: by the median of several, with no single one far over.
+/// build by the median of several, against the database read of the same record timed in the same
+/// run, so a slower or busier machine moves both alike.
 final class PlanCheckOlderRecordCostTests: PlanCheckRuleTestCase {
 
     let asOf = 100 * 86_400.0
@@ -76,18 +77,28 @@ final class PlanCheckOlderRecordCostTests: PlanCheckRuleTestCase {
         return PlanCheckReader(store: store, table: table)
     }
 
-    struct Times { var first: [Double] = []; var later: [Double] = []; var reevaluate: [Double] = [] }
+    struct Times {
+        var record: [Double] = []; var first: [Double] = []; var later: [Double] = []; var reevaluate: [Double] = []
+    }
 
     func ms(_ d: Duration) -> Double {
         Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
 
-    /// `count` of each, timed: a first read by a reader that has read nothing yet; a later read by
-    /// one reader, each after a new reading of the account came in and was written to the store
-    /// (the record the app reads after every poll); a reevaluate of that reader's record.
+    /// `count` of each, timed: the database read of the record a full read starts with (the
+    /// readings, decoded, and nothing worked out from them); a first read by a reader that has
+    /// read nothing yet, each right after one of those; a later read by one reader, each after a
+    /// new reading of the account came in and was written to the store (the record the app reads
+    /// after every poll); a reevaluate of that reader's record.
     func measure(count: Int) async throws -> (Times, PlanCheckResult, PlanCheckReader) {
         var times = Times()
+        let since = date(asOf - Double(PlanCheckRules.lookBackDays) * day)
         for _ in 0..<count {
+            let read = ContinuousClock.now
+            let record = try await store.readPlanCheckRecord(tool: .claude, account: claudeKey, since: since,
+                                                             olderAsOf: date(asOf))
+            times.record.append(ms(read.duration(to: .now)))
+            XCTAssertNotNil(record.older)
             let fresh = PlanCheckReader(store: store, table: table)
             let start = ContinuousClock.now
             _ = try await fresh.read(tool: .claude, account: claudeKey, asOf: date(asOf), calendar: utcCalendar)
@@ -120,7 +131,7 @@ final class PlanCheckOlderRecordCostTests: PlanCheckRuleTestCase {
 
     func line(_ older: Int, _ times: Times) -> String {
         func list(_ v: [Double]) -> String { v.map { String(format: "%.0f", $0) }.joined(separator: ",") }
-        return "PLAN-CHECK-OLDER-COST older=\(older) first=\(list(times.first)) later=\(list(times.later)) reevaluate=\(list(times.reevaluate))"
+        return "PLAN-CHECK-OLDER-COST older=\(older) record=\(list(times.record)) first=\(list(times.first)) later=\(list(times.later)) reevaluate=\(list(times.reevaluate))"
     }
 
     func median(_ values: [Double]) -> Double {
@@ -132,8 +143,13 @@ final class PlanCheckOlderRecordCostTests: PlanCheckRuleTestCase {
         reader.prepared(tool: .claude, account: claudeKey)?.input.older?.readings.count ?? 0
     }
 
-    /// About 90,000 older readings: a full read within 400 ms, a first one and a later one alike,
-    /// and a reevaluate within 150 ms, by the median of five; none over two and a half times that.
+    /// About 90,000 older readings. Reading them from the database is work any read does, in
+    /// proportion to them; what a read works out from them must stay near that, not a multiple of
+    /// it for each week of the 91 days, a first read and a later one alike: building each limit's
+    /// series again for every week took about 37 times the record read, and a read now takes about
+    /// 4. A reevaluate works nothing out again that a choice cannot change: about a tenth of a
+    /// read, where it used to take as long. By the median of five, measured in the same run, so no
+    /// bound depends on the machine; each has about three times room either way.
     func testAReadOfManyOlderReadingsIsQuick() async throws {
         _ = try await ground(every: 262)
         let (times, result, reader) = try await measure(count: 5)
@@ -143,11 +159,11 @@ final class PlanCheckOlderRecordCostTests: PlanCheckRuleTestCase {
         XCTAssertLessThan(own, 120)
         XCTAssertNotNil(result.weeklyHistory.record(.accountFiveHour))
         print(line(older, times) + " runs=\(own)")
-        XCTAssertLessThan(median(times.first), 400, "a first full read, median ms")
-        XCTAssertLessThan(median(times.later), 400, "a later full read, median ms")
-        XCTAssertLessThan(median(times.reevaluate), 150, "a reevaluate, median ms")
-        XCTAssertLessThan((times.first + times.later).max() ?? 0, 1_000, "no full read over 1 s")
-        XCTAssertLessThan(times.reevaluate.max() ?? 0, 375, "no reevaluate over 375 ms")
+        let record = median(times.record)
+        XCTAssertLessThan(median(times.first), 12 * record, "a first full read, median, against the record read")
+        XCTAssertLessThan(median(times.later), 12 * record, "a later full read, median, against the record read")
+        XCTAssertLessThan(median(times.reevaluate), median(times.first) / 4,
+                          "a reevaluate, median, against a first full read")
     }
 
     /// The times at about 2,000 and 20,000 older readings, printed for the record.
