@@ -16,9 +16,7 @@ that branch is on the main branch.
 
 ## Questions for owner
 
-1. **Light appearance.** The agreed look is dark on every Mac, whatever the system appearance.
-   Confirm that no light version is wanted.
-2. **Earlier readings in the Limits table.** Plan Check counts limit readings a tool kept before
+1. **Earlier readings in the Limits table.** Plan Check counts limit readings a tool kept before
    Kvotar watched it. This page counts them the same way (see *One record, many dates*). They can
    prove a high reading, never a stop. Confirm that History should show them, with the coverage
    line saying where they start.
@@ -41,7 +39,8 @@ The maintainer's rulings, 19 and 20 December 2026.
    and set aside for now.
 7. **Limit evidence stays in Plan Check.** History states counts and dates. One link opens Plan
    Check.
-8. **The dark look,** on every Mac (see *The look*).
+8. **The dark look,** on every Mac, whatever the system appearance. No light version (see *The
+   look*).
 9. **Sharing is out.** Sending a report to a lead is a separate decision with its own rules.
 10. **The losses are accepted** (see *What goes away*).
 11. **Tool names in the app's tool colours,** blue for Claude and teal for Codex, as the first-run
