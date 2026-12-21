@@ -150,7 +150,12 @@ Rules that follow:
   like any other, with no stop. The Claude desktop app's readings name no reset, so they belong to
   no week: they prove a high reading on a date and count no week.
 - **One limit never ends or fills another.** Two windows of different widths are two limits, also
-  on one reset, and a change row ends only the limit it names.
+  on one reset, and a change row ends only the limit it is about. A withdrawal ends the window read
+  last before it: its row is named after the reading that came instead, which can be of another width.
+- **A width is never borrowed across a width change.** A Codex reading saved without its width takes
+  the new one from the change on and the old one before it. With no change recorded, it takes the
+  width its reset was read with. Where these disagree the width is not known, and the reading is no
+  limit's.
 - **Plans.** Flapping plan names are settled from the first day of `12 months` whatever the period,
   so 7 days, 30 days and 12 months agree. A plan read at the very second of a start or a first
   100 % is the plan there. Where a plan change replaced a window, the old one keeps the outgoing plan
@@ -264,6 +269,8 @@ most Macs. The page says so in three places and nowhere else.
   whole period is covered; `Since Sep 20 · 12 finished weeks` when it is not. Where stops and
   weekly readings start on different dates (earlier readings exist), both are named:
   `Weekly readings since Aug 2 · stops since Sep 20`.
+  Weekly readings start at the first reading that one of the account's weeks counted, whatever the
+  period. The Claude app's earlier readings name no reset and still count here.
 - **The footer** (below).
 
 Where local records start is not the date of the oldest request: the first sweep reads files
@@ -356,9 +363,8 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
 | Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
 | A window given back at the report time | Codex takes a week away, replaces it, and gives the old one back at the exact second of the report. The report may then lose the old week's reading at 100 % | None scheduled |
-| A Codex model's early end | When the account's week was read with several slightly different resets and then replaced early, a model's week on the first of those resets can stay open until its scheduled reset | None scheduled |
 | A calendar month that resets seconds after midnight | It is counted from midnight, so a reading in those seconds is lost and the month can count a few seconds early | None scheduled |
-| A coverage date on the second of a reset | A first Codex reading at the exact second of its reset sets the coverage date and counts in no week, so the record can look longer than it is | None scheduled |
+| The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. It is never a wrong plan | None scheduled |
 | Speed | A year of readings was timed once, in a debug build, with one tool | Time a release build with both tools before the page uses it |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
 
