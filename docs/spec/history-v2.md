@@ -47,8 +47,12 @@ The maintainer's rulings, 19 and 20 December 2026.
     orange name beside the amber `Partial history` mark reads as a warning about one tool.
 
 12. **Earlier readings count.** Limit readings a tool kept before Kvotar watched it are counted
-    as the plan check counts them, so the two windows agree on every week. They can prove a high
-    reading, never a stop; the coverage line says where each kind of record starts.
+    as the plan check counts them. They can prove a high reading, never a stop; the coverage line
+    says where each kind of record starts.
+13. **A monthly limit has its row now** (21 December 2026), not in a later version.
+14. **The word is `weeks`.** Only in a period that holds a week that ended early does the row say
+    `weekly windows`, because such a period can hold more of them than calendar weeks
+    (21 December 2026).
 
 ## Why it exists
 
@@ -94,34 +98,79 @@ unchanged ([History window](history.md#the-30-day-report)).
 ## One record, many dates
 
 Every limit fact on the page comes from the records the plan check and today's History already
-read, worked out by the code that works them out today, so the surfaces cannot give different
-numbers for the same dates. `PlanCheckSurfacesAgreeTests` holds the plan check and History's folds
-to the same stops and the same weekly run-outs.
+read, through their own rules for a stop, a window and its end. One tool's evidence for the live
+account is read in one database transaction, and becomes **one dated record per limit and
+window** (`HistoryLimitFacts.Window`). Every count, highest reading and newest window on the page is
+a selection of those records, so no figure can drift from the windows behind it.
 
 | Fact | Comes from |
 |---|---|
 | Access closed, how often and for how long | The stop record and `StopReader` ([the stop record](stops-and-plan-check.md#the-stop-record)) |
-| Weekly and model limits by week, and 5-hour windows | The window fold ([History window](history.md#the-quota-window-outcome-fold)), with the readings a tool kept earlier joined as today (`PastLimitHistory`) |
+| Weekly and model limits by week | Every stored weekly reading, Kvotar's and the ones a tool kept earlier. Claude: the window fold ([History window](history.md#the-quota-window-outcome-fold)). Codex: the plan check's window ends (`LimitWeeks.windowSpans`), from the readings, the record of weekly windows and OpenAI's saved report |
+| 5-hour windows, and windows a month long | The window fold, by width |
+| Calendar months | The monthly readings of the stop record, by the reset read with them (`MonthlyRecord`) |
 | Early resets, plan and window changes | `discontinuity_events`, through today's account-changes read |
+
+**The record.** Each window holds its limit, its scheduled and its actual end, whether it ended
+early, its highest reading, its first reading at 100 % and what the stop record says of access
+then, whether it was watched to its end, its last reading, and the plan held at its start, at its end
+and at that first reading.
 
 Rules that follow:
 
 - **The period only selects.** A stop counts in the period when one of its closings starts in it.
-  A window or a week counts when its actual end falls in it. Local work counts by the day of the
-  request. A stop or window that began before the period and falls in it by this rule is read
-  whole, not cut at the period's edge.
-- **The open week and the open window are not counted.** Their readings so far are the popover's.
+  A window counts when its actual end falls in it; an end exactly at the report time does not. Local
+  work counts by the day of the request. A stop or window that began before the period and falls in
+  it by this rule is read whole, not cut at the period's edge: a first reading at 100 % before the
+  period stays that window's first.
+- **The end comes first.** Where a window ended is worked out before it is decided which readings
+  are its own, whether it is finished and how near its end it was last read. A Codex window ends at
+  its reset, or earlier where the record of weekly windows, OpenAI's report or another window's
+  reading says so. A window whose reading was taken away with nothing in its place may come back, so
+  it ends nothing. A Codex model's week that shares the account's reset ends with the account's.
+- **Ended early** means more than 60 seconds before the scheduled reset, the plan check's own test.
+- **Seen or partly seen.** A window is seen when it was read close to its end, or at 100 % at any
+  time: use only rises inside a window. Otherwise it is partly seen, and its highest reading is a
+  floor. The same for every limit, monthly ones too.
+- **Nothing read at or after the report time counts.** A run of equal readings that goes on past
+  it keeps only its first figures, and what needs a later one is not said.
+- **The open week, month and window are not counted.** Their readings so far are the popover's.
 - **A longer read.** The plan check reads 93 days and keeps twelve weeks, on the plan held now.
-  History is the record across plans, so it does not read through the plan check's weeks: it runs
-  the same folds over the whole period. The runs and readings are read from eight days before the
-  period, so a week or a stop that ends in it is read whole. The stop record, the weekly readings
+  History is the record across plans and has neither limit. Runs and readings are read from forty
+  days before the period, so a window of any length that ends in it is read whole; width changes and
+  earlier readings are read from the account's whole record. The stop record, the weekly readings
   and the quota series are kept permanently ([storage](storage.md#tables-by-purpose)).
 - **What the stop record says of a reached limit.** The stop that holds the first reading at
   100 % says whether access closed, stayed open with credit spending rising, or stayed open with
   credits only available, by the plan check's own rule. With no stop there, nothing is said.
-- **Earlier readings.** A Codex week read only from its logs is a week like any other, with no
-  stop. The Claude desktop app's readings name no reset, so they belong to no week: they prove a
-  high reading on a date and count no week.
+- **Earlier readings.** They join by the limit they name: an account reading never fills a
+  model's week, and a model's reading only its own. A Codex week read only from its logs is a week
+  like any other, with no stop. The Claude desktop app's readings name no reset, so they belong to
+  no week: they prove a high reading on a date and count no week.
+- **Plans.** Flapping plan names are settled over the last twelve months whatever the period, so 7
+  days, 30 days and 12 months agree. A window that a plan change ended keeps the outgoing plan at
+  its end, and the next one starts on the incoming. Where the two names around a moment differ and
+  nobody read between them, or two names keep trading places, the plan is not known.
+- **What could not be read is not known.** A failed read is never `No stop recorded` or a count,
+  and a scheduled end never stands in for a recorded one that could not be read
+  (`HistoryLimitFacts.unread`).
+- **Two monthly shapes.** Some plans have a provider window of 28 to 31 days on its own dates,
+  others an amount per calendar month. They are two limits and are never added up.
+
+**Agreement with the plan check** is promised for like facts: a weekly window both read, on the one
+plan the plan check judges, has the same dates, highest reading and first reading at 100 %.
+`PlanCheckSurfacesAgreeTests` compares them window by window, and both with the stops of today's
+report. They differ on purpose where:
+
+- the plan changed: the plan check sets an earlier plan's readings aside, History does not;
+- a week reached 100 % in an earlier reading and closed access later: History says nothing of
+  access at the first reading, and counts the closing in its own row;
+- a week is older than the plan check's twelve, or known only from readings past its 91 days;
+- a week holds no reading, or only an hour's highest: the plan check may draw it, History has no
+  record of it;
+- a Codex model's reset is not the account's: the plan check reads it on the account's weeks,
+  History on its own.
+
 - **No fact is invented for dates without records.** See *Coverage*.
 
 ## The headline
@@ -153,6 +202,7 @@ order. A row is left out when neither tool has anything for it, except the first
 |---|---|
 | `Access closed` | `Closed 4 times · last Dec 10`, then `About 3h 40m unavailable in total`. When a length is missing: `Total unknown: 2 stops have no recorded end`. None: `No stop recorded`. Not watched for these dates: `No stop records for these dates` |
 | `Weekly limit` | `Reached in 2 of 4 finished weeks`, then `Highest other reading 81%`. None reached: `Not reached in 4 finished weeks`, then `Highest reading 71%`. One finished week: `Not reached`, then `Week ending Dec 17: 81%`. No finished week: `No week finished in these dates`. Then one small line per model limit that was reached: `Fable weekly limit reached once`. Weeks not watched to their end are counted apart: `2 more were only partly seen` |
+| `Monthly limit` | As the weekly row, by finished months: `Reached in 2 of 3 finished months`, then `Highest other reading 81%`. Months not watched to their end are counted apart: `1 more was only partly seen` |
 | `5-hour limit` | `3 of 38 windows hit the limit`, then `3 more were only partly seen` when there are any. None hit: `None of 22 windows hit the limit`. No such window in the period: `No 5-hour windows recorded` |
 | `Changes` | Dated changes in the period, newest first, at most three lines per tool, then `2 more changes`. One of a kind: `Plan changed Pro → Max on Oct 14`. Two: `Week reset early on Nov 29 and Dec 6`. More: `Week reset early 5 times · last Dec 6`. A plan change adds `3 of the 12 weeks were on Pro` |
 
@@ -163,7 +213,12 @@ order. A row is left out when neither tool has anything for it, except the first
   earlier plan; History does not, and the `Changes` row dates the plan change.
 - **A week seen at 100 % is a finished week** however early Kvotar stopped watching it: use only
   rises inside a window.
-- **A monthly limit** has no row yet (Known gaps).
+- **`weeks`, or `weekly windows`.** The row says `finished weeks`. In a period that holds a week
+  that ended early it says `finished weekly windows` instead (`Reached in 3 of 6 finished weekly
+  windows`), and so does the coverage line.
+- **The monthly row** covers both monthly shapes (*One record, many dates*). Which one shows for an
+  account that has both is settled in step C, as is which plan a week that spans a plan change is
+  shown under.
 - **Only windows seen to their end are the denominator** of the 5-hour count, as today's sentence
   counts them ([History window](history.md#explore-quota)).
 - **Changes** are the kinds today's allowance history lists, with flapping plan names collapsed the
@@ -208,6 +263,12 @@ Where local records start is not the date of the oldest request: the first sweep
 changed in the last 90 days, and one old request inside such a file can sit months before the next
 ([local usage](local-usage.md)). Step B settles the date the page may name. Until it can be
 established for a tool, any period longer than 30 days is marked partial for that tool.
+
+Limit records start on three dates of their own, whatever the period: the first run of the stop
+record, the first of Kvotar's own weekly readings, and the first weekly reading the tool kept
+earlier. Each is the first reading that could count in the row it covers: a 5-hour reading, a
+model's, or a Codex reading with no reset starts no weekly record. An account with only a monthly
+limit has no weekly date.
 
 An account change inside the period is not designed around. The page shows the live account's
 records, as today; the `Changes` row dates the switch.
@@ -286,7 +347,7 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | Where local records start | No stored date says from when a tool's local records are complete | Step B settles it; until then periods over 30 days are marked partial |
 | A year of limits | Limit records start when Kvotar began watching the account, so `12 months` will be partial for a long time | None; the coverage line says so |
 | Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
-| A plan with a monthly limit and no weekly one | No fold counts a monthly limit by month, so the page has no limit row for it; stops still show | A `Monthly limit` row counted by months (`Reached in 2 of 3 finished months`), once such a fold exists |
+| Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
 
 ## How it lands
@@ -298,7 +359,7 @@ network request, a migration or a command.
 
 | Step | Delivers | Changes on screen | Pages it rewrites |
 |---|---|---|---|
-| **A** | Core: the limit facts for a date range, per tool — closings with their count, last date and lengths; finished weeks with reached and highest readings, model limits; 5-hour windows seen to the end and those that hit; dated changes; where each kind of record starts. Read over any range up to 12 months | None | This page |
+| **A** | Core: the limit facts for a date range, per tool — closings with their count, last date and lengths; one record for each finished week, model week, month and 5-hour window, with its dates, highest reading, first reading at 100 % and plans, and the counts over them; dated changes; where each kind of record starts; what could not be read. Read over any range up to 12 months | None | This page |
 | **B** | Core: the work facts for a date range, per tool — tokens, the previous range's tokens and whether the two are comparable, active days, busiest day, top three projects, top two models, sessions and value; and where the tool's local records start | None | This page, [local usage](local-usage.md) |
 | **C** | The display model: the period, the headline rule, both tables, the coverage lines, the footer and every string, built from A and B in `HistoryDisplay` | None | This page |
 | **D** | The window: the one page, the period switch and the dark look, in place of the four modes. The popover's `N more projects` expands in place on `Today`; the footer reads `History ›` | Yes | [popover](popover.md), [menu actions](menu-actions.md), [display semantics](display-semantics.md) |
@@ -306,17 +367,22 @@ network request, a migration or a command.
 
 ### Step A — limit facts for a date range
 
-- **Built.** `HistoryLimitFacts`, read by `HistoryReportReader.limitFacts`.
-- Reuses `StopReader`, the window fold and the past-readings join. It adds no second way to count
-  a stop, a week or a window.
+- **Built.** `HistoryLimitFacts`, read by `HistoryReportReader.limitFacts` from
+  `SQLiteStore.readHistoryEvidence`; the windows are worked out in `HistoryLimitWindows.swift`.
+- Reuses `StopReader`, the window fold, the plan check's Codex window ends and its months. It adds no
+  second way to count a stop, a week or a window.
 - The range is passed in. Nothing in the result depends on the plan check's 30-day, four-week or
   eight-week rules.
 - Done when fixtures prove: a stop whose closing starts inside the range counts and one that
   starts before it does not; a stop that continued on credits throughout is not a closing; a
-  missing length withholds the total; the open week and window are not counted; partly seen weeks
-  and windows are counted apart; one timeline gives the same week the same figure in a 7-day, a
-  30-day and a 12-month range; a 12-month range reads past 93 days; an account with no records
-  gives no facts and no zeros; another account's records never appear.
+  missing length withholds the total; open windows are not counted; partly seen windows are counted
+  apart; one timeline gives the same window the same record in a 7-day, a 30-day and a 12-month
+  range; a 12-month range reads past 93 days; a Codex week that was taken away, given back or
+  replaced ends only where the record says; an earlier reading reaches only the limit it names;
+  both monthly shapes; the plan at each window's start, end and first hit; exact coverage dates;
+  nothing at or after the report time counts; a failed read is unknown, never none; an account
+  with no records gives no facts and no zeros; another account's records never appear; and the
+  plan check's weeks and these are the same, window by window.
 
 ### Step B — work facts for a date range
 
