@@ -51,7 +51,7 @@ final class HistoryLimitFactsTests: XCTestCase {
 
     /// A Claude reading at `at`: the weekly limit at `weekly` % with its reset, the 5-hour limit
     /// at `five` % in the 5-hour stretch `at` falls in.
-    private func reading(at: Date, weekly: Double, reset: Date, five: Double = 10,
+    private func reading(at: Date, weekly: Double, reset: Date?, five: Double = 10,
                          credits: Credits = .off, account: AccountKey? = nil) -> QuotaSnapshot {
         let extra: ExtraUsage
         switch credits {
@@ -130,6 +130,51 @@ final class HistoryLimitFactsTests: XCTestCase {
         XCTAssertEqual(thirty.weekly?.reached, [])
         XCTAssertEqual(thirty.weekly?.highestOther, 81)
         XCTAssertEqual(thirty.weekly?.widthSeconds, 604_800)
+    }
+
+    /// The provider takes the weekly reading away for a few polls (0 %, no reset time) and
+    /// gives it back at the same figure and the same reset. One week, read at 46 %: the gap is
+    /// no second week and nothing is added up (the 46 → 0 → 46 case).
+    func testAWithdrawnWeeklyReadingNeitherSplitsNorDoublesTheWeek() async throws {
+        let reset = now.addingTimeInterval(-3 * day)
+        let gap = reset.addingTimeInterval(-2 * hour)
+        try await poll(from: reset.addingTimeInterval(-4 * hour), to: gap.addingTimeInterval(-2 * minute),
+                       weekly: 46, reset: reset)
+        for step in 0..<3 {
+            let at = gap.addingTimeInterval(Double(step) * 120)
+            try await store.writePoll(snapshot: reading(at: at, weekly: 0, reset: nil), now: at)
+        }
+        try await poll(from: gap.addingTimeInterval(6 * minute), to: reset.addingTimeInterval(-minute),
+                       weekly: 46, reset: reset)
+
+        let thirty = try await facts(days: 30)
+        XCTAssertEqual(thirty.weekly?.seen, 1)
+        XCTAssertEqual(thirty.weekly?.partlySeen, 0)
+        XCTAssertEqual(thirty.weekly?.highestOther, 46)
+        XCTAssertEqual(thirty.weekly?.latest, .init(endedAt: reset, highWaterPct: 46, reached: false))
+        XCTAssertEqual(thirty.weekly?.reached, [])
+        XCTAssertNil(thirty.unplacedWeekly)
+    }
+
+    /// The same withdrawal, but the reading comes back as a genuinely different week (a later
+    /// reset). Two weeks, each with its own highest reading; neither figure is a sum.
+    func testAWithdrawalFollowedByADifferentWeekGivesTwoWeeksAndNoSum() async throws {
+        let first = now.addingTimeInterval(-3 * day)
+        let gap = first.addingTimeInterval(-2 * day)
+        try await poll(from: gap.addingTimeInterval(-hour), to: gap.addingTimeInterval(-2 * minute),
+                       weekly: 46, reset: first)
+        try await store.writePoll(snapshot: reading(at: gap, weekly: 0, reset: nil), now: gap)
+        let second = now.addingTimeInterval(-day)
+        try await poll(from: gap.addingTimeInterval(2 * minute), to: gap.addingTimeInterval(hour),
+                       weekly: 46, reset: second)
+        try await poll(from: second.addingTimeInterval(-30 * minute), to: second.addingTimeInterval(-minute),
+                       weekly: 52, reset: second)
+
+        let thirty = try await facts(days: 30)
+        XCTAssertEqual(thirty.weekly?.seen, 1, "the second week, watched to its end")
+        XCTAssertEqual(thirty.weekly?.partlySeen, 1, "the first week, last read two days before its end")
+        XCTAssertEqual(thirty.weekly?.highestOther, 52)
+        XCTAssertEqual(thirty.weekly?.latest, .init(endedAt: second, highWaterPct: 52, reached: false))
     }
 
     func testTheOpenWeekAndTheOpenWindowAreNotCounted() async throws {
