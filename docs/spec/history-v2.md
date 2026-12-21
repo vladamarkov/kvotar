@@ -225,7 +225,9 @@ The first rule that applies gives the headline and its supporting line.
   tool's name (`Claude’s access stayed open.`) unless it holds for the other tool's hits too. An
   earlier reading that names no reset never makes rule 3, even at 100 %.
 - **Rule 4 for one tool:** `No stop recorded` speaks for the page only when every shown tool's stops
-  were read and watched. Otherwise the watched tool is named: `Claude: no stop recorded`. The
+  were read and watched. Otherwise the watched tool is named: `Claude: no stop recorded`. Beside the
+  other tool's closings, `Codex: no stop recorded.` needs Codex's stop record to start at or before
+  the period's first instant, not only on its first day. The
   supporting line names only weeks that were read; a reading below 100 % never prints `100%`.
 - **Rule 5** counts the days of the tools whose work was read; where the other tool's work could not
   be read the line names the tool: `Claude: 5 active days out of 30`. Where any shown tool's work is
@@ -289,12 +291,15 @@ order. A row is left out when neither tool has anything for it, except the first
   `Windows changed weekly → 5-hour + weekly on Aug 25`, `Weekly window added on Aug 25`. Lines sort
   by their newest date; the newest plan change is always among the three; `2 more changes` counts
   the changes no line shows. Plans are named as the badge names them (`Pro`, Codex `team` is
-  `Business`), except two plans that would read alike, which keep the provider's words in the line
-  and the counts (`Plan changed prolite → pro`).
+  `Business`), except where two different plans named in one tool's cell would read alike (both
+  sides of every plan change shown and every plan a week is counted on, taken together): then the
+  whole cell keeps the provider's words, in the lines and the counts (`Plan changed prolite → plus`,
+  `1 of the 3 weeks was on pro`).
 - **The plan counts** sort each finished week of the period into one place: wholly on one plan, a
   week that spanned a change, or a week whose plan is not known. Under the newest plan change: for
   each plan left in the period, oldest first, `3 of the 12 weeks were on Pro`; then `1 week spanned
-  the change`; then `Plan not known for 2 weeks`.
+  the change`; then `Plan not known for 2 weeks`. With a single finished week in the period:
+  `The 1 finished week was on Pro`.
 - **A week spans a plan change when the plan changed inside it,** also when it came back to the
   first plan before the week ended. Such a week is counted apart, under neither plan.
 - **Only windows seen to their end are the denominator** of the 5-hour count, as today's sentence
@@ -324,9 +329,11 @@ Rows, in order:
 - **An active day** is a local calendar day with at least one request that carried tokens. Of two
   days with equal tokens the more recent is the busiest.
 - **The change figure.** `About the same` when the change is under 1 % before rounding; `↑ over
-  999%` above that. No line when the range before held no work.
+  999%` above 999 % before rounding, `↑ 999%` at exactly 999 %; a half rounds away from zero
+  (1,000,000 → 1,145,000 is `↑ 15%`). Each is decided on the two token counts themselves, with no
+  fractional arithmetic. No line when the range before held no work.
 - **With no price table** the cell is the count alone (`164 sessions`) and the footer has no value
-  note.
+  note. A table stamp that is not a real day (`2026-02-30`) counts as no table.
 - **`≈` looks at every model of the period,** also one that neither list shows.
 - **`Top`, never `favourite`.** The ranking is by tokens on this Mac and says only that.
 - **No total across tools,** for tokens, sessions, models or value. The two tools count tokens
@@ -347,13 +354,17 @@ most Macs. The page says so in three places and nowhere else.
   (Codex)`. A start that is not established gives no date: `Partial history` alone. Work that could
   not be read makes no mark.
 - **The coverage line under each tool's name in the Limits table:** `4 finished weeks` when the
-  whole period is covered, also where stops and weekly readings start on different days before it;
-  `Since Sep 20 · 12 finished weeks` when it is not. Where stops and weekly readings start on
+  whole period is covered, also where stops and weekly readings both start, on different days,
+  at or before it; `Since Sep 20 · 12 finished weeks` when it is not. Where stops and weekly readings start on
   different dates inside the period (earlier readings exist), both are named: `Weekly readings since
   Aug 2 · stops since Sep 20`. Where only one starts inside the period, it is named by its kind:
-  `Weekly readings since Aug 2 · 12 finished weeks`, `Stops since Sep 20`. A start before the period
-  is not named. An account whose period holds monthly windows and no weekly one counts `finished
-  months`. A date or a count that could not be read is left out.
+  `Weekly readings since Aug 2 · 12 finished weeks`, `Stops since Sep 20`; one that starts at or
+  before the period gives the count alone. Two starts on different days are both named also when one
+  of them lies before the period (`Weekly readings since Nov 15 · stops since Dec 1`); only both at
+  or before its start give the count alone. A named date in a year other than that of the period's
+  last day carries its year: `Weekly readings since Nov 15, 2025 · stops since Dec 1`. An account
+  whose period holds monthly windows and no weekly one counts `finished months`. A date or a count
+  that could not be read is left out.
   Weekly readings start at the first reading that one of the account's weeks counted, whatever the
   period, also where that reading was saved without its window's length and only a later one says
   that it was a week. The date is read off the weeks themselves, worked out once over the whole
@@ -539,8 +550,8 @@ network request, a migration or a command.
   Lines carry a role (value, detail, small, the token figure, a ranked name and value) for the view
   to style. Dates are written in the injected calendar's zone. A model limit is named by its newest
   name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
-  whose work the footer speaks of. Tests: `HistoryPage*Tests`, which also sweep every page they
-  build.
+  whose work the footer speaks of. Tests: `HistoryPage*Tests`, which also sweep every string of
+  every page they build; the size check spares only the Work table's totals and value.
 - Every string comes typed from the model; the view computes nothing, as today
   ([History window](history.md#four-modes-one-report)).
 - Done when tests pin each headline rule of the table above, each cell form of both tables, the
