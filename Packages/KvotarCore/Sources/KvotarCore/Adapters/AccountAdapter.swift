@@ -399,6 +399,12 @@ public struct QuotaSnapshot: Sendable, Equatable {
     /// `secondaryResetsAt`.
     public let reportedSecondaryResetsAt: Date?
 
+    /// What the reading came with besides its numbers: the plan fields each source sent, the
+    /// signals behind a block flag, and the credit balance as sent (docs/spec/stops-and-plan-check.md).
+    /// Read only by the record of runs. A `var`, so a step that adds to the reading (the goal
+    /// database, a merged web reply) can add to it; every rebuild of a snapshot carries it.
+    public var provenance: ReadingProvenance
+
     public init(
         tool: Tool,
         primaryUsedPct: Double?,
@@ -424,7 +430,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         planType: String? = nil,
         accountKey: AccountKey? = nil,
         weeklySplit: WeeklySplit? = nil,
-        reportedSecondaryResetsAt: Date? = nil
+        reportedSecondaryResetsAt: Date? = nil,
+        provenance: ReadingProvenance = ReadingProvenance()
     ) {
         self.tool = tool
         self.primaryUsedPct = primaryUsedPct
@@ -451,6 +458,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.accountKey = accountKey
         self.weeklySplit = weeklySplit
         self.reportedSecondaryResetsAt = reportedSecondaryResetsAt
+        self.provenance = provenance
     }
 
     /// True when both quota windows are null — the §13 Null-window state (Codex healthy idle).
@@ -932,7 +940,9 @@ public struct QuotaSnapshot: Sendable, Equatable {
             email: email,
             planType: planType,
             accountKey: accountKey,
-            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt,
+            // The flag goes, so the signals that raised it go with it.
+            provenance: provenance.withoutReachedSignals)
         return rebuilt.carryingWeeklySplit(from: self)
     }
 
@@ -947,23 +957,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         // weekly with it, and one allowance expiring must not take its siblings. An allowance is
         // dropped only once it has no window left, which is exactly the single-reset behaviour
         // this rule had before the second window existed.
-        let liveScopedLimits = additionalRateLimits.compactMap { limit -> AdditionalRateLimit? in
-            let primaryGone = limit.resetsAt.map { now.timeIntervalSince($0) > tolerance } ?? false
-            let secondaryGone = limit.secondary?.resetsAt
-                .map { now.timeIntervalSince($0) > tolerance } ?? false
-            if !primaryGone && !secondaryGone { return limit }
-            let primary = primaryGone
-                ? AdditionalRateLimit.Window(usedPercent: nil, resetsAt: nil,
-                                             windowSeconds: limit.primaryWindowSeconds)
-                : limit.primary
-            let secondary = secondaryGone ? nil : limit.secondary
-            // The width survives expiry, as the main window's does (it is a property of the
-            // plan); an allowance with neither a percent nor a reset on any window is gone.
-            if primary.usedPercent == nil, primary.resetsAt == nil, secondary == nil { return nil }
-            return AdditionalRateLimit(id: limit.id, name: limit.name,
-                                       usedPercent: primary.usedPercent, resetsAt: primary.resetsAt,
-                                       primaryWindowSeconds: primary.windowSeconds,
-                                       secondary: secondary)
+        let liveScopedLimits = additionalRateLimits.compactMap {
+            $0.withoutExpiredWindows(now: now, tolerance: tolerance)
         }
         let scopedExpired = liveScopedLimits != additionalRateLimits
         guard primaryExpired || secondaryExpired || monthlyExpired || scopedExpired else {
@@ -997,7 +992,10 @@ public struct QuotaSnapshot: Sendable, Equatable {
             email: email,
             planType: planType,
             accountKey: accountKey,
-            reportedSecondaryResetsAt: secondaryExpired ? nil : reportedSecondaryResetsAt)
+            reportedSecondaryResetsAt: secondaryExpired ? nil : reportedSecondaryResetsAt,
+            // The provider's flag and the goal database's expire with the primary window, as
+            // `rateLimitReached` does: a signal never outlives the flag it raised.
+            provenance: primaryExpired ? provenance.withoutReachedSignals : provenance)
         return rebuilt.carryingWeeklySplit(from: self)
     }
 
@@ -1019,7 +1017,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
             additionalRateLimits: additionalRateLimits, monthlyLimit: monthlyLimit, source: source,
             nullWindowSource: nullWindowSource, email: email, planType: planType,
             accountKey: accountKey, weeklySplit: split,
-            reportedSecondaryResetsAt: reportedSecondaryResetsAt)
+            reportedSecondaryResetsAt: reportedSecondaryResetsAt, provenance: provenance)
     }
 
     // MARK: The weekly window (docs/spec/usage-breakdown.md, "Weeks and their two ends")
@@ -1044,6 +1042,136 @@ public struct QuotaSnapshot: Sendable, Equatable {
         else { return nil }
         return WeeklyWindowReading(slot: .secondary, usedPct: secondaryUsedPct, resetsAt: reset,
                                    windowSeconds: secondaryWindowSeconds)
+    }
+}
+
+/// What one reading came with besides its numbers (docs/spec/stops-and-plan-check.md, "The plan on
+/// record" and "Stopped with credits left"). Kept for the record of runs only: nothing shown and no
+/// state reads it.
+public struct ReadingProvenance: Sendable, Equatable {
+    /// A source other than the reading's own percents that said the account is blocked.
+    public enum Signal: String, Sendable, Hashable, CaseIterable {
+        /// The provider's own block flag (Codex's limit-reached fields). Claude's
+        /// `rateLimitReached` is the adapter's own `>= 100` test, so it is never this signal.
+        case provider
+        /// Codex's goal database (`usage_limited`), for this account.
+        case goalDatabase
+    }
+
+    /// One plan reading per source that named a plan in this poll, in the order they were read.
+    public var plans: [PlanReading]
+    /// Which signals raised `rateLimitReached`. Cleared with the flag when its window expires.
+    public var reachedSignals: Set<Signal>
+    /// The credit balance as the provider sent it, a finite number or text that is one. No unit:
+    /// the provider states none. Never shown; the popover's credit row reads `creditsBalance`.
+    public var balance: Double?
+    /// The saved resets the provider said the account holds, from one source only: never one
+    /// source's count with another's detail. Nil when the reply sent no count.
+    public var savedResets: SavedResets?
+    /// The monthly limit's currency and exponent as the provider sent them, before the adapter
+    /// filled in a default. Nil when the reading has no monthly limit, or neither was sent.
+    public var monthlyUnitsSent: MonthlyUnitsSent?
+
+    public init(plans: [PlanReading] = [], reachedSignals: Set<Signal> = [],
+                balance: Double? = nil, savedResets: SavedResets? = nil,
+                monthlyUnitsSent: MonthlyUnitsSent? = nil) {
+        self.plans = plans
+        self.reachedSignals = reachedSignals
+        self.balance = balance
+        self.savedResets = savedResets
+        self.monthlyUnitsSent = monthlyUnitsSent
+    }
+
+    /// The same, with no reached signal.
+    public var withoutReachedSignals: ReadingProvenance {
+        var copy = self
+        copy.reachedSignals = []
+        return copy
+    }
+}
+
+/// The saved resets one reply reported (docs/spec/stops-and-plan-check.md, "Resets before the
+/// deadline"). Only the count and what the list proves; never a reset's id, title or description.
+public struct SavedResets: Sendable, Equatable {
+    /// How many saved resets the provider said are available.
+    public let count: Int
+    /// The reply listed exactly `count` available resets, and each had a readable expiry or an
+    /// explicit `null`. A missing, short or odd list is not complete.
+    public let complete: Bool
+    /// The earliest expiry among the listed resets, unix seconds. Kept only when `complete`: then
+    /// nil means none of them expires. Without `complete` it is always nil and proves nothing.
+    public let nextExpiry: Int?
+
+    public init(count: Int, complete: Bool = false, nextExpiry: Int? = nil) {
+        self.count = count
+        self.complete = complete
+        self.nextExpiry = complete ? nextExpiry : nil
+    }
+}
+
+/// The monthly limit's units as the provider sent them. A field is set only when both money
+/// objects sent it; the adapter's own default is never here.
+public struct MonthlyUnitsSent: Sendable, Equatable {
+    public let currency: String?
+    public let exponent: Int?
+
+    public init(currency: String?, exponent: Int?) {
+        self.currency = currency
+        self.exponent = exponent
+    }
+
+    /// Nil when neither field was sent.
+    public static func sent(currency: String?, exponent: Int?) -> MonthlyUnitsSent? {
+        currency == nil && exponent == nil ? nil
+            : MonthlyUnitsSent(currency: currency, exponent: exponent)
+    }
+}
+
+/// The plan fields one source sent, as sent, with when that answer was read. Never an
+/// organization's name or id, never a token.
+public struct PlanReading: Sendable, Equatable {
+    public enum Source: String, Sendable, Equatable, CaseIterable {
+        case claudeProfile = "claude_profile"
+        case claudeCredential = "claude_credential"
+        case codexAccount = "codex_account"
+        case codexRateLimits = "codex_rate_limits"
+        case codexWeb = "codex_web"
+    }
+
+    public let source: Source
+    /// When the provider's answer was read, not the poll: a Claude profile reused from memory
+    /// keeps the time it was read.
+    public let readAt: Date
+    /// The plan string the source sent (Codex's `plan_type`, the Claude credential's
+    /// `subscriptionType`). Nil on the Claude profile, which sends fields instead of a word.
+    public let word: String?
+    /// The Claude profile's `has_claude_pro` and `has_claude_max`.
+    public let pro: Bool?
+    public let max: Bool?
+    /// The Claude profile's `rate_limit_tier`, raw. Interpreted nowhere.
+    public let tier: String?
+    /// The Claude profile's `seat_tier`.
+    public let seat: String?
+    /// The Claude profile's `organization_type`.
+    public let organizationType: String?
+
+    public init(source: Source, readAt: Date, word: String? = nil, pro: Bool? = nil,
+                max: Bool? = nil, tier: String? = nil, seat: String? = nil,
+                organizationType: String? = nil) {
+        self.source = source
+        self.readAt = readAt
+        self.word = word
+        self.pro = pro
+        self.max = max
+        self.tier = tier
+        self.seat = seat
+        self.organizationType = organizationType
+    }
+
+    /// Whether the source sent any plan field at all. A reading with none is not kept.
+    public var hasFields: Bool {
+        word != nil || pro != nil || max != nil || tier != nil || seat != nil
+            || organizationType != nil
     }
 }
 
@@ -1434,5 +1562,32 @@ public struct MonthlyLimit: Sendable, Equatable {
         calendar.timeZone = TimeZone(identifier: "UTC")!
         guard let monthInterval = calendar.dateInterval(of: .month, for: date) else { return nil }
         return monthInterval.end
+    }
+}
+
+extension AdditionalRateLimit {
+    /// This allowance as the state judges it at `now`: a window whose own reset has passed by more
+    /// than `tolerance` is cleared, the other kept; nil once no window is left. Shared by
+    /// `degradingExpiredWindows(now:)` and the record of runs, which judges each allowance on its
+    /// own, also when two carry the same name.
+    public func withoutExpiredWindows(
+        now: Date, tolerance: TimeInterval = QuotaSnapshot.resetJitterTolerance
+    ) -> AdditionalRateLimit? {
+        let primaryGone = resetsAt.map { now.timeIntervalSince($0) > tolerance } ?? false
+        let secondaryGone = secondary?.resetsAt
+            .map { now.timeIntervalSince($0) > tolerance } ?? false
+        if !primaryGone && !secondaryGone { return self }
+        let primary = primaryGone
+            ? AdditionalRateLimit.Window(usedPercent: nil, resetsAt: nil,
+                                         windowSeconds: primaryWindowSeconds)
+            : self.primary
+        let secondary = secondaryGone ? nil : self.secondary
+        // The width survives expiry, as the main window's does (it is a property of the
+        // plan); an allowance with neither a percent nor a reset on any window is gone.
+        if primary.usedPercent == nil, primary.resetsAt == nil, secondary == nil { return nil }
+        return AdditionalRateLimit(id: id, name: name,
+                                   usedPercent: primary.usedPercent, resetsAt: primary.resetsAt,
+                                   primaryWindowSeconds: primary.windowSeconds,
+                                   secondary: secondary)
     }
 }

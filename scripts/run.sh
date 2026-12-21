@@ -11,7 +11,8 @@
 # - /Applications/Kvotar.app is never copied over, moved or deleted.
 # - The build has the installed app's bundle identifier, so it uses the same sign-ins, database
 #   and settings (CONTRIBUTING.md, "Running a development build").
-# - KVOTAR_MENU_BAR_FIXTURE and KVOTAR_NOTIFICATION_FIXTURE, when set, are passed to the app.
+# - KVOTAR_MENU_BAR_FIXTURE, KVOTAR_NOTIFICATION_FIXTURE and KVOTAR_PLAN_CHECK_FIXTURE, when set,
+#   are passed to the app.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -57,7 +58,7 @@ if [ -n "$(running_pid)" ]; then
 fi
 
 launch=(open)
-for v in KVOTAR_MENU_BAR_FIXTURE KVOTAR_NOTIFICATION_FIXTURE; do
+for v in KVOTAR_MENU_BAR_FIXTURE KVOTAR_NOTIFICATION_FIXTURE KVOTAR_PLAN_CHECK_FIXTURE; do
     if [ -n "${!v:-}" ]; then launch+=(--env "$v=${!v}"); fi
 done
 "${launch[@]}" "$APP"

@@ -210,25 +210,45 @@ public enum QuotaWindowOutcomes {
     /// one-second steps accumulate into a group of unbounded width, and eventually swallow the
     /// next real window. Observed jitter is a second or two, so the cap never fires in practice —
     /// it is there so it cannot.
+    ///
+    /// A reading polled after its own reset is left out first: it proves nothing of the window
+    /// that reset, however high it reads (a poll at the boundary can still carry the old window's
+    /// 100 %). The plan check's weeks follow the same rule (`LimitWeeks.Point.isUsable`).
     private static func groupedByAnchor(_ points: [QuotaSeriesPoint]) -> [[QuotaSeriesPoint]] {
         var byAnchor: [Date: [QuotaSeriesPoint]] = [:]
-        for point in points { byAnchor[point.resetsAt, default: []].append(point) }
+        for point in points where point.polledAt <= point.resetsAt {
+            byAnchor[point.resetsAt, default: []].append(point)
+        }
 
-        var groups: [[QuotaSeriesPoint]] = []
+        return grouped(Array(byAnchor.keys)).map { anchors in
+            anchors.flatMap { byAnchor[$0] ?? [] }.sorted { $0.polledAt < $1.polledAt }
+        }
+    }
+
+    /// Distinct anchors ascending, grouped by the rule above; each group ascending.
+    static func grouped(_ anchors: [Date]) -> [[Date]] {
+        var groups: [[Date]] = []
         var opener: Date?
         var newest: Date?
-        for anchor in byAnchor.keys.sorted() {
+        for anchor in Set(anchors).sorted() {
             if let open = opener, let last = newest,
                anchor.timeIntervalSince(last) <= anchorJitterTolerance,
                anchor.timeIntervalSince(open) <= anchorJitterTolerance * 2 {
-                groups[groups.count - 1].append(contentsOf: byAnchor[anchor] ?? [])
+                groups[groups.count - 1].append(anchor)
             } else {
                 opener = anchor
-                groups.append(byAnchor[anchor] ?? [])
+                groups.append([anchor])
             }
             newest = anchor
         }
-        return groups.map { $0.sorted { $0.polledAt < $1.polledAt } }
+        return groups
+    }
+
+    /// The reset anchors behind each window `compute` folds from `points`, by the same grouping,
+    /// each group's anchors ascending: its last anchor is its window's `resetsAt`. Lets a past
+    /// reading be tested against a window's recorded resets without folding anything again.
+    static func anchorGroups(_ points: [QuotaSeriesPoint]) -> [[Date]] {
+        groupedByAnchor(points).map { Array(Set($0.map(\.resetsAt))).sorted() }
     }
 
     // MARK: - Classification

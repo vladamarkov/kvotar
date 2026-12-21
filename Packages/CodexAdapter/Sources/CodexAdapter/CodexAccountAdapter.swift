@@ -170,10 +170,11 @@ public actor CodexAccountAdapter: AccountAdapter {
         }
 
         switch outcome {
-        case .accepted(let account, let rateLimits, let owner, let requestedAt):
+        case .accepted(let account, let rateLimits, let owner, let requestedAt, let receivedAt):
             noteOwner(owner)
             var snapshot = normalize(account: account, rateLimits: rateLimits,
-                                     requestedAt: requestedAt, accountKey: owner)
+                                     requestedAt: requestedAt, receivedAt: receivedAt,
+                                     accountKey: owner)
             do {
                 snapshot = try await supplementMonthlyLimitIfNeeded(snapshot, file: file)
             } catch let error as AccountAdapterError {
@@ -203,7 +204,9 @@ public actor CodexAccountAdapter: AccountAdapter {
     private enum ChildOutcome {
         /// Both calls answered and the reading has an owner.
         /// `requestedAt`: when the quota calls were sent, for the placeholder rule's drift.
-        case accepted(CodexAccountRead, CodexRateLimits, AccountKey, requestedAt: Date)
+        /// `receivedAt`: when each reply came back, which dates its plan reading.
+        case accepted(CodexAccountRead, CodexRateLimits, AccountKey, requestedAt: Date,
+                      receivedAt: CodexRPCReceipt?)
         /// The child did not answer, or its replies do not say whose they are. The web path reads
         /// the sign-in file itself and its reply names its own owner.
         /// `childAnswered`: the child replied and named no owner, as opposed to not replying.
@@ -245,8 +248,9 @@ public actor CodexAccountAdapter: AccountAdapter {
             let account: CodexAccountRead
             let rateLimits: CodexRateLimits
             let requestedAt = Date()
+            let receivedAt: CodexRPCReceipt?
             do {
-                (account, rateLimits) = try await rpc.poll()
+                (account, rateLimits, receivedAt) = try await rpc.pollWithReceipt()
             } catch {
                 try Self.rethrowIfCancelled(error)
                 if retried {
@@ -271,7 +275,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             case .absent:
                 // The app-server answers and there is no file to check it against: one history,
                 // "account not identified", with no switch detection.
-                return .accepted(account, rateLimits, .unidentified, requestedAt: requestedAt)
+                return .accepted(account, rateLimits, .unidentified, requestedAt: requestedAt,
+                                 receivedAt: receivedAt)
             case .unreadable, .malformed:
                 // Not the "not identified" mode: the file is there, Kvotar could not use it, and
                 // without it the child's workspace cannot be checked.
@@ -308,7 +313,7 @@ public actor CodexAccountAdapter: AccountAdapter {
                 mismatchPolls = 0
                 return .accepted(account, rateLimits, AccountKey.identified(
                     tool: .codex, userId: userId, workspaceId: childWorkspace),
-                    requestedAt: requestedAt)
+                    requestedAt: requestedAt, receivedAt: receivedAt)
             }
 
             // Nothing from this reading is kept.
@@ -417,7 +422,8 @@ public actor CodexAccountAdapter: AccountAdapter {
             noteOwner(owner)
             let snapshot = applyUsageLimitedSignal(
                 to: normalize(wham: result.usage, headers: result.headers,
-                              requestedAt: requestedAt, accountKey: owner))
+                              requestedAt: requestedAt, receivedAt: result.receivedAt,
+                              accountKey: owner))
             currentHealth = .healthy
             // Bound only to the token the request actually sent: the client's own read must be
             // the same file as the adapter's reads before and after the call, and the request
@@ -458,13 +464,15 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// `account/rateLimits/read`; `null` primary/secondary → Null-window (fields `nil`, no warning).
     /// **`spendControlReached` *is* carried by RPC** (STEP_98, corrected from the opposite claim):
     /// the 2026-08-12 capture shows it on every `account/rateLimits/read` body, beside
-    /// `rateLimitReachedType`. **Banked resets** (`rateLimitResetCredits`) are the half that
-    /// remains wham-only here — the RPC body does carry them, but nothing below maps them.
+    /// `rateLimitReachedType`. **Saved resets** (`rateLimitResetCredits`) go to the reading's
+    /// provenance only, with what the list proves; `rateLimitResetCreditsCount` stays nil on this
+    /// path, so `poll_snapshots` and the hourly summary are as before.
     /// An **unanchored** primary or main secondary window loses its reset here (REV-57 §4/§5).
     /// `requestedAt` is when the quota call was sent (`nil`: at `now`); the placeholder rule
     /// judges drift from it, so a slow reply is not read as a window that started.
     func normalize(account: CodexAccountRead, rateLimits: CodexRateLimits,
                    now: Date = Date(), requestedAt: Date? = nil,
+                   receivedAt: CodexRPCReceipt? = nil,
                    accountKey: AccountKey? = nil) -> QuotaSnapshot {
         mergeIdentity(email: account.account.email,
                       planType: account.account.planType ?? rateLimits.rateLimits.planType)
@@ -527,7 +535,24 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: .appServerRPC,
             email: cachedEmail,
             planType: cachedPlanType,
-            accountKey: accountKey
+            accountKey: accountKey,
+            // Each reply that named a plan is one plan reading, both when the two name different
+            // plans (`planType` above keeps the first); a plan from the cache is none. Each is
+            // dated when its own reply came back.
+            provenance: ReadingProvenance(
+                plans: [
+                    account.account.planType.map {
+                        PlanReading(source: .codexAccount, readAt: receivedAt?.account ?? now,
+                                    word: $0)
+                    },
+                    limits.planType.map {
+                        PlanReading(source: .codexRateLimits,
+                                    readAt: receivedAt?.rateLimits ?? now, word: $0)
+                    },
+                ].compactMap { $0 },
+                reachedSignals: reached == true ? [.provider] : [],
+                balance: limits.credits?.recordedBalance,
+                savedResets: rateLimits.rateLimitResetCredits?.savedResets)
         )
     }
 
@@ -565,6 +590,18 @@ public actor CodexAccountAdapter: AccountAdapter {
                             component: .codexAccountAdapter)
                 return snapshot
             }
+            // The owner is proven, so the web reply's plan is a plan reading of this account,
+            // also when the reply carries no usable monthly limit and nothing else is merged.
+            var snapshot = snapshot
+            if let plan = result.usage.planType {
+                snapshot.provenance.plans.append(
+                    PlanReading(source: .codexWeb, readAt: result.receivedAt ?? Date(), word: plan))
+            }
+            // So are its saved resets, when the app-server sent no count: the web count alone,
+            // also when nothing else is merged. The snapshot's own count field is left as it was.
+            if snapshot.provenance.savedResets == nil {
+                snapshot.provenance.savedResets = result.usage.rateLimitResetCredits?.savedResets
+            }
             guard let monthly = Self.monthlyLimit(from: result.usage.spendControl?.individualLimit) else {
                 return snapshot
             }
@@ -590,7 +627,7 @@ public actor CodexAccountAdapter: AccountAdapter {
         return planType == "enterprise" || planType == "business"
     }
 
-    private static func mergeWhamSupplement(into snapshot: QuotaSnapshot,
+    static func mergeWhamSupplement(into snapshot: QuotaSnapshot,
                                             usage: CodexWhamUsage,
                                             headers: CodexRateLimitHeaders,
                                             monthly: MonthlyLimit,
@@ -622,7 +659,17 @@ public actor CodexAccountAdapter: AccountAdapter {
             nullWindowSource: snapshot.nullWindowSource,
             email: snapshot.email ?? usage.email,
             planType: snapshot.planType ?? usage.planType,
-            accountKey: snapshot.accountKey
+            accountKey: snapshot.accountKey,
+            // The web plan was added once its owner was proven (the caller). The merged reply's
+            // balance wins where it has one, as `creditsBalance` above. The saved resets come
+            // whole from one source: the app-server's when it sent a count, else the web's count.
+            provenance: ReadingProvenance(
+                plans: snapshot.provenance.plans,
+                reachedSignals: snapshot.provenance.reachedSignals,
+                balance: usage.credits?.recordedBalance ?? snapshot.provenance.balance,
+                savedResets: snapshot.provenance.savedResets
+                    ?? usage.rateLimitResetCredits?.savedResets,
+                monthlyUnitsSent: snapshot.provenance.monthlyUnitsSent)
         )
     }
 
@@ -709,7 +756,7 @@ public actor CodexAccountAdapter: AccountAdapter {
     /// `headers` are the rate-limit headers observed on the same response (Step 10, §9.2) — the
     /// RPC path has no HTTP headers, so `normalize(account:rateLimits:)` never populates these.
     func normalize(wham usage: CodexWhamUsage, headers: CodexRateLimitHeaders = .empty,
-                   now: Date = Date(), requestedAt: Date? = nil,
+                   now: Date = Date(), requestedAt: Date? = nil, receivedAt: Date? = nil,
                    accountKey: AccountKey? = nil) -> QuotaSnapshot {
         mergeIdentity(email: usage.email, planType: usage.planType)
 
@@ -763,7 +810,14 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: .wham,
             email: cachedEmail,
             planType: cachedPlanType,
-            accountKey: accountKey
+            accountKey: accountKey,
+            provenance: ReadingProvenance(
+                plans: usage.planType.map {
+                    [PlanReading(source: .codexWeb, readAt: receivedAt ?? now, word: $0)]
+                } ?? [],
+                reachedSignals: reached == true ? [.provider] : [],
+                balance: usage.credits?.recordedBalance,
+                savedResets: usage.rateLimitResetCredits?.savedResets)
         )
     }
 
@@ -834,7 +888,13 @@ public actor CodexAccountAdapter: AccountAdapter {
             source: snapshot.source,
             email: snapshot.email,
             planType: snapshot.planType,
-            accountKey: snapshot.accountKey
+            accountKey: snapshot.accountKey,
+            provenance: ReadingProvenance(
+                plans: snapshot.provenance.plans,
+                reachedSignals: snapshot.provenance.reachedSignals.union([.goalDatabase]),
+                balance: snapshot.provenance.balance,
+                savedResets: snapshot.provenance.savedResets,
+                monthlyUnitsSent: snapshot.provenance.monthlyUnitsSent)
         )
     }
 

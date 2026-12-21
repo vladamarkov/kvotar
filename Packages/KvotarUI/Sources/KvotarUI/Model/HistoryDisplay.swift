@@ -409,8 +409,10 @@ public enum HistoryDisplay {
     /// plots weekdays, and a claim must describe an axis the reader can check (REV-73 §6).
     static func claimedRhythm(_ blocks: [HistoryReport.LimitBlock],
                               calendar: Calendar = .current) -> String? {
-        guard blocks.count >= claimedRhythmFloor else { return nil }
-        let hours = blocks.map { calendar.component(.hour, from: $0.firedAt) }
+        // Each closing's time, skipping only those already under way; an old row's own.
+        let instants = blockMarks(blocks).map(\.at)
+        guard instants.count >= claimedRhythmFloor else { return nil }
+        let hours = instants.map { calendar.component(.hour, from: $0) }
         var best = (start: 0, count: 0)
         // Only bands that *begin* on an hour a block landed in. Otherwise a run at 2–4 pm names
         // itself `1–5 pm`, because an empty leading hour scores exactly the same and sorts first.
@@ -420,7 +422,7 @@ public enum HistoryDisplay {
             }.count
             if count > best.count { best = (start, count) }
         }
-        guard Double(best.count) > Double(blocks.count) * claimedRhythmShare else { return nil }
+        guard Double(best.count) > Double(instants.count) * claimedRhythmShare else { return nil }
         return hourBand(from: best.start, hours: rhythmBandHours)
     }
 
@@ -437,12 +439,22 @@ public enum HistoryDisplay {
     /// band summed across providers would describe a drawing nobody sees. When the blocked
     /// providers disagree the clause is dropped; when the band is one named provider's on a
     /// chart with two lanes, that provider is named (`when Claude works hardest`).
+    /// With `closings` (a recorded stop is drawn) a mark is one time access closed, and the lead
+    /// says so: `Access closed 2 times, all in the morning`.
     static func hourCaption(marks: [Int: [Tool]], busiest: [Tool: DayBand],
-                            named: Bool) -> String {
+                            named: Bool, closings: Bool = false) -> String {
         let count = marks.values.reduce(0) { $0 + $1.count }
         let bands = Set(marks.keys.map { dayBand($0) })
         let lead: String
-        if let band = bands.count == 1 ? bands.first : nil {
+        if closings {
+            if let band = bands.count == 1 ? bands.first : nil {
+                lead = count == 1
+                    ? "Access closed once, \(bandPhrase(band))"
+                    : "Access closed \(count) times, all \(bandPhrase(band))"
+            } else {
+                lead = "Access closed across the day"
+            }
+        } else if let band = bands.count == 1 ? bands.first : nil {
             lead = count == 1
                 ? "The one block landed \(bandPhrase(band))"
                 : "Every block landed \(bandPhrase(band))"
@@ -522,7 +534,7 @@ public enum HistoryDisplay {
     /// A tab has nothing to show only when there is neither work nor watching history. A tool with
     /// recorded events but no tokens still renders — its evidence blocks are the content.
     static func isBlank(_ t: HistoryReport.ToolReport) -> Bool {
-        t.isEmpty && t.watchingSince == nil && t.accountChanges.isEmpty && t.limitHitCount == 0
+        t.isEmpty && t.watchingSince == nil && t.accountChanges.isEmpty && t.limitBlocks.isEmpty
             && t.workPerPercent.isEmpty
     }
 

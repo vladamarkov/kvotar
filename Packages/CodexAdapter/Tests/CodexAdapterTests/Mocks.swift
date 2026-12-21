@@ -319,6 +319,8 @@ final class ScriptedCodexRPC: CodexRPCPolling, @unchecked Sendable {
     /// point for "something changed while the calls ran". Receives the poll's number, from 1.
     var duringPoll: (@Sendable (Int) async -> Void)?
     var restartError: Error?
+    /// When each of the two replies came back; nil leaves them undated, as a fake without a clock.
+    var receivedAt: CodexRPCReceipt?
 
     init(_ replies: [Result<CodexRPCReply, Error>],
          afterRestart: [[Result<CodexRPCReply, Error>]] = []) {
@@ -355,6 +357,11 @@ final class ScriptedCodexRPC: CodexRPCPolling, @unchecked Sendable {
         // a reply.
         try Task.checkCancellation()
         return try reply.get()
+    }
+
+    func pollWithReceipt() async throws -> CodexRPCReceivedReply {
+        let reply: CodexRPCReply = try await poll()
+        return (reply.account, reply.rateLimits, lock.withLock { receivedAt })
     }
 }
 

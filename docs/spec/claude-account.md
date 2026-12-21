@@ -134,6 +134,17 @@ belong to the owner they were read for, so another account's amount is never sho
 **No raw id is stored or logged.** Only the digest reaches the database; a failed profile or
 prepaid request is logged by error domain and code only. (Test `testNoRawIdInTheLogOrAnyTable`)
 
+**The Claude desktop app's past readings are matched by organization here.** The profile's
+`organization.uuid` is held in memory with the token's owner (`TokenIdentity.organization`). The
+one-time import of past limit readings asks the adapter for an expected owner's readings; the
+adapter answers only when that owner is the token's current one, keeps the file's samples whose
+organization equals it as a UUID (so case and spelling do not matter), and returns them with no
+organization in them. The raw id never leaves the adapter
+([stops and plan check](stops-and-plan-check.md#what-is-imported-from-the-claude-desktop-app)).
+(Tests `ClaudePastLimitsAdapterTests.testKeepsOnlyTheLiveOrganization`,
+`testNothingBeforeAProvenOwnerOrForAnotherAccount`,
+`NoContentStoredTests.testPastLimitFileFieldsReachNoTableLogErrorOrBundle`)
+
 ## From the usage response to a reading
 
 **One usage response becomes one reading** (`QuotaSnapshot`, tool `.claude`, source `.oauth` for Claude Code or `.claudeApp` for the Claude app).
@@ -303,6 +314,26 @@ answers or is refused; a failure that may pass is asked again on the next warm p
 `testPlanNormalizesOddKeychainValue`, `testPlanRetainsRawUnrecognizedKeychainValue`,
 `testProfilePlanTakesPrecedenceOverKeychain`, `testPlanNilWhenNoSource`)
 
+### The plan fields kept as read
+
+Beside the plan string, every reading carries the plan fields **as each source sent them**, for the
+record of runs ([stops and plan check](stops-and-plan-check.md#the-plan-on-record)). Nothing shown
+or decided reads them, and the plan string's precedence above does not change.
+
+- **The profile:** `has_claude_pro`, `has_claude_max`, `rate_limit_tier` (raw, interpreted
+  nowhere), `seat_tier` and `organization_type`, with the time that profile's answer came back
+  (on Connect, after a relaunch and for Claude Code's credential alike). Never the
+  organization's name or id. A profile reused from memory keeps that time, also when
+  the Claude app source hands it back each poll; the same profile read again (a new token) is a
+  new reading with its own time, though every field matches.
+- **The credential:** its `subscriptionType`, as stored, read again at every poll and dated when it
+  was read, before the usage call; after a refused usage call, when it was read again.
+- A source that sent none of these fields gives no reading.
+
+`rateLimitReached` here is this adapter's own `>= 100` test, so a Claude reading never carries
+the provider's block signal. (`planReading(from:readAt:)`, `ReadingProvenance`; tests
+`ClaudeReadingProvenanceTests`)
+
 **The profile never yields `team`.** A Team profile has no plan boolean, no Enterprise signal and a
 tier with neither word, so its plan string is whatever the credential holds, which the code does
 not show. The display expects `team` (Known gaps).
@@ -409,6 +440,12 @@ tests `testEnterpriseSpendMapsToMonthlyLimit`, `testSpendDisabledBuildsNoMonthly
 | Unit | Money in `limit.currency` (else `USD`), `limit.exponent` (else 2) |
 | Reset | Start of the next calendar month in UTC, computed on the Mac; source `derived_calendar_month_utc` |
 
+**The units are also kept as sent.** The reading's provenance carries the currency and the exponent
+only where both money objects sent them, so a filled-in `USD` or 2 is told apart from a sent one;
+the record of runs keeps them in `monthly_units_sent`
+([stops and plan check](stops-and-plan-check.md#what-a-run-holds)). The popover does not change.
+(`monthlyUnitsSent(by:)`; test `ClaudeReadingProvenanceTests.testTheMonthlyUnitsAreKeptAsSent`)
+
 The payload has no reset for this pool; the calendar-month cycle was checked against claude.ai's
 own page, and the reset is never shown as payload data. Example (invented): used `2500`, limit
 `10000`, exponent 2, percent 25 reads 25.00 of 100.00, 75 % remaining.
@@ -488,5 +525,5 @@ Why, how often, and the tests for the gate: [polling.md](polling.md), "Claude's 
 | Response shapes | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/ClaudeResponses.swift` |
 | Fetch seam, headers, timeout | `Packages/ClaudeAdapter/Sources/ClaudeAdapter/Seams.swift`, `Packages/ClaudeAdapter/Sources/ClaudeAdapter/URLSessionFetcher.swift` |
 | Reading fields | `Packages/KvotarCore/Sources/KvotarCore/Adapters/AccountAdapter.swift` |
-| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift` |
+| Tests | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeAccountAdapterOwnerTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/NoRefreshNetworkSeamTests.swift`, `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/ClaudeReadingProvenanceTests.swift` |
 | Fixtures | `Packages/ClaudeAdapter/Tests/ClaudeAdapterTests/TestFixtures/` (the split: `usage_seven_day_breakdown*.json`) |

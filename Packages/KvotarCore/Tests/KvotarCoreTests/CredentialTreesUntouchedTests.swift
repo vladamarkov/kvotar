@@ -72,6 +72,7 @@ final class CredentialTreesUntouchedTests: XCTestCase {
             store: store,
             facts: .init(appVersion: "0.0.0 (0)", channel: .release,
                          notificationAuthorization: "authorized", openAtLogin: false),
+            extended: false,
             logDirectory: logDirectory, destinationDirectory: desktop)
 
         lock.release()

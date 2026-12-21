@@ -53,6 +53,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
     private let fetcher: HTTPFetcher
     /// Local email fallback file (`~/.claude.json`). Overridable for tests.
     private let localConfigURL: URL
+    /// The Claude desktop app's file of past limit readings (`ClaudePastLimits`).
+    private let pastLimitsURL: URL
 
     private var currentHealth: AdapterHealth = .unknown
 
@@ -68,6 +70,13 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         /// owner's name or none, never one read for another token.
         let email: String?
         let planType: String?
+        /// The profile's plan fields as sent, with the time that profile was read. A profile
+        /// reused from memory keeps its time; nil when the profile refused the token.
+        let profilePlan: PlanReading?
+        /// The organization of the same profile, held in memory only, to tell which of the
+        /// Claude desktop app's past readings are this account's. Nil when the profile refused
+        /// the token.
+        var organization: UUID? = nil
     }
     /// One entry, for the last token whose owner was settled; a new token has none until its
     /// profile is read. Memory only: never stored, never logged.
@@ -134,11 +143,14 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         fetcher: HTTPFetcher,
         sourceResolver: ClaudeSourceResolver? = nil,
         localConfigURL: URL? = nil,
+        pastLimitsURL: URL? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.sourceResolver = sourceResolver
         self.tokenProvider = tokenProvider
         self.fetcher = fetcher
+        self.pastLimitsURL = pastLimitsURL ?? ClaudeAppDetector().supportURL
+            .appendingPathComponent(ClaudePastLimits.fileName)
         self.localConfigURL = localConfigURL
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".claude.json")
@@ -184,7 +196,10 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
     private func resolveCredential() async throws -> ClaudeSourceResolver.Resolved? {
         if let sourceResolver { return try await sourceResolver.resolve() }
-        return try tokenProvider.credential().map { .init(credential: $0, source: .oauth, profile: nil) }
+        let credential = try tokenProvider.credential()
+        let readAt = now()
+        return credential.map { .init(credential: $0, source: .oauth, profile: nil,
+                                      credentialReadAt: readAt) }
     }
 
     // MARK: - AccountAdapter
@@ -233,6 +248,8 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         }
 
         var token = credential.accessToken
+        // When the credential this poll uses was read: its plan field is dated by it.
+        var credentialReadAt = resolved?.credentialReadAt ?? now()
 
         var (data, response) = try await fetcher.get(
             Self.usageURL,
@@ -251,6 +268,7 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             resolved = fresh
             credential = fresh.credential
             token = fresh.credential.accessToken
+            credentialReadAt = fresh.credentialReadAt ?? credentialReadAt
             Logger.info("Claude usage 401/403 with a rotated token on disk — retrying once after re-read",
                         component: .claudeAccountAdapter)
             (data, response) = try await fetcher.get(
@@ -307,7 +325,9 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             profileFetchedForToken = nil
         }
         if let verified = resolved?.profile, Self.accountKey(of: verified) != nil {
-            applyProfile(verified, token: token)
+            // The source keeps a verified profile in memory and hands it back on every poll: the
+            // time it was read comes with it, so a reused profile is not recorded as a new one.
+            applyProfile(verified, token: token, readAt: resolved?.profileReadAt ?? now())
         }
         // Collapse the endpoint's sub-second `resets_at` wobble to one stable value per window so
         // every downstream consumer (state/notification engines, forecast, UI) sees a genuine reset
@@ -478,7 +498,18 @@ public actor ClaudeAccountAdapter: AccountAdapter {
             weeklySplit: weeklySplit,
             // The weekly reset as reported, for the record of weekly windows only: it groups a
             // window's jitter itself, and the steadied value above can hide a reported one.
-            reportedSecondaryResetsAt: parsedSecondaryReset
+            reportedSecondaryResetsAt: parsedSecondaryReset,
+            // The plan as each source sent it: the owner's profile, with the time it was read,
+            // and the credential's `subscriptionType`, dated when this poll read it. No reached
+            // signal: `rateLimitReached` here is this adapter's own test, not a provider flag.
+            // The monthly limit's units as sent, beside the defaults `monthlyLimit` filled in.
+            provenance: ReadingProvenance(plans: [
+                owner.profilePlan,
+                credential.subscriptionType.map {
+                    PlanReading(source: .claudeCredential, readAt: credentialReadAt, word: $0)
+                },
+            ].compactMap { $0 },
+            monthlyUnitsSent: monthlyLimit == nil ? nil : Self.monthlyUnitsSent(by: usage.spend))
         )
 
         Logger.info("Claude poll complete", component: .claudeAccountAdapter,
@@ -755,6 +786,17 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         )
     }
 
+    /// The monthly limit's currency and exponent as the reply sent them: each only when both money
+    /// objects sent it. `monthlyLimit(from:now:)` puts `USD` and 2 where one is left out; this
+    /// keeps that default apart from what was sent. Nil when neither was.
+    static func monthlyUnitsSent(by spend: ClaudeUsageResponse.SpendResponse?) -> MonthlyUnitsSent? {
+        let currency = spend?.used?.currency != nil && spend?.limit?.currency != nil
+            ? spend?.limit?.currency : nil
+        let exponent = spend?.used?.exponent != nil && spend?.limit?.exponent != nil
+            ? spend?.limit?.exponent : nil
+        return MonthlyUnitsSent.sent(currency: currency, exponent: exponent)
+    }
+
     /// `used` and `limit` must share currency + exponent, or "used of limit" is a lie in either
     /// unit → false + WARNING. One check for both readers of the `spend` money objects.
     private static func spendMoneyIsCoherent(_ spend: ClaudeUsageResponse.SpendResponse) -> Bool {
@@ -838,11 +880,11 @@ public actor ClaudeAccountAdapter: AccountAdapter {
 
         switch await fetchProfile(token: token, expiresAt: expiresAt) {
         case .answered(let profile) where Self.accountKey(of: profile) != nil:
-            applyProfile(profile, token: token)
+            applyProfile(profile, token: token, readAt: now())
         case .refused:
             // No owner to check a name against: the reading carries none.
             tokenIdentity = TokenIdentity(token: token, owner: .unidentified, email: nil,
-                                          planType: nil)
+                                          planType: nil, profilePlan: nil)
         case .answered:
             Logger.info("Claude profile names no usable account — owner not proven yet",
                         component: .claudeAccountAdapter)
@@ -864,13 +906,15 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         return headers
     }
 
-    private func applyProfile(_ profile: ClaudeProfileResponse, token: String) {
+    private func applyProfile(_ profile: ClaudeProfileResponse, token: String, readAt: Date) {
         profileFetchedForToken = token
         if let owner = Self.accountKey(of: profile) {
             tokenIdentity = TokenIdentity(
                 token: token, owner: owner,
                 email: AccountKey.usableId(profile.account.email) ?? localConfigEmail(for: owner),
-                planType: Self.planType(from: profile))
+                planType: Self.planType(from: profile),
+                profilePlan: Self.planReading(from: profile, readAt: readAt),
+                organization: profile.organization?.uuid.flatMap(UUID.init(uuidString:)))
         }
         cachedOrgId = profile.organization?.uuid
         cachedIsEnterprise = Self.isEnterprise(profile)
@@ -1077,6 +1121,19 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         return normalizePlan(profile.organization?.rateLimitTier)
     }
 
+    /// The profile's plan fields exactly as sent, for the record (docs/spec/stops-and-plan-check.md,
+    /// "The plan on record"): the Pro and Max booleans, `rate_limit_tier`, `seat_tier` and
+    /// `organization_type`. Only the organization's type: never its name or id. Nil when the
+    /// profile sent none of them. `planType(from:)` stays the one reduction anything acts on.
+    static func planReading(from profile: ClaudeProfileResponse, readAt: Date) -> PlanReading? {
+        let reading = PlanReading(
+            source: .claudeProfile, readAt: readAt,
+            pro: profile.account.hasClaudePro, max: profile.account.hasClaudeMax,
+            tier: profile.organization?.rateLimitTier, seat: profile.organization?.seatTier,
+            organizationType: profile.organization?.organizationType)
+        return reading.hasFields ? reading : nil
+    }
+
     /// Either §8.0.3 REV-40 signal identifies Claude Enterprise (tester capture 2026-07-16:
     /// `organization_type: "claude_enterprise"`, `seat_tier: "enterprise_usage_based"`).
     private static func isEnterprise(_ profile: ClaudeProfileResponse) -> Bool {
@@ -1234,5 +1291,34 @@ public actor ClaudeAccountAdapter: AccountAdapter {
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
         return plain.date(from: string)
+    }
+}
+
+// MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "Past limit readings")
+
+extension ClaudeAccountAdapter: PastLimitSource {
+
+    /// The Claude desktop app's past readings of `expected`, when it is still the account this
+    /// adapter's token proved. The file's organizations are compared here, with the organization
+    /// of the same profile, which is in memory already; none of them leaves this call. The file
+    /// is read through `ClaudeAppDetector.readBoundedFile`: no link is followed and no more than
+    /// 8 MB is read.
+    public func pastLimitReadings(expected: AccountKey) async -> PastLimitFileRead {
+        guard let identity = tokenIdentity, identity.owner == expected,
+              let organization = identity.organization else {
+            return .notRead(.ownerChanged)
+        }
+        let data: Data
+        do {
+            data = try ClaudeAppDetector.readBoundedFile(pastLimitsURL,
+                                                         cap: ClaudePastLimits.byteCap)
+        } catch ClaudeAppDetector.ReadError.absent {
+            return .absent
+        } catch ClaudeAppDetector.ReadError.changed {
+            return .notRead(.changedDuringRead)
+        } catch {
+            return .notRead(.unreadable)
+        }
+        return ClaudePastLimits.readings(in: data, organization: organization, account: expected)
     }
 }

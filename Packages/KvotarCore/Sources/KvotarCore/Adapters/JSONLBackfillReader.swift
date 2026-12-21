@@ -90,12 +90,17 @@ public struct JSONLBackfillReader: Sendable {
         public let isFirstChunk: Bool
         /// The file's header, taken from its first line in this same read; nil when it has none.
         public let header: SessionHeader?
+        /// The file's first line as read, when it ended within `SessionFile.headerLimit` bytes;
+        /// nil before it is known, and when it is longer.
+        public let firstLine: Data?
     }
 
     /// One sweep's outcome — the coordinator logs this so the one-off jump in the 30-day
     /// figures is explainable rather than alarming (STEP_95 task 4).
     public struct Summary: Sendable {
         public var filesScanned = 0
+        /// Candidates the caller's `skip` test left unread.
+        public var filesSkipped = 0
         /// Candidates that disappeared between discovery and read (Codex deletes old rollout
         /// files; 39 DB rows already reference such files). Skipped, never fatal (task 3).
         public var filesVanished = 0
@@ -222,10 +227,29 @@ public struct JSONLBackfillReader: Sendable {
         parse: @Sendable (Chunk) async -> [TokenEvent],
         write: @Sendable ([TokenEvent]) async -> WriteCounts?
     ) async -> Summary {
+        await run(cutoff: cutoff, compressedCutoff: compressedCutoff, skip: nil, parse: parse,
+                  write: write)
+    }
+
+    /// The same sweep over any kind of item a slice gives (the import of past limit readings
+    /// collects readings, not token events). `skip`, given the path chosen for a candidate session,
+    /// leaves that session unread; it is counted in `filesSkipped`. `eventsParsed` and
+    /// `eventsInserted` count items.
+    public func run<Item: Sendable>(
+        cutoff: Date,
+        compressedCutoff: Date?,
+        skip: (@Sendable (String) -> Bool)?,
+        parse: @Sendable (Chunk) async -> [Item],
+        write: @Sendable ([Item]) async -> WriteCounts?
+    ) async -> Summary {
         var summary = Summary()
         for path in candidates(cutoff: cutoff, compressedCutoff: compressedCutoff ?? cutoff,
                                into: &summary) {
             if Task.isCancelled { summary.cancelled = true; break }
+            if let skip, skip(path) {
+                summary.filesSkipped += 1
+                continue
+            }
             await sweepFile(path, parse: parse, write: write, into: &summary)
         }
         // Sampled again at the end: a cancellation during the last file's writes, or before a
@@ -310,10 +334,10 @@ public struct JSONLBackfillReader: Sendable {
 
     // MARK: - Per-file sweep
 
-    private func sweepFile(
+    private func sweepFile<Item: Sendable>(
         _ path: String,
-        parse: @Sendable (Chunk) async -> [TokenEvent],
-        write: @Sendable ([TokenEvent]) async -> WriteCounts?,
+        parse: @Sendable (Chunk) async -> [Item],
+        write: @Sendable ([Item]) async -> WriteCounts?,
         into summary: inout Summary
     ) async {
         let reader: SessionFile.Reader
@@ -337,20 +361,23 @@ public struct JSONLBackfillReader: Sendable {
         // owns it; a mid-file read error abandons the remainder (next touched-file sweep retries).
         var lines = LineSplitter(lineLimit: lineLimit, headerLimit: SessionFile.headerLimit)
         var fileHeader: SessionHeader?
-        var pending: [TokenEvent] = []
+        var firstLine: Data?
+        var pending: [Item] = []
         var isFirstChunk = true
         var slicesNotText = 0
         while let chunk = reader.next() {
             let complete = lines.feed(chunk)
-            if let header, case .line(let line)? = lines.takeFirstLine() {
-                fileHeader = header(line)
+            if case .line(let line)? = lines.takeFirstLine() {
+                firstLine = line
+                fileHeader = header?(line)
             }
             guard let complete else { continue }
             if checksSlicesAreText, String(data: complete, encoding: .utf8) == nil {
                 slicesNotText += 1
             }
             let events = await parse(Chunk(data: complete, path: reader.path,
-                                           isFirstChunk: isFirstChunk, header: fileHeader))
+                                           isFirstChunk: isFirstChunk, header: fileHeader,
+                                           firstLine: firstLine))
             isFirstChunk = false
             summary.eventsParsed += events.count
             pending.append(contentsOf: events)
@@ -378,9 +405,9 @@ public struct JSONLBackfillReader: Sendable {
                                       slicesNotText: slicesNotText))
     }
 
-    private func flush(
-        _ batch: [TokenEvent],
-        write: @Sendable ([TokenEvent]) async -> WriteCounts?,
+    private func flush<Item: Sendable>(
+        _ batch: [Item],
+        write: @Sendable ([Item]) async -> WriteCounts?,
         into summary: inout Summary
     ) async {
         guard !batch.isEmpty else { return }

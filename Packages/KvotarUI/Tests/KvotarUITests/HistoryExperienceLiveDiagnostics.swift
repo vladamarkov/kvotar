@@ -110,7 +110,7 @@ final class HistoryExperienceLiveDiagnostics: XCTestCase {
             print("  scope: \(q.scopeNote)")
             for section in q.sections {
                 print("  ── \(section.title)")
-                print("     \(section.summary)")
+                print("     \(section.summary ?? "")")
                 if let note = section.sparseNote { print("     \(note)") }
                 let counts = Dictionary(grouping: section.points, by: \.kind)
                     .map { "\($0.key.rawValue)=\($0.value.count)" }.sorted()

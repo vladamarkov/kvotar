@@ -47,6 +47,49 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertFalse(files.contains { $0.hasSuffix(".db") || $0.hasSuffix(".jsonl") })
     }
 
+    /// An ordinary save, then an extended one in the same minute: each gets a file of its own,
+    /// and the first keeps what it had, no database in it.
+    func testTwoSavesInOneMinuteKeepBothArchives() async throws {
+        let ordinary = try await buildBundle(capture: false)
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await buildBundle(capture: true)
+        XCTAssertNotEqual(ordinary, extended)
+        XCTAssertEqual(extended.lastPathComponent,
+                       ordinary.deletingPathExtension().lastPathComponent + "-2.zip")
+        let first = relativePaths(under: try await unzip(ordinary))
+        let second = relativePaths(under: try await unzip(extended))
+        XCTAssertFalse(first.contains("kvotar.db"), "the ordinary archive was not replaced")
+        XCTAssertTrue(second.contains("kvotar.db"))
+    }
+
+    /// Many saves publishing one name at the same moment: each keeps a file of its own, with its
+    /// own contents. None replaces another.
+    func testSavesAtOnceNeverReplaceEachOther() async throws {
+        let count = 24
+        let sources = try (0..<count).map { i -> URL in
+            let folder = scratch.appendingPathComponent("stage-\(i)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("kvotar-diagnostics.zip")
+            try Data("archive \(i)".utf8).write(to: file)
+            return file
+        }
+        let directory = destination!
+        let published = try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+            for (i, source) in sources.enumerated() {
+                group.addTask {
+                    (i, try DiagnosticsBundle.publish(source, named: "kvotar-diagnostics", in: directory))
+                }
+            }
+            return try await group.reduce(into: [Int: URL]()) { $0[$1.0] = $1.1 }
+        }
+        XCTAssertEqual(Set(published.values).count, count, "each save has a name of its own")
+        for (i, url) in published {
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "archive \(i)", url.lastPathComponent)
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(names.filter { $0.hasSuffix(".zip") }.count, count, names.sorted().description)
+    }
+
     func testAuthorizedArchiveAddsOnlySafetyFilteredExtendedPayloads() async throws {
         DiagnosticsCapture.setEnabled(true)
         let archive = try await buildBundle(capture: true)
@@ -70,6 +113,104 @@ final class DiagnosticsBundleTests: XCTestCase {
         let manifest = try String(
             contentsOf: root.appendingPathComponent("manifest.json"), encoding: .utf8)
         XCTAssertTrue(manifest.contains("kvotar.db"), "manifest must list what it shipped")
+    }
+
+    /// The record of runs travels in the extended copy of the database, and only there: the
+    /// ordinary bundle and its logs hold none of it.
+    func testTheRunsTravelInTheExtendedCopyOnly() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 100, primaryResetsAt: now.addingTimeInterval(3_600),
+            primaryWindowSeconds: 18_000, secondaryUsedPct: nil, secondaryResetsAt: nil,
+            rateLimitReached: true, accountKey: AccountKey(rawValue: "codex:synthetic")),
+                                  now: now)
+
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await unzip(try await buildBundle(capture: true))
+        let copy = try DatabaseQueue(path: extended.appendingPathComponent("kvotar.db").path)
+        let runs = try await copy.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_runs") ?? 0
+        }
+        XCTAssertEqual(runs, 1)
+
+        let ordinary = try await unzip(try await buildBundle(capture: false))
+        for path in relativePaths(under: ordinary) {
+            XCTAssertFalse(path.hasSuffix(".db"), path)
+            let text = (try? String(contentsOf: ordinary.appendingPathComponent(path),
+                                    encoding: .utf8)) ?? ""
+            // The summary names the newest migration, `v34_saved_resets_and_units`, and nothing of a run.
+            XCTAssertFalse(text.contains("\"slot\":"), path)
+            XCTAssertFalse(text.contains("\"first\":["), path)
+            XCTAssertFalse(text.contains("codex:synthetic"), path)
+        }
+    }
+
+    /// What the developer told the plan check (an answer, who pays, a price) travels in the
+    /// extended copy of the database, and only there: no other file of either bundle names it.
+    func testThePlanCheckChoicesTravelInTheExtendedCopyOnly() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let account = AccountKey(rawValue: "codex:synthetic-choices")
+        let at = Int(now.timeIntervalSince1970)
+        try await store.writePlanCheckState(.init(
+            answer: .init(.often, at: at), payer: .init(.company, at: at),
+            enteredPrice: .init(amount: "17.5", currency: "USD", rows: ["codex-plus"], at: at)),
+            tool: .codex, account: account)
+
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await unzip(try await buildBundle(capture: true))
+        let copy = try DatabaseQueue(path: extended.appendingPathComponent("kvotar.db").path)
+        let value = try await copy.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?",
+                                arguments: [SQLiteStore.planCheckKey(tool: .codex, account: account)])
+        }
+        XCTAssertEqual(try PlanCheckState.decoded(try XCTUnwrap(value)).answer?.value, .often)
+        for path in relativePaths(under: extended) where !path.hasSuffix(".db") {
+            let text = (try? String(contentsOf: extended.appendingPathComponent(path), encoding: .utf8)) ?? ""
+            XCTAssertFalse(text.contains("17.5"), path)
+            XCTAssertFalse(text.contains("\"often\""), path)
+        }
+
+        let ordinary = try await unzip(try await buildBundle(capture: false))
+        for path in relativePaths(under: ordinary) {
+            XCTAssertFalse(path.hasSuffix(".db"), path)
+            let text = (try? String(contentsOf: ordinary.appendingPathComponent(path), encoding: .utf8)) ?? ""
+            XCTAssertFalse(text.contains("17.5"), path)
+            XCTAssertFalse(text.contains("plan_check."), path)
+            XCTAssertFalse(text.contains("codex:synthetic-choices"), path)
+        }
+    }
+
+    /// The past limit readings travel in the extended copy of the database, and only there.
+    func testThePastReadingsTravelInTheExtendedCopyOnly() async throws {
+        let store = try SQLiteStore(path: dbPath)
+        let start = Int(now.timeIntervalSince1970)
+        let reading = PastLimitReading(
+            tool: .codex, source: .codexLog, account: nil, readAt: start - 86_400,
+            limitKey: "model_synthetic_past", limitName: "Synthetic Past Limit", slot: .primary,
+            usedPct: 77, resetsAt: start - 80_000, windowSeconds: 18_000)
+        _ = try await store.importPastLimitReadings(.init(
+            source: .codexLog, start: start,
+            candidates: [.init(sessionId: nil,
+                               headerAccount: AccountKey(rawValue: "codex:synthetic-past"),
+                               reading: reading)]))
+
+        DiagnosticsCapture.setEnabled(true)
+        let extended = try await unzip(try await buildBundle(capture: true))
+        let copy = try DatabaseQueue(path: extended.appendingPathComponent("kvotar.db").path)
+        let rows = try await copy.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM past_limit_readings") ?? 0
+        }
+        XCTAssertEqual(rows, 1)
+
+        let ordinary = try await unzip(try await buildBundle(capture: false))
+        for path in relativePaths(under: ordinary) {
+            XCTAssertFalse(path.hasSuffix(".db"), path)
+            let text = (try? String(contentsOf: ordinary.appendingPathComponent(path),
+                                    encoding: .utf8)) ?? ""
+            for needle in ["codex:synthetic-past", "model_synthetic_past", "Synthetic Past Limit"] {
+                XCTAssertFalse(text.contains(needle), "\(needle) in \(path)")
+            }
+        }
     }
 
     /// The other half of the same rule, and the one that protects a tester who never consented:
@@ -136,7 +277,7 @@ final class DiagnosticsBundleTests: XCTestCase {
         XCTAssertEqual(manifest.appVersion, "0.2.0 (5)")
         XCTAssertEqual(manifest.database?.capturedPayloadsWindow, 1)
         XCTAssertEqual(manifest.database?.capturedPayloadsShapeKeeps, 0)
-        XCTAssertEqual(manifest.database?.schemaMigration, "v31_local_session_project_root")
+        XCTAssertEqual(manifest.database?.schemaMigration, "v34_saved_resets_and_units")
         XCTAssertTrue(manifest.contents.contains("extended-payloads.json"))
     }
 
@@ -241,7 +382,140 @@ final class DiagnosticsBundleTests: XCTestCase {
             "Kvotar-diagnostics-\(stamp)-0.2.0-5-release")
     }
 
-    private func buildBundle(capture: Bool,
+    /// The run and weekly writers failing log a line each, and the log that travels in the
+    /// ordinary archive names neither the account nor anything else of the reading.
+    func testAForcedWriterErrorLogsNoIdentifier() async throws {
+        let basename = "reading-runs-\(UUID().uuidString.prefix(8))"
+        Logger.useLogFile(basename: basename)
+        defer {
+            Logger.useLogFile(basename: ProductIdentity.logBasename)
+            try? FileManager.default.removeItem(at: Logger.logFileURL(basename: basename))
+        }
+        let user = "sentinel-user-7d1e", workspace = "sentinel-ws-4b9a"
+        let key = AccountKey.identified(tool: .codex, userId: user, workspaceId: workspace)
+        let store = try SQLiteStore(path: dbPath)
+        try await store.withPool { pool in
+            try pool.write { db in
+                for table in ["reading_runs", "weekly_series"] {
+                    try db.execute(sql: """
+                        CREATE TRIGGER fail_\(table) BEFORE INSERT ON \(table)
+                        BEGIN SELECT RAISE(ABORT, 'forced'); END
+                        """)
+                }
+            }
+        }
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 0, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: 30, secondaryResetsAt: now.addingTimeInterval(4 * 86_400),
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, email: "sentinel@example.invalid",
+            planType: "sentinel-plan",
+            accountKey: key),
+                                  now: now)
+        let logURL = Logger.logFileURL(basename: basename)
+        let marker = "forced-writer-probe-\(UUID().uuidString)"
+        Logger.info(marker, component: .sqliteStore)
+        for _ in 0..<100 where !(((try? String(contentsOf: logURL, encoding: .utf8)) ?? "")
+            .contains(marker)) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try FileManager.default.copyItem(
+            at: logURL, to: logDirectory.appendingPathComponent("kvotar.log"))
+
+        let root = try await unzip(try await buildBundle(capture: false))
+        let logs = relativePaths(under: root).filter { $0.hasSuffix(".log") }
+        XCTAssertFalse(logs.isEmpty)
+        let text = try logs.map {
+            try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8)
+        }.joined()
+        XCTAssertTrue(text.contains("Reading run not written"))
+        XCTAssertTrue(text.contains("Weekly"), "the weekly writer's line is there too")
+        for sentinel in [key.rawValue, user, workspace, "sentinel@example.invalid", "sentinel-plan"] {
+            XCTAssertFalse(text.contains(sentinel), sentinel)
+        }
+    }
+
+    /// Capture ends while the summary is being read: the save, approved for one permission, takes
+    /// neither the retained replies nor the database copy. It expires, is turned off, or is turned
+    /// off and on again under another permission. A save whose expiry could not be read is bound
+    /// to no permission, so another one never authorizes it either.
+    func testCaptureEndingDuringTheSummaryLeavesTheSensitivePartsOut() async throws {
+        let approved = "1800086400"
+        let endings: [(String, @Sendable (SQLiteStore) async throws -> Void)] = [
+            ("expired", { _ in }),
+            ("unreadable, then off then on", { store in
+                try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey,
+                                             value: "1800172800")
+            }),
+            ("off", { store in
+                try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "0")
+                DiagnosticsCapture.setEnabled(false)
+            }),
+            ("off then on", { store in
+                try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey,
+                                             value: "1800172800")
+            }),
+        ]
+        for (name, end) in endings {
+            let store = try SQLiteStore(path: scratch.appendingPathComponent("\(UUID()).db").path)
+            try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
+            try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey, value: approved)
+            DiagnosticsCapture.setEnabled(true)
+            // The clock the check uses: past the approved expiry only in the "expired" case.
+            let checkAt = name == "expired" ? Date(timeIntervalSince1970: 1_800_086_401) : now
+            // The save's plan as the app makes it: an unreadable expiry binds to nothing.
+            let bound: String? = name.hasPrefix("unreadable") ? nil : approved
+            let archive = try await DiagnosticsBundle.build(
+                store: store,
+                facts: .init(appVersion: "0.2.0 (5)", channel: .release,
+                             notificationAuthorization: "authorized", openAtLogin: true),
+                extended: true,
+                isStillAuthorized: {
+                    await DiagnosticsCapture.isStillAuthorized(
+                        boundTo: bound, store: store, now: checkAt)
+                },
+                afterSummary: { try? await end(store) },
+                logDirectory: logDirectory, destinationDirectory: destination, now: now)
+            let root = try await unzip(archive)
+            let files = relativePaths(under: root)
+            XCTAssertFalse(files.contains { $0.hasSuffix(".db") }, name)
+            XCTAssertFalse(files.contains("extended-payloads.json"), name)
+            DiagnosticsCapture.setEnabled(false)
+        }
+    }
+
+    /// The same check passing keeps the extended parts: the downgrade is the only change it makes.
+    func testAnApprovedSaveThatStaysAuthorizedIsExtended() async throws {
+        let approved = "1800086400"
+        let store = try SQLiteStore(path: dbPath)
+        try await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
+        try await store.writeSetting(key: DiagnosticsCapture.expiresAtSettingsKey, value: approved)
+        DiagnosticsCapture.setEnabled(true)
+        defer { DiagnosticsCapture.setEnabled(false) }
+        let at = now
+        let archive = try await DiagnosticsBundle.build(
+            store: store,
+            facts: .init(appVersion: "0.2.0 (5)", channel: .release,
+                         notificationAuthorization: "authorized", openAtLogin: true),
+            extended: true,
+            isStillAuthorized: {
+                await DiagnosticsCapture.isStillAuthorized(boundTo: approved, store: store, now: at)
+            },
+            logDirectory: logDirectory, destinationDirectory: destination, now: now)
+        let files = relativePaths(under: try await unzip(archive))
+        XCTAssertTrue(files.contains { $0.hasSuffix(".db") })
+    }
+
+    /// A save that began ordinary stays ordinary, also when capture is on by the time it is built.
+    func testAnOrdinarySaveStaysOrdinaryWhenCaptureTurnsOnMeanwhile() async throws {
+        DiagnosticsCapture.setEnabled(true)
+        defer { DiagnosticsCapture.setEnabled(false) }
+        let archive = try await buildBundle(capture: true, extended: false)
+        let root = try await unzip(archive)
+        XCTAssertFalse(relativePaths(under: root).contains { $0.hasSuffix(".db") })
+        XCTAssertFalse(relativePaths(under: root).contains("extended-payloads.json"))
+    }
+
+    private func buildBundle(capture: Bool, extended: Bool? = nil,
                              explanation: ExplanationSnapshot? = nil) async throws -> URL {
         if !capture { DiagnosticsCapture.setEnabled(false) }
         let store = try SQLiteStore(path: dbPath)
@@ -254,8 +528,8 @@ final class DiagnosticsBundleTests: XCTestCase {
             appVersion: "0.2.0 (5)", channel: .release,
             notificationAuthorization: "authorized", openAtLogin: true)
         return try await DiagnosticsBundle.build(
-            store: store, facts: facts, explanation: explanation, logDirectory: logDirectory,
-            destinationDirectory: destination, now: now)
+            store: store, facts: facts, extended: extended ?? capture, explanation: explanation,
+            logDirectory: logDirectory, destinationDirectory: destination, now: now)
     }
 
     private func unzip(_ archive: URL) async throws -> URL {

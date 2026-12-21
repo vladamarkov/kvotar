@@ -42,11 +42,32 @@ extension SQLiteStore {
                 }
             }
         } catch {
-            Logger.error("Setting write failed", component: .sqliteStore,
-                         metadata: ["key": key, "error": "\(error)"])
+            Self.logSettingWriteFailure(key: key, error: error)
             throw error
         }
     }
+
+    /// A sensitive key's failure names its family and the kind of error only: the database's own
+    /// text can quote what was being written.
+    static func logSettingWriteFailure(key: String, error: Error) {
+        let metadata = isSensitiveSetting(key)
+            ? ["key": sensitiveFamily(of: key), "error_kind": errorKind(error)]
+            : ["key": key, "error": "\(error)"]
+        Logger.error("Setting write failed", component: .sqliteStore, metadata: metadata)
+    }
+
+    /// Keys that may hold something the developer told Kvotar: their changes are kept with both
+    /// values NULL (storage.md, the sensitive-key rule).
+    static let sensitiveSettingPrefixes = ["plan_check."]
+
+    static func isSensitiveSetting(_ key: String) -> Bool {
+        sensitiveSettingPrefixes.contains { key.hasPrefix($0) }
+    }
+
+    static func sensitiveFamily(of key: String) -> String {
+        sensitiveSettingPrefixes.first { key.hasPrefix($0) }.map { String($0.dropLast()) } ?? "sensitive"
+    }
+
 
     /// `writeSetting(key:value:claudeReboundTo:)` inside a transaction the caller holds.
     static func writeSetting(_ db: Database, key: String, value: String?,
@@ -59,13 +80,13 @@ extension SQLiteStore {
         try db.execute(
             sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
             arguments: [key, value, now])
-        // Sensitive-key rule (§17.1): if a key ever holds sensitive material, log the
-        // change with both value columns null — the fact survives, the content never
-        // lands. No Pre-Alpha key is sensitive, so no branch exists yet.
+        // Sensitive-key rule (§17.1): a key that may hold sensitive material logs the change
+        // with both value columns null — the fact survives, the content never lands.
+        let sensitive = isSensitiveSetting(key)
         try db.execute(sql: """
             INSERT INTO settings_changes (changed_at, key, old_value, new_value)
             VALUES (?, ?, ?, ?)
-            """, arguments: [now, key, oldValue, value])
+            """, arguments: [now, key, sensitive ? nil : oldValue, sensitive ? nil : value])
         if let reboundTo = claudeReboundTo, key == "claude_app_connection" {
             try db.execute(sql: """
                 INSERT INTO discontinuity_events (tool, event_type, new_value, observed_at)

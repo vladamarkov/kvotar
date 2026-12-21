@@ -572,3 +572,111 @@ final class ClaudeAccountAdapterOwnerTests: XCTestCase {
         return out.joined(separator: "\n")
     }
 }
+
+/// The Claude desktop app's past readings through the adapter: only for the account its token
+/// proved, compared with that profile's organization, and each state of the file. The file is a
+/// synthetic one in a temporary folder.
+final class ClaudePastLimitsAdapterTests: XCTestCase {
+
+    private var folder: URL!
+    private var file: URL { folder.appendingPathComponent("plan-usage-history.json") }
+
+    override func setUp() {
+        super.setUp()
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kvotar-claude-past-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        try? FileManager.default.removeItem(at: folder)
+        super.tearDown()
+    }
+
+    private func make(_ token: String = "tok-a", pastLimitsURL: URL? = nil)
+        -> (ClaudeAccountAdapter, SwitchableToken) {
+        let fetcher = AccountsFetcher()
+        fetcher.setProfile("tok-a", account: accountA, organization: orgOne, email: nil)
+        fetcher.setProfile("tok-b", account: accountB, organization: orgTwo, email: nil)
+        let provider = SwitchableToken(token)
+        let adapter = ClaudeAccountAdapter(
+            tokenProvider: provider, fetcher: fetcher, localConfigURL: isolatedConfigURL(),
+            pastLimitsURL: pastLimitsURL ?? file)
+        return (adapter, provider)
+    }
+
+    private func key(_ account: String, _ organization: String) -> AccountKey {
+        .identified(tool: .claude, userId: account, workspaceId: organization)
+    }
+
+    private func writeFile() throws {
+        let samples = [
+            #"{"t":1780000000000,"org":"\#(orgOne.uppercased())","u":{"fh":10,"sd":20}}"#,
+            #"{"t":1780000900000,"org":"\#(orgTwo)","u":{"fh":90,"sd":95}}"#,
+        ]
+        try Data(#"{"version":2,"samples":[\#(samples.joined(separator: ","))]}"#.utf8).write(to: file)
+    }
+
+    func testKeepsOnlyTheLiveOrganization() async throws {
+        try writeFile()
+        let (adapter, _) = make()
+        let snapshot = try await adapter.fetchQuotaSnapshot()
+        let owner = try XCTUnwrap(snapshot.accountKey)
+        guard case .read(let readings) = await adapter.pastLimitReadings(expected: owner) else {
+            return XCTFail("the file was read")
+        }
+        XCTAssertEqual(readings.map(\.usedPct), [10, 20])
+        XCTAssertTrue(readings.allSatisfy { $0.account == owner })
+    }
+
+    func testNothingBeforeAProvenOwnerOrForAnotherAccount() async throws {
+        try writeFile()
+        let (adapter, provider) = make()
+        let before = await adapter.pastLimitReadings(expected: key(accountA, orgOne))
+        XCTAssertEqual(before, .notRead(.ownerChanged), "no profile read yet")
+        _ = try await adapter.fetchQuotaSnapshot()
+        let other = await adapter.pastLimitReadings(expected: key(accountB, orgTwo))
+        XCTAssertEqual(other, .notRead(.ownerChanged))
+        provider.set("tok-b")
+        let switched = try await adapter.fetchQuotaSnapshot()
+        let previous = await adapter.pastLimitReadings(expected: key(accountA, orgOne))
+        XCTAssertEqual(previous, .notRead(.ownerChanged))
+        let switchedOwner = try XCTUnwrap(switched.accountKey)
+        guard case .read(let readings) = await adapter.pastLimitReadings(
+            expected: switchedOwner) else { return XCTFail("read") }
+        XCTAssertEqual(readings.map(\.usedPct), [90, 95])
+    }
+
+    func testEachFileStateAndWhetherItIsDone() async throws {
+        let (adapter, _) = make()
+        let first = try await adapter.fetchQuotaSnapshot()
+        let owner = try XCTUnwrap(first.accountKey)
+        let absent = await adapter.pastLimitReadings(expected: owner)
+        XCTAssertEqual(absent, .absent)
+        let (noFolder, _) = make(pastLimitsURL: folder.appendingPathComponent("gone/x.json"))
+        _ = try await noFolder.fetchQuotaSnapshot()
+        let folderAbsent = await noFolder.pastLimitReadings(expected: owner)
+        XCTAssertEqual(folderAbsent, .absent)
+
+        try Data("{".utf8).write(to: file)
+        let broken = await adapter.pastLimitReadings(expected: owner)
+        XCTAssertEqual(broken, .notRead(.notJSON))
+        try Data(#"{"version":9,"samples":[]}"#.utf8).write(to: file)
+        let unknown = await adapter.pastLimitReadings(expected: owner)
+        XCTAssertEqual(unknown, .notRead(.unknownVersion))
+        try Data(count: 8 * 1024 * 1024 + 1).write(to: file)
+        let tooLarge = await adapter.pastLimitReadings(expected: owner)
+        XCTAssertEqual(tooLarge, .notRead(.unreadable))
+        try writeFile()
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        let denied = await adapter.pastLimitReadings(expected: owner)
+        XCTAssertEqual(denied, .notRead(.unreadable))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(
+            at: file, withDestinationURL: folder.appendingPathComponent("elsewhere.json"))
+        let link = await adapter.pastLimitReadings(expected: owner)
+        XCTAssertEqual(link, .notRead(.unreadable), "a link is not followed")
+    }
+}

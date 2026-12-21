@@ -102,13 +102,17 @@ public struct CodexWhamResult: Sendable, Equatable {
     /// `nil` from a client that does not report it. The adapter binds a web reading to it only
     /// when it equals its own reads before and after the call.
     public let sentFingerprint: CodexSignInFile.Fingerprint?
+    /// When the reply came back; nil from a client with no clock. A plan reading is dated by it.
+    public var receivedAt: Date?
 
     public init(usage: CodexWhamUsage, headers: CodexRateLimitHeaders = .empty,
                 sentWorkspaceId: String? = nil,
-                sentFingerprint: CodexSignInFile.Fingerprint? = nil) {
+                sentFingerprint: CodexSignInFile.Fingerprint? = nil,
+                receivedAt: Date? = nil) {
         self.usage = usage
         self.headers = headers
         self.sentWorkspaceId = sentWorkspaceId
         self.sentFingerprint = sentFingerprint
+        self.receivedAt = receivedAt
     }
 }

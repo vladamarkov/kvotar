@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import ServiceManagement
 import UserNotifications
@@ -22,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     /// The History window (STEP_109) — one instance, created on first open.
     private var historyWindow: HistoryWindowController?
+    /// The Plan check window and the one owner of its reads.
+    private var planCheckWindow: PlanCheckWindowController?
+    private var planCheckRefresher: PlanCheckRefresher?
+    private var planCheckToolsWatch: AnyCancellable?
     /// The quota window (REV-99 §2.1, STEP_204) — the popover's content in an `NSWindow`, so the
     /// app is findable when macOS hides the status item. One instance, created on first open.
     private var quotaWindow: QuotaWindowController?
@@ -625,6 +630,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
             historyWindow?.refreshIfOpen()
         }
+        // The imported weeks are read by the Plan check at once: an open History shows them too.
+        coordinator.onPastReadingsImported = { [weak historyWindow] _ in
+            historyWindow?.refreshIfOpen()
+        }
         // A pass that starts holding local reads takes the window's content away, as an account
         // change does; the load that follows waits for the pass.
         coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
@@ -642,6 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             surfacePresenter?.closeActiveSurface()
             historyWindow?.show(destination: destination)
         }
+        setUpPlanCheck(coordinator: coordinator)
         // Wake-from-sleep → force an immediate re-poll. A suspended `Task.sleep` otherwise leaves
         // the popover on the pre-sleep snapshot (stale % / expired countdown after a mid-sleep
         // window reset) until the next scheduled poll. Delivered on the main queue; the coordinator
@@ -650,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.coordinator?.wakeRefresh()
+                self?.planCheckRefresher?.wake()
                 self?.recordLifecycle(.wake)
                 self?.refreshNotificationAuthorization()
             }
@@ -666,7 +677,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for name in [Notification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
             calendarObservers.append(NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.coordinator?.calendarChanged() }
+                Task { @MainActor in
+                    self?.coordinator?.calendarChanged()
+                    self?.planCheckRefresher?.clockChanged()
+                }
             })
         }
         // §10.7 debug mode (STEP_17): the CLI's `debug --enable/--disable` writes the settings row
@@ -741,18 +755,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // The row must land before the process goes away, so this blocks — but the write must run
-        // **off** the main actor. `Task { }` here inherits `AppDelegate`'s `@MainActor` isolation
-        // and would need the very thread `semaphore.wait` is blocking: a deadlock that resolves
-        // itself by timing out, silently losing every `quit` row (observed live, STEP_72).
+        // The row must land before the process goes away, so this blocks, with the write off the
+        // main actor; the past-limit imports are stopped from committing first (`QuitEventWrite`).
         if let store {
             let version = appVersion
-            let semaphore = DispatchSemaphore(value: 0)
-            Task.detached {
-                try? await store.writeLifecycleEvent(.quit, appVersion: version)
-                semaphore.signal()
-            }
-            _ = semaphore.wait(timeout: .now() + 2)
+            QuitEventWrite.run(cancelImports: { coordinator?.cancelPastLimitImports() },
+                               write: { try? await store.writeLifecycleEvent(.quit,
+                                                                             appVersion: version) })
         }
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
@@ -863,23 +872,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "Enable Extended Diagnostics for 24 Hours?"
-        alert.informativeText = "Kvotar will temporarily retain safety-filtered quota and account "
-            + "response details. A diagnostics bundle saved while it is on also includes an "
-            + "unredacted copy of Kvotar's database, with your account email and project folder "
-            + "names. It never retains prompts, code, transcripts, tool output, "
-            + "credentials, or local session files. The data is deleted automatically when the "
-            + "window expires, or immediately if you turn it off."
+        alert.informativeText = DiagnosticsCapture.consentText
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Enable for 24 Hours")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn, let store else { return }
 
         let expiry = Date().addingTimeInterval(DiagnosticsCapture.maximumDuration)
+        let expiryValue = String(Int(expiry.timeIntervalSince1970))
         Task { [weak self] in
+            // The receipt first: the consent given with this text, in this version, for this
+            // permission. A save asks again for a permission this text was not shown for.
+            try? await store.writeSetting(
+                key: DiagnosticsCapture.consentExpirySettingsKey,
+                value: DiagnosticsCapture.consentReceipt(forExpiry: expiryValue))
             try? await store.writeSetting(key: DiagnosticsCapture.settingsKey, value: "1")
             try? await store.writeSetting(
-                key: DiagnosticsCapture.expiresAtSettingsKey,
-                value: String(Int(expiry.timeIntervalSince1970)))
+                key: DiagnosticsCapture.expiresAtSettingsKey, value: expiryValue)
             DiagnosticsCapture.setEnabled(true, expiresAt: expiry)
             self?.scheduleDiagnosticsExpiry(at: expiry)
             Logger.info("Extended diagnostics authorized", component: .appLifecycle,
@@ -926,7 +935,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (STEP_133): the view model is main-actor bound, and a snapshot taken after an await
         // would be a different render from the one the tester was looking at when they clicked.
         let explanation = viewModel.explanationSnapshot()
+        // Whether this save may be extended is read once, at the click: the live flag now, and the
+        // permission and the consent in one read each below. Nothing later turns an ordinary save
+        // into an extended one.
+        let captureAtClick = DiagnosticsCapture.isEnabled
         Task {
+            func read(_ key: String) async -> DiagnosticsCapture.SettingRead {
+                do { return .value(try await store.readSetting(key: key)) } catch { return .unreadable }
+            }
+            var decision = captureAtClick
+                ? DiagnosticsCapture.saveDecision(
+                    captureEnabled: true,
+                    permissionExpiry: await read(DiagnosticsCapture.expiresAtSettingsKey),
+                    consentExpiry: await read(DiagnosticsCapture.consentExpirySettingsKey),
+                    now: Date())
+                : .ordinary
+            // A permission that has not seen this consent text, or whose expiry could not be read,
+            // asks again before the database leaves in the bundle. Cancel saves nothing. After Save,
+            // an expiry that could not be read is read once more and the save is bound to it;
+            // still unreadable, the save is ordinary.
+            var confirmed: Bool?
+            if case .askFirst = decision { confirmed = Self.confirmExtendedDiagnosticsSave() }
+            if confirmed == true, case .askFirst(bindTo: nil) = decision {
+                decision = decision.rebound(
+                    after: await read(DiagnosticsCapture.expiresAtSettingsKey), now: Date())
+            }
+            let plan = DiagnosticsCapture.SavePlan(decision, confirmed: confirmed)
+            guard plan.save else { return }
+            if let consent = plan.consentToStore {
+                try? await store.writeSetting(
+                    key: DiagnosticsCapture.consentExpirySettingsKey, value: consent)
+            }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             // D-127 (STEP_225): the permission alone could not explain a missed warning.
             let authorization = Self.describe(settings.authorizationStatus)
@@ -942,8 +981,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pricingUpdated: pricing?.updated,
                 claudeApp: claudeAppDetector.detect())
             do {
-                let url = try await DiagnosticsBundle.build(store: store, facts: facts,
-                                                            explanation: explanation)
+                // Bound to the permission it was approved for: if that expires, is turned off or
+                // is replaced before a sensitive part, the part is left out.
+                let permission = plan.permission
+                let url = try await DiagnosticsBundle.build(
+                    store: store, facts: facts, extended: plan.extended,
+                    isStillAuthorized: {
+                        await DiagnosticsCapture.isStillAuthorized(boundTo: permission, store: store)
+                    },
+                    explanation: explanation)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
                 Logger.error("Diagnostics bundle failed", component: .appLifecycle,
@@ -951,6 +997,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.presentDiagnosticsFailure("\(error.localizedDescription)")
             }
         }
+    }
+
+    /// The consent text again, with Save and Cancel. Save keeps the permission's expiry as it is.
+    private static func confirmExtendedDiagnosticsSave() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = DiagnosticsCapture.consentAgainTitle
+        alert.informativeText = DiagnosticsCapture.consentText
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private static func describe(_ status: UNAuthorizationStatus) -> String {
@@ -1156,4 +1213,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+}
+
+
+// MARK: - Plan check
+
+extension AppDelegate {
+    private struct PlanCheckUnavailable: Error {}
+
+    /// The Plan check (docs/spec/stops-and-plan-check.md): the table is read once here; a read runs
+    /// at utility priority off the main actor, which only builds strings. A choice is saved for the
+    /// account it was clicked for. It reads also while the window is closed, for the popover line;
+    /// the popover never waits for a read.
+    fileprivate func setUpPlanCheck(coordinator: PollCoordinator) {
+        let table = PlanTable.load()
+        self.viewModel.onOpenPlanCheck = { [weak self] tool in self?.openPlanCheck(tool: tool) }
+        if showPlanCheckFixture(table: table) { return }
+        let store = self.store
+        let reader = store.map { PlanCheckReader(store: $0, table: table) }
+        let refresher = PlanCheckRefresher()
+        // One full read of 93 days (about 6,700 runs, three model limits, 2,000 past readings)
+        // measured 0.23 s in a release build, over the 100 ms line: reads after poll writes wait
+        // for one a minute for each tool, the last one always made.
+        let viewModel = PlanCheckViewModel(
+            tools: PlanCheckWindowController.tools(detected: self.viewModel.detectedTools),
+            load: { tool, account in
+                guard let reader, let store else { throw PlanCheckUnavailable() }
+                return try await Task.detached(priority: .utility) {
+                    try await PlanCheckLoading.panel(reader: reader, store: store, table: table,
+                                                     tool: tool, account: account)
+                }.value
+            },
+            // A click waits on this one: it runs at the user's priority.
+            restate: { tool, account in
+                guard let reader, let store else { throw PlanCheckUnavailable() }
+                return try await Task.detached(priority: .userInitiated) {
+                    try await PlanCheckLoading.panel(reader: reader, store: store, table: table,
+                                                     tool: tool, account: account, restate: true)
+                }.value
+            },
+            save: PlanCheckSaving.save(
+                write: { tool, account, choice in
+                    guard let reader else { throw PlanCheckUnavailable() }
+                    try await reader.save(choice, tool: tool, account: account)
+                }),
+            copy: Self.copyToPasteboard)
+        viewModel.throttleRunWrites = true
+        refresher.attach(viewModel)
+        let window = PlanCheckWindowController(viewModel: viewModel, refresher: refresher)
+        viewModel.onLinesChanged = { [weak self] lines in self?.viewModel.setPlanCheckLines(lines) }
+        // Every tool's account, offered or not: a tab that comes back already has it.
+        for tool in Tool.allCases { viewModel.accountChanged(tool, to: coordinator.liveAccount[tool]) }
+        refresher.listen(to: coordinator)
+        // A tab that appears or goes in the popover does the same in the window.
+        planCheckToolsWatch = self.viewModel.$detectedTools.dropFirst()
+            .sink { [weak viewModel] detected in
+                viewModel?.setTools(PlanCheckWindowController.tools(detected: detected))
+            }
+        planCheckRefresher = refresher
+        planCheckWindow = window
+    }
+
+    /// Puts `text` on the general pasteboard; false when it didn't take.
+    static func copyToPasteboard(_ text: String) -> Bool {
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+            && NSPasteboard.general.string(forType: .string) == text
+    }
+
+    /// Debug builds only: `KVOTAR_PLAN_CHECK_FIXTURE=<name>` opens the window by itself on one of
+    /// the synthetic states the pictures draw (`PlanCheckPreviews.pictures`), so the window can be
+    /// tried before any link leads to it. Nothing reads or writes the database: choices are kept
+    /// in memory and the panel is rebuilt from them. Only `Copy message` is real, so a paste can
+    /// be tried. Read once at launch, never persisted. A release build ignores the variable.
+    private func showPlanCheckFixture(table: PlanTable?) -> Bool {
+        #if DEBUG
+        guard let name = ProcessInfo.processInfo.environment["KVOTAR_PLAN_CHECK_FIXTURE"] else { return false }
+        guard let state = PlanCheckPreviews.interactive(name, table: table, copy: Self.copyToPasteboard) else {
+            Logger.warning("Unknown plan check fixture", component: .appLifecycle)
+            return false
+        }
+        let refresher = PlanCheckRefresher()
+        refresher.attach(state.viewModel)
+        let window = PlanCheckWindowController(viewModel: state.viewModel, refresher: refresher)
+        planCheckRefresher = refresher
+        planCheckWindow = window
+        DispatchQueue.main.async { window.show() }
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Opens the Plan check on `tool`, closing the active quota surface first. Every way in (the
+    /// popover row's button, in the popover or the Kvotar window) comes through here, so the
+    /// surface it came from is read here, before it closes: the window opens against it.
+    func openPlanCheck(tool: Tool?) {
+        let anchor = menuBarController?.planCheckAnchor ?? quotaWindow?.planCheckAnchor
+        surfacePresenter?.closeActiveSurface()
+        planCheckWindow?.show(tool: tool, from: anchor)
+    }
 }

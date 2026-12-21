@@ -40,7 +40,9 @@ public struct HistoryReport: Sendable, Equatable {
         /// Distinct sessions active that day. A session spanning midnight counts in both days —
         /// the same "active in the period" semantics `sessionCount` has.
         public let sessions: Int
-        /// A quota window was blocked on this day (`notification_events.over_quota`).
+        /// Access closed this day: a closing of the stop record started in it, or an old
+        /// `over_quota` notification row was recorded in it. A stop that continued on usage
+        /// credits marks no day.
         public let hitLimit: Bool
         /// Per-event-model token totals for exactly this local-day bucket (STEP_158 — REV-84
         /// §5.1), grouped from the same hourly read the strip's `tokens` are folded from — so
@@ -152,27 +154,156 @@ public struct HistoryReport: Sendable, Equatable {
     /// width is what sanity-checks the reset (`lockout ≤ width`), so without one we do not trust
     /// the other. A block whose reset cannot be recovered keeps its row and loses its duration —
     /// never a guessed one (REV-73 §4.3).
+    ///
+    /// **Two sources** (docs/spec/stops-and-plan-check.md, "What changes in History"). A block is
+    /// either one stop of the stop record, worked out by `StopReader` from the account's runs, with
+    /// its closings inside the slice it was cut to; or an old `over_quota` notification row, one
+    /// written before the record began or by an older build, with the reset recovered as before.
+    /// The two kinds of time are never added: a recorded stop has closings and lengths, an old row
+    /// has a reset and a lockout.
     public struct LimitBlock: Sendable, Equatable {
-        /// When the block was recorded (`notification_events.fired_at`). Always known.
-        public let firedAt: Date
-        /// The blocking window's reset instant, from the hourly rollups. `nil` when the rollup hour
-        /// is missing, or when the window reset inside the fired hour and the rollup's `_last`
-        /// column had already advanced to the *next* window's reset (the rollover guard).
-        public let resetAt: Date?
-        /// The blocking window's width in seconds, `resetAt − notification_events.window_start`.
-        /// `nil` when that key is unusable — one corpus row claims a window starting Aug 30 for a
-        /// block on Aug 1 (a five-hour default width applied against a monthly reset).
-        public let windowSeconds: Int?
 
+        /// One stretch of closed access inside a recorded stop.
+        public struct Closing: Sendable, Equatable {
+            /// The first reading of closed access.
+            public let startAt: Date
+            /// No reading showed access open in the 10 minutes before it.
+            public let alreadyUnderWay: Bool
+            /// The limit the row names (`StopReader.Closing.named`); nil when the reading held none.
+            public let limit: StopReader.Limit?
+            /// No limit was at 100 %: the closing is known only from a flag or a goal, and
+            /// `limit` is the reader's fallback name (`StopReader.Closing.namedFromSignal`).
+            public let namedFromSignal: Bool
+            public let length: StopReader.Length
+
+            public init(startAt: Date, alreadyUnderWay: Bool, limit: StopReader.Limit?,
+                        namedFromSignal: Bool = false, length: StopReader.Length) {
+                self.startAt = startAt
+                self.alreadyUnderWay = alreadyUnderWay
+                self.limit = limit
+                self.namedFromSignal = namedFromSignal
+                self.length = length
+            }
+        }
+
+        /// The row's instant. An old row: when it was recorded (`notification_events.fired_at`).
+        /// A recorded stop: its first closing in the slice, or, when access never closed, the
+        /// stop's first blocked reading.
+        public let firedAt: Date
+        /// An old row's window reset, from the hourly rollups. `nil` when the rollup hour is
+        /// missing, or when the window reset inside the fired hour and the rollup's `_last` column
+        /// had already advanced to the *next* window's reset (the rollover guard). Always nil on a
+        /// recorded stop: its length is read, never the reset.
+        public let resetAt: Date?
+        /// The width of the window the row names. An old row: `resetAt − window_start`, nil when
+        /// that key is unusable — one corpus row claims a window starting Aug 30 for a block on
+        /// Aug 1. A recorded stop: the named limit's width (a secondary with none is seven days),
+        /// nil for the monthly limit and for a primary that came with none.
+        public let windowSeconds: Int?
+        /// The stop record's: true; an old notification row: false.
+        public let isRecorded: Bool
+        /// A recorded stop's closings inside the slice, oldest first. Empty when access never
+        /// closed there.
+        public let closings: [Closing]
+        /// A recorded stop's first blocked reading; an old row's `firedAt`.
+        public let stopStartedAt: Date
+        /// The limit a recorded stop names: its first closing's here, or, where access never
+        /// closed, the limit spent in its first reading.
+        public let limit: StopReader.Limit?
+        /// A recorded stop known only from a flag or a goal: no limit was at 100 % in any of its
+        /// closings here (or, where access never closed, in its first reading). Its `limit` is
+        /// only a name for the row; nothing says that limit was reached.
+        public let limitFromSignal: Bool
+
+        /// An old notification row.
         public init(firedAt: Date, resetAt: Date?, windowSeconds: Int?) {
             self.firedAt = firedAt
             self.resetAt = resetAt
             self.windowSeconds = windowSeconds
+            self.isRecorded = false
+            self.closings = []
+            self.stopStartedAt = firedAt
+            self.limit = nil
+            self.limitFromSignal = false
         }
 
-        /// How long the block lasted. `nil` whenever the reset is unknown.
+        /// One stop of the stop record, cut to a slice: `closings` are those that start inside it.
+        /// `limitWhenOpen` is the limit spent in the stop's first reading, named only when no
+        /// closing is in the slice; `openFromSignal` says it is only a fallback name.
+        public init(stopStartedAt: Date, closings: [Closing], limitWhenOpen: StopReader.Limit?,
+                    openFromSignal: Bool = false, creditsRose: Bool = false) {
+            self.isRecorded = true
+            self.creditsRose = creditsRose
+            self.closings = closings
+            self.stopStartedAt = stopStartedAt
+            self.firedAt = closings.first?.startAt ?? stopStartedAt
+            self.limit = closings.isEmpty ? limitWhenOpen : closings[0].limit
+            self.resetAt = nil
+            self.windowSeconds = limit?.effectiveSeconds
+            self.limitFromSignal = closings.isEmpty
+                ? openFromSignal : closings.allSatisfy(\.namedFromSignal)
+        }
+
+        /// An old row's lockout, `resetAt − firedAt`. `nil` whenever the reset is unknown, and
+        /// always on a recorded stop.
         public var lockoutSeconds: Int? {
             resetAt.map { Int($0.timeIntervalSince(firedAt)) }
+        }
+
+        /// A recorded stop whose access never closed in the slice: the limit was spent and work
+        /// went on, paid for by usage credits. It is listed, and counted nowhere.
+        public var continuedOnCredits: Bool { isRecorded && closings.isEmpty }
+        /// Credit spending rose while it held (ruling 29 d): only then is work said to have gone
+        /// on with credits; otherwise credits were only available.
+        public private(set) var creditsRose = false
+
+        /// Counted as a block: an old row, or a recorded stop with a closing in the slice.
+        public var isCounted: Bool { !continuedOnCredits }
+
+        /// The row names the monthly limit (also as a fallback name: see `limitReached`).
+        public var isMonthly: Bool { limit?.slot == "monthly" }
+
+        /// A limit was seen at 100 %: always for an old row (an Over quota notification), and for
+        /// a recorded stop unless it is known only from a flag or a goal.
+        public var limitReached: Bool { !limitFromSignal }
+
+        /// The row's closing began before Kvotar saw access open.
+        public var alreadyUnderWay: Bool { closings.first?.alreadyUnderWay ?? false }
+
+        /// The time access was closed in the slice, when every closing there has a known length.
+        /// Nil on an old row, on a stop with no closing, and wherever one length is not known.
+        public var closedSeconds: Int? {
+            guard isRecorded, !closings.isEmpty else { return nil }
+            var total = 0
+            for closing in closings {
+                guard case .known(let seconds) = closing.length else { return nil }
+                total += seconds
+            }
+            return total
+        }
+
+        /// Access is still closed: the slice's last closing is the stop's and has not ended.
+        public var isStillClosed: Bool { closings.last?.length == .stillClosed }
+
+        /// The latest instant the row stands for: its last closing in the slice, else `firedAt`.
+        public var lastAt: Date { closings.last?.startAt ?? firedAt }
+
+        /// The days and weeks a block marks: each closing's start, or an old row's instant. A stop
+        /// that continued on credits marks none.
+        public var markedInstants: [Date] {
+            isRecorded ? closings.map(\.startAt) : [firedAt]
+        }
+
+        /// The block cut to `[start, end)`: a recorded stop keeps only the closings that start
+        /// there, and a stop with none in the slice is left out unless it had none at all and
+        /// began there. An old row is kept when its instant is inside. Nil when nothing is left.
+        public func sliced(from start: Date, until end: Date) -> LimitBlock? {
+            let inside = { (date: Date) in date >= start && date < end }
+            guard isRecorded else { return inside(firedAt) ? self : nil }
+            if closings.isEmpty { return inside(stopStartedAt) ? self : nil }
+            let kept = closings.filter { inside($0.startAt) }
+            guard !kept.isEmpty else { return nil }
+            return LimitBlock(stopStartedAt: stopStartedAt, closings: kept, limitWhenOpen: nil)
         }
     }
 
@@ -285,25 +416,29 @@ public struct HistoryReport: Sendable, Equatable {
         /// rows are already collapsed: a name pair that traded places three times or more is two
         /// provider sources disagreeing, not an account changing (`PlanChangeStability`).
         public let accountChanges: [AccountChange]
-        /// Every window blocked in the period, **oldest first** (STEP_120). The count and the last
-        /// date the facts tile shows are read off this list, so a tally and a row can never
-        /// disagree. A block is an `over_quota` notification row, so it exists only while that
-        /// notification group is on. A spent weekly allowance reaches the same path since
-        /// `StateEngine` rank 3 reads the secondary window too (STEP_193); whether such a block
-        /// shows the right reset is an open gap (history spec, Known gaps).
+        /// Every block in the period, **oldest first** by its row's instant: each stop of the stop
+        /// record with a closing that starts in the period (cut to those closings), each stop
+        /// that began in the period and continued on usage credits throughout, and each old
+        /// `over_quota` notification row (one with no `beside_runs` mark). The count and the last
+        /// date are read off `countedBlocks`, so a tally and a row can never disagree.
         public let limitBlocks: [LimitBlock]
         /// Displayed tokens per **local** clock hour, 24 entries, hour 0 first (STEP_120). Bucketed
         /// by the hour's start, the STEP_114/STEP_116 convention — exact in a whole-hour zone, up
         /// to an hour of skew in a half-hour one, never a lost or duplicated token.
         public let workByHour: [Int]
         public let watchingSince: Date?             // nil until polling evidence exists
+        /// The first run of the stop record for the account History shows: where the record
+        /// begins. Nil before any run.
+        public let firstRunAt: Date?
         /// "Work per 1 % of window" (REV-69 / STEP_114) — the quota-change evidence series over
         /// `[max(periodStart, watchingSince), periodEnd)`, with its `discontinuity_events` markers.
         public let workPerPercent: WorkPerPercentSeries
         /// Recorded transitions **into** the four critical states inside the period, oldest
         /// first (STEP_158). Multiple entries on one day are multiple facts — the presentation
         /// layer may summarize, but the times stay accessible. Hard blocks are *not* here:
-        /// `limitBlocks` (REV-73, `notification_events`) stays their one source.
+        /// `limitBlocks` stays their one source, read from the stop record of runs (an old
+        /// `notification_events` row only where it has no `beside_runs` mark), so a block is
+        /// recorded with notifications off too.
         public let criticalObservations: [CriticalObservation]
         /// Provider-observed quota windows inside the period, oldest first (REV-93 §4, STEP_181) —
         /// the evidence Explore quota charts. Provider truth, not local observation: each entry is
@@ -322,6 +457,12 @@ public struct HistoryReport: Sendable, Equatable {
         /// False in the "account not identified" mode (Codex answers but there is no sign-in
         /// file); that history is its own.
         public let accountIdentified: Bool
+        /// What the tool recorded of this account's limits before Kvotar watched it: past
+        /// windows, earlier readings of own windows, the Claude app's readings as dots, and where
+        /// Claude's limit history starts (docs/spec/stops-and-plan-check.md, "What it feeds").
+        /// Read by Explore quota only: `quotaWindows`, `weeklyLimits` and everything built on
+        /// them stay Kvotar's own.
+        public let pastLimits: PastLimitHistory
 
         public init(tool: Tool, sessions: Int, totalTokens: Int,
                     modelTotals: [SQLiteStore.ModelTokenTotals], cacheHitRatio: Double?,
@@ -335,7 +476,9 @@ public struct HistoryReport: Sendable, Equatable {
                     modelValues: [ModelValue] = [],
                     quotaWindows: [QuotaWindowOutcome] = [],
                     weeklyLimits: [WeeklyLimitOutcome] = [],
-                    accountIdentified: Bool = true) {
+                    accountIdentified: Bool = true,
+                    firstRunAt: Date? = nil,
+                    pastLimits: PastLimitHistory = .empty) {
             self.tool = tool
             self.sessions = sessions
             self.totalTokens = totalTokens
@@ -357,11 +500,16 @@ public struct HistoryReport: Sendable, Equatable {
             self.quotaWindows = quotaWindows
             self.weeklyLimits = weeklyLimits
             self.accountIdentified = accountIdentified
+            self.firstRunAt = firstRunAt
+            self.pastLimits = pastLimits
         }
 
-        /// Windows blocked in the period. Derived, so the facts tile and the rows cannot diverge.
-        public var limitHitCount: Int { limitBlocks.count }
-        public var lastLimitHitAt: Date? { limitBlocks.last?.firedAt }
+        /// The blocks that count: every old row, and every recorded stop with a closing in the
+        /// period. A stop that continued on usage credits throughout is listed, never counted.
+        public var countedBlocks: [LimitBlock] { limitBlocks.filter(\.isCounted) }
+        /// Blocks in the period. Derived, so the facts tile and the rows cannot diverge.
+        public var limitHitCount: Int { countedBlocks.count }
+        public var lastLimitHitAt: Date? { countedBlocks.map(\.lastAt).max() }
 
         /// Nothing observed in the period — the caller renders an honest empty section.
         public var isEmpty: Bool { totalTokens == 0 && sessions == 0 }

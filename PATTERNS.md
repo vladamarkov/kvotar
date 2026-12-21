@@ -80,7 +80,9 @@ Rules:
 - No per-view view models. One top-level model. *(One recorded exception since STEP_109:
   `HistoryViewModel`, the History window's own `@MainActor` bridge — a separate window with its own
   lifecycle, loader closure injected by the composition root, same views-hold-no-logic rule.
-  It is a second window's model, not a per-view one.)*
+  It is a second window's model, not a per-view one. `PlanCheckViewModel` is the same exception
+  for the Plan check window: main actor, no store, its load, save and copy closures injected by
+  `AppDelegate`.)*
 - Number rules shared between the popover and the History window live in Core, not the UI
   package: `DisplayedTokens` (the §4 displayed count) and `CacheHit` (the §2.5/§2.6 ratio). A
   formatter that needs either calls it; it never re-derives the arithmetic (STEP_109).
@@ -550,7 +552,7 @@ Use these terms everywhere — in code, comments, UI copy, and log messages:
 | Engines (StateEngine, ForecastEngine, NotificationEngine) and pure policies (`PollBackoffPolicy` and the like) | Write the test first; drive the clock and the inputs by injection | XCTest |
 | Adapters (ClaudeAccountAdapter, CodexAccountAdapter, ClaudeLocalAdapter, CodexLocalAdapter) | Fixture-driven — static files in `TestFixtures/` loaded via `Bundle.module` | XCTest |
 | SQLiteStore | Migrations apply cleanly; read/write round-trips for the tables a change touches | XCTest |
-| Display (`DisplayFormatter`, `HistoryDisplay`) | Assert the strings and display models; previews are for looking, not proof | XCTest + Xcode Previews |
+| Display (`DisplayFormatter`, `HistoryDisplay`, `PlanCheckDisplay`) | Assert the strings and display models; previews are for looking, not proof | XCTest + Xcode Previews |
 | App target (presenters, gates, pure decision types) | Tested without AppKit | XCTest, `KvotarTests` scheme |
 | CLI | Argument parsing and output payloads | XCTest (`KvotarCLITests`) |
 

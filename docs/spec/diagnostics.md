@@ -68,12 +68,50 @@ keeps those replies for a short, consented window.
   Diagnostics for 24 Hours…**. It opens a confirmation alert, *Enable Extended Diagnostics for 24
   Hours?*, with the buttons **Enable for 24 Hours** and **Cancel**. Confirming writes
   `diagnostics_capture_enabled = "1"` **and** `diagnostics_capture_expires_at` (now + 24 hours, unix
-  seconds). (`App/MenuBarController.swift`, the menu; `AppDelegate.configureExtendedDiagnostics`)
+  seconds), and, first, `diagnostics_consent_expiry` with the receipt `<expiry>|2`: the permission
+  this text was agreed for and the text's version (`DiagnosticsCapture.consentReceipt`,
+  `consentVersion`). The permission itself stays the raw expiry, which every authorization check
+  compares. (`App/MenuBarController.swift`, the menu; `AppDelegate.configureExtendedDiagnostics`)
 - **The alert text says:** *Kvotar will temporarily retain safety-filtered quota and account response
   details. A diagnostics bundle saved while it is on also includes an unredacted copy of Kvotar's
-  database, with your account email and project folder names. It never retains prompts, code,
-  transcripts, tool output, credentials, or local session files. The data is deleted automatically
-  when the window expires, or immediately if you turn it off.*
+  database, with your account email, your project folder names, the record of each time a limit
+  stopped a tool, the count of your saved resets, and what you told the plan check: your answer
+  about work, who pays and the price you entered. It never retains prompts, code, transcripts, tool
+  output, credentials, or local session files. Only the retained responses are deleted when the
+  window expires, or immediately if you turn it off. Kvotar keeps its own database.*
+  (`DiagnosticsCapture.consentText`)
+- **What an older build can still do.** Someone who goes back to an older build and turns extended
+  diagnostics on there gets a bundle that holds the whole database, the plan check's choices
+  included, under that build's older words. A permission given in **this** build also stays on
+  after going back, until its 24 hours end; that person has seen the new text. Nothing is ever
+  sent by itself.
+- **A permission that did not see this text asks again at the next extended save.** When capture is
+  on and `diagnostics_consent_expiry` is not this build's receipt for `diagnostics_capture_expires_at`
+  (a permission from before the text changed, or one given later in an older build, which writes
+  the permission and not the receipt), **Save Diagnostics…** first shows the same text under
+  *Save Extended Diagnostics?*, with **Save** and **Cancel**. A launch leaves such a permission
+  on; this ask is what keeps the plan check's choices from leaving the Mac before the new text
+  was seen (`DiagnosticsConsentTests.testASaveAsksAgainForAPermissionThatDidNotSeeTheText`).
+  Save stores the receipt for that
+  permission and leaves the permission's expiry alone; Cancel saves nothing. A permission whose
+  expiry is missing, is not a time or could not be read asks again too, and so does a consent that
+  could not be read: a failed read is never taken for an absent value. When the permission's
+  expiry was the part that failed, Save reads it once more and binds the save to it (storing the
+  receipt for it); still unreadable, missing, not a time or expired, the save is ordinary. A save
+  is never bound to no permission. (`DiagnosticsCapture.rebind`)
+- **A save is decided once, at the click.** The live flag at the click and one read of the
+  permission and the consent decide it: ordinary, extended, or ask first. A permission whose
+  expiry has passed saves an ordinary bundle. The bundle builder is told which, and never reads the
+  flag itself, so a save that began ordinary stays ordinary even if capture comes on while it is
+  being built (for instance as launch restores it). An extended save is bound to the permission it
+  was approved for, by its expiry. Right before each sensitive part (the retained responses, then
+  the database copy) the builder asks whether that permission still holds: capture on, the same
+  expiry stored, not expired. A no leaves that part and every later one out, and the notes say
+  capture ended during the save; the check can only take parts away. The manifest, the notes and
+  `environment.txt` describe what was decided. (`DiagnosticsCapture.saveDecision`,
+  `DiagnosticsCapture.SavePlan`, `DiagnosticsCapture.isStillAuthorized`,
+  `DiagnosticsBundle.build(extended:isStillAuthorized:)`, `AppDelegate.saveDiagnosticsBundle`;
+  tests `DiagnosticsConsentTests`, `DiagnosticsBundleTests`)
 - **Off.** While capture is on, the same menu item reads **Turn Off Extended Diagnostics…** and
   switches it off at once (no second dialog). `kvotar capture --disable` does the same from the
   terminal. Off writes `"0"`, clears the expiry and **deletes every captured reply**: off means gone,
@@ -196,7 +234,8 @@ needs it is the one with capture off. Nothing of it reaches the UI.
 
 The right-click item **Save Diagnostics…** builds a zip named
 `Kvotar-diagnostics-<yyyyMMdd-HHmm>-<version>-<channel>.zip` on the Desktop and reveals it in
-Finder. The app never sends it anywhere; a failure shows an alert naming what went wrong.
+Finder. A file of that name already there is never replaced, also when two saves finish at once:
+the new one takes `-2`, `-3` and so on before `.zip`. The app never sends it anywhere; a failure shows an alert naming what went wrong.
 (`Packages/KvotarCore/Sources/KvotarCore/Diagnostics/DiagnosticsBundle.swift`: `build`;
 `AppDelegate.saveDiagnosticsBundle`)
 
@@ -247,7 +286,18 @@ Finder. The app never sends it anywhere; a failure shows an alert naming what we
   windows, Claude's saved splits, product names and percentages included
   ([usage breakdown](usage-breakdown.md#claudes-saved-split)), and Codex's saved finished weeks
   with OpenAI's week ids, product keys and figures
-  ([usage breakdown](usage-breakdown.md#what-is-saved)); the default bundle holds none of them. That is why it is behind the consent window. If the copy fails, the manifest
+  ([usage breakdown](usage-breakdown.md#what-is-saved)), and the record of each time a limit
+  stopped a tool: every account's runs and weekly readings, each run with the saved-reset counts
+  and the monthly units as sent at its two ends
+  ([stops and plan check](stops-and-plan-check.md#the-stop-record)), and the past limit readings
+  imported from Codex's logs and the Claude desktop app's file, with their accounts, limit names
+  and plans ([stops and plan check](stops-and-plan-check.md#past-limit-readings)), and, in the
+  `plan_check.` settings, what the developer told the plan check for each account (the answer
+  about work, who pays, an entered price), which the consent text names. The default
+  bundle, its summary and its logs hold none of them
+  (`DiagnosticsBundleTests.testTheRunsTravelInTheExtendedCopyOnly`,
+  `testThePastReadingsTravelInTheExtendedCopyOnly`).
+  That is why it is behind the consent window. If the copy fails, the manifest
   says so. (`SQLiteStore.backup`)
 - **Never in a bundle:** session files, bearer material.
 

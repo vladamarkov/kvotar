@@ -104,6 +104,18 @@ five-hour red above a long-limit red, and a long-limit red above a five-hour amb
   100, so a strict test never fired. (`StateEngineTests.testOverQuotaAtExactly100`)
 - **A spent weekly is Over quota**, not an amber weekly state. It stops the account.
   (`StateEngineTests.testSpentWeeklyIsOverQuota`)
+- **Spend control and Over quota are one test, shared with the record of runs.** Whether a fresh
+  reading is blocked is a pure function of the reading after `degradingExpiredWindows(now:)`: a
+  limit whose reset has passed is not spent, also when the provider still sends 100, and a model's
+  own limit never decides it. `classify` and the run writer both call it, so the state and the
+  record cannot disagree on a block; the record reads the reading itself, not the displayed state,
+  which holds Over quota for up to three calm polls
+  ([stops and plan check](stops-and-plan-check.md#the-stop-record)).
+  (`State/StopObservation.swift`: `StopObservation.hardBlock`; `StopObservationTests`)
+- **One instant per poll.** An arrival writes its reading before the evaluation; the evaluation
+  judges the reading at that same instant, so a reset passing between two clock readings cannot
+  make the state and the stored reading disagree. (`App/PollCoordinator.swift`: `pollOnceInner`;
+  `PollCoordinatorAccountSwitchTests.testArrivalEvaluatesAtTheInstantItWasWritten`)
 - **Off-machine needs *confirmed* idle**: local activity was seen this run and the newest event
   is at least 8 minutes old. Never seen is "cannot confirm" and does not fire. Claude Code writes
   a usage line only when a turn completes, so a token-rate test misread long turns as idle.

@@ -222,7 +222,8 @@ public final class HistoryViewModel: ObservableObject {
     }
 
     /// The pinned point for a page: the reader's own selection where the page still has it, else
-    /// the first point of a scoped week, else nothing pinned.
+    /// the first of Kvotar's own windows in a scoped week (the recap counted those, not a past
+    /// window imported from a tool's records), else nothing pinned.
     public func resolvedQuotaPoint(in page: HistoryExperience.QuotaPage)
         -> HistoryExperience.QuotaPoint? {
         let points = page.sections.flatMap { $0.points + $0.weeklyPoints }
@@ -231,7 +232,7 @@ public final class HistoryViewModel: ObservableObject {
             return match
         }
         guard let scope, scope.hasWeek else { return nil }
-        return points.first { scope.contains($0.at) }
+        return points.first { !$0.isPast && scope.contains($0.at) }
     }
 
     /// The typed detail for the current selection on a page: the selected day if that page has

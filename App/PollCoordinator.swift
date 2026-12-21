@@ -44,6 +44,23 @@ final class PollCoordinator {
     /// untouched); also injected into `AttributionEngine` as protocols.
     private let claudeLocal: ClaudeLocalAdapter
     private let codexLocal: CodexLocalAdapter
+    /// The Claude desktop app's file of past limit readings, reached through the Claude adapter;
+    /// nil when the adapter has none (tests give a fake).
+    private let pastLimitSource: (any PastLimitSource)?
+    /// Whether this launch has tried the Claude import: it is tried at most once per launch.
+    private var claudePastLimitsTried = false
+    /// The Claude import in flight, for tests to wait on.
+    private var claudePastLimitTask: Task<Void, Never>?
+    /// Given each Codex past-limit sweep's summary, for tests that count the files it opened and
+    /// skipped. Nil outside such a test, so the list of opened files is not kept.
+    var onCodexPastLimitSweepForTesting: ((JSONLBackfillReader.Summary) -> Void)?
+    /// Set when Kvotar quits, before the quit event is queued for the store: an import that is
+    /// waiting for the store, or inside its write, then commits nothing. Read by the store from
+    /// its own thread, so it is a lock-guarded flag, not this actor's state.
+    private let pastLimitQuitFlag = CancelFlag()
+    /// Run inside the import's write each time it checks for a cancel, before the check, on the
+    /// store's thread: lets a test hold the write there.
+    var onPastLimitCancelCheckForTesting: (@Sendable () -> Void)?
     /// Derives the popover's local-session / surface / est-value / tok-min data from the local JSONL
     /// streams (Step 22). Nil only when there is no store to persist/query against.
     private let attribution: AttributionEngine?
@@ -210,9 +227,20 @@ final class PollCoordinator {
     /// History window drops what it shows and an open one reloads: what it reads and marks
     /// depends on the live account.
     var onAccountActivated: (() -> Void)?
+    /// The Plan check's own hooks, on the main actor and never awaited: the live account changed
+    /// (called in the step that raises `activation[tool]`, before any suspension), a poll
+    /// committed a reading run, a past-readings import finished, and past sessions got owners
+    /// (the early look reads which other accounts are known).
+    var onPlanCheckAccountChanged: ((Tool, AccountKey?) -> Void)?
+    var onPlanCheckRunWritten: ((Tool) -> Void)?
+    var onPlanCheckPastReadings: ((Tool) -> Void)?
+    var onPlanCheckOwnersChanged: ((Tool) -> Void)?
     /// Called on the main actor after past sessions got their accounts, so an open History
     /// window reloads for the same account; what it shows stays until the load lands.
     var onSessionOwnersAssigned: (() -> Void)?
+    /// Called on the main actor after a past-readings import wrote its rows, so an open History
+    /// window shows the weeks the Plan check now reads.
+    var onPastReadingsImported: ((Tool) -> Void)?
 
     /// The switch could not be written, so it did not happen: the previous account stays live
     /// and the poll counts as failed. The next poll tries again.
@@ -322,8 +350,10 @@ final class PollCoordinator {
          codex: any AccountAdapter,
          codexRPC: CodexRPCClient,
          claudeLocal: ClaudeLocalAdapter,
-         codexLocal: CodexLocalAdapter) {
+         codexLocal: CodexLocalAdapter,
+         pastLimitSource: (any PastLimitSource)? = nil) {
         self.viewModel = viewModel
+        self.pastLimitSource = pastLimitSource ?? (claude as? any PastLimitSource)
         self.store = store
         self.forecast = ForecastEngine()
         self.offMachine = OffMachineEstimator(store: store)
@@ -686,6 +716,7 @@ final class PollCoordinator {
                 // the tool: the new generation drops one still in flight, and one already shown
                 // is taken away, so the launch read below is the first that counts.
                 activation[tool, default: 0] += 1
+                onPlanCheckAccountChanged?(tool, account)
                 if tool == .codex { historyRevocation?.revoke() }
                 viewModel.applyDailyReport(tool: tool, .loading, now: clock())
             }
@@ -2107,6 +2138,7 @@ final class PollCoordinator {
                                                         lastLocalActivityAt: nil, now: writtenAt)
                 // The store's own pointer decides whether this was a switch: it wrote the event.
                 if written.change != .none { change = written.change }
+                if written.runWritten { onPlanCheckRunWritten?(tool) }
             } catch {
                 Logger.warning("Account switch not written — previous account stays live",
                                component: .pollEngine, metadata: ["tool": tool.rawValue])
@@ -2126,6 +2158,7 @@ final class PollCoordinator {
         liveAccount[tool] = incoming
         liveIsFirstAccount[tool] = lookup
         activation[tool, default: 0] += 1
+        onPlanCheckAccountChanged?(tool, incoming)
         if tool == .codex { historyRevocation?.revoke() }
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
@@ -2268,11 +2301,14 @@ final class PollCoordinator {
             var arrival: SQLiteStore.PollWrite.Change?
             // The poll time this reading was written with, when an arrival wrote it.
             var arrivalWrittenAt: Date?
+            // Whether this reading reached the database, by either write.
+            var readingWritten = false
             if let incoming = snapshot.accountKey, incoming != liveAccount[tool] {
                 let activated = try await activateAccount(tool: tool, incoming: incoming,
                                                           snapshot: snapshot)
                 arrival = activated.change
                 arrivalWrittenAt = activated.writtenAt
+                readingWritten = store != nil
             } else if let account = snapshot.accountKey, liveIsFirstAccount[tool] == nil {
                 await lookUpFirstAccountAgain(tool: tool, account: account)
             }
@@ -2282,19 +2318,23 @@ final class PollCoordinator {
             // `ShadowTables.empty`, which resolves to the shipped prior — an evaluation never
             // waits on a rebuild.
             let blendTables = shadowTables[tool] ?? .empty
-            let recordedAt = Date()
-            // The evaluation's one instant: the withdrawal question below and the evaluation that
-            // follows must read the same clock, or one could see a withdrawal and the other an
-            // expiry a moment later at the reset boundary.
-            let now = clock()
+            // The poll's one instant: an arrival already wrote the reading with its own clock
+            // reading, and the evaluation judges the reading by that same instant, so a reset passing
+            // between two clocks cannot make the state and the stored record disagree. The
+            // withdrawal question below, the forecast's sample and its shadow, and the evaluation
+            // that follows read it too, or one could see a withdrawal and another an expiry a
+            // moment later at the reset boundary: a switch back that finishes after the cutoff
+            // would otherwise expire the withdrawn deadline the account's history restored, and
+            // its zero would become the baseline of a false jump.
+            let now = arrivalWrittenAt ?? clock()
             // Asked before `evaluate` below moves the reset anchor: the state engine is the one
             // judge of a withdrawn window, and the forecast must not measure a rise from its zero.
             let withdrawnReset = await stateEngine.withdrawnReset(tool: tool, snapshot: snapshot,
                                                                   now: now)
-            let forecastResult = await forecast.record(snapshot: snapshot, at: recordedAt,
+            let forecastResult = await forecast.record(snapshot: snapshot, at: now,
                                                        tables: blendTables,
                                                        withdrawnReset: withdrawnReset)
-            let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120)
+            let shortDelta = await forecast.utilDelta(for: tool, overSeconds: 120, now: now)
             let twoPollDelta = await forecast.utilDeltaLast2Polls(for: tool)
             // Off-machine idle floor — the local token count on this machine over the last 2 min.
             // 0 (confirmed idle) when there is no attribution engine, which is the safe default.
@@ -2371,16 +2411,20 @@ final class PollCoordinator {
             // account pointer.
             if let store, arrival == nil {
                 beginPollWrite(tool)
-                try? await store.writePoll(snapshot: snapshot,
-                                           lastLocalActivityAt: localActivityAt, now: now)
+                let written = try? await store.writePoll(
+                    snapshot: snapshot, lastLocalActivityAt: localActivityAt, now: now)
+                readingWritten = written != nil
+                if written?.runWritten == true { onPlanCheckRunWritten?(tool) }
+            }
+            if tool == .claude, readingWritten, let owner = snapshot.accountKey {
+                startClaudePastLimitImport(owner: owner)
             }
             // §11.5 shadow (STEP_190): rebuild the tables when this poll's window is not the one
             // they were built under (launch, then once per rollover), then compute this
             // evaluation's outputs from whatever tables are already in hand — never waiting on the
             // rebuild, which is a background read for a number nobody can see.
             refreshShadowTablesIfWindowMoved(tool, anchor: snapshot.primaryResetsAt)
-            let shadow = await forecast.shadow(for: snapshot, tables: blendTables,
-                                               now: recordedAt)
+            let shadow = await forecast.shadow(for: snapshot, tables: blendTables, now: now)
             await logForecast(tool: tool, snapshot: snapshot, forecast: forecastResult,
                               evaluation: evaluation, shadow: shadow, now: now)
             // §17.1 discontinuity moments (STEP_52): the consecutive-poll comparison, against
@@ -2414,17 +2458,8 @@ final class PollCoordinator {
             let moments = DiscontinuityDetector.detect(
                 previous: previousSnapshot, current: snapshot, now: now,
                 recentPlanChanges: recentPlanChanges)
-            // REV-69 §17.1: a Codex `early_reset` is "written together with" an observed
-            // `available_count` decrement. No column carries it and the field has read 0 in every
-            // stored payload (STEP_114 probe), so the decrement is logged, not stored — the hourly
-            // count survives in `history_rollups.rate_limit_reset_credits_count_last`.
-            if moments.contains(where: { $0.eventType == .earlyReset }),
-               let before = previousSnapshot?.rateLimitResetCreditsCount,
-               let after = snapshot.rateLimitResetCreditsCount, after < before {
-                Logger.info("Banked reset used with early reset", component: .pollEngine,
-                            metadata: ["tool": tool.rawValue,
-                                       "banked_resets": "\(before)→\(after)"])
-            }
+            // No line names saved resets: the count is kept in the record of runs, and only the
+            // plan check says whether one was used (docs/spec/stops-and-plan-check.md).
             if let store, !moments.isEmpty {
                 try? await store.writeDiscontinuityEvents(tool: tool, observedAt: now,
                                                           events: moments,
@@ -2726,7 +2761,221 @@ final class PollCoordinator {
             await self?.runCodexForkedHistoryCleanup()
             // STEP_177: the enrichment and cleanups above can relabel or remove today's rows.
             await self?.refreshDailyReports(reason: "backfill-repairs")
+            // Last: the one-time import of Codex's past limit readings. It reads the session
+            // owners the passes above stored, and writes only its own table.
+            await self?.runCodexPastLimitImport()
         })
+    }
+
+    // MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "Past limit readings")
+
+    /// Seconds since `since`, to the millisecond, for a log line.
+    private static func seconds(since: Date) -> String {
+        String(format: "%.3f", Date().timeIntervalSince(since))
+    }
+
+    /// Stops both past-limit imports from committing. Called as Kvotar quits, before the quit
+    /// event is queued for the store, because that event waits for the same store the import may
+    /// hold; the tasks themselves are cancelled later, by `stop()`.
+    func cancelPastLimitImports() {
+        pastLimitQuitFlag.set()
+    }
+
+    /// Writes one import through the store with this task's cancellation and the quit flag passed
+    /// in, so a cancel or a quit that arrives while the write waits for the database, or during
+    /// it, still commits nothing.
+    private static func importCancellably(
+        _ batch: SQLiteStore.PastLimitImport, store: SQLiteStore, quit: CancelFlag,
+        beforeCheck: (@Sendable () -> Void)?
+    ) async throws -> SQLiteStore.PastLimitImportResult {
+        let flag = CancelFlag()
+        return try await withTaskCancellationHandler {
+            try await store.importPastLimitReadings(batch, isCancelled: {
+                beforeCheck?()
+                return flag.isSet || quit.isSet
+            })
+        } onCancel: {
+            flag.set()
+        }
+    }
+
+    /// A cancel seen from another thread: set by the task's cancellation handler, read by the
+    /// store inside its transaction.
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
+    /// The one-time import of Codex's past limit readings: one sweep over the session logs of the
+    /// 90 days before its start, then the readings and the done mark in one transaction. The start
+    /// is stored before the first sweep and fixes the range for every retry; if it cannot be read
+    /// or stored, nothing runs. A crash, a cancel, a folder that cannot be listed, a failed lookup
+    /// or a failed write writes nothing and is no attempt: the next launch runs it again. A file
+    /// that cannot be read is counted in the import's own transaction, which then writes nothing
+    /// else; once every such file has been met three times, they are left out and it finishes.
+    func runCodexPastLimitImport() async {
+        guard let store else { return }
+        let source = PastLimitReading.Source.codexLog
+        let begun = Date()
+        func notDone(_ reason: String, _ extra: [String: String] = [:]) {
+            Logger.info("Codex past limit import not done", component: .codexLocalAdapter,
+                        metadata: extra.merging(["reason": reason]) { current, _ in current })
+        }
+        let start: Int
+        do {
+            guard let stored = try await store.pastLimitStart(
+                source: source, now: Int(clock().timeIntervalSince1970)) else { return }
+            start = stored
+        } catch {
+            return notDone("settings_failed")
+        }
+        let lower = start - SQLiteStore.pastLimitsReach
+        let skipped: Set<String>
+        do {
+            skipped = try await store.pastLimitSessionsWatchedBefore(tool: .codex,
+                                                                     lowerBound: lower)
+        } catch {
+            return notDone("lookup_failed")
+        }
+        let sweep = await codexLocal.pastLimitReadings(
+            after: Date(timeIntervalSince1970: TimeInterval(lower)),
+            skip: { skipped.contains($0) })
+        onCodexPastLimitSweepForTesting?(sweep.summary)
+        let summary = sweep.summary
+        var metadata = [
+            "files": "\(summary.filesScanned)", "skipped": "\(summary.filesSkipped)",
+            "vanished": "\(summary.filesVanished)", "unreadable": "\(summary.filesUnreadable)",
+            "undecodable": "\(summary.filesUndecodable)",
+            "lines_over_limit": "\(summary.linesOverLimit)",
+            "lines": "\(sweep.counts.lines)", "readings": "\(sweep.counts.readings)",
+            "lines_without_time": "\(sweep.counts.linesWithoutTime)",
+            "lines_inherited": "\(sweep.counts.linesInherited)",
+            "limits_without_id": "\(sweep.counts.limitsWithoutId)",
+            "limits_with_bad_id": "\(sweep.counts.limitsWithBadId)",
+            "text_dropped": "\(sweep.counts.textDropped)",
+            "forks_without_time": "\(sweep.counts.forksWithoutTime)",
+            "sweep_s": Self.seconds(since: begun),
+        ]
+        guard !summary.listingFailed, !summary.cancelled, !Task.isCancelled else {
+            return notDone(summary.listingFailed ? "listing_failed" : "cancelled", metadata)
+        }
+        let unreadable = Set(summary.files.filter { $0.end == .failed }
+            .map { CodexLocalAdapter.sessionId(forFilePath: $0.path) })
+        let writeStart = Date()
+        do {
+            let result = try await Self.importCancellably(.init(
+                source: source, start: start, candidates: sweep.candidates,
+                unreadableSessions: unreadable), store: store, quit: pastLimitQuitFlag,
+                beforeCheck: onPastLimitCancelCheckForTesting)
+            metadata["write_s"] = Self.seconds(since: writeStart)
+            metadata["duration_s"] = Self.seconds(since: begun)
+            switch result {
+            case .written(let rows):
+                metadata["rows"] = "\(rows)"
+                Logger.info("Codex past limit import done", component: .codexLocalAdapter,
+                            metadata: metadata)
+                onPlanCheckPastReadings?(.codex)
+                onPastReadingsImported?(.codex)
+            case .tryAgain:
+                notDone("files_unreadable", metadata)
+            case .cancelled:
+                notDone("cancelled", metadata)
+            case .alreadyDone, .ownerChanged:
+                return
+            }
+        } catch {
+            // The store logged the failure, with a fixed kind, at ERROR.
+            metadata["error"] = SQLiteStore.errorKindForLog(error)
+            notDone("write_failed", metadata)
+        }
+    }
+
+    /// Starts the one-time import of the Claude desktop app's past readings after a Claude reading
+    /// that proved its owner was written, once per launch, until it is done.
+    private func startClaudePastLimitImport(owner: AccountKey) {
+        guard !owner.isUnidentified, !claudePastLimitsTried, pastLimitSource != nil else { return }
+        claudePastLimitsTried = true
+        claudePastLimitTask = Task(priority: .utility) { [weak self] in
+            await self?.runClaudePastLimitImport(expected: owner)
+        }
+        tasks.append(claudePastLimitTask!)
+    }
+
+    /// Waits for this launch's Claude import, if one started.
+    func waitForClaudePastLimitImportForTesting() async {
+        await claudePastLimitTask?.value
+    }
+
+    /// The one-time import of the Claude desktop app's past readings for `expected`, the live,
+    /// proven account. Its start is stored the first time and fixes the range, as for Codex. A file
+    /// read to its end, or no file, finishes it; a file that could not be read, changed during
+    /// the read, is not JSON or has an unknown version, an owner that changed, a cancel or a
+    /// failed write leaves it for the next launch. The write checks that `expected` is still the
+    /// live account.
+    func runClaudePastLimitImport(expected: AccountKey) async {
+        guard let store, let pastLimitSource else { return }
+        let source = PastLimitReading.Source.claudeApp
+        let begun = Date()
+        var metadata: [String: String] = [:]
+        func notDone(_ reason: String) {
+            metadata["duration_s"] = Self.seconds(since: begun)
+            Logger.info("Claude past limit import not done", component: .pollEngine,
+                        metadata: metadata.merging(["reason": reason]) { _, new in new })
+        }
+        let start: Int
+        do {
+            guard let stored = try await store.pastLimitStart(
+                source: source, now: Int(clock().timeIntervalSince1970)) else { return }
+            start = stored
+        } catch {
+            return notDone("settings_failed")
+        }
+        let readings: [PastLimitReading]
+        switch await pastLimitSource.pastLimitReadings(expected: expected) {
+        case .absent:
+            readings = []
+            metadata["file"] = "absent"
+        case .read(let found):
+            readings = found
+            metadata["file"] = "read"
+            metadata["readings"] = "\(found.count)"
+        case .notRead(let failure):
+            return notDone(failure.rawValue)
+        }
+        metadata["read_s"] = Self.seconds(since: begun)
+        guard !Task.isCancelled else { return notDone("cancelled") }
+        let writeStart = Date()
+        do {
+            let result = try await Self.importCancellably(.init(
+                source: source, start: start,
+                candidates: readings.map {
+                    .init(sessionId: nil, headerAccount: expected, reading: $0)
+                },
+                expectedLiveAccount: expected), store: store, quit: pastLimitQuitFlag,
+                beforeCheck: onPastLimitCancelCheckForTesting)
+            metadata["write_s"] = Self.seconds(since: writeStart)
+            switch result {
+            case .written(let rows):
+                metadata["rows"] = "\(rows)"
+                metadata["duration_s"] = Self.seconds(since: begun)
+                Logger.info("Claude past limit import done", component: .pollEngine,
+                            metadata: metadata)
+                onPlanCheckPastReadings?(.claude)
+                onPastReadingsImported?(.claude)
+            case .ownerChanged:
+                notDone(PastLimitReadFailure.ownerChanged.rawValue)
+            case .cancelled:
+                notDone("cancelled")
+            case .alreadyDone, .tryAgain:
+                return
+            }
+        } catch {
+            // The store logged the failure, with a fixed kind, at ERROR.
+            metadata["error"] = SQLiteStore.errorKindForLog(error)
+            notDone("write_failed")
+        }
     }
 
     /// One tool's sweep: read the watermark, sweep files touched after it (or after the 90-day
@@ -3158,6 +3407,9 @@ final class PollCoordinator {
         }
         ownerPassRunning.remove(tool)
         localReadEpoch[tool, default: 0] += 1
+        // A stored owner can name another account, which takes older rows out of the early
+        // look: read again now, also while polling is on hold.
+        if assigned.withLock({ $0 }) > 0 { onPlanCheckOwnersChanged?(tool) }
         guard summary.complete else {
             // Ended incomplete: the section shows what the existing rule gives, and a History
             // load that waited reads now.

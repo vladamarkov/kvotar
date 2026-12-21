@@ -6,6 +6,9 @@ import SwiftUI
 struct KvotarMarkView: View {
     enum Style {
         case brand
+        /// The brand's colours with the ink following the appearance: graphite would all but
+        /// vanish on a dark window.
+        case brandAdaptive
         case template(Color)
     }
 
@@ -41,6 +44,9 @@ struct KvotarMarkView: View {
             switch style {
             case .brand:
                 primary = Brand.graphite
+                remaining = Brand.sage
+            case .brandAdaptive:
+                primary = Theme.textPrimary
                 remaining = Brand.sage
             case .template(let color):
                 primary = color

@@ -1,0 +1,142 @@
+import AppKit
+import SwiftUI
+import KvotarCore
+import KvotarUI
+
+/// Owns the Plan check window (docs/spec/stops-and-plan-check.md, "What the window shows"), on the
+/// pattern of `HistoryWindowController`: one window, made at the first `show(tool:)`; closing
+/// hides it. Kvotar stays an accessory app. Every open and every focus reads again, and a reload
+/// never blanks what is shown.
+@MainActor
+final class PlanCheckWindowController: NSObject, NSWindowDelegate {
+    let viewModel: PlanCheckViewModel
+    private let refresher: PlanCheckRefresher
+    private var window: NSWindow?
+    private var keyMonitor: Any?
+    /// Brings the window forward; tests pass one that shows nothing on screen.
+    private let present: @MainActor (NSWindow) -> Void
+    /// Whether the window is open or minimised; tests answer for a window never put on screen.
+    private let isOpen: @MainActor (NSWindow) -> Bool
+    /// The displays' usable frames, read at each open; tests pass synthetic ones.
+    private let screens: @MainActor () -> PlanCheckPlacement.Screens
+
+    init(viewModel: PlanCheckViewModel, refresher: PlanCheckRefresher,
+         present: @escaping @MainActor (NSWindow) -> Void = { window in
+             NSApp.activate(ignoringOtherApps: true)
+             window.makeKeyAndOrderFront(nil)
+         },
+         isOpen: @escaping @MainActor (NSWindow) -> Bool = { $0.isVisible || $0.isMiniaturized },
+         screens: @escaping @MainActor () -> PlanCheckPlacement.Screens = PlanCheckWindowController.currentScreens) {
+        self.viewModel = viewModel
+        self.refresher = refresher
+        self.present = present
+        self.isOpen = isOpen
+        self.screens = screens
+        super.init()
+    }
+
+    static func currentScreens() -> PlanCheckPlacement.Screens {
+        let all = NSScreen.screens.map(\.visibleFrame)
+        return PlanCheckPlacement.Screens(main: NSScreen.main?.visibleFrame ?? all.first ?? .zero, all: all)
+    }
+
+    var windowForTesting: NSWindow? { window }
+
+    /// The tools the window offers: exactly the popover's detected tools. A live account kept for a
+    /// tool the popover dropped is not offered; accounts are the reader's own business.
+    static func tools(detected: [Tool]) -> [Tool] {
+        Tool.allCases.filter { detected.contains($0) }
+    }
+
+    /// From closed, `tool` opens that tool's tab (the popover row's `Plan Check ›`); nil opens the
+    /// window's first page, the Overview with two tools (ruling 25 b). An open or minimised window
+    /// is only raised (ruling 31 e): its page, an open sheet, a draft and the scroll stay as they
+    /// are. A minimised window is restored before it is brought forward.
+    ///
+    /// Where it opens (ruling 31): a closed window keeps its size and opens against `anchor`, the
+    /// surface the click came from (`PlanCheckPlacement`); an open or minimised one is raised where
+    /// it is, on any display, unless no draggable piece of its title bar is on one, when it is
+    /// placed again.
+    func show(tool: Tool? = nil, from anchor: PlanCheckPlacement.Anchor? = nil) {
+        let window = self.window ?? makeWindow()
+        self.window = window
+        let wasOpen = isOpen(window)
+        if !wasOpen {
+            if let tool { viewModel.select(tool) } else { viewModel.openFirstPage() }
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        let screens = self.screens()
+        if !wasOpen || !PlanCheckPlacement.isReachable(window.frame, screens: screens.all) {
+            window.setFrame(PlanCheckPlacement.frame(anchor: anchor, mainScreen: screens.main,
+                                                     size: window.frame.size), display: false)
+        }
+        present(window)
+        refresher.windowOpened()
+    }
+
+    private func makeWindow() -> NSWindow {
+        let view = PlanCheckView(viewModel: viewModel, retry: { [weak refresher] in refresher?.windowOpened() })
+        // SwiftUI never sizes this window or sets its limits: the size set below, the size the
+        // user gives it and its minimum hold. A window sized to its content can be asked for a fractional height it
+        // cannot take, which made AppKit resize on every pass until it ended the app (first seen
+        // with Xcode 27.3). The hosting view sits inside a plain view, because as the window's
+        // content view it replaces the window's minimum and maximum with the content's own on
+        // every constraints pass, whatever its sizing options.
+        let hosting = NSHostingController(rootView: view)
+        hosting.sizingOptions = []
+        let container = NSViewController()
+        container.view = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 660))
+        container.addChild(hosting)
+        hosting.view.frame = container.view.bounds
+        hosting.view.autoresizingMask = [.width, .height]
+        container.view.addSubview(hosting.view)
+        let window = NSWindow(contentViewController: container)
+        window.title = PlanCheckDisplay.windowTitle
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.setContentSize(NSSize(width: 640, height: 660))
+        window.minSize = NSSize(width: 460, height: 420)
+        window.isReleasedWhenClosed = false
+        // The saved frame gives the size alone: `show` places it on every open from closed.
+        window.setFrameAutosaveName("Kvotar.PlanCheck")
+        window.delegate = self
+        installKeyMonitor(for: window)
+        return window
+    }
+
+    /// The keys `PlanCheckKeyRule` names, for this window and its sheet only.
+    private func installKeyMonitor(for window: NSWindow) {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
+            guard let window else { return event }
+            let place: PlanCheckKeyRule.Place = event.window === window ? .window
+                : event.window?.sheetParent === window ? .sheet : .elsewhere
+            let action = PlanCheckKeyRule.action(
+                key: event.charactersIgnoringModifiers,
+                commandOnly: event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                place: place, sheetAttached: window.attachedSheet != nil)
+            let selector: Selector
+            switch action {
+            case .pass: return event
+            case .swallow: return nil
+            case .quit: NSApp.terminate(nil); return nil
+            case .close: window.performClose(nil); return nil
+            case .copy: selector = #selector(NSText.copy(_:))
+            case .paste: selector = #selector(NSText.paste(_:))
+            case .cut: selector = #selector(NSText.cut(_:))
+            case .selectAll: selector = #selector(NSText.selectAll(_:))
+            }
+            return NSApp.sendAction(selector, to: nil, from: event.window) ? nil : event
+        }
+    }
+
+    // MARK: NSWindowDelegate
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        refresher.windowOpened()
+    }
+
+    /// Closing hides the window; what its Overview showed and the details the user opened or
+    /// closed are forgotten.
+    func windowWillClose(_ notification: Notification) {
+        viewModel.windowClosed()
+    }
+}

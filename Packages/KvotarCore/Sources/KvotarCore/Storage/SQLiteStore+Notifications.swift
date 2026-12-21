@@ -17,6 +17,8 @@ extension SQLiteStore {
     /// `account` on these four is the exact owner (decision record 0006): a row belongs to the
     /// account it fired for, and caps, cooldowns and dismissals read that account's rows only.
     /// Nil is no account proven yet; its rows carry none.
+    /// `beside_runs` = 1 marks a row written by a build that keeps runs: History shows an
+    /// `over_quota` row only when the mark is empty, so a block is counted once, from the runs.
     public func writeNotificationEvent(
         tool: Tool,
         eventType: NotificationEventType,
@@ -31,8 +33,8 @@ extension SQLiteStore {
                     try db.execute(sql: """
                         INSERT INTO notification_events
                             (tool, event_type, fired_at, window_start, dismissed_at, copy_variant,
-                             account_key)
-                        VALUES (?, ?, ?, ?, NULL, ?, ?)
+                             account_key, beside_runs)
+                        VALUES (?, ?, ?, ?, NULL, ?, ?, 1)
                         """, arguments: [
                             tool.rawValue, eventType.rawValue, firedAt, windowStart, copyVariant,
                             account?.rawValue,

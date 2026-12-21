@@ -26,7 +26,6 @@ public struct PopoverView: View {
     /// Pointer feedback on the two clickable chrome rows (STEP_180 — REV-92 §4 names a neutral
     /// hover fill, and neither row had any hover state before). Transient view state only.
     @State private var hoveredTab: Tool?
-    @State private var hoveredFooter = false
 
     /// The one width, read by the window that carries this same view (STEP_204) so the two
     /// surfaces cannot disagree about it.
@@ -58,7 +57,7 @@ public struct PopoverView: View {
                     }
                     scrollingBody(explains: true) {
                         content
-                        historyFooter
+                        PopoverFooterView()
                     }
                 }
             }
@@ -154,30 +153,6 @@ public struct PopoverView: View {
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// Footer link to the History window (STEP_109). One muted line under the last card — the
-    /// popover stays a glance surface; the 30-day view lives in its own window.
-    private var historyFooter: some View {
-        Button {
-            vm.openHistory()
-        } label: {
-            HStack {
-                Text("History · last 30 days")
-                    .font(.caption2)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-            }
-            // STEP_180: on the chrome band, for the same reason as the inactive tab label above.
-            .foregroundStyle(hoveredFooter ? Theme.blueHover : Theme.textSecondary)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(hoveredFooter ? Theme.hoverFill : Theme.sectionFill)
-        .onHover { hoveredFooter = $0 }
-    }
-
     @ViewBuilder
     private var content: some View {
         switch vm.activeTab {
@@ -191,7 +166,9 @@ public struct PopoverView: View {
                                  onSelectPeriod: { vm.selectPeriod($0, tool: .claude) },
                                  onSelectView: { vm.selectView($0) },
                                  projectsExpanded: vm.projectsExpanded(.claude),
-                                 onExpandProjects: { vm.expandProjects(tool: .claude) })
+                                 onExpandProjects: { vm.expandProjects(tool: .claude) },
+                                 planCheckLine: vm.planCheckLine(.claude),
+                                 onOpenPlanCheck: { vm.openPlanCheck() })
         case .codex:
             CodexPopoverContent(state: vm.codexState, deltaLine: vm.deltaLines[.codex],
                                 onDismissDeltaLine: { vm.dismissDeltaLine(.codex) },
@@ -199,8 +176,45 @@ public struct PopoverView: View {
                                  onSelectPeriod: { vm.selectPeriod($0, tool: .codex) },
                                  onSelectView: { vm.selectView($0) },
                                 projectsExpanded: vm.projectsExpanded(.codex),
-                                onExpandProjects: { vm.expandProjects(tool: .codex) })
+                                onExpandProjects: { vm.expandProjects(tool: .codex) },
+                                planCheckLine: vm.planCheckLine(.codex),
+                                onOpenPlanCheck: { vm.openPlanCheck() })
         }
+    }
+}
+
+/// The footer link to the History window (STEP_109), one muted band under the last card — the
+/// popover stays a glance surface; the 30-day view lives in its own window. Plan Check opens from
+/// the button on each tool's title line (ruling 28 g). Inside the scrolling body, also while idle
+/// or loading; not in setup or welcome.
+struct PopoverFooterView: View {
+    @EnvironmentObject private var vm: AppViewModel
+    /// Pointer feedback (STEP_180). Transient view state only.
+    @State private var hoveredFooter = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                vm.openHistory()
+            } label: {
+                HStack {
+                    Text("History · last 30 days")
+                        .font(.caption2)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                }
+                // STEP_180: on the chrome band, for the same reason as the inactive tab label above.
+                .foregroundStyle(hoveredFooter ? Theme.blueHover : Theme.textSecondary)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(hoveredFooter ? Theme.hoverFill : Theme.sectionFill)
+            .onHover { hoveredFooter = $0 }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

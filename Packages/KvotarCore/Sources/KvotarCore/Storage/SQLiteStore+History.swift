@@ -245,6 +245,10 @@ extension SQLiteStore {
     /// block rows need the window key beside the instant, and the dates are then `.map(\.firedAt)`.
     /// The `WHERE` clause has not moved through either widening.
     ///
+    /// Only the rows with no `beside_runs` mark: those from before the stop record began, or
+    /// from an older build used later. A row a build with runs wrote is never read, so a block is
+    /// never counted twice (docs/spec/stops-and-plan-check.md, "Old rows and an older build").
+    ///
     /// `owner` given: only rows of exactly that account (nil = rows that name none).
     public func limitHits(tool: Tool, since: Date, until: Date,
                           owner: AccountKey?? = nil) throws -> [LimitHit] {
@@ -267,7 +271,7 @@ extension SQLiteStore {
             try pool.read { db in
                 try Row.fetchAll(db, sql: """
                     SELECT fired_at, window_start FROM notification_events
-                    WHERE tool = ? AND event_type = 'over_quota'
+                    WHERE tool = ? AND event_type = 'over_quota' AND beside_runs IS NULL
                       AND fired_at >= ? AND fired_at < ? \(filter.sql)
                     ORDER BY fired_at ASC
                     """, arguments: StatementArguments(arguments))

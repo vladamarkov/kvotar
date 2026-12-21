@@ -600,6 +600,111 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertTrue(presenter.presented.contains(.overQuota), "\(presenter.presented)")
     }
 
+    /// An arrival writes the reading with its own clock reading; the evaluation judges the reading
+    /// by that same instant. Here the primary's reset passes between the write and the later clock
+    /// reading: with two instants the state would read the window as expired while the stored
+    /// reading was written at a moment it was spent.
+    func testArrivalEvaluatesAtTheInstantItWasWritten() async throws {
+        let written = Date().addingTimeInterval(-600)
+        let later = written.addingTimeInterval(180)
+        var reads = 0
+        coordinator.clock = {
+            reads += 1
+            return reads == 1 ? written : later
+        }
+        var inputs: StateInputs?
+        coordinator.onStateInputsForTesting = { inputs = $0 }
+        await poll(reading(personal, used: 100, plan: "prolite", email: "name@example.com",
+                           blocked: true, resetsAt: written.addingTimeInterval(30)))
+        coordinator.onStateInputsForTesting = nil
+        XCTAssertEqual(inputs?.now, written)
+        let polledAt = try await count("SELECT MAX(polled_at) FROM poll_snapshots")
+        XCTAssertEqual(polledAt, Int(written.timeIntervalSince1970))
+        XCTAssertEqual(StateEngine.classify(try XCTUnwrap(inputs), isStale: false), .overQuota)
+    }
+
+    /// The record of runs and the weekly readings fail on their own: the reading, the account
+    /// switch and the evaluation stay, on an arrival and on an ordinary poll, and the next poll
+    /// after the failure ends writes its run.
+    func testARunOrWeeklyFailureKeepsThePollAndTheSwitch() async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                for table in ["reading_runs", "weekly_series"] {
+                    for event in ["INSERT", "UPDATE"] {
+                        try db.execute(sql: """
+                            CREATE TRIGGER fail_\(table)_\(event) BEFORE \(event) ON \(table)
+                            BEGIN SELECT RAISE(ABORT, 'forced'); END
+                            """)
+                    }
+                }
+            }
+        }
+        var inputs = 0
+        coordinator.onStateInputsForTesting = { _ in inputs += 1 }
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        await poll(reading(business, used: 20, plan: "team", email: "name@example.com"))
+        await poll(reading(business, used: 21, plan: "team", email: "name@example.com"))
+        coordinator.onStateInputsForTesting = nil
+        XCTAssertEqual(inputs, 3, "every poll was evaluated")
+        let live = try await store.liveAccountKey(tool: .codex)
+        XCTAssertEqual(live, business)
+        let switches = try await count(
+            "SELECT COUNT(*) FROM discontinuity_events WHERE event_type = 'account_switched'")
+        XCTAssertEqual(switches, 1)
+        let polls = try await count("SELECT COUNT(*) FROM poll_snapshots WHERE tool = 'codex'")
+        XCTAssertEqual(polls, 3)
+        var runs = try await count("SELECT COUNT(*) FROM reading_runs")
+        XCTAssertEqual(runs, 0)
+
+        try await store.withPool { pool in
+            try pool.write { db in
+                for table in ["reading_runs", "weekly_series"] {
+                    for event in ["INSERT", "UPDATE"] {
+                        try db.execute(sql: "DROP TRIGGER fail_\(table)_\(event)")
+                    }
+                }
+            }
+        }
+        await poll(reading(business, used: 22, plan: "team", email: "name@example.com"))
+        runs = try await count(
+            "SELECT COUNT(*) FROM reading_runs WHERE account_key = '\(business.rawValue)'")
+        XCTAssertEqual(runs, 1)
+    }
+
+    /// A weekly-only arrival (no anchored primary, so `quota_series` has no row and the weekly
+    /// writer runs) with that writer forced to fail: the poll is evaluated and keeps its usage rows.
+    func testAWeeklyOnlyArrivalKeepsItsRowsWhenTheWeeklyWriterFails() async throws {
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_weekly_series BEFORE INSERT ON weekly_series
+                    BEGIN SELECT RAISE(ABORT, 'forced'); END
+                    """)
+            }
+        }
+        var inputs = 0
+        coordinator.onStateInputsForTesting = { _ in inputs += 1 }
+        await poll(QuotaSnapshot(
+            tool: .codex, primaryUsedPct: 0, primaryResetsAt: nil, primaryWindowSeconds: 18_000,
+            secondaryUsedPct: 30, secondaryResetsAt: Date().addingTimeInterval(4 * 86_400),
+            secondaryWindowSeconds: 604_800, rateLimitReached: false, source: .appServerRPC,
+            email: "name@example.com", planType: "prolite", accountKey: personal))
+        coordinator.onStateInputsForTesting = nil
+        XCTAssertEqual(inputs, 1, "the poll was evaluated")
+        let polls = try await count("SELECT COUNT(*) FROM poll_snapshots WHERE tool = 'codex'")
+        XCTAssertEqual(polls, 1)
+        let series = try await count("SELECT COUNT(*) FROM quota_series WHERE tool = 'codex'")
+        XCTAssertEqual(series, 0, "no anchored primary: the weekly writer was the one to run")
+        let weeks = try await count(
+            "SELECT COUNT(*) FROM weekly_windows WHERE account_key = '\(personal.rawValue)'")
+        XCTAssertEqual(weeks, 1, "the record of weekly windows is kept")
+        let weekly = try await count("SELECT COUNT(*) FROM weekly_series")
+        XCTAssertEqual(weekly, 0)
+        let runs = try await count(
+            "SELECT COUNT(*) FROM reading_runs WHERE account_key = '\(personal.rawValue)'")
+        XCTAssertEqual(runs, 1, "the run is written in a savepoint of its own")
+    }
+
     /// Every row a poll writes for an identified account names it.
     func testNewRowsCarryTheirAccount() async throws {
         await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
@@ -903,6 +1008,33 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         XCTAssertNotNil(stamp)
         XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(switches, 0, "no account changed: History keeps what it shows meanwhile")
+    }
+
+    /// Owners stored for past sessions can name another account, which takes older rows out of
+    /// the Plan check's early look: the pass asks for a read through the refresher, with no
+    /// poll, and a pass that stores no owner asks for none.
+    func testStoredOwnersReadThePlanCheckAgain() async throws {
+        let script = LoadScript(.noReadings)
+        let vm = PlanCheckViewModel(tools: [.codex], load: { _, _ in try await script.load() },
+                                    save: { _, _, _ in }, copy: { _ in true })
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        refresher.listen(to: coordinator)
+        refresher.accountChanged(.codex, to: personal)
+        for _ in 0..<20 { await Task.yield() }
+        let before = await script.count
+
+        try await pastSession("rollout-business", workspace: businessWorkspace)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        for _ in 0..<20 { await Task.yield() }
+        let after = await script.count
+        XCTAssertEqual(after, before + 1, "one read, with no poll")
+
+        try await store.writeSetting(key: "jsonl_account_tag_done_codex_v2", value: nil)
+        await coordinator.runSessionOwnerPass(tool: .codex)
+        for _ in 0..<20 { await Task.yield() }
+        let again = await script.count
+        XCTAssertEqual(again, after, "nothing new stored, nothing to read")
     }
 
     /// A pass whose write fails records no completion, so the next launch runs it again; the

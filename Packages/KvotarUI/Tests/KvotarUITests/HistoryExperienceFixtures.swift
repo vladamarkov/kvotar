@@ -114,6 +114,49 @@ enum HXFix {
                      lockout: lockout, width: width)
     }
 
+    // MARK: - The stop record
+
+    static let fiveHour = StopReader.Limit(slot: "primary", seconds: 18_000, reset: nil)
+    static let weekly = StopReader.Limit(slot: "secondary", seconds: nil, reset: nil)
+    static let monthly = StopReader.Limit(slot: "monthly", seconds: nil, reset: nil)
+
+    /// One closing of a recorded stop, as `StopReader` gives it.
+    static func closing(at start: Date, length: StopReader.Length = .known(seconds: 3600),
+                        underWay: Bool = false,
+                        limit: StopReader.Limit? = fiveHour) -> HistoryReport.LimitBlock.Closing {
+        HistoryReport.LimitBlock.Closing(startAt: start, alreadyUnderWay: underWay, limit: limit,
+                                         length: length)
+    }
+
+    /// A recorded stop with its closings; with none, one that continued on usage credits.
+    static func recorded(_ closings: [HistoryReport.LimitBlock.Closing],
+                         startedAt: Date? = nil,
+                         openLimit: StopReader.Limit? = fiveHour,
+                         creditsRose: Bool = false) -> HistoryReport.LimitBlock {
+        HistoryReport.LimitBlock(stopStartedAt: startedAt ?? closings.first?.startAt ?? now,
+                                 closings: closings, limitWhenOpen: openLimit, creditsRose: creditsRose)
+    }
+
+    /// An instant `daysBack` days before `now`'s UTC midnight, at a UTC clock time.
+    static func at(daysBack: Double, hour: Int, minute: Int = 0) -> Date {
+        utcMidnight.addingTimeInterval(-daysBack * 86_400 + Double(hour) * 3600
+                                       + Double(minute) * 60)
+    }
+
+    /// The plan's picture of a Claude record: a 5-hour block of 1h 26m, a 5-hour stop on usage
+    /// credits whose spending rose, a weekly block already under way, and a monthly block, both of unknown length.
+    static var recordBlocks: [HistoryReport.LimitBlock] {
+        [
+            recorded([closing(at: at(daysBack: 13, hour: 16, minute: 40), length: .unknown,
+                              limit: monthly)]),
+            recorded([closing(at: at(daysBack: 6, hour: 9, minute: 5), length: .unknown,
+                              underWay: true, limit: weekly)]),
+            recorded([], startedAt: at(daysBack: 4, hour: 11, minute: 2), creditsRose: true),
+            recorded([closing(at: at(daysBack: 2, hour: 15, minute: 34),
+                              length: .known(seconds: 5_160))]),
+        ]
+    }
+
     static func observation(at: Date, _ state: HistoryReport.CriticalObservation.State,
                             util: Double? = nil) -> HistoryReport.CriticalObservation {
         HistoryReport.CriticalObservation(at: at, state: state, utilizationPct: util)
@@ -159,7 +202,9 @@ enum HXFix {
                      criticalObservations: [HistoryReport.CriticalObservation] = [],
                      quotaWindows: [QuotaWindowOutcome] = [],
                      weeklyLimits: [WeeklyLimitOutcome] = [],
-                     accountIdentified: Bool = true)
+                     accountIdentified: Bool = true,
+                     firstRunAt: Date? = nil,
+                     pastLimits: PastLimitHistory = .empty)
         -> HistoryReport.ToolReport {
         let defaultModel = tool == .codex ? nil : "claude-sonnet-4-6"
         return HistoryReport.ToolReport(
@@ -172,7 +217,34 @@ enum HXFix {
             workByHour: workByHour, criticalObservations: criticalObservations,
             modelValues: modelValues ?? [mv(defaultModel, value)],
             quotaWindows: quotaWindows, weeklyLimits: weeklyLimits,
-            accountIdentified: accountIdentified)
+            accountIdentified: accountIdentified, firstRunAt: firstRunAt,
+            pastLimits: pastLimits)
+    }
+
+    // MARK: - Past limit readings
+
+    /// A window folded from past readings alone: `quotaWindow`'s shape under a `past-` id.
+    static func pastWindow(_ tool: Tool = .codex, daysBack: Double, hour: Int = 12,
+                           width: Int = 18_000, used: Double = 64,
+                           lastSeenBefore: TimeInterval = 0, readings: Int = 12,
+                           openWhenWatchingBegan: Bool = false,
+                           hitLimit: Bool = false) -> PastLimitHistory.Window {
+        let base = quotaWindow(tool, daysBack: daysBack, hour: hour, width: width, used: used,
+                               lastSeenBefore: lastSeenBefore, readings: readings,
+                               completion: openWhenWatchingBegan || lastSeenBefore > 0
+                                   ? .completedPartial : .completedFull,
+                               hitLimit: hitLimit)
+        let outcome = QuotaWindowOutcome(
+            id: "past-\(base.id)", tool: tool, resetsAt: base.resetsAt,
+            windowSeconds: base.windowSeconds, widthEvidence: .recorded, start: base.start,
+            firstObservedAt: base.firstObservedAt, lastObservedAt: base.lastObservedAt,
+            observationCount: readings, highWaterPct: used, hitLimitAt: base.hitLimitAt,
+            completion: base.completion, ending: .reachedReset, endedAt: base.endedAt,
+            readings: width == 604_800
+                ? HXFix.readings(endingAt: base.lastObservedAt, pcts: [used / 4, used / 2, used])
+                : [])
+        return PastLimitHistory.Window(outcome: outcome, source: .codexLog,
+                                       openWhenWatchingBegan: openWhenWatchingBegan)
     }
 
     /// One weekly limit instance (STEP_227/228). `endedAt` is when it ended — its scheduled reset

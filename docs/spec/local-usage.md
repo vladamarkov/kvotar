@@ -344,6 +344,12 @@ anomaly with fixed text, so the rate stays visible.
   ([below](#quota-limit-lines)). The scan looks for fixed words in memory; nothing from the line
   is kept but the file name and a time.
 - **The working directory is stored** as the project (`local_sessions.project`).
+- **The one-time import of past limit readings** decodes, on a Codex line whose bytes contain
+  `"rate_limits"`, only `type`, `timestamp`, `payload.type` and, in `payload.rate_limits`,
+  `limit_id`, `limit_name`, `plan_type` and each window's `used_percent`, `window_minutes` and
+  `resets_at`; from the first line only its type, time, the two creator ids (a digest at once) and
+  whether a fork marker is there. (`CodexPastLimits`; tests
+  `NoContentStoredTests.testPastLimitFieldsReachNoTableLogErrorOrBundle`)
 - A line that will not decode is recorded by field names only, never values
   ([diagnostics](diagnostics.md#where-it-is-stored-and-for-how-long)).
 - Kvotar never writes to these folders or to Codex's databases
@@ -1117,6 +1123,13 @@ disagrees with. Why these are allowed to change permanent rows:
 - A crash before the key is written runs the repair again; every repair is safe to repeat.
 - A file deleted since it was stored cannot be re-read, so its rows keep their old answer.
 
+**After the four repairs, the import of past limit readings** runs once, last on the same task,
+behind `past_limits_done_codex`. It reads the `rate_limits` beside the token counts, in plain and
+compressed logs of the last 90 days, and writes them to `past_limit_readings` only, for the time
+before Kvotar watched each account; it changes no token row. Its rules, the range, the cutoff and
+what happens to a file that cannot be read, are on
+[stops and plan check](stops-and-plan-check.md#how-an-import-runs).
+
 ## Rejected alternatives
 
 From the private records; reopening any needs the maintainer's approval.
@@ -1129,8 +1142,10 @@ From the private records; reopening any needs the maintainer's approval.
 - **`thread_source: "subagent"` alone marks a helper.** Codex writes it on top-level threads too.
 - **Reading `source` to tell desktop from editor**, and **mapping unobserved originators ahead of
   time.**
-- **Codex's per-line `rate_limits` block as a quota reading.** Sampled at local turns, so blind to
-  work elsewhere; quota comes from the account ([Codex account](codex-account.md)).
+- **Codex's per-line `rate_limits` block as a live quota reading.** Sampled at local turns, so
+  blind to work elsewhere; quota comes from the account ([Codex account](codex-account.md)). The
+  block is still read once, for the time before Kvotar watched, into a table of its own
+  ([stops and plan check](stops-and-plan-check.md#past-limit-readings)).
 - **`state_5.sqlite` as the only model source, read once per thread.** Missed model switches.
 - **Watching all of `~/.codex`, and one file handle per file ever seen.** Exhausted handles.
 - **Off-machine as account rise minus local token rate.** Needs a token-to-percent conversion that

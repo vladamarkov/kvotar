@@ -1461,6 +1461,87 @@ extension SQLiteStore {
                 sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: ["schema_version", "31", Int(Date().timeIntervalSince1970)])
         }
+
+        // v32: the record of runs, the weekly readings `quota_series` has no row for, and the mark
+        // on a notification written by a build that keeps runs (docs/spec/stops-and-plan-check.md,
+        // "The stop record"). Both tables are permanent and start empty: no backfill. The mark is
+        // NULL on every existing row, and an older build inserts by column name, so its rows stay
+        // unmarked.
+        migrator.registerMigration("v32_reading_runs") { db in
+            try db.execute(sql: """
+                CREATE TABLE reading_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tool TEXT NOT NULL, account_key TEXT NOT NULL,
+                    first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+                    blocked INTEGER NOT NULL,
+                    signals TEXT NOT NULL,
+                    credits_paying INTEGER,
+                    limits TEXT NOT NULL, plans TEXT NOT NULL,
+                    credits_first TEXT, credits_first_at INTEGER,
+                    credits_last TEXT, credits_last_at INTEGER,
+                    credits_cap TEXT, credits_currency TEXT, credits_exponent INTEGER,
+                    credits_managed_by_org INTEGER,
+                    balance_first REAL, balance_last REAL,
+                    monthly_used_first REAL, monthly_used_last REAL, monthly_cap REAL,
+                    monthly_currency TEXT, monthly_exponent INTEGER);
+                CREATE INDEX reading_runs_account ON reading_runs (tool, account_key);
+                CREATE INDEX reading_runs_account_last
+                    ON reading_runs (tool, account_key, last_at);
+                CREATE TABLE weekly_series (
+                    tool TEXT NOT NULL, account_key TEXT NOT NULL, polled_at INTEGER NOT NULL,
+                    slot TEXT NOT NULL,
+                    used_pct REAL, resets_at INTEGER,
+                    window_seconds INTEGER,
+                    PRIMARY KEY (tool, account_key, polled_at, slot)) WITHOUT ROWID;
+                ALTER TABLE notification_events ADD COLUMN beside_runs INTEGER;
+                """)
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "32", Int(Date().timeIntervalSince1970)])
+        }
+
+        // v33: the limit readings a tool recorded before Kvotar watched it
+        // (docs/spec/stops-and-plan-check.md, "Past limit readings"): from Codex's session logs
+        // and from the Claude desktop app's own file, each imported once. Permanent, kept apart
+        // from every table that holds what Kvotar polled, and empty at creation: nothing existing
+        // is filled in. An older build ignores the table.
+        //
+        // No unique index: two rows are the same reading only when every column but `id` is
+        // equal, and the import collapses those before its one write.
+        migrator.registerMigration("v33_past_limit_readings") { db in
+            try db.execute(sql: """
+                CREATE TABLE past_limit_readings (
+                    id INTEGER PRIMARY KEY,
+                    tool TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    account_key TEXT,
+                    read_at INTEGER NOT NULL,
+                    limit_key TEXT NOT NULL,
+                    limit_name TEXT,
+                    slot TEXT NOT NULL,
+                    used_pct REAL NOT NULL,
+                    resets_at INTEGER,
+                    window_seconds INTEGER,
+                    plan_type TEXT);
+                CREATE INDEX past_limit_readings_account
+                    ON past_limit_readings (tool, account_key, read_at);
+                """)
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "33", Int(Date().timeIntervalSince1970)])
+        }
+
+        // v34: the saved resets read at both ends of a run, and the monthly limit's currency and
+        // exponent as the provider sent them (docs/spec/stops-and-plan-check.md, "The stop
+        // record"). Nullable text, no backfill. An older build inserts and updates by column name,
+        // so it leaves both columns alone; an end counts only when its time is the run's own.
+        migrator.registerMigration("v34_saved_resets_and_units") { db in
+            try db.execute(sql: "ALTER TABLE reading_runs ADD COLUMN saved_resets TEXT")
+            try db.execute(sql: "ALTER TABLE reading_runs ADD COLUMN monthly_units_sent TEXT")
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                arguments: ["schema_version", "34", Int(Date().timeIntervalSince1970)])
+        }
     }
 
     /// The quota tables whose rows belong to an account since `v26_account_boundary`.

@@ -278,7 +278,7 @@ extension SQLiteStore {
         ] + filter.arguments
         return try withPool { pool in
             try pool.read { db in
-                try Row.fetchAll(db, sql: """
+                let main = try Row.fetchAll(db, sql: """
                     SELECT polled_at, secondary_used_pct, secondary_resets_at,
                            last_local_activity_at, secondary_window_seconds
                       FROM quota_series
@@ -298,8 +298,50 @@ extension SQLiteStore {
                             .map { Date(timeIntervalSince1970: TimeInterval($0)) },
                         windowSeconds: row["secondary_window_seconds"] as Int?)
                 }
+                // The weekly samples of polls that left no `quota_series` row (`weekly_series`,
+                // written beside the runs): the same accounts and slot. At a second both tables
+                // hold, the `quota_series` row is kept; of two samples in one second, the first.
+                guard let (sql, sampleArguments) = Self.weeklySamplesQuery(
+                    tool: tool, since: since, until: until, filter: filter) else { return main }
+                let taken = Set(main.map(\.polledAt))
+                var seen = Set<Date>()
+                let samples = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(sampleArguments))
+                .compactMap { row -> QuotaSeriesPoint? in
+                    let polledAt = Date(timeIntervalSince1970: TimeInterval(row["polled_at"] as Int? ?? 0))
+                    guard !taken.contains(polledAt), seen.insert(polledAt).inserted else { return nil }
+                    return QuotaSeriesPoint(
+                        polledAt: polledAt, usedPct: row["used_pct"] as Double? ?? 0,
+                        resetsAt: Date(timeIntervalSince1970: TimeInterval(row["resets_at"] as Int? ?? 0)),
+                        lastLocalActivityAt: nil, windowSeconds: row["window_seconds"] as Int?)
+                }
+                guard !samples.isEmpty else { return main }
+                return (main + samples).sorted { $0.polledAt < $1.polledAt }
             }
         }
+    }
+
+    /// The `weekly_series` read for `quotaSeriesSecondaryRange`, or nil where the filter admits no
+    /// sample. Its `account_key` is never null, so only the named keys of the filter are asked
+    /// for, as `account_key IN (…)`: the rows are the same, and SQLite reads them through the
+    /// primary key (tool, account, time) with no sort, also for a filter that adds rows naming
+    /// no account.
+    static func weeklySamplesQuery(tool: Tool, since: Date, until: Date, filter: OwnerFilter)
+        -> (sql: String, arguments: [DatabaseValueConvertible?])? {
+        var accounts = ""
+        var keys: [String] = []
+        if let filterKeys = filter.keys {
+            keys = filterKeys.compactMap { $0 }
+            guard !keys.isEmpty else { return nil }
+            accounts = "AND account_key IN (" + keys.map { _ in "?" }.joined(separator: ", ") + ")"
+        }
+        let sql = """
+            SELECT polled_at, used_pct, resets_at, window_seconds
+              FROM weekly_series
+            WHERE tool = ? \(accounts) AND polled_at >= ? AND polled_at < ? AND slot = 'secondary'
+              AND used_pct IS NOT NULL AND resets_at IS NOT NULL
+            ORDER BY polled_at ASC
+            """
+        return (sql, [tool.rawValue] + keys + [Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970)])
     }
 
     private static func seriesPoint(from row: Row) -> QuotaSeriesPoint {

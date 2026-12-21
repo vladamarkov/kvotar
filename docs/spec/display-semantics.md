@@ -95,6 +95,7 @@ one hover away. (D-97)
 | Weekly ahead-of-pace notification average | Used per day, named | `this week has averaged 15% a day` | `aheadOfPaceBody` |
 | "Since you last looked" line | Movement, named | `13% burned`, `2% returned` | `DeltaLine.deltaToken` |
 | History quota chart, window rows, and the Weekly recap's weekly lines | Used; 100 % at the top on the chart | `Ended at 87% used`, `43% used`, `reached the limit` | `HistoryDisplay+Quota.swift`; `HistoryDisplay+Recap.swift`: `recapLimit` |
+| Plan check heading, evidence, week bars and request readings | Used; a record of consumption, every value labelled | `95% was used`, `100% used`, `the weekly limit read 100%` | `PlanCheckDisplay` |
 | History critical observations | Left | `At risk · 3:34 pm` → `8% left` | `HistoryDisplay.observationRow` |
 | CLI `status`, human column | Left, bare number | `CL  Healthy       42%  resets in 1h52m · 12s ago` | `Packages/KvotarCLI/Sources/KvotarCLI/Status.swift` |
 | CLI `status --json` | Used, as `utilization_pct` | — | same; a machine contract, unchanged |
@@ -105,7 +106,8 @@ consumption keeps its own word and says which it is.
 
 **The History exception.** The quota chart shows consumption ending at a limit, so its axis and
 copy read `% used` and every value is labelled. No chart mixes the two, and History never prints an
-unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExperience.swift`)
+unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExperience.swift`) The
+Plan check's week bars follow the same exception: recorded use, labelled `% used`.
 
 Tests: `ExplanationRegistryTests.testBridgeLineReadsLeftThenUsed`,
 `UserNotificationPresenterTests.testNoBodyContainsPercentUsed` and the `…SaysLeft` /
@@ -307,6 +309,7 @@ so two surfaces showing one fact call one function.
 | `DisplayFormatter` | Menu-bar strings, popover header, verdicts, rows, source tags | `DisplayFormatter.swift` and its `+…` extensions |
 | `ExplanationRegistry` | Hover-card text and the bridge line | `Packages/KvotarUI/Sources/KvotarUI/Model/ExplanationRegistry.swift` |
 | `HistoryDisplay` | History window copy | `Model/HistoryDisplay*.swift` |
+| `PlanCheckDisplay` | Plan check window copy, its sheets and the request message | `Model/PlanCheckDisplay*.swift` |
 | `UserNotificationPresenter` | Notification titles and bodies | `App/UserNotificationPresenter.swift` |
 | `CLIFormat` | The CLI `status` line | `Packages/KvotarCLI/Sources/KvotarCLI/CLIFormat.swift` |
 

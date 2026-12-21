@@ -210,6 +210,118 @@ final class HistoryExperienceSnapshots: XCTestCase {
         snap(belowFloor, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 420,
              name: "fixture-hardblocks-belowfloor-560-light", dir: dir)
 
+        // The stop record (docs/spec/stops-and-plan-check.md): the plan's picture of four rows,
+        // in both appearances, and a first poll that was already a block, before any summary.
+        // Drawn in the fixtures' own zone, UTC, so a row's clock and its dot's hour agree. Only
+        // the stop pictures: the zone is put back right after the last of them.
+        let zone = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "UTC") ?? zone
+        let record = HXFix.experience([
+            HXFix.tool(.claude, limitBlocks: HXFix.recordBlocks,
+                       watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
+                       days: HXFix.days([0, 500_000, 1_000_000, 200_000, 800_000]),
+                       workByHour: (0..<24).map { $0 >= 9 ? ($0 - 7) * 1_000 : 100 },
+                       firstRunAt: HXFix.now.addingTimeInterval(-27 * 86_400)),
+        ])
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), height: 1000,
+             name: "fixture-hardblocks-record-860-light", dir: dir)
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), height: 1000, dark: true,
+             name: "fixture-hardblocks-record-860-dark", dir: dir)
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             name: "fixture-hardblocks-record-560-light", dir: dir)
+        snap(record, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             dark: true, name: "fixture-hardblocks-record-560-dark", dir: dir)
+        let firstPoll = HXFix.now.addingTimeInterval(-600)
+        let firstPollBlock = HXFix.experience([
+            HXFix.tool(.claude, sessions: 0, totalTokens: 0, modelTotals: [], modelValues: [],
+                       cacheHit: nil, value: 0,
+                       limitBlocks: [HXFix.recorded([HXFix.closing(
+                           at: firstPoll, length: .stillClosed, underWay: true)])],
+                       firstRunAt: firstPoll),
+        ])
+        snap(firstPollBlock, mode: .hardBlocks, provider: .tool(.claude),
+             name: "fixture-hardblocks-first-poll-860-light", dir: dir)
+        snap(firstPollBlock, mode: .hardBlocks, provider: .tool(.claude), dark: true,
+             name: "fixture-hardblocks-first-poll-860-dark", dir: dir)
+
+        // A lone block still going on, seen to begin 40 minutes ago.
+        let goingOn = HXFix.experience([
+            HXFix.tool(.claude, limitBlocks: [HXFix.recorded([HXFix.closing(
+                           at: HXFix.now.addingTimeInterval(-40 * 60), length: .stillClosed)])],
+                       watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
+                       days: HXFix.days([0, 500_000, 1_000_000, 200_000, 800_000]),
+                       workByHour: (0..<24).map { $0 >= 9 ? ($0 - 7) * 1_000 : 100 },
+                       firstRunAt: HXFix.now.addingTimeInterval(-27 * 86_400)),
+        ])
+        snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), height: 900,
+             name: "fixture-hardblocks-going-on-860-light", dir: dir)
+        snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), height: 900, dark: true,
+             name: "fixture-hardblocks-going-on-860-dark", dir: dir)
+        snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             name: "fixture-hardblocks-going-on-560-light", dir: dir)
+        snap(goingOn, mode: .hardBlocks, provider: .tool(.claude), width: 560, height: 900,
+             dark: true, name: "fixture-hardblocks-going-on-560-dark", dir: dir)
+
+        // One block that closed access twice in one hour, with its chart.
+        let twice = HXFix.experience([
+            HXFix.tool(.claude, limitBlocks: [HXFix.recorded([
+                           HXFix.closing(at: HXFix.at(daysBack: 2, hour: 8),
+                                         length: .known(seconds: 600)),
+                           HXFix.closing(at: HXFix.at(daysBack: 2, hour: 8, minute: 20),
+                                         length: .known(seconds: 600)),
+                       ])],
+                       watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
+                       days: HXFix.days([0, 500_000, 1_000_000, 200_000, 800_000]),
+                       workByHour: (0..<24).map { $0 >= 9 ? ($0 - 7) * 1_000 : 100 },
+                       firstRunAt: HXFix.now.addingTimeInterval(-27 * 86_400)),
+        ])
+        snap(twice, mode: .hardBlocks, provider: .tool(.claude), height: 1000,
+             name: "fixture-hardblocks-two-closings-860-light", dir: dir)
+        snap(twice, mode: .hardBlocks, provider: .tool(.claude), height: 1000, dark: true,
+             name: "fixture-hardblocks-two-closings-860-dark", dir: dir)
+
+        // The cutover: old notification rows from before the first run beside recorded stops,
+        // with the sentence about the older part.
+        let cutover = HXFix.experience([
+            HXFix.tool(.claude, limitBlocks: [
+                           HXFix.block(at: HXFix.at(daysBack: 20, hour: 13, minute: 12),
+                                       lockout: 7_200),
+                           HXFix.block(at: HXFix.at(daysBack: 14, hour: 16, minute: 48),
+                                       lockout: nil),
+                           HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 6, hour: 14,
+                                                                      minute: 10),
+                                                         length: .known(seconds: 2_700))]),
+                           HXFix.recorded([HXFix.closing(at: HXFix.at(daysBack: 3, hour: 10,
+                                                                      minute: 20),
+                                                         length: .unknown,
+                                                         limit: HXFix.weekly)]),
+                       ],
+                       watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
+                       days: HXFix.days([0, 500_000, 1_000_000, 200_000, 800_000]),
+                       workByHour: (0..<24).map { $0 >= 9 ? ($0 - 7) * 1_000 : 100 },
+                       firstRunAt: HXFix.at(daysBack: 10, hour: 9)),
+        ])
+        snap(cutover, mode: .hardBlocks, provider: .tool(.claude), height: 1100,
+             name: "fixture-hardblocks-cutover-860-light", dir: dir)
+        snap(cutover, mode: .hardBlocks, provider: .tool(.claude), height: 1100, dark: true,
+             name: "fixture-hardblocks-cutover-860-dark", dir: dir)
+
+        // The weekly recap of a week with a recorded block of known length.
+        let recapWeek = HXFix.experience([
+            HXFix.tool(.claude, limitBlocks: [HXFix.recorded([HXFix.closing(
+                           at: HXFix.dayStart(index: 4, of: 14).addingTimeInterval(14 * 3600
+                                                                                    + 600),
+                           length: .known(seconds: 4_800))])],
+                       watchingSince: HXFix.now.addingTimeInterval(-27 * 86_400),
+                       days: HXFix.days(Array(repeating: 300_000, count: 14)),
+                       firstRunAt: HXFix.now.addingTimeInterval(-27 * 86_400)),
+        ])
+        snap(recapWeek, mode: .weeklyRecap, provider: .tool(.claude), height: 900,
+             name: "fixture-recap-recorded-block-860-light", dir: dir)
+        snap(recapWeek, mode: .weeklyRecap, provider: .tool(.claude), height: 900, dark: true,
+             name: "fixture-recap-recorded-block-860-dark", dir: dir)
+        NSTimeZone.default = zone
+
         // A fresh install has no poll evidence and cannot get any back — the quota mode says so
         // rather than drawing an empty axis.
         snap(empty, mode: .exploreQuota, name: "fixture-quota-fresh-install-860-light", dir: dir)
@@ -241,5 +353,16 @@ final class HistoryExperienceSnapshots: XCTestCase {
              name: "fixture-quota-every-shape-860-light", dir: dir)
         snap(shapes, mode: .exploreQuota, provider: .tool(.claude), height: 900, dark: true,
              name: "fixture-quota-every-shape-860-dark", dir: dir)
+
+        // Past limit readings: the shared fixtures the previews also show.
+        for fixture in PastLimitFixtures.all {
+            for dark in [false, true] {
+                snap(fixture.experience, mode: .exploreQuota, provider: .tool(fixture.provider),
+                     height: fixture.selectedID == nil ? 1_000 : 1_500, dark: dark,
+                     name: "fixture-\(fixture.name)-860-\(dark ? "dark" : "light")", dir: dir) { vm in
+                    if let id = fixture.selectedID { vm.selectQuotaPoint(id) }
+                }
+            }
+        }
     }
 }

@@ -1700,6 +1700,18 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertEqual(m.dot, .grey)
         XCTAssertEqual(m.percentText, "——")
     }
+
+    /// A past reading keeps a percent above 100 as read, with no cap. The figure is written as
+    /// read, a huge one in short form, and none of them traps the page.
+    func testHugePercentsAreWrittenSafely() {
+        XCTAssertEqual(Fmt.percentNumber(105), "105")
+        XCTAssertEqual(Fmt.percentNumber(1_001), "1001")
+        XCTAssertEqual(Fmt.percentNumber(1_000_000), "1000000")
+        XCTAssertEqual(Fmt.percentNumber(1e30), "1e+30")
+        XCTAssertEqual(Fmt.percentNumber(Double.greatestFiniteMagnitude), "2e+308")
+        XCTAssertEqual(Fmt.percentNumber(.infinity), "inf")
+        XCTAssertEqual(Fmt.percentNumber(.nan), "nan")
+    }
 }
 
 // MARK: - Explanation-layer row tags (STEP_111 — UI Spec Part 3 §5.2)

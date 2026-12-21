@@ -606,6 +606,14 @@ extension SQLiteStore {
             }
     }
 
+    /// Every recorded weekly window of one account, in no particular order.
+    static func weeklyWindowRecords(_ db: Database, tool: Tool,
+                                    account: AccountKey) throws -> [WeeklyWindowRecord] {
+        try fetchWeeklyWindows(db, sql: """
+            SELECT * FROM weekly_windows WHERE tool = ? AND account_key = ?
+            """, arguments: [tool.rawValue, account.rawValue]).map(\.record)
+    }
+
     private static func fetchWeeklyWindows(_ db: Database, sql: String,
                                            arguments: StatementArguments) throws -> [StoredWindow] {
         try Row.fetchAll(db, sql: sql, arguments: arguments).compactMap { row in

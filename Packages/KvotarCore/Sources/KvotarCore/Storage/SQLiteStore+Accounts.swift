@@ -22,11 +22,16 @@ extension SQLiteStore {
         /// The account that was live before this write; nil when there was none.
         public let previousAccount: AccountKey?
         public let change: Change
+        /// The reading started or extended a run of the record of runs: the plan check reads
+        /// again after it.
+        public var runWritten: Bool
 
-        public init(account: AccountKey?, previousAccount: AccountKey?, change: Change) {
+        public init(account: AccountKey?, previousAccount: AccountKey?, change: Change,
+                    runWritten: Bool = false) {
             self.account = account
             self.previousAccount = previousAccount
             self.change = change
+            self.runWritten = runWritten
         }
     }
 

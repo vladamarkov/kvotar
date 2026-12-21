@@ -8,6 +8,45 @@ final class ClaudeAppPresenceTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
+
+    /// A file replaced or removed while it is read is `changed`, also when the replacement is
+    /// atomic: the opened copy keeps its size and time, so only the folder's entry shows it.
+    func testAFileReplacedOrRemovedDuringTheReadIsChanged() throws {
+        let file = root.appendingPathComponent("file.json")
+        let replacement = root.appendingPathComponent("replacement.json")
+        func read(_ during: @escaping () -> Void) -> Error? {
+            do { _ = try ClaudeAppDetector.readBoundedFile(file, cap: 64, afterRead: during); return nil }
+            catch { return error }
+        }
+        try Data("{}".utf8).write(to: file)
+        XCTAssertNil(read {})
+        let replaced = read {
+            try? Data("{\"samples\":[1]}".utf8).write(to: replacement)
+            _ = rename(replacement.path, file.path)
+        }
+        XCTAssertEqual(replaced as? ClaudeAppDetector.ReadError, .changed)
+        let removed = read { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(removed as? ClaudeAppDetector.ReadError, .changed)
+    }
+
+    /// A missing file or folder is told apart from a file that cannot be read: the import of past
+    /// limit readings finishes on the one and tries again on the other.
+    func testABoundedReadTellsAbsentApart() throws {
+        func error(_ url: URL) -> ClaudeAppDetector.ReadError? {
+            do { _ = try ClaudeAppDetector.readBoundedFile(url, cap: 16); return nil }
+            catch { return error as? ClaudeAppDetector.ReadError }
+        }
+        let file = root.appendingPathComponent("file.json")
+        XCTAssertEqual(error(file), .absent)
+        XCTAssertEqual(error(root.appendingPathComponent("missing/file.json")), .absent)
+        try Data(count: 17).write(to: file)
+        XCTAssertEqual(error(file), .unavailable, "over the cap")
+        try Data(count: 3).write(to: file)
+        XCTAssertNil(error(file))
+        let link = root.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertEqual(error(link), .unavailable)
+    }
     private var app: URL { root.appendingPathComponent("Claude.app") }
     private var support: URL { root.appendingPathComponent("Claude") }
     private func seed() throws {
@@ -27,7 +66,8 @@ final class ClaudeAppPresenceTests: XCTestCase {
         XCTAssertEqual(presence.codeSessions.presence, .absent)
         let facts = DiagnosticsBundle.HostFacts(appVersion: "test", channel: .release,
             notificationAuthorization: "unknown", openAtLogin: false, claudeApp: presence)
-        let report = DiagnosticsBundle.environmentReport(facts: facts, now: Date(), logsCollected: [])
+        let report = DiagnosticsBundle.environmentReport(facts: facts, now: Date(), logsCollected: [],
+                                                         extended: false)
         for sentinel in ["fake-token-sensitive", "fake-private@example.invalid", "11111111-1111-4111-8111-111111111111"] {
             XCTAssertFalse(report.contains(sentinel))
         }

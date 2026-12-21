@@ -479,11 +479,14 @@ struct ExploreQuotaModeView: View {
                 ForEach(page.sections) { section in
                     HistoryPanel(title: section.title) {
                         VStack(alignment: .leading, spacing: 13) {
-                            Text(section.summary)
-                                .font(Font.system(size: 14))
-                                .foregroundStyle(HistoryTheme.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let note = section.historyNote { HistoryNote(text: note) }
+                            if let summary = section.summary {
+                                Text(summary)
+                                    .font(Font.system(size: 14))
+                                    .foregroundStyle(HistoryTheme.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             if let caption = section.caption { HistoryNote(text: caption) }
                             if let note = section.sparseNote { HistoryNote(text: note) }
                             QuotaChartView(section: section,
@@ -499,7 +502,7 @@ struct ExploreQuotaModeView: View {
                         QuotaDetailView(point: point, vm: vm)
                     }
                 }
-                if selected == nil {
+                if selected == nil, page.hasSelectableWindow {
                     HistoryNote(text: HistoryDisplay.quotaSelectHint)
                 }
             }
@@ -966,8 +969,10 @@ struct HardBlocksModeView: View {
                         .font(Font.system(size: 24, weight: .semibold))
                         .tracking(-0.6)
                         .foregroundStyle(HistoryTheme.text)
-                    consequenceInline(consequence)
+                    consequenceInline(consequence, alignment: .leading)
                 }
+                // Full width, so the rules above and below run across the page as in the row.
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, 18)
             .overlay(alignment: .top) {
@@ -985,8 +990,11 @@ struct HardBlocksModeView: View {
         }
     }
 
-    private func consequenceInline(_ consequence: HistoryExperience.Stat) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+    /// Trailing beside the conclusion; leading when stacked under it, so the caption sits under
+    /// its figure.
+    private func consequenceInline(_ consequence: HistoryExperience.Stat,
+                                   alignment: HorizontalAlignment = .trailing) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
             Text(consequence.figure)
                 .font(HistoryTheme.big)
                 .tracking(-0.54)
@@ -998,7 +1006,7 @@ struct HardBlocksModeView: View {
                     .monospacedDigit()
                     .foregroundStyle(HistoryTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
             }
         }
     }

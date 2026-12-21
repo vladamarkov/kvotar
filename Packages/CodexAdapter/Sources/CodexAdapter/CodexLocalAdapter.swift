@@ -200,6 +200,79 @@ public actor CodexLocalAdapter: LocalAdapter {
         )
     }
 
+    // MARK: - Past limit readings (docs/spec/stops-and-plan-check.md, "Past limit readings")
+
+    /// What one sweep for past limit readings found.
+    public struct PastLimitSweep: Sendable {
+        /// Every reading, with the session it came from and the owner its file's first line
+        /// names. Readings of a file whose read failed are left out.
+        public var candidates: [SQLiteStore.PastLimitImport.Candidate]
+        /// The reader's summary: which files were read, skipped, gone, damaged or unreadable.
+        public var summary: JSONLBackfillReader.Summary
+        public var counts: CodexPastLimits.Counts
+    }
+
+    /// One sweep over every session file, plain or compressed, changed after `lower`, for the limit
+    /// readings on its token lines. A session `skip` names is not read. Each file's first line is
+    /// the one this same read took; a file with none still counts. Nothing is written: the readings
+    /// are collected in memory, for the import's one write.
+    public nonisolated func pastLimitReadings(
+        after lower: Date,
+        skip: @escaping @Sendable (_ sessionId: String) -> Bool
+    ) async -> PastLimitSweep {
+        let reader = JSONLBackfillReader(
+            roots: jsonlRoots, includesCompressed: true,
+            lineLimit: JSONLBackfillReader.lineLimit(for: .codex, cap: backfillLineLimit),
+            read: fileRead)
+        let collector = PastLimitCollector()
+        let summary = await reader.run(
+            cutoff: lower, compressedCutoff: lower,
+            skip: { path in skip(Self.sessionId(forFilePath: path)) },
+            parse: { chunk in await collector.parse(chunk) },
+            write: { batch in await collector.keep(batch) })
+        let failed = Set(summary.files.filter { $0.end == .failed }.map(\.path))
+        return PastLimitSweep(candidates: await collector.candidates(leavingOut: failed),
+                              summary: summary, counts: await collector.counts)
+    }
+
+    /// Gathers a sweep's readings by file.
+    private actor PastLimitCollector {
+        typealias Candidate = SQLiteStore.PastLimitImport.Candidate
+        private(set) var counts = CodexPastLimits.Counts()
+        private var byPath: [String: [Candidate]] = [:]
+        private var headers: [String: CodexPastLimits.Header?] = [:]
+
+        func parse(_ chunk: JSONLBackfillReader.Chunk) -> [(path: String, candidate: Candidate)] {
+            let header: CodexPastLimits.Header?
+            if chunk.isFirstChunk || headers[chunk.path] == nil {
+                header = chunk.firstLine.flatMap(CodexPastLimits.header)
+                headers[chunk.path] = .some(header)
+                if chunk.isFirstChunk, header?.skipsFile == true { counts.forksWithoutTime += 1 }
+            } else {
+                header = headers[chunk.path] ?? nil
+            }
+            var chunkCounts = CodexPastLimits.Counts()
+            let readings = CodexPastLimits.readings(in: chunk.data, header: header,
+                                                    counts: &chunkCounts)
+            counts.add(chunkCounts)
+            let session = CodexLocalAdapter.sessionId(forFilePath: chunk.path)
+            return readings.map {
+                (chunk.path, Candidate(sessionId: session, headerAccount: header?.account,
+                                       reading: $0))
+            }
+        }
+
+        func keep(_ batch: [(path: String, candidate: Candidate)])
+            -> JSONLBackfillReader.WriteCounts {
+            for item in batch { byPath[item.path, default: []].append(item.candidate) }
+            return JSONLBackfillReader.WriteCounts(inserted: batch.count, insertedTokens: 0)
+        }
+
+        func candidates(leavingOut paths: Set<String>) -> [Candidate] {
+            byPath.filter { !paths.contains($0.key) }.flatMap(\.value)
+        }
+    }
+
     // MARK: - Session owners (decision record 0006)
 
     /// The account of every session file under the roots, for the one-time pass that gives past

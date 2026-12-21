@@ -224,7 +224,8 @@ wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `hi
 | Spend control reached | `rateLimits.spendControlReached` | `spend_control.reached` |
 | Monthly limit | `rateLimits.individualLimit` | `spend_control.individual_limit` |
 | Credits balance | `rateLimits.credits.balance` | `credits.balance` |
-| Banked resets | not mapped (`nil`) | `rate_limit_reset_credits.available_count` |
+| Banked resets (the count on the reading) | not mapped (`nil`), so `poll_snapshots` and the hourly summary are as before | `rate_limit_reset_credits.available_count` |
+| Saved resets (the record of runs only) | `rateLimitResetCredits.availableCount`, and from `credits[]` only each entry's `status` and `expiresAt`; complete when exactly that many `available` entries were listed, each with a readable expiry or an explicit `null`. Never an id, title or description | the same count, never complete. A supplemented reading takes the app-server's value whole when it sent a count ([stops and plan check](stops-and-plan-check.md#what-a-run-holds)) |
 | Model allowances | `rateLimitsByLimitId`, minus the main limit | `additional_rate_limits[]` |
 | Email, plan | `account/read` `account.email`, `account.planType` (else `rateLimits.planType`) | `email`, `plan_type` |
 | Owner: user id | `account/read` `userId` | `user_id` |
@@ -241,6 +242,14 @@ wrapper never wraps. (`CodexWhamHTTPClient.fetchPlanLimitHistory(binding:)`, `hi
 - **Email and plan are cached** in the adapter and kept when a later poll omits them. A value from any source overwrites it (ruled otherwise: Decided 1). Both are cleared, with the raw anchor pair, when a reading belongs to another owner than the last accepted one, before it is normalized (`noteOwner`; test `testIdentityAndRawAnchorClearedAtSwitch`).
 - **The identity fields decode leniently** and are never stored, logged or passed on: the adapter turns them into an owner at once. Logs write
   the email as `<redacted>`. (`mergeIdentity`, `logPoll`)
+- **The provider's block flag and the goal database are kept as signals** beside
+  `rateLimitReached`, for the record of runs: `provider` when the web `limit_reached` or the
+  app-server's `rateLimitReachedType` set the flag, `goalDatabase` when the goal database did. They
+  expire with the flag when its window passes. (`ReadingProvenance.reachedSignals`)
+- **The credit balance is kept as sent, for the record only:** a finite number, or text that is one
+  (`"0"`, `"12.5"`), as `CodexCredits.recordedBalance`. Nothing shown changes: the credit row and the
+  low-allowance shape still read `balance`, a number only. A merged web reply's balance wins where it
+  has one. (Test `testTheBalanceIsRecordedAsSentOnBothTransports`)
 - **The monthly limit** keeps the provider's string amounts and remaining percent; an unparseable
   amount yields no monthly limit at all. (`monthlyLimit(from:)`; test `testMonthlyLimitUnparseableNumericsNormalizeToNil`)
 
@@ -436,11 +445,27 @@ Reasons:
 
 The rule reads neither plan nor tool; Claude's not-started shape comes from its own payload ([claude account](claude-account.md)).
 
+**Past readings use the same two-clause test, measured from the line's own time.** The one-time
+import of the limits on Codex's session-log lines
+([stops and plan check](stops-and-plan-check.md#how-an-import-runs)) has no request: it calls
+`isPlaceholderShaped` with the line's time as both the time sent and the time read. A window that
+matches keeps its used percent and width and drops its reset. There is no drift clause, because
+there is no previous poll. (Test `CodexPastLimitsTests.testPlaceholderUsesTheLinesOwnTime`)
+
 ## Plan types
 
 **The plan is a raw string, never an enum,** stored and passed on as received
 ([PATTERNS.md](../../PATTERNS.md#naming-conventions-baseline-4)). New values appear without notice.
 Sources: app-server `account/read` `account.planType`, else `rateLimits.planType`; web `plan_type`.
+
+**Each reply's plan is also kept as read,** for the record of runs
+([stops and plan check](stops-and-plan-check.md#the-plan-on-record)): one plan reading per reply that
+named a plan, with its source (`codex_account`, `codex_rate_limits`, `codex_web`) and the time that
+reply came back. The two app-server replies are sequential, so each keeps its own time
+(`CodexRPCReceipt`). When `account/read` and `rateLimits.planType` name different plans, both are kept; the plan
+shown still follows `account/read`. A plan taken from the adapter's cache is no reading. The monthly
+supplement's web plan is kept once its owner is proven, also when the reply has no usable monthly
+limit and nothing else of it is merged. (`ReadingProvenance`; tests `CodexReadingProvenanceTests`)
 
 **No window rule reads the plan.** Windows come only from what the payload reports
 ([quota readings](quota-readings.md#limits-and-windows)). Reason: window sizes depend on the plan,
@@ -487,7 +512,7 @@ Code that reads the plan:
 | Plan can flip between sources | `mergeIdentity` lets any source overwrite the cached plan | Decided 1: keep `account/read`'s plan once seen; other sources only fill an empty one; with a test |
 | A plan label can hide credits | `DisplayFormatter.codexCreditsSpend` returns nothing unless the plan is exactly `enterprise`, so a `business` (or variant) account with credits data shows no credits section | Decided 1: decide the section from the data, not the plan string; with a test |
 | Monthly supplement is gated on two plan strings | `isPeriodQuotaPlan` misses `enterprise_cbp_usage_based` and `self_serve_business_usage_based` | Decided 2: add both strings, with a test; after or with the refusal fix |
-| Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` | Accept a numeric string too, with a fixture; settle its meaning on the credits page |
+| Credits balance sent as a string reads as missing | `CodexCredits` decodes `balance` only as a number; captured fixtures send `"0"`, which becomes `nil` on the credit row. The record of runs keeps it (`recordedBalance`) | Show a numeric string too; settle its meaning on the credits page |
 | The `usage_limited` signal has no time bound | Any such row, however old, sets over quota on every poll; whether Codex clears it is unverified | Check; if it can linger, bound it, for example to goals updated inside the current window |
 | The drift clause's real boundary on both windows | After a placeholder poll a genuine start with at most 5 s of drift (plus the reply time) still reads as not started; on the first poll or after a non-candidate poll the 60 s two-clause fallback applies. Recognition resumes at the next informative reading | Accepted (see *The cost, accepted*) |
 | App-server timing starts before the quota call | The app-server path takes its request time on entry to `rpc.poll()`, which includes a child start and the account lookup before the quota call; that span counts as reply time, so it widens both the clause 2 interval and the drift allowance and can postpone recognising a genuine start by a poll | Accepted; take the time just before the quota call inside the client if it is ever seen to matter |
@@ -496,7 +521,7 @@ Code that reads the plan:
 | Placeholder weekly dates stored before this rule stay | Readings and weekly records already written from a sliding secondary reset are not rewritten | Accepted: no migration; new readings carry no placeholder date |
 | No captured not-started main secondary | The captured Plus start sequence has a seven-day primary and a null secondary; the secondary tests simulate the reported shape on both transports | Capture one when a fixture-only chance arises |
 | A restored not-started weekly reads *reset unknown* | `poll_snapshots` stores no secondary width, so before the first successful poll after launch the restored weekly fails `secondaryWindowIsUnanchored` | Accepted: no storage change, never infer a width from a zero; the first poll corrects it seconds after launch |
-| App-server path never carries banked resets | `rateLimitResetCredits` is in the app-server body but not decoded | Decode it, with the existing fixture |
+| A filled list of saved resets never captured | Every fixture sends `"credits": []`; the shape of an entry is taken from OpenAI's published app-server schema, and the tests use an invented one | Capture one when a fixture-only chance arises |
 | `account/read` decodes strictly | A wrong type in `account.email`, `planType` or `type` fails the app-server poll | Decode those fields leniently, like the rest |
 | The supplemented reading is tagged `.wham` | Windows came from the app-server | Moot once display-semantics Decided 2 lands; otherwise tag by the windows' source |
 | Two different emails never seen live | The owner rules were exercised live with one login in two workspaces and a sign-out and sign-in; two logins only in synthetic tests | Proposal: a live check by a tester with two logins |
@@ -519,4 +544,4 @@ Code that reads the plan:
 | The weekly history request, its decode and the binding | `CodexWhamHTTPClient.fetchPlanLimitHistory`, `CodexPlanLimitHistory.swift`, `CodexHistoryBinding` in `CodexWhamSeams.swift`, `CodexHistoryReading` in `CodexAccountAdapter.swift`, `CodexAdapterComposition.swift` |
 | Binary candidates | `Packages/KvotarCore/Sources/KvotarCore/Adapters/CodexBinaryCandidates.swift` |
 | Wiring (bundle lookup, capture, adapter) | `App/AppDelegate.swift` |
-| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`, `CodexHistoryRequestTests`; fixtures in `TestFixtures/` |
+| Tests | `Packages/CodexAdapter/Tests/CodexAdapterTests/`: `CodexAccountAdapterTests`, `CodexAccountAdapterOwnerTests`, `CodexAuthFileReaderTests`, `CodexRPCClientTests`, `CodexProcessTransportLiveTests`, `CodexWhamHTTPClientTests`, `CodexBinaryDiscoveryTests`, `NoRefreshNetworkSeamTests`, `CodexHistoryRequestTests`, `CodexReadingProvenanceTests`; fixtures in `TestFixtures/` |

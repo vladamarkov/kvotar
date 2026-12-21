@@ -634,6 +634,33 @@ public final class AppViewModel: ObservableObject {
     /// Popover footer `History…` action. A no-op until the composition root wires `onOpenHistory`.
     public func openHistory() { onOpenHistory?(nil) }
 
+    // MARK: Plan check (docs/spec/plan-check-v2.md, "The popover row")
+
+    /// Each tool's recommendation for the popover's plan row, with the account the Plan check read
+    /// it for. Set by the composition root from the Plan check's reader.
+    @Published public private(set) var planCheckLines: [Tool: PlanCheckPopoverLine] = [:]
+    /// Opens the Plan check window on a tool, or with nil on its first page (the Overview with
+    /// two tools); the composition root closes the popover first.
+    public var onOpenPlanCheck: ((Tool?) -> Void)?
+
+    public func setPlanCheckLines(_ lines: [Tool: PlanCheckPopoverLine]) {
+        if lines != planCheckLines { planCheckLines = lines }
+    }
+
+    /// The line drawn under `tool`'s tab: only for the account the display belongs to, and never
+    /// while a forced menu-bar fixture stands in for the readings.
+    public func planCheckLine(_ tool: Tool) -> PlanCheckPopoverLine? {
+        // Like the day report: while the quota on screen is still the previous account's, the
+        // new account's advice waits for its own quota.
+        guard forcedFixtures[tool] == nil, renderIsCurrentAccount(tool), let line = planCheckLines[tool],
+              let account = accountKeys[tool], line.account == account else { return nil }
+        return line
+    }
+
+    /// The line: the window on the tool shown.
+    public func openPlanCheck() { onOpenPlanCheck?(activeTab) }
+
+
     /// `N more projects ›` — opens History on this tool's own local day, at the project
     /// breakdown. The day is the one the section is describing, taken from the report itself so
     /// the click and the numbers above it can never name different days; with no report yet it

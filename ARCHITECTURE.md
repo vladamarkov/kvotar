@@ -69,7 +69,7 @@ local adapters ───┘          │                       │
    tool per cycle), with caps and cooldowns recorded in the database.
 7. **`AppViewModel`** holds the latest state per tool; **`DisplayFormatter`** turns it into the
    strings, colours and rows the menu bar and popover show (`HistoryDisplay` does the same for the
-   History window). Views render what they are given and compute nothing.
+   History window, `PlanCheckDisplay` for the Plan check window). Views render what they are given and compute nothing.
 
 ## Concurrency
 
@@ -106,10 +106,12 @@ queue.
 | Whose account a reading or a session is | `AccountKey` (Core); the proof in `CodexAccountAdapter` and `ClaudeAccountAdapter`; session owners in the two JSONL parsers and `SessionOwnerPass`; the switch in `PollCoordinator.activateAccount` |
 | Which state a tool is in | `StateEngine` |
 | Which notification fires | `NotificationEngine`; wording in `App/UserNotificationPresenter.swift` |
-| On-screen copy | `DisplayFormatter` and the explanation registry (`KvotarUI/Model`) for the menu bar and popover, `HistoryDisplay` for History; menu labels in `App/MenuBarController.swift`; a few fixed labels in views |
+| On-screen copy | `DisplayFormatter` and the explanation registry (`KvotarUI/Model`) for the menu bar and popover, `HistoryDisplay` for History, `PlanCheckDisplay` for the Plan check; menu labels in `App/MenuBarController.swift`; a few fixed labels in views |
 | What is redacted from captured responses | `DiagnosticsPayloadSanitizer` |
 | What a diagnostics bundle contains | `DiagnosticsBundle` |
 | Prices for the estimated token value | `Resources/pricing.json`, read by `EstimatedValueEngine` |
+| Plans, their list prices and neighbours, for the plan check | `Resources/plans.json`, beside the price table, read by `PlanTable.load` (Core); the plan check's reader holds it once loaded |
+| The plan check's conclusion and its one action | `PlanCheck` and `PlanCheck+Suggestion` (Core), with the thresholds in `PlanCheckRules`; the evidence in `PlanOnRecord`, `LimitWeeks` and `MonthlyRecord`; `PlanCheckReader` reads one account and stores what ended in `PlanCheckState` |
 | Logging | `Logger` (Core); the privacy boundary is kept at each call site |
 
 ## Logging

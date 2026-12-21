@@ -201,10 +201,13 @@ final class HistoryExperienceQuotaTests: XCTestCase {
                      "three completed windows clears the floor")
     }
 
-    func testAFreshInstallSaysEarlierWindowsCannotBeRecovered() {
+    /// Since past windows can be imported, the empty page no longer says they cannot be
+    /// recovered; it keeps the sentence on where quota history starts.
+    func testAFreshInstallSaysWhereQuotaHistoryStarts() {
         let page = quota([HXFix.tool(.claude), HXFix.tool(.codex)])
         XCTAssertTrue(page.sections.isEmpty)
         XCTAssertEqual(page.emptyMessage, HistoryDisplay.quotaFreshInstallMessage)
+        XCTAssertFalse(page.emptyMessage?.contains("cannot be recovered") ?? true)
         XCTAssertEqual(page.scopeNote, HistoryDisplay.quotaScopeNote)
     }
 
@@ -782,6 +785,27 @@ final class HistoryExperienceQuotaTests: XCTestCase {
 
         XCTAssertEqual(HistoryDisplay.quotaNearestPoint(section, atX: 1)?.id,
                        section.points[1].id, "a click at the right edge selects the last window")
+    }
+
+    /// A past window is never a link's end: a block inside its time links nowhere, and its own
+    /// detail carries no block link; an own window's links are what they were.
+    func testLinksUseOwnWindowsOnly() throws {
+        let own = HXFix.quotaWindow(.codex, daysBack: 2, used: 100, hitLimit: true)
+        let past = HXFix.pastWindow(daysBack: 20, used: 100, hitLimit: true)
+        let ownBlock = HXFix.block(at: own.resetsAt.addingTimeInterval(-1_800), lockout: 1_800)
+        let pastBlock = HXFix.block(at: past.outcome.resetsAt.addingTimeInterval(-1_800),
+                                    lockout: 1_800)
+        let tool = HXFix.tool(.codex, limitBlocks: [pastBlock, ownBlock], quotaWindows: [own],
+                              pastLimits: .init(windows: [past]))
+        let report = HXFix.report([tool])
+        XCTAssertNil(HistoryDisplay.blockWindowLink(pastBlock, tool: .codex, report: tool,
+                                                    period: report, calendar: HXFix.utcCalendar))
+        let link = try XCTUnwrap(HistoryDisplay.blockWindowLink(
+            ownBlock, tool: .codex, report: tool, period: report, calendar: HXFix.utcCalendar))
+        XCTAssertEqual(link.destination.quotaWindowID, own.id)
+        let section = try XCTUnwrap(quota([tool], .tool(.codex)).sections.first)
+        XCTAssertNil(section.points.first { $0.id == past.outcome.id }?.detail.blockLink)
+        XCTAssertNotNil(section.points.first { $0.id == own.id }?.detail.blockLink)
     }
 
     func testNoNewQuotaCopyNamesPollingInternals() {

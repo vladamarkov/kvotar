@@ -9,6 +9,28 @@ the line of their change.
   it back, and a held jump warning reads `Usage jumped recently.` instead of `+0%`.
 - Estimated token value prices `gpt-6.3-astra` at its published rates ($8.00 input, $0.40
   cached input, $40.00 output per million tokens) instead of the Codex fallback.
+- A new Plan Check window has a page for each tool, and an Overview when you use both. From your
+  recorded limits and your own answers, it recommends keeping your plan or considering a larger or
+  smaller one, extra credits, or asking your company, with the readings behind it. `Compare plans`
+  sets the plans side by side, and you can say who pays and the prices you pay. It sends nothing.
+- The popover shows the Plan Check's recommendation in a row below the limits, with one reason
+  under a suggestion to change plans, and the plan beside the quota title; without a
+  recommendation the row names the plan. The whole row is one button that opens Plan Check on
+  that tool's page; a Plan Check window already open or minimised is brought forward as it is. A
+  suggestion can be hidden in the Plan Check window.
+- An extended diagnostics file can now include your Plan check choices, and Kvotar asks once before
+  it saves one.
+- History's Hard blocks now lists every time a limit stopped a tool, also with Over quota
+  notifications off and for Spend control, and says how long access was closed where Kvotar saw
+  it (`closed about 2h`, `still closed`, `length unknown`). A spent limit that work went on past,
+  paid for by usage credits, is listed but not counted.
+- History no longer counts a reading taken just after a weekly or 5-hour reset, which can still
+  show the old window at 100%, so a past week it showed as reaching 100% that way now shows its
+  real peak, and a block it began names no limit.
+- History's Explore quota now shows what was recorded before Kvotar began watching an account,
+  read once and marked with where it came from: Codex's earlier limit windows, from its own
+  records, and the Claude desktop app's earlier readings, as dots. Where Claude has no such
+  records but older Claude Code work, it says when its limit history starts.
 
 ## [0.3.0 beta.16 (25)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.16) — 2026-12-18
 

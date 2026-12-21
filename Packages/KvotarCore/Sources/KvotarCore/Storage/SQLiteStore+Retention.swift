@@ -142,8 +142,8 @@ extension SQLiteStore {
     /// Permanent tables never touched here: `accounts`, `settings`, `quota_limit_events`,
     /// `local_sessions` + `local_usage_events` (the raw corpus — v5.18/REV-43), the substrate
     /// tables themselves, `payload_shapes` / `parse_anomalies` / `app_lifecycle_events`
-    /// (v5.20/REV-52), and `quota_series` (the off-machine recompute + calibration substrate —
-    /// v5.21/REV-53).
+    /// (v5.20/REV-52), `quota_series` (the off-machine recompute + calibration substrate —
+    /// v5.21/REV-53), and `reading_runs` and `weekly_series` (the stop record, `v32`).
     public func runRetentionCleanup() throws {
         let now = Int(Date().timeIntervalSince1970)
         do {

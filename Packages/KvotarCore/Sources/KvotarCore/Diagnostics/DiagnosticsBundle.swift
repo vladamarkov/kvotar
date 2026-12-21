@@ -45,10 +45,12 @@ public enum DiagnosticsBundle {
 
     public enum BundleError: Error, LocalizedError {
         case zipFailed(status: Int32)
+        case noFreeName
 
         public var errorDescription: String? {
             switch self {
             case .zipFailed(let status): return "Archiving failed (ditto exit \(status))."
+            case .noFreeName: return "No free file name for the archive."
             }
         }
     }
@@ -76,9 +78,18 @@ public enum DiagnosticsBundle {
     /// root, which reads it off the view model on the main actor before this call; `nil` when no
     /// tab had a render, which the manifest then says in a note rather than shipping an empty
     /// file. `HostFacts` stays host facts — this is a render, not a fact about the machine.
+    /// `extended`: the save may include the database copy and the retained responses. The caller
+    /// decides it once, when the save is asked for; the builder never reads the live flag, so a
+    /// save that began ordinary stays ordinary across every await. `isStillAuthorized` is asked
+    /// right before each sensitive part (the retained responses, the database copy): a no leaves
+    /// that part out. It can only take parts away. `afterSummary` runs once the summary is read,
+    /// the point where a slow read gives way (a test seam).
     public static func build(
         store: SQLiteStore,
         facts: HostFacts,
+        extended: Bool,
+        isStillAuthorized: @Sendable () async -> Bool = { true },
+        afterSummary: (@Sendable () async -> Void)? = nil,
         explanation: ExplanationSnapshot? = nil,
         logDirectory: URL = Logger.logDirectoryURL,
         destinationDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -98,13 +109,21 @@ public enum DiagnosticsBundle {
         if let summary, let encoded = try? manifestEncoder.encode(summary) {
             try? encoded.write(to: root.appendingPathComponent("diagnostics-summary.json"))
         }
+        await afterSummary?()
         var extendedIncluded = false
         var databaseIncluded = false
-        if DiagnosticsCapture.isEnabled {
-            if let extended = try? await store.extendedDiagnosticsJSON() {
-                try? extended.write(to: root.appendingPathComponent("extended-payloads.json"))
+        var extended = extended
+        var endedDuringSave = false
+        // Capture ended before anything sensitive was taken: an ordinary bundle.
+        if extended, !(await isStillAuthorized()) { extended = false }
+        if extended {
+            if let payloads = try? await store.extendedDiagnosticsJSON() {
+                try? payloads.write(to: root.appendingPathComponent("extended-payloads.json"))
                 extendedIncluded = true
             }
+        }
+        if extended, !(await isStillAuthorized()) { endedDuringSave = true }
+        if extended, !endedDuringSave {
             // Checkpointed via VACUUM INTO — a consistent copy, never the live file. Non-fatal: a
             // bundle carrying only its summary still beats no bundle at all, and the manifest and
             // notes both say the copy is missing rather than letting an empty corpus imply calm.
@@ -133,7 +152,8 @@ public enum DiagnosticsBundle {
         let logsCollected = collectLogs(from: logDirectory, into: root)
 
         // 3. Environment + manifest.
-        let environment = environmentReport(facts: facts, now: now, logsCollected: logsCollected)
+        let environment = environmentReport(facts: facts, now: now, logsCollected: logsCollected,
+                                            extended: extended)
         try? Data(environment.utf8)
             .write(to: root.appendingPathComponent("environment.txt"))
 
@@ -142,7 +162,7 @@ public enum DiagnosticsBundle {
             generatedAtLocal: BundleTime.iso(now),
             appVersion: facts.appVersion,
             channel: facts.channel.rawValue,
-            captureEnabled: DiagnosticsCapture.isEnabled,
+            captureEnabled: extended,
             timeZone: TimeZone.current.identifier,
             contents: ["diagnostics-summary.json", "environment.txt", "manifest.json",
                        whatLookedWrongName]
@@ -151,8 +171,8 @@ public enum DiagnosticsBundle {
                 + (databaseIncluded ? [ProductIdentity.databaseFilename] : [])
                 + (explanationIncluded ? [ExplanationSnapshot.filename] : []),
             database: summary,
-            notes: notes(summary: summary, logsCollected: logsCollected,
-                         databaseIncluded: databaseIncluded,
+            notes: notes(summary: summary, logsCollected: logsCollected, extended: extended,
+                         databaseIncluded: databaseIncluded, endedDuringSave: endedDuringSave,
                          explanationIncluded: explanationIncluded))
         if let encoded = try? manifestEncoder.encode(manifest) {
             try? encoded.write(to: root.appendingPathComponent("manifest.json"))
@@ -163,25 +183,48 @@ public enum DiagnosticsBundle {
         try? Data(whatLookedWrongTemplate.utf8)
             .write(to: root.appendingPathComponent(whatLookedWrongName))
 
-        // 5. Zip. `--keepParent` so the archive expands into one folder, not loose files.
-        let archive = destinationDirectory.appendingPathComponent("\(name).zip")
-        try? fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-        try? fm.removeItem(at: archive)
+        // 5. Zip. `--keepParent` so the archive expands into one folder, not loose files. Zipped
+        //    beside the staging folder, then published under a name of its own: a file already
+        //    saved is the user's and is never replaced (an ordinary and an extended save in one
+        //    minute share the stamp), so a taken name gets `-2`, `-3` and so on (`publish`).
+        let zipped = staging.appendingPathComponent("\(name).zip")
         let status = await ProcessRun.run(
             "/usr/bin/ditto",
-            arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", root.path, archive.path],
+            arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", root.path, zipped.path],
             timeout: 30)
         guard status == 0 else { throw BundleError.zipFailed(status: status ?? -1) }
+        let archive = try publish(zipped, named: name, in: destinationDirectory)
 
         let size = (try? fm.attributesOfItem(atPath: archive.path)[.size] as? Int) ?? nil
         Logger.info("Diagnostics bundle written", component: .appLifecycle,
-                    metadata: ["name": "\(name).zip", "bytes": "\(size ?? 0)",
-                               "capture": "\(DiagnosticsCapture.isEnabled)",
+                    metadata: ["name": archive.lastPathComponent, "bytes": "\(size ?? 0)",
+                               "capture": "\(extended)",
                                "channel": facts.channel.rawValue])
         return archive
     }
 
     // MARK: - Pieces
+
+    /// Moves a finished archive to `<name>.zip` in `directory`, or `<name>-2.zip` and on where
+    /// that name is taken. Never replaces a file, also when two saves publish at once: the archive
+    /// is first copied beside the target under a hidden name of its own, then renamed with
+    /// `RENAME_EXCL`, which fails on a taken name instead of replacing it.
+    static func publish(_ file: URL, named name: String, in directory: URL) throws -> URL {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let hidden = directory.appendingPathComponent(".\(name)-\(UUID().uuidString).partial")
+        try fm.copyItem(at: file, to: hidden)
+        defer { try? fm.removeItem(at: hidden) }
+        for attempt in 1..<1_000 {
+            let archive = directory.appendingPathComponent(attempt == 1 ? "\(name).zip" : "\(name)-\(attempt).zip")
+            if renamex_np(hidden.path, archive.path, UInt32(RENAME_EXCL)) == 0 { return archive }
+            guard errno == EEXIST else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: archive.path,
+                                 NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)])
+            }
+        }
+        throw BundleError.noFreeName
+    }
 
     static let whatLookedWrongName = "WHAT_LOOKED_WRONG.txt"
 
@@ -244,7 +287,8 @@ public enum DiagnosticsBundle {
     /// UTC hour buckets and reset deadlines, so a tester in another timezone produces burn rates and
     /// rollup buckets that look exactly like engine bugs. A genuinely skewed clock stays readable by
     /// comparing `Generated` below against the newest database row and log line, both in the bundle.
-    static func environmentReport(facts: HostFacts, now: Date, logsCollected: [String]) -> String {
+    static func environmentReport(facts: HostFacts, now: Date, logsCollected: [String],
+                                  extended: Bool) -> String {
         let tz = TimeZone.current
         let home = FileManager.default.homeDirectoryForCurrentUser
         func exists(_ relative: String) -> String {
@@ -256,7 +300,7 @@ public enum DiagnosticsBundle {
             "",
             "App version:            \(facts.appVersion)",
             "Build channel:          \(facts.channel.rawValue)",
-            "Extended Diagnostics:   \(DiagnosticsCapture.isEnabled ? "on" : "off")",
+            "Extended Diagnostics:   \(extended ? "on" : "off")",
             "Debug logging:          \(Logger.isDebugModeEnabled ? "on" : "off")",
             "macOS:                  \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Architecture:           \(machineArchitecture())",
@@ -294,7 +338,9 @@ public enum DiagnosticsBundle {
     }
 
     static func notes(summary: DiagnosticsSummary?, logsCollected: [String],
+                      extended: Bool,
                       databaseIncluded: Bool = false,
+                      endedDuringSave: Bool = false,
                       explanationIncluded: Bool = false) -> [String] {
         var notes: [String] = []
         if summary == nil { notes.append("Database summary unavailable — counts omitted.") }
@@ -302,7 +348,10 @@ public enum DiagnosticsBundle {
             notes.append("No log files were found — an absent log means 'nothing on disk', not "
                          + "'nothing happened'.")
         }
-        if DiagnosticsCapture.isEnabled && !databaseIncluded {
+        if endedDuringSave {
+            notes.append("Extended Diagnostics ended while this bundle was written — the database "
+                         + "copy was left out.")
+        } else if extended && !databaseIncluded {
             notes.append("Extended Diagnostics was on but the database copy failed — this bundle carries "
                          + "its summary only, so an absent row means 'not exported', not 'absent'.")
         }
@@ -314,7 +363,7 @@ public enum DiagnosticsBundle {
             notes.append("Models priced at the provider fallback (no pricing.json row): \(names). "
                          + "Their est. token value figures used the fallback rate.")
         }
-        if !DiagnosticsCapture.isEnabled {
+        if !extended {
             notes.append("Extended Diagnostics was OFF when this bundle was written — an empty "
                          + "payload set means 'not captured', not 'nothing happened'.")
         }

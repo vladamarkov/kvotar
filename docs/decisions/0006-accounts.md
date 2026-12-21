@@ -107,6 +107,12 @@ lines are new and undocumented: before about November 2026 almost no file has on
   `identified` written first), whether or not it adopted any quota rows: it reads them beside its own,
   whatever their date, and no other identified account reads them. Their stored owner stays
   empty. The quota side's adoption is unchanged and separate.
+- **Old rows in the plan check's early look** (amended 2026-12-16). The early look also reads the
+  quota rows and plan events with no account, as the adopting account's, under stricter
+  conditions: only rows from before the adoption time, and only while no other account key is
+  known for the tool (in `known_accounts`, as a session's owner, or in the imports; the
+  unidentified key counts as another). Its note says they are counted as this account's. Without
+  them most existing users would see no early look in their first weeks after the update.
 - **Claude sessions' owners.** A Claude session's owner is the account its `session-owner` lines
   name (`accountUuid` and `organizationUuid`, keyed by `sessionId`), read in file order; the
   first owner line for a session wins. A subagent file has no owner line; its token lines carry
@@ -185,4 +191,5 @@ stored, and session files are only read.
 
 Accepted, 2026-12-04, the maintainer's own work, no issue. Amended 2026-12-06 for Claude
 accounts, the maintainer's own work, no issue. Amended 2026-12-07 for the Codex weekly history
-exception, the maintainer's own work, no issue.
+exception, the maintainer's own work, no issue. Amended 2026-12-16 for the plan check's early
+look, the maintainer's own work, no issue.

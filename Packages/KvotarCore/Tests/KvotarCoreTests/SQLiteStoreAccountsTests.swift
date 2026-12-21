@@ -91,7 +91,7 @@ final class SQLiteStoreAccountsTests: XCTestCase {
 
         try pool.read { db in
             XCTAssertEqual(try String.fetchOne(
-                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "31")
+                db, sql: "SELECT value FROM settings WHERE key = 'schema_version'"), "34")
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM known_accounts"), 0)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM poll_snapshots"), 1)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM quota_series"), 1)
@@ -632,6 +632,15 @@ final class SQLiteStoreAccountsTests: XCTestCase {
                                 (tool, event_type, fired_at, window_start, account_key)
                             VALUES ('\(tool.rawValue)', 'over_quota', ?, ?, ?)
                             """, arguments: [at, at, owner.key])
+                        if let key = owner.key {
+                            // A run always names its account.
+                            try db.execute(sql: """
+                                INSERT INTO reading_runs
+                                    (tool, account_key, first_at, last_at, blocked, signals,
+                                     limits, plans)
+                                VALUES ('\(tool.rawValue)', ?, ?, ?, 1, '[]', '[]', '[]')
+                                """, arguments: [key, at, at])
+                        }
                         try db.execute(sql: """
                             INSERT INTO quota_limit_events
                                 (tool, timestamp, utilization_pct, window_type, source_file,
@@ -665,6 +674,11 @@ final class SQLiteStoreAccountsTests: XCTestCase {
                 let hits = try await store.limitHits(tool: tool, since: since, until: until,
                                                      owner: owner)
                 XCTAssertEqual(hits.count, 1)
+                let runs = try await store.stopRecordRuns(tool: tool, since: since, owner: owner)
+                XCTAssertEqual(runs.map { $0.map(\.accountKey) }, key.map { [[$0.rawValue]] } ?? [])
+                let firstRun = try await store.firstRunAt(tool: tool, owner: owner)
+                XCTAssertEqual(firstRun, key == nil ? nil
+                               : self.base.addingTimeInterval(pct == 20 ? 60 : 120))
                 let ceilings = try await store.readQuotaLimitUtilizations(
                     tool: tool, windowType: .fiveHour, planType: "pro", owner: owner)
                 XCTAssertEqual(ceilings, [pct])
@@ -674,6 +688,8 @@ final class SQLiteStoreAccountsTests: XCTestCase {
             }
             let watchingB = try await store.watchingSince(tool: tool, owner: .some(business))
             XCTAssertEqual(watchingB, self.base.addingTimeInterval(7_200))
+            let allRuns = try await store.stopRecordRuns(tool: tool, since: since)
+            XCTAssertEqual(allRuns.count, 2, "left out, every account's runs, one list each")
             let watchingAll = try await store.watchingSince(tool: tool)
             XCTAssertEqual(watchingAll, self.base)
             let all = try await store.modelLimitSeriesRange(tool: tool, since: since, until: until)
