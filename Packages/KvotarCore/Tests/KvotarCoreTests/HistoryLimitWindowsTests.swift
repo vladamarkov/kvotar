@@ -778,6 +778,96 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         }
     }
 
+    private typealias Idle = (at: TimeInterval, used: Double, reset: TimeInterval)
+
+    /// Main-window readings with no width saved, before the change row that names it.
+    private func widthless(_ readings: [Idle], width: Int) async throws {
+        try startOver()
+        for r in readings { try await write(main(r.used, reset: r.reset, seconds: width), at: r.at) }
+        try await forgetWidths()
+        try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(59 * day), events: [
+            .init(eventType: .windowWidthChanged, windowType: nil, oldValue: String(width),
+                  newValue: width == 18_000 ? "604800" : "18000", utilizationPct: nil)], account: codexKey)
+    }
+
+    /// A few polls before first use, whatever lies between them: only the window that started
+    /// counts. Beside even gaps: polls seconds apart that name one reset, and one reset more than a
+    /// minute off.
+    func testAFewIdlePollsBeforeFirstUseAddNoWindow() async throws {
+        // Each poll's second, and how far its reset is from a full window ahead.
+        var runs: [[(TimeInterval, TimeInterval)]] = [[(0, 0), (120, 0), (121, -1), (122, -2), (123, -3)],
+                                                      [(0, 0), (120, -70), (240, 0)],
+                                                      [(0, 0), (30, 0)]]
+        for gap in [118.0, 122] {
+            for polls in 2...4 { runs.append((0..<polls).map { (Double($0) * gap, 0) }) }
+        }
+        for (width, limit) in [(604_800, Facts.Limit.accountWeekly), (18_000, .fiveHour), (30 * 86_400, .monthWindow)] {
+            for run in runs {
+                let wake = 25 * day, wide = TimeInterval(width)
+                let used = wake + run[run.count - 1].0 + 94, reset = used + wide
+                var readings: [Idle] = []
+                for (second, off) in run { readings.append((wake + second, 0, wake + second + wide + off)) }
+                readings += [(used + 2, 5, reset), (used + 122, 6, reset)]
+                try await widthless(readings, width: width)
+                for days in [40.0, 365] {
+                    let found = try await facts(days: days)
+                    let note = "\(width), \(run), \(days) days"
+                    XCTAssertEqual(windows(found, limit).map(\.actualEnd), [date(reset)], note)
+                    XCTAssertEqual(found.windows.map(\.peak), [6], note)
+                }
+            }
+        }
+    }
+
+    /// Idle polls four weeks ahead, one of them eight seconds from the reset of a week that later
+    /// reaches 100 %.
+    func testIdlePollsNeverEraseALaterWeek() async throws {
+        let reset = 45 * day, hit = reset - 2 * day
+        for gap in [118.0, 122] {
+            for polls in [2, 3] {
+                let first = reset - 8 - 28 * day - gap
+                var readings: [Idle] = []
+                for n in 0..<polls {
+                    let at = first + Double(n) * gap
+                    readings.append((at, 0, at + 28 * day))
+                }
+                readings += [(hit - day, 60, reset), (hit, 100, reset)]
+                try await widthless(readings, width: 604_800)
+                for days in [30.0, 365] {
+                    let found = try await facts(days: days)
+                    XCTAssertEqual(windows(found, .accountWeekly).map(\.firstHitAt), [date(hit)], "\(gap), \(polls)")
+                    XCTAssertEqual(found.windows.map(\.actualEnd), [date(reset)])
+                    XCTAssertEqual(found.coverage.ownReadingsFrom, date(hit - day))
+                }
+            }
+        }
+    }
+
+    /// A week nobody used, replaced early by another: the reset jumps, and does not move with the poll.
+    func testAnUnusedWeekReplacedEarlyIsStillAWeek() async throws {
+        try await widthless([(40 * day, 0, 42 * day), (41 * day, 0, 48 * day)], width: 604_800)
+        let found = try await facts(days: 30)
+        XCTAssertEqual(windows(found, .accountWeekly).map(\.actualEnd), [date(41 * day), date(48 * day)])
+    }
+
+    /// The control: zeros with one fixed reset are a window nobody used, whatever the gap.
+    func testZerosWithOneResetAreStillAWindow() async throws {
+        for (width, limit) in [(604_800, Facts.Limit.accountWeekly), (18_000, .fiveHour), (30 * 86_400, .monthWindow)] {
+            for gap in [30.0, 60, 118, 122] {
+                let reset = 45 * day
+                var readings: [Idle] = []
+                for n in 0..<4 { readings.append((reset - 1000 + Double(n) * gap, 0, reset + Double(n % 2))) }
+                try await widthless(readings, width: width)
+                for days in [30.0, 365] {
+                    let found = try await facts(days: days)
+                    XCTAssertEqual(windows(found, limit).map(\.actualEnd), [date(reset + 1)], "\(width), \(gap)")
+                    XCTAssertEqual(found.windows.map(\.peak), [0])
+                    XCTAssertEqual(found.windows.map(\.lastReadAt), [date(reset - 1000 + 3 * gap)])
+                }
+            }
+        }
+    }
+
     /// Four weeks wide and started: its last seven days would fit a week, and are still not one.
     func testAWidthTheResetsReadingsContradictIsNotUsed() async throws {
         let reset = 45 * day

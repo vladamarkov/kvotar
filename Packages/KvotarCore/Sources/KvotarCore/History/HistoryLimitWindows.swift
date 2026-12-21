@@ -229,26 +229,37 @@ extension HistoryLimitFacts {
         return (counted, refused)
     }
 
-    /// The main window's readings, as indices, taken before it started: 0 %, with a reset that
-    /// keeps its distance from the poll instead of coming nearer. The nearest reading more than two
-    /// minutes away on either side shows it. A started window's next one can have the same distance
-    /// too, but only once the first has reset.
+    /// The main window's readings, as indices, taken before it started: runs of 0 % whose reset
+    /// moves on with the polls instead of standing still. A step from one zero to the next, before
+    /// the first one's reset, moves where the reset keeps its distance from the poll and went on by
+    /// more than half the time between them, so the gap between polls does not matter. Both ends of
+    /// such a step belong to the run, and so does a zero that it leads past, or one read within a
+    /// minute of an end with the same reset, give or take a minute.
     private static func notStarted(_ all: [Reading]) -> Set<Int> {
         let dated = all.indices.filter { all[$0].slot == "primary" && all[$0].reset != nil }
-        func ahead(_ i: Int) -> Int { (all[i].reset ?? all[i].at) - all[i].at }
-        func rolls(_ i: Int, _ other: Int) -> Bool {
-            all[other].percent == 0 && abs(ahead(i) - ahead(other)) <= jitter
-                && abs(all[i].at - all[other].at) < ahead(i)
+        func reset(_ k: Int) -> Int { all[dated[k]].reset ?? 0 }
+        func at(_ k: Int) -> Int { all[dated[k]].at }
+        func isZero(_ k: Int) -> Bool { dated.indices.contains(k) && all[dated[k]].percent == 0 }
+        func moves(_ a: Int, _ b: Int) -> Bool {
+            let on = reset(b) - reset(a), time = at(b) - at(a)
+            return at(b) < reset(a) && abs(on - time) <= jitter && 2 * on > time
         }
-        var out = Set<Int>()
-        // `before`: how many lie more than two minutes before `i`; `after`: the first as far after it.
-        var before = 0, after = 0
-        for i in dated {
-            while all[i].at - all[dated[before]].at > 2 * jitter { before += 1 }
-            while after < dated.count, all[dated[after]].at - all[i].at <= 2 * jitter { after += 1 }
-            guard all[i].percent == 0 else { continue }
-            if before > 0 && rolls(i, dated[before - 1]) || after < dated.count && rolls(i, dated[after]) {
-                out.insert(i)
+        var ends = Set<Int>(), out = Set<Int>()
+        for k in dated.indices where isZero(k) && isZero(k + 1) {
+            if moves(k, k + 1) { ends.formUnion([k, k + 1]) }
+            if isZero(k + 2), moves(k, k + 2) {
+                ends.formUnion([k, k + 2])
+                out.insert(dated[k + 1])
+            }
+        }
+        for k in ends {
+            out.insert(dated[k])
+            for step in [-1, 1] {
+                var near = k + step
+                while isZero(near), abs(at(near) - at(k)) <= jitter {
+                    if abs(reset(near) - reset(k)) <= jitter { out.insert(dated[near]) }
+                    near += step
+                }
             }
         }
         return out
