@@ -490,7 +490,11 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         let signals = Task { for await signal in adapter.deltaSignals { await collector.add(signal) } }
         defer { events.cancel(); writes.cancel(); signals.cancel() }
         await adapter.startWatching()
-        let limit = #"{"type":"assistant","sessionId":"s1","timestamp":"2026-12-01T08:01:00.000Z","isApiErrorMessage":true,"message":{"id":"e1","content":[{"type":"text","text":"Claude AI usage limit reached|1751702400"}]}}"# + "\n"
+        // Recent, so the limit line is not history; 90 seconds before the read, so its own time
+        // is what is checked.
+        let limitAt = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 90).rounded(.down))
+        let limitTime = ISO8601DateFormatter().string(from: limitAt)
+        let limit = #"{"type":"assistant","sessionId":"s1","timestamp":"\#(limitTime)","isApiErrorMessage":true,"message":{"id":"e1","content":[{"type":"text","text":"Claude AI usage limit reached|1751702400"}]}}"# + "\n"
         try append(tokenLine("r2") + limit, to: file)
         await adapter.flush()
         let delivered = await waitFor {
@@ -507,6 +511,7 @@ final class ClaudeSessionOwnerTests: XCTestCase {
         XCTAssertEqual(writeOwners, [key(accountB)])
         let observations = await collector.signals.flatMap(\.quota429Observations)
         XCTAssertEqual(observations.map(\.accountKey), [key(accountB)])
+        XCTAssertEqual(observations.map(\.observedAt), [limitAt])
     }
 
     /// No raw account or organisation id reaches any table or the log (debug on), across the
