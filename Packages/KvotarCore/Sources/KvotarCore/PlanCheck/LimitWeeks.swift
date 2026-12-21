@@ -225,11 +225,25 @@ public struct LimitWeeks: Sendable, Equatable {
         /// A Codex window that finished before its scheduled reset.
         public var endedEarly: Bool {
             guard !isOpen, let scheduledEnd else { return false }
-            return end < scheduledEnd - StopReader.tolerance
+            return LimitWeeks.endedEarly(end, scheduled: scheduledEnd)
         }
         /// A week that ran its full scheduled length: the only kind "fits", room to spare and a
         /// cheaper plan may rest on.
         public var isFull: Bool { !endedEarly }
+    }
+
+    /// More than a minute before its scheduled reset: the one test for an early end, for these
+    /// weeks and for History's windows.
+    static func endedEarly(_ end: Int, scheduled: Int) -> Bool { end < scheduled - StopReader.tolerance }
+
+    /// One weekly window with its ends worked out (`windowSpans`), before any reader's own cut.
+    struct WindowSpan: Sendable, Equatable {
+        let start: Int
+        /// Where it ended, or its scheduled reset where nothing ended it before.
+        let end: Int
+        let scheduledEnd: Int
+        /// The points with its deadline, as indices: the readings that are its own by their reset.
+        let points: [Int]
     }
 
     /// The stretch between two Codex windows. Codex starts a window at the first use after the
@@ -739,23 +753,25 @@ public struct LimitWeeks: Sendable, Equatable {
         return out.sorted { ($0.at, $0.limit) < ($1.at, $1.limit) }
     }
 
-    /// Codex's weeks: one per weekly window, newest first, with its own start and end, the open
-    /// one still running. The popover's rules (docs/spec/usage-breakdown.md, "Weeks and their two
-    /// ends"): each of Kvotar's records is one window, with its own start and, where it was
+    /// A Codex weekly limit's windows with their two ends, oldest first: the one calculation for
+    /// the plan check's weeks (`codexWindows`) and History's (`HistoryLimitFacts`). It knows no
+    /// plan, no horizon and no number of weeks; each reader cuts for itself. The popover's rules
+    /// (docs/spec/usage-breakdown.md, "Weeks and their two ends"): each of Kvotar's records is one window, with its own start and, where it was
     /// replaced, its observed end; OpenAI's saved report, an older reading's reset or a reading of
     /// the runs joins the window whose resets it lies within 60 s of, the whole span staying within
     /// 120 s, and otherwise starts one of its own. A window without an observed end ends at its
     /// scheduled reset, or earlier where it was seen to end: a report's end, a reading that shows no
-    /// window running, the next window's start. No window known: no week; readings with no window
-    /// dates fall in no week. Only windows that start at or after `horizon` are read: the reader
-    /// reads the runs from there, so an older window would be shown without part of its readings.
-    static func codexWindows(sources: [WindowSource], weekly: Series?, runs: [ReadingRun],
-                             now: Int, horizon: Int? = nil) -> [Week] {
+    /// window running, the next window's start.
+    ///
+    /// `points`: every reading of `limit` as read, the withdrawn ones included.
+    static func windowSpans(sources: [WindowSource], points: [Point], limit: PlanCheckLimit?,
+                            now: Int) -> [WindowSpan] {
         let tolerance = StopReader.tolerance
         let width = PlanCheckRules.weekSeconds
         struct Found {
             var start: Int?; var earliest: Int; var scheduled: Int; var end: Int?; var observed: Int?
             var width: Int; var lastSeen: Int?; let recorded: Bool
+            var points: [Int] = []
         }
         var found = sources.filter(\.recorded).map {
             Found(start: $0.start, earliest: min($0.earliest ?? $0.scheduledEnd, $0.scheduledEnd),
@@ -784,12 +800,11 @@ public struct LimitWeeks: Sendable, Equatable {
                                    width: source.width ?? width, lastSeen: nil, recorded: false))
             }
         }
-        // Every reading as read: a withdrawn one still says no window was running then.
-        let points = weekly?.observed ?? []
         // The latest dated reading of each window found.
         var latestIn: [Int: Int] = [:]
-        for p in points {
-            guard let reset = p.reset, p.at < reset else { continue }
+        eachIndex(points.count) { k in
+            let p = points[k]
+            guard let reset = p.reset, p.at < reset else { return }
             let i: Int
             if let joined = joining(reset) {
                 i = joined
@@ -798,25 +813,26 @@ public struct LimitWeeks: Sendable, Equatable {
             } else {
                 i = found.count
                 found.append(Found(start: nil, earliest: reset, scheduled: reset, end: nil, observed: nil,
-                                   width: weekly?.id.seconds ?? width, lastSeen: p.at, recorded: false))
+                                   width: limit?.seconds ?? width, lastSeen: p.at, recorded: false))
             }
+            found[i].points.append(k)
             latestIn[i] = max(latestIn[i] ?? p.at, p.at)
         }
         // Readings of the weekly limit that show no window running: Codex's not-started weekly,
         // and a withdrawn window. A withdrawal ends its window only once a dated reading of
         // another window follows it; until then the window may come back.
-        let gone = weekly.map { withdrawn(points, limit: $0.id) } ?? []
+        let gone = limit.map { withdrawn(points, limit: $0) } ?? []
         var idle: [Int] = []
         var withdrawals: [Int] = []
         eachIndex(points.count) { k in
             guard points[k].reset == nil, points[k].percent != nil else { return }
             if gone.contains(k) { withdrawals.append(points[k].at) } else { idle.append(points[k].at) }
         }
-        var windows: [(start: Int, end: Int, scheduled: Int, observed: Bool)] = found.indices.compactMap { i in
+        var windows: [(start: Int, end: Int, scheduled: Int, observed: Bool, points: [Int])] = found.indices.compactMap { i in
             let f = found[i]
             let start = f.start ?? f.scheduled - f.width
             guard start <= now else { return nil }
-            if let observed = f.observed { return (start, min(f.scheduled, observed), f.scheduled, true) }
+            if let observed = f.observed { return (start, min(f.scheduled, observed), f.scheduled, true, f.points) }
             var end = min(f.scheduled, f.end ?? f.scheduled)
             if let seen = f.lastSeen {
                 let replaced = latestIn.filter { $0.key != i }.values.max() ?? Int.min
@@ -825,15 +841,28 @@ public struct LimitWeeks: Sendable, Equatable {
                     + withdrawals.filter { $0 > seen && $0 < end && $0 < replaced }
                 if let first = ends.min() { end = first }
             }
-            return (start, end, f.scheduled, false)
+            return (start, end, f.scheduled, false, f.points)
         }.sorted { $0.start < $1.start }
         // A window ends where the next one starts, at the latest; an observed end stays where the
         // popover has it.
         for i in windows.indices.dropLast() where !windows[i].observed && windows[i + 1].start < windows[i].end {
             windows[i].end = max(windows[i].start, windows[i + 1].start)
         }
-        windows.removeAll { w in w.end <= w.start || horizon.map { w.start < $0 } == true }
+        return windows.filter { $0.end > $0.start }.map {
+            WindowSpan(start: $0.start, end: $0.end, scheduledEnd: $0.scheduled, points: $0.points)
+        }
+    }
 
+    /// Codex's weeks: one per weekly window (`windowSpans`), newest first, with its own start and
+    /// end, the open one still running. No window known: no week; readings with no window dates
+    /// fall in no week. Only windows that start at or after `horizon` are read: the reader reads
+    /// the runs from there, so an older window would be shown without part of its readings.
+    static func codexWindows(sources: [WindowSource], weekly: Series?, runs: [ReadingRun],
+                             now: Int, horizon: Int? = nil) -> [Week] {
+        let tolerance = StopReader.tolerance
+        // Every reading as read: a withdrawn one still says no window was running then.
+        let windows = windowSpans(sources: sources, points: weekly?.observed ?? [], limit: weekly?.id, now: now)
+            .filter { w in horizon.map { w.start < $0 } != true }
         let spans = runs.map { ($0.firstAt, $0.lastAt) }.sorted { $0.0 < $1.0 }
         var weeks: [Week] = []
         for (i, w) in windows.enumerated() {
@@ -847,8 +876,8 @@ public struct LimitWeeks: Sendable, Equatable {
             // The window before was seen to end after this one began: what was read up to its end
             // was read in it.
             let readsFrom = i > 0 ? max(w.start, windows[i - 1].end) : w.start
-            weeks.append(Week(start: w.start, end: open ? w.scheduled : w.end, isOpen: open,
-                              scheduledEnd: w.scheduled, gapBefore: gap, readsFrom: readsFrom))
+            weeks.append(Week(start: w.start, end: open ? w.scheduledEnd : w.end, isOpen: open,
+                              scheduledEnd: w.scheduledEnd, gapBefore: gap, readsFrom: readsFrom))
         }
         // Only the newest can still be running; twelve finished ones before it are enough.
         return Array(weeks.reversed().enumerated().filter { k, week in k == 0 || !week.isOpen }
