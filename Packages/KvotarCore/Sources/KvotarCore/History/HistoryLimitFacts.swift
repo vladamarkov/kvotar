@@ -237,7 +237,8 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         case stops
         /// The limit readings: no window but the calendar month's, and no reading date.
         case readings
-        /// Codex's recorded week ends: no week of any limit, as one may have ended before its reset.
+        /// Codex's recorded week ends: no week of any limit, as one may have ended before its reset,
+        /// and no weekly reading date.
         case weekEnds
         /// The dated changes and the plan names.
         case changes

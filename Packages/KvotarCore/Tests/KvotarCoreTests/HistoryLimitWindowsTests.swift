@@ -218,6 +218,182 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         }
     }
 
+    /// The switch poll itself came without its width: it is of the new width, from the change row
+    /// on, and never the old week's hit.
+    func testAWidthIsNeverBorrowedAcrossAWidthChange() async throws {
+        let reset = 57 * day, switched = reset - 3 * hour
+        let bare = QuotaSnapshot(tool: .codex, primaryUsedPct: 100, primaryResetsAt: date(reset),
+                                 primaryWindowSeconds: nil, secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                 rateLimitReached: true, accountKey: codexKey)
+        for (old, new, week, five) in [(604_800, 18_000, [5.0], [100.0]), (nil, nil, [100], []),
+                                       (604_800, 86_400, [5], []), (18_000, 86_400, [5], [])] as [(Int?, Int?, [Double], [Double])] {
+            try startOver()
+            try await weekly(5, reset: reset, from: switched - hour, to: switched - 2 * minute, inPrimary: true)
+            try await write(bare, at: switched)
+            if let old, let new {
+                try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(switched), events: [
+                    .init(eventType: .windowWidthChanged, windowType: "five_hour", oldValue: String(old),
+                          newValue: String(new), utilizationPct: nil)], account: codexKey)
+            }
+            let found = try await facts(days: 7)
+            XCTAssertEqual(windows(found, .accountWeekly).map(\.peak), week, "\(old ?? 0) to \(new ?? 0)")
+            XCTAssertEqual(windows(found, .fiveHour).map(\.peak), five, "\(old ?? 0) to \(new ?? 0)")
+        }
+    }
+
+    /// Between two changes that disagree about it, a reading's width is not known, whatever its
+    /// reset was read with.
+    func testAWidthTheChangesDisagreeOnStaysUnknown() async throws {
+        let reset = 57 * day
+        try await weekly(100, reset: reset, from: 55 * day, to: 55 * day, inPrimary: true)
+        try await sql("""
+            UPDATE quota_series SET primary_window_seconds = NULL;
+            DELETE FROM weekly_window_polls; DELETE FROM weekly_windows
+            """)
+        try await weekly(20, reset: reset, from: 55 * day + hour, to: 55 * day + hour, inPrimary: true)
+        for (at, old, new) in [(50 * day, "18000", "604800"), (56 * day, "18000", "604800")] {
+            try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(at), events: [
+                .init(eventType: .windowWidthChanged, windowType: nil, oldValue: old, newValue: new,
+                      utilizationPct: nil)], account: codexKey)
+        }
+        let found = try await facts(days: 7)
+        XCTAssertEqual(windows(found, .accountWeekly).map(\.peak), [20])
+        XCTAssertNil(found.fiveHour)
+    }
+
+    // MARK: Change rows as the app writes them
+
+    /// Writes each reading and the change rows the detector and the state engine find in it.
+    private func pollAsTheApp(_ readings: [(TimeInterval, QuotaSnapshot)]) async throws {
+        let engine = StateEngine(store: store)
+        var previous: QuotaSnapshot?
+        for (at, snapshot) in readings {
+            try await store.writePoll(snapshot: snapshot, now: date(at))
+            let moments = DiscontinuityDetector.detect(previous: previous, current: snapshot, now: date(at))
+            if !moments.isEmpty {
+                try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(at), events: moments,
+                                                         account: codexKey)
+            }
+            _ = await engine.evaluate(StateInputs(
+                tool: .codex, snapshot: snapshot, health: .healthy,
+                forecast: Forecast(tool: .codex, tier: .unknown, runwayMinutes: nil, burnRatePerMin: nil,
+                                   isEstimate: false, pollCount: 1),
+                trigger: .poll, now: date(at)))
+            previous = snapshot
+        }
+    }
+
+    private func main(_ percent: Double, reset: TimeInterval?, seconds: Int) -> QuotaSnapshot {
+        QuotaSnapshot(tool: .codex, primaryUsedPct: percent, primaryResetsAt: reset.map(date),
+                      primaryWindowSeconds: seconds, secondaryUsedPct: nil, secondaryResetsAt: nil,
+                      rateLimitReached: percent >= 100, accountKey: codexKey)
+    }
+
+    private func labels() async throws -> [String] {
+        try await store.withPool { pool in
+            try pool.read { try String.fetchAll($0, sql: """
+                SELECT event_type || ' ' || IFNULL(window_type, '-') FROM discontinuity_events
+                WHERE event_type IN ('early_reset', 'window_demolished') ORDER BY observed_at
+                """) }
+        }
+    }
+
+    /// Codex takes the main window away while it runs. The row is named after the reading that
+    /// came instead, so a month's can say `five_hour` and a 5-hour window's `monthly`. It ends the
+    /// window that was read last before it, once another window is read.
+    func testAWithdrawalEndsTheWindowReadBeforeItWhateverItsRowIsCalled() async throws {
+        let at = 50 * day, month = 30 * 86_400, five = 18_000
+        for (width, reset, incoming, label) in [(month, 58 * day, month, "monthly"), (month, 58 * day, five, "five_hour"),
+                                                (five, at + 2 * hour, five, "five_hour"), (five, at + 2 * hour, month, "monthly")] {
+            let limit: Facts.Limit = width == month ? .monthWindow : .fiveHour
+            for replaced in [false, true] {
+                try startOver()
+                var readings = [(at - 4 * minute, main(40, reset: reset, seconds: width)),
+                                (at - 2 * minute, main(41, reset: reset, seconds: width)),
+                                (at, main(0, reset: nil, seconds: incoming))]
+                if replaced { readings.append((at + 2 * minute, main(3, reset: 70 * day, seconds: month))) }
+                try await pollAsTheApp(readings)
+                let written = try await labels()
+                XCTAssertEqual(written, ["window_demolished \(label)"])
+                let note = "\(width) then \(incoming), replaced \(replaced)"
+                let found = try await facts(days: 30)
+                XCTAssertEqual(windows(found, limit).map(\.actualEnd), [date(replaced ? at : reset)], note)
+                XCTAssertEqual(found.windows.count, 1, note)
+                XCTAssertEqual(found.windows.first?.completeness, replaced ? .seen : .partlySeen, note)
+            }
+        }
+    }
+
+    /// An early reset is named after the window it ended, and ends no other limit's window: here a
+    /// month that has the same reset, and one that has another.
+    func testAnEarlyResetEndsOnlyTheWindowItNames() async throws {
+        let at = 50 * day, month = 30 * 86_400, five = 18_000, reset = at + 3 * hour
+        for monthEnd in [reset, reset + day] {
+            try startOver()
+            try await pollAsTheApp([(at - 60 * minute, main(60, reset: monthEnd, seconds: month)),
+                                    (at - 4 * minute, main(40, reset: reset, seconds: five)),
+                                    (at, main(2, reset: at + 5 * hour, seconds: five))])
+            let written = try await labels()
+            // The later month's end moving back to the 5-hour window's is no early reset.
+            XCTAssertEqual(written, ["early_reset five_hour"])
+            let found = try await facts(days: 30)
+            XCTAssertEqual(windows(found, .fiveHour).map(\.actualEnd), [date(at), date(at + 5 * hour)])
+            XCTAssertEqual(windows(found, .monthWindow).map(\.actualEnd), [date(monthEnd)])
+        }
+        // And a month's own.
+        try startOver()
+        try await pollAsTheApp([(at - 2 * minute, main(60, reset: 58 * day, seconds: month)),
+                                (at, main(1, reset: 79 * day, seconds: month))])
+        let written = try await labels()
+        XCTAssertEqual(written, ["early_reset monthly"])
+        let found = try await facts(days: 30)
+        XCTAssertEqual(windows(found, .monthWindow).map(\.actualEnd), [date(at)])
+    }
+
+    // MARK: A week whose reset drifts
+
+    /// One week read with resets 50 and 100 seconds apart, by the account and by a model. Neither
+    /// has ended an hour later, and the model's first 100 % is its first reading.
+    func testAModelTakesEveryResetItsAccountWeekWasReadWith() async throws {
+        let start = 50 * day, reset = start + week
+        func read(_ at: TimeInterval, _ deadline: TimeInterval, model: TimeInterval? = nil) async throws {
+            try await write(codex(weekly: L(20, deadline), models: [M(key: "model-a", used: 100, reset: model ?? deadline)],
+                                  at: at), at: at)
+        }
+        let drift = [(start + 30, reset), (start + 150, reset + 50), (start + 270, reset + 100)]
+        for (at, deadline) in drift { try await read(at, deadline) }
+        let open = try await facts(days: 30, at: start + hour)
+        XCTAssertEqual(open.windows, [], "both weeks are open")
+
+        try await read(start + 2 * day, reset + 100)
+        let after = try await facts(days: 30, at: reset + hour)
+        let model = windows(after, .model(key: "model-a", name: "model-a"))
+        XCTAssertEqual(model.map(\.actualEnd), [date(reset + 100)])
+        XCTAssertEqual(model.map(\.firstHitAt), [date(start + 30)])
+        XCTAssertEqual(model.map(\.start), windows(after, .accountWeekly).map(\.start))
+
+        // The account's week replaced a day early, the model read only on the first reset.
+        try startOver()
+        try await read(start + 30, reset)
+        for (at, deadline) in drift.dropFirst() {
+            try await write(codex(weekly: L(20, deadline), at: at), at: at)
+        }
+        let replaced = reset - day
+        for at in [replaced, replaced + 2 * minute] {
+            try await write(codex(weekly: L(1, replaced + week), at: at), at: at)
+        }
+        let early = try await facts(days: 30, at: replaced + hour)
+        XCTAssertEqual(windows(early, .accountWeekly).map(\.actualEnd), [date(replaced)])
+        XCTAssertEqual(windows(early, .model(key: "model-a", name: "model-a")).map(\.actualEnd), [date(replaced)])
+
+        // A model on a reset of its own keeps its own dates.
+        try startOver()
+        for (at, deadline) in drift { try await read(at, deadline, model: reset - 2 * day) }
+        let apart = try await facts(days: 30, at: reset + hour)
+        XCTAssertEqual(windows(apart, .model(key: "model-a", name: "model-a")).map(\.actualEnd), [date(reset - 2 * day)])
+        XCTAssertEqual(windows(apart, .accountWeekly).map(\.actualEnd), [date(reset + 100)])
+    }
+
     func testAnEndSixtySecondsShortIsNormalAndSixtyOneIsEarly() async throws {
         for (short, early) in [(60.0, false), (61.0, true)] {
             try startOver()
@@ -303,13 +479,13 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         for (reset, percent) in [(first, 100.0), (second, 30)] {
             try await poll(from: reset - 20 * minute, to: reset - 2 * minute) { t in
                 claude(five: L(5, reset + hour), weekly: L(20, reset),
-                       models: [M(key: "model-a", used: percent, reset: reset)], at: t)
+                       models: [M(key: "model-a", used: percent, reset: reset, name: "Model A")], at: t)
             }
         }
         try await sql("UPDATE model_limit_series SET limit_name = NULL WHERE polled_at > \(time(first))")
         let found = try await facts(.claude, days: 30)
         XCTAssertEqual(found.models.map(\.key), ["model-a"])
-        XCTAssertEqual(found.models.first?.name, "model-a")
+        XCTAssertEqual(found.models.first?.name, "Model A", "the kept name, not the key")
         XCTAssertEqual(found.models.first?.windows.seen, 2)
         XCTAssertEqual(found.models.first?.windows.reached.map(\.at), [date(first - 20 * minute)])
         XCTAssertEqual(found.models.first?.windows.highestOther, 30)
@@ -856,6 +1032,42 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
     }
 
     // MARK: Coverage
+
+    /// Full on Monday with no width sent, called weekly on Tuesday: Monday's hit is the week's, so
+    /// the record starts on Monday, also when that week is long before the range.
+    func testCoverageStartsNoLaterThanAHitItShows() async throws {
+        let monday = 10 * day, reset = 14 * day
+        try await write(QuotaSnapshot(tool: .codex, primaryUsedPct: 100, primaryResetsAt: date(reset),
+                                      primaryWindowSeconds: nil, secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                      rateLimitReached: true, accountKey: codexKey), at: monday)
+        try await weekly(100, reset: reset, from: monday + day, to: monday + day + hour, inPrimary: true)
+        try await weekly(5, reset: 57 * day, from: 55 * day, to: 55 * day + hour, inPrimary: true)
+        let near = try await facts(days: 7, at: 15 * day)
+        XCTAssertEqual(windows(near, .accountWeekly).map(\.firstHitAt), [date(monday)])
+        XCTAssertEqual(near.coverage.ownReadingsFrom, date(monday))
+        for days in [3.0, 7, 365] {
+            let found = try await facts(days: days)
+            XCTAssertEqual(found.coverage.ownReadingsFrom, date(monday), "\(days) days")
+        }
+    }
+
+    /// A first reading at the very second of its reset is in no week, whatever table or slot holds
+    /// it, so the record starts with the next one, a month later.
+    func testAReadingNoWeekTookStartsNoCoverage() async throws {
+        let at = 10 * day, first = 40 * day
+        for (inPrimary, five) in [(true, false), (false, true), (false, false)] {
+            try startOver()
+            try await weekly(30, reset: at, from: at, to: at, inPrimary: inPrimary, five: five)
+            try await weekly(30, reset: 45 * day, from: first, to: first + hour, inPrimary: inPrimary, five: five)
+            let found = try await facts(days: 7)
+            XCTAssertEqual(found.coverage.ownReadingsFrom, date(first))
+        }
+        try await importing([imported(30, at: day, reset: day), imported(30, at: 2 * day, reset: 3 * day)],
+                            start: clock)
+        let earlier = try await facts(days: 7)
+        XCTAssertEqual(earlier.coverage.earlierReadingsFrom, date(2 * day))
+        XCTAssertEqual(earlier.coverage.ownReadingsFrom, date(first))
+    }
 
     func testCoverageIsTheFirstReadingThatCounts() async throws {
         // The first reading holds the 5-hour limit alone; the weekly starts a day later.

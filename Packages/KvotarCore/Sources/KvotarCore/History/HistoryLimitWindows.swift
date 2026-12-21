@@ -102,6 +102,8 @@ extension HistoryLimitFacts {
         let end: Int
         /// Oldest first.
         let readings: [Reading]
+        /// A Codex week: every reset read with it.
+        var deadlines: LimitWeeks.Deadlines?
     }
 
     private static func spans(tool: Tool, readings: Evidence.Readings, sources: [LimitWeeks.WindowSource]?,
@@ -109,7 +111,7 @@ extension HistoryLimitFacts {
         // The main window's readings, each with its own width. Two widths are two limits, also on
         // one reset: each is folded alone, with the changes that name it. The other slot's weekly
         // readings are the weekly limit's.
-        let account = withWidths(readings.account, tool: tool, events: readings.events, clock: clock)
+        let account = withWidths(readings.account, tool: tool, events: readings.events)
         let main = account.filter { $0.slot == "primary" || !$0.isWeekly }
         let fiveHours = QuotaWindowOutcomes.primaryContractSeconds
         var out: [Span] = []
@@ -122,24 +124,8 @@ extension HistoryLimitFacts {
             }
         }
 
-        var accountWeeks: [Span] = []
-        if tool == .codex {
-            // Every reading as read, those with no reset among them: they can end a window. An
-            // earlier reading gives its window's dates alone, as in the plan check, so one with no
-            // reset is left out.
-            if let sources {
-                let weekly = account.filter { $0.isWeekly && !($0.isEarlier && $0.reset == nil) }
-                accountWeeks = codexWeeks(weekly, limit: .accountWeekly, identity: .accountWeekly,
-                                          sources: sources, clock: clock)
-                out += accountWeeks
-            }
-        } else {
-            let weekly = account.filter { $0.slot == "secondary" && $0.isWeekly }
-            out += fold(tool: tool, weekly, events: readings.events.filter { $0.windowType == "weekly" },
-                        contract: QuotaWindowOutcomes.weeklyContractSeconds, clock: clock)
-                .map { span($0, $1, limit: .accountWeekly, width: QuotaWindowOutcomes.weeklyContractSeconds,
-                            tool: tool, among: weekly) }
-        }
+        let accountWeeks = weeks(tool: tool, account, events: readings.events, sources: sources, clock: clock)
+        out += accountWeeks
 
         // Each model's weekly limit on its own readings alone, Kvotar's and the earlier ones.
         for (key, own) in Dictionary(grouping: readings.models.filter(\.isWeekly), by: { $0.model ?? "" }) {
@@ -150,12 +136,12 @@ extension HistoryLimitFacts {
                 // no recorded ends read, those dates are not known.
                 guard sources != nil else { continue }
                 let shared = accountWeeks.filter { week in
-                    let deadlines = LimitWeeks.Deadlines(earliest: week.scheduled, latest: week.scheduled)
-                    return own.contains { $0.reset.map(deadlines.admits) ?? false }
+                    own.contains { r in r.reset.map { week.deadlines?.admits($0) ?? false } ?? false }
                 }.map { week in
                     LimitWeeks.WindowSource(start: week.start, scheduledEnd: week.scheduled,
                                             end: week.end < week.scheduled ? week.end : nil,
-                                            width: QuotaWindowOutcomes.weeklyContractSeconds, recorded: true)
+                                            width: QuotaWindowOutcomes.weeklyContractSeconds, recorded: true,
+                                            earliest: week.deadlines?.earliest)
                 }
                 let identity = PlanCheckLimit(slot: "secondary", model: key,
                                               seconds: QuotaWindowOutcomes.weeklyContractSeconds)
@@ -172,11 +158,45 @@ extension HistoryLimitFacts {
         return out
     }
 
-    /// The account's readings with every width of the main window that is known. A Codex reading stored before
-    /// widths were takes the one the recorded width changes prove; failing that, the one its reset
-    /// was later read with, where that is a single width and none changed among those readings.
-    private static func withWidths(_ all: [Reading], tool: Tool, events: [SQLiteStore.DiscontinuityRow],
-                                   clock: Int) -> [Reading] {
+    /// The account's weekly limit's windows. `account`: its readings, widths known (`withWidths`).
+    /// None on Codex where the recorded week ends were not read.
+    private static func weeks(tool: Tool, _ account: [Reading], events: [SQLiteStore.DiscontinuityRow],
+                              sources: [LimitWeeks.WindowSource]?, clock: Int) -> [Span] {
+        let week = QuotaWindowOutcomes.weeklyContractSeconds
+        if tool == .codex {
+            guard let sources else { return [] }
+            // Every reading as read, those with no reset among them: they can end a window. An
+            // earlier reading gives its window's dates alone, as in the plan check, so one with no
+            // reset is left out.
+            return codexWeeks(account.filter { $0.isWeekly && !($0.isEarlier && $0.reset == nil) },
+                              limit: .accountWeekly, identity: .accountWeekly, sources: sources, clock: clock)
+        }
+        let weekly = account.filter { $0.slot == "secondary" && $0.isWeekly }
+        return fold(tool: tool, weekly, events: events.filter { $0.windowType == "weekly" }, contract: week,
+                    clock: clock)
+            .map { span($0, $1, limit: .accountWeekly, width: week, tool: tool, among: weekly) }
+    }
+
+    /// The first of Kvotar's own readings and the first earlier one that the account's weekly
+    /// limit counts: those its windows took, an open one's too, and the Claude app's, which name
+    /// no reset. Where the coverage dates come from, so no date starts after a hit shown from
+    /// `readings`, or on a reading no window took.
+    static func firstWeekly(tool: Tool, readings: Evidence.Readings,
+                            sources: [LimitWeeks.WindowSource]?, clock: Int) -> (own: Int?, earlier: Int?) {
+        let account = withWidths(readings.account, tool: tool, events: readings.events)
+        let taken = weeks(tool: tool, account, events: readings.events, sources: sources, clock: clock)
+            .flatMap(\.readings)
+        let undated = tool == .claude ? account.filter { $0.isEarlier && $0.isWeekly && $0.reset == nil } : []
+        return (taken.lazy.filter { !$0.isEarlier }.map(\.at).min(),
+                (taken + undated).lazy.filter(\.isEarlier).map(\.at).min())
+    }
+
+    /// The account's readings with every width of the main window that is known. A Codex reading
+    /// stored with none takes the width the recorded changes give its moment: the new one from the
+    /// change on, the old one before it. With none recorded there, it takes the one width its reset
+    /// was read with between the same two changes. Where these disagree the width stays unknown.
+    private static func withWidths(_ all: [Reading], tool: Tool,
+                                   events: [SQLiteStore.DiscontinuityRow]) -> [Reading] {
         guard tool == .codex else {
             return all.map {
                 guard $0.slot == "primary", $0.seconds == nil else { return $0 }
@@ -185,50 +205,60 @@ extension HistoryLimitFacts {
                 return own
             }
         }
-        let bare = all.filter { $0.slot == "primary" && $0.seconds == nil && $0.reset != nil }
-        guard !bare.isEmpty else { return all }
+        guard all.contains(where: { $0.slot == "primary" && $0.seconds == nil && $0.reset != nil }) else {
+            return all
+        }
         let changes = events.filter {
             $0.eventType == DiscontinuityObservation.EventType.windowWidthChanged.rawValue
+        }.sorted { $0.at < $1.at }
+        /// How many changes had been recorded by `t`: no width is taken across one.
+        func stretch(_ t: Int) -> Int { changes.partitioned { Int($0.at.timeIntervalSince1970) <= t } }
+
+        struct Key: Hashable { let stretch: Int; let reset: Int }
+        var read: [Key: Set<Int>] = [:]
+        for r in all where r.slot == "primary" {
+            guard let reset = r.reset, let seconds = r.seconds else { continue }
+            read[Key(stretch: stretch(r.at), reset: reset), default: []].insert(seconds)
         }
-        var known: [Int: Set<Int>] = [:]
-        for r in all where r.slot == "primary" { if let reset = r.reset, let seconds = r.seconds { known[reset, default: []].insert(seconds) } }
-        var widths: [Int: Int] = [:]
-        for (outcome, own) in fold(tool: tool, bare, events: changes, contract: nil, clock: clock) {
-            let changed = changes.contains { $0.at > outcome.firstObservedAt && $0.at < outcome.lastObservedAt }
-            let deadlines = Set(own.compactMap(\.reset))
-            let near = Set(known.filter { reset, _ in
-                deadlines.contains { abs($0 - reset) <= Int(QuotaWindowOutcomes.anchorJitterTolerance) }
-            }.flatMap(\.value))
-            guard let width = outcome.windowSeconds ?? (near.count == 1 && !changed ? near.first : nil)
-            else { continue }
-            for r in own { widths[r.at] = width }
+        var known: [Key: Int?] = [:]
+        func width(_ key: Key) -> Int? {
+            if let width = known[key] { return width }
+            var said = Set<Int?>()
+            if key.stretch > 0 { said.insert(changes[key.stretch - 1].newValue.flatMap(Int.init)) }
+            if key.stretch < changes.count { said.insert(changes[key.stretch].oldValue.flatMap(Int.init)) }
+            let jitter = Int(QuotaWindowOutcomes.anchorJitterTolerance)
+            for reset in key.reset - jitter ... key.reset + jitter {
+                for seconds in read[Key(stretch: key.stretch, reset: reset)] ?? [] { said.insert(seconds) }
+            }
+            let width = said.count == 1 ? said.first ?? nil : nil
+            known[key] = .some(width)
+            return width
         }
         return all.map {
-            guard $0.slot == "primary", $0.seconds == nil, $0.reset != nil else { return $0 }
+            guard $0.slot == "primary", $0.seconds == nil, let reset = $0.reset else { return $0 }
             var own = $0
-            own.seconds = widths[own.at]
+            own.seconds = width(Key(stretch: stretch($0.at), reset: reset))
             return own
         }
     }
 
-    /// The change rows of the main limit of one width. A removal names the width; the others name
-    /// the limit and the reset. Rows from before the name followed the width call every main
-    /// window `five_hour`: such a row is another width's where no 5-hour window had its reset.
+    /// The change rows of the main limit of one width. A removal and an early reset name the ended
+    /// window's own width. A withdrawal is named after the snapshot that came in its place, which
+    /// can be of another width: it is of the main window read last before it, whose reset it holds.
     private static func events(_ all: [SQLiteStore.DiscontinuityRow], of width: Int,
                                main: [Reading]) -> [SQLiteStore.DiscontinuityRow] {
-        let fiveHours = QuotaWindowOutcomes.primaryContractSeconds
+        typealias Kind = DiscontinuityObservation.EventType
         let name = DiscontinuityObservation.windowTypeName(seconds: width)
+        let dated = main.filter { $0.slot == "primary" && $0.reset != nil }
         return all.filter { row in
-            if row.eventType == DiscontinuityObservation.EventType.windowRemoved.rawValue {
+            switch row.eventType {
+            case Kind.windowRemoved.rawValue:
                 return row.oldValue.flatMap(Int.init) == width
-            }
-            if row.windowType == name { return true }
-            guard row.windowType == DiscontinuityObservation.windowTypeName(seconds: fiveHours),
-                  let reset = row.oldValue.flatMap(Int.init) else { return false }
-            return !main.contains {
-                $0.seconds == fiveHours && $0.reset.map {
-                    abs($0 - reset) <= Int(QuotaWindowOutcomes.anchorJitterTolerance)
-                } ?? false
+            case Kind.windowDemolished.rawValue:
+                let next = dated.partitioned { $0.at < Int(row.at.timeIntervalSince1970) }
+                return next > 0 && dated[next - 1].seconds == width
+            default:
+                return row.windowType == name
             }
         }
     }
@@ -288,7 +318,8 @@ extension HistoryLimitFacts {
             .map { w in
                 Span(limit: limit, start: w.start, scheduled: w.scheduledEnd, end: w.end,
                      readings: Set(w.points.map { kept[$0].1 }).sorted { $0.lowerBound < $1.lowerBound }
-                         .flatMap { all[$0] }.filter { $0.at < w.end })
+                         .flatMap { all[$0] }.filter { $0.at < w.end },
+                     deadlines: w.deadlines)
             }
     }
 

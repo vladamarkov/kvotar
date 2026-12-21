@@ -33,7 +33,8 @@ extension SQLiteStore {
             /// What ended a window or changed its width, over the account's whole record: a width
             /// that changed long before the range still says how wide a window in it was.
             var events: [DiscontinuityRow] = []
-            /// The first reading of each kind the weekly limit can be read from, unix seconds.
+            /// The first reading of each kind that a window of the account's weekly limit took
+            /// (`HistoryLimitFacts.firstWeekly`), whatever `since` was; unix seconds.
             var ownWeeklyFrom: Int?
             var earlierWeeklyFrom: Int?
         }
@@ -96,12 +97,13 @@ extension SQLiteStore {
                         try Self.stopRecordRuns(db, tool: tool, account: $0.rawValue, start: since)
                     } ?? []
                 }
-                evidence.readings = part(.readings) {
-                    try Self.historyReadings(db, tool: tool, owner: owner, since: since, clock: clock)
-                }
                 evidence.windowSources = part(.windowSources) {
                     guard tool == .codex, let live = owner.live else { return [] }
                     return try Self.codexWindowSources(db, account: live, before: clock)
+                }
+                evidence.readings = part(.readings) {
+                    try Self.historyReadings(db, tool: tool, owner: owner, since: since, clock: clock,
+                                             sources: evidence.windowSources)
                 }
                 evidence.changes = part(.changes) {
                     try Self.historyChanges(db, tool: tool, owner: owner, since: changesSince,
@@ -114,62 +116,23 @@ extension SQLiteStore {
 
     // MARK: - Readings
 
-    private static func historyReadings(_ db: Database, tool: Tool, owner: HistoryOwner, since: Int,
-                                        clock: Int) throws -> HistoryEvidence.Readings {
+    private static func historyReadings(_ db: Database, tool: Tool, owner: HistoryOwner, since: Int, clock: Int,
+                                        sources: [LimitWeeks.WindowSource]?) throws -> HistoryEvidence.Readings {
         typealias Reading = HistoryEvidence.Reading
         let filter = owner.filter
-        let range: [DatabaseValueConvertible?] = [tool.rawValue, since, clock]
         var out = HistoryEvidence.Readings()
-
-        // Read by position: a year holds a great many rows.
-        var held = Set<Int>()
-        let own = try Row.fetchCursor(db, sql: """
-            SELECT polled_at, primary_used_pct, primary_resets_at, primary_window_seconds,
-                   secondary_used_pct, secondary_resets_at, secondary_window_seconds
-            FROM quota_series
-            WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter.sql)
-            ORDER BY polled_at
-            """, arguments: StatementArguments(range + filter.arguments))
-        while let row = try own.next() {
-            let at: Int = row[0]
-            held.insert(at)
-            if let percent: Double = row[1] {
-                out.account.append(Reading(at: at, percent: percent, reset: row[2], seconds: row[3],
-                                           slot: "primary"))
-            }
-            if let percent: Double = row[4] {
-                out.account.append(Reading(at: at, percent: percent, reset: row[5], seconds: row[6],
-                                           slot: "secondary"))
-            }
-        }
-        // The weekly readings of polls that left no `quota_series` row, both slots; at a second
-        // both tables hold, the `quota_series` row is kept. This table always names an account.
-        if let live = owner.live {
-            let weekly = try Row.fetchCursor(db, sql: """
-                SELECT polled_at, slot, used_pct, resets_at, window_seconds
-                FROM weekly_series
-                WHERE tool = ? AND account_key = ? AND polled_at >= ? AND polled_at < ?
-                  AND used_pct IS NOT NULL
-                ORDER BY polled_at
-                """, arguments: [tool.rawValue, live.rawValue, since, clock])
-            while let row = try weekly.next() {
-                let at: Int = row[0]
-                guard !held.contains(at) else { continue }
-                out.account.append(Reading(at: at, percent: row[2], reset: row[3], seconds: row[4],
-                                           slot: row[1]))
-            }
-        }
         let models = try Row.fetchCursor(db, sql: """
             SELECT polled_at, limit_key, limit_name, window_slot, used_pct, resets_at, window_seconds
             FROM model_limit_series
             WHERE tool = ? AND polled_at >= ? AND polled_at < ? AND used_pct IS NOT NULL \(filter.sql)
             ORDER BY polled_at
-            """, arguments: StatementArguments(range + filter.arguments))
+            """, arguments: StatementArguments([tool.rawValue, since, clock] + filter.arguments))
         while let row = try models.next() {
             out.models.append(Reading(at: row[0], percent: row[4], reset: row[5], seconds: row[6],
                                       slot: row[3], model: row[1], name: row[2]))
         }
 
+        var earlier: [Reading] = []
         // The readings a tool kept from before the account's first own record, all of them: the
         // plan check's 91 days and its choice of widths are its own.
         if let live = owner.live {
@@ -185,7 +148,7 @@ extension SQLiteStore {
                 let reading = Reading(at: row[0], percent: row[4], reset: row[5], seconds: row[6],
                                       slot: row[3], model: isAccount ? nil : key, name: row[2],
                                       isEarlier: true)
-                if isAccount { out.account.append(reading) } else { out.models.append(reading) }
+                if isAccount { earlier.append(reading) } else { out.models.append(reading) }
             }
         }
         // Stable where two readings share a second.
@@ -193,58 +156,97 @@ extension SQLiteStore {
             list.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
                 .map(\.element)
         }
-        out.account = ordered(out.account)
+        out.account = ordered(try ownReadings(db, tool: tool, owner: owner, from: since, to: clock) + earlier)
         out.models = ordered(out.models)
         out.events = try discontinuityEvents(db, tool: tool, start: 0, end: clock,
                                              types: QuotaWindowOutcomes.evidenceEventTypes, filter: filter)
-        out.ownWeeklyFrom = try firstOwnWeeklyReading(db, tool: tool, owner: owner, events: out.events,
-                                                      clock: clock)
-        // The Claude app's readings name no reset and still prove a high weekly reading on a date.
-        out.earlierWeeklyFrom = out.account.first { r in
-            r.isEarlier && r.isWeekly && (r.reset.map { r.at <= $0 } ?? (tool == .claude))
-        }?.at
+
+        // Coverage: the same windows, worked out from the start of the record until one of them
+        // takes an own reading. Each step holds every week that begins in its first half whole.
+        let step = weeklyWindowSeconds + 86_400
+        var from = try firstWeeklyCandidate(db, tool: tool, owner: owner, from: 0, clock: clock)
+        var start = HistoryEvidence.Readings(account: earlier, events: out.events)
+        out.earlierWeeklyFrom = HistoryLimitFacts.firstWeekly(tool: tool, readings: start, sources: sources,
+                                                              clock: clock).earlier
+        while let at = from, out.ownWeeklyFrom == nil {
+            start.account = ordered(try ownReadings(db, tool: tool, owner: owner, from: at,
+                                                    to: min(at + 2 * step, clock)) + earlier)
+            out.ownWeeklyFrom = HistoryLimitFacts.firstWeekly(tool: tool, readings: start, sources: sources,
+                                                              clock: clock).own
+            from = try firstWeeklyCandidate(db, tool: tool, owner: owner, from: at + step, clock: clock)
+        }
         return out
     }
 
-    /// The account's first own reading of its weekly limit that names a window, in either slot.
-    private static func firstOwnWeeklyReading(_ db: Database, tool: Tool, owner: HistoryOwner,
-                                              events: [DiscontinuityRow], clock: Int) throws -> Int? {
+    /// Kvotar's own readings of the account's limits in `[from, to)`.
+    private static func ownReadings(_ db: Database, tool: Tool, owner: HistoryOwner, from: Int,
+                                    to: Int) throws -> [HistoryEvidence.Reading] {
+        typealias Reading = HistoryEvidence.Reading
         let filter = owner.filter
-        let week = weeklyWindowSeconds
-        var found: [Int?] = []
-        func first(_ condition: String, _ values: [DatabaseValueConvertible?]) throws {
-            found.append(try Int.fetchOne(db, sql: """
-                SELECT polled_at FROM quota_series
-                WHERE tool = ? AND polled_at < ? \(filter.sql) AND (\(condition))
-                ORDER BY polled_at LIMIT 1
-                """, arguments: StatementArguments([tool.rawValue, clock] + filter.arguments + values)))
+        var out: [Reading] = []
+        // Read by position: a year holds a great many rows.
+        var held = Set<Int>()
+        let own = try Row.fetchCursor(db, sql: """
+            SELECT polled_at, primary_used_pct, primary_resets_at, primary_window_seconds,
+                   secondary_used_pct, secondary_resets_at, secondary_window_seconds
+            FROM quota_series
+            WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter.sql)
+            ORDER BY polled_at
+            """, arguments: StatementArguments([tool.rawValue, from, to] + filter.arguments))
+        while let row = try own.next() {
+            let at: Int = row[0]
+            held.insert(at)
+            if let percent: Double = row[1] {
+                out.append(Reading(at: at, percent: percent, reset: row[2], seconds: row[3],
+                                   slot: "primary"))
+            }
+            if let percent: Double = row[4] {
+                out.append(Reading(at: at, percent: percent, reset: row[5], seconds: row[6],
+                                   slot: "secondary"))
+            }
         }
-        try first("""
-            (primary_window_seconds = ? AND primary_resets_at >= polled_at)
-            OR (secondary_used_pct IS NOT NULL AND secondary_resets_at >= polled_at
-                AND IFNULL(secondary_window_seconds, ?) = ?)
-            """, [week, week, week])
+        // The weekly readings of polls that left no `quota_series` row, both slots; at a second
+        // both tables hold, the `quota_series` row is kept. This table always names an account.
+        if let live = owner.live {
+            let weekly = try Row.fetchCursor(db, sql: """
+                SELECT polled_at, slot, used_pct, resets_at, window_seconds
+                FROM weekly_series
+                WHERE tool = ? AND account_key = ? AND polled_at >= ? AND polled_at < ?
+                  AND used_pct IS NOT NULL
+                ORDER BY polled_at
+                """, arguments: [tool.rawValue, live.rawValue, from, to])
+            while let row = try weekly.next() {
+                let at: Int = row[0]
+                guard !held.contains(at) else { continue }
+                out.append(Reading(at: at, percent: row[2], reset: row[3], seconds: row[4],
+                                   slot: row[1]))
+            }
+        }
+        return out
+    }
+
+    /// The first own reading from `from` on that could be a weekly limit's, so where it is worth
+    /// working out windows. Not the coverage date: only a window that takes a reading settles that.
+    private static func firstWeeklyCandidate(_ db: Database, tool: Tool, owner: HistoryOwner, from: Int,
+                                             clock: Int) throws -> Int? {
+        let filter = owner.filter, week = weeklyWindowSeconds
+        // A main reading with no width may prove weekly on Codex, never on Claude.
+        let main = tool == .codex
+            ? "(primary_resets_at IS NOT NULL AND IFNULL(primary_window_seconds, \(week)) = \(week)) OR " : ""
+        var found = [try Int.fetchOne(db, sql: """
+            SELECT polled_at FROM quota_series
+            WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter.sql)
+              AND (\(main)(secondary_used_pct IS NOT NULL AND secondary_resets_at IS NOT NULL
+                   AND IFNULL(secondary_window_seconds, \(week)) = \(week)))
+            ORDER BY polled_at LIMIT 1
+            """, arguments: StatementArguments([tool.rawValue, from, clock] + filter.arguments))]
         if let live = owner.live {
             found.append(try Int.fetchOne(db, sql: """
                 SELECT polled_at FROM weekly_series
-                WHERE tool = ? AND account_key = ? AND polled_at < ? AND used_pct IS NOT NULL
-                  AND resets_at >= polled_at AND IFNULL(window_seconds, ?) = ?
+                WHERE tool = ? AND account_key = ? AND polled_at >= ? AND polled_at < ?
+                  AND used_pct IS NOT NULL AND resets_at IS NOT NULL
                 ORDER BY polled_at LIMIT 1
-                """, arguments: [tool.rawValue, live.rawValue, clock, week, week]))
-        }
-        // Codex readings stored before widths were: weekly where the width changes on both sides
-        // of them say so, as the fold reads them.
-        let changes = tool == .codex ? events.filter {
-            $0.eventType == DiscontinuityObservation.EventType.windowWidthChanged.rawValue
-        } : []
-        for i in 0...changes.count where !changes.isEmpty {
-            let left = i > 0 ? changes[i - 1] : nil, right = i < changes.count ? changes[i] : nil
-            let widths = [left.map { $0.newValue }, right.map { $0.oldValue }].compactMap { $0 }
-            guard widths.allSatisfy({ $0.flatMap(Int.init) == week }) else { continue }
-            let from = left.map { Int($0.at.timeIntervalSince1970) } ?? 0
-            let to = right.map { Int($0.at.timeIntervalSince1970) } ?? clock
-            try first("primary_window_seconds IS NULL AND primary_resets_at >= polled_at "
-                      + "AND polled_at >= ? AND polled_at <= ?", [from, to])
+                """, arguments: [tool.rawValue, live.rawValue, from, clock]))
         }
         return found.compactMap { $0 }.min()
     }

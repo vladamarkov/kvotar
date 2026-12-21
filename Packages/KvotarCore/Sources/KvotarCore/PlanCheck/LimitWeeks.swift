@@ -242,6 +242,8 @@ public struct LimitWeeks: Sendable, Equatable {
         /// Where it ended, or its scheduled reset where nothing ended it before.
         let end: Int
         let scheduledEnd: Int
+        /// Every deadline read with it, the scheduled reset the latest.
+        let deadlines: Deadlines
         /// The points with its deadline, as indices: the readings that are its own by their reset.
         let points: [Int]
     }
@@ -828,11 +830,11 @@ public struct LimitWeeks: Sendable, Equatable {
             guard points[k].reset == nil, points[k].percent != nil else { return }
             if gone.contains(k) { withdrawals.append(points[k].at) } else { idle.append(points[k].at) }
         }
-        var windows: [(start: Int, end: Int, scheduled: Int, observed: Bool, points: [Int])] = found.indices.compactMap { i in
+        var windows: [(start: Int, end: Int, found: Found, observed: Bool)] = found.indices.compactMap { i in
             let f = found[i]
             let start = f.start ?? f.scheduled - f.width
             guard start <= now else { return nil }
-            if let observed = f.observed { return (start, min(f.scheduled, observed), f.scheduled, true, f.points) }
+            if let observed = f.observed { return (start, min(f.scheduled, observed), f, true) }
             var end = min(f.scheduled, f.end ?? f.scheduled)
             if let seen = f.lastSeen {
                 let replaced = latestIn.filter { $0.key != i }.values.max() ?? Int.min
@@ -841,7 +843,7 @@ public struct LimitWeeks: Sendable, Equatable {
                     + withdrawals.filter { $0 > seen && $0 < end && $0 < replaced }
                 if let first = ends.min() { end = first }
             }
-            return (start, end, f.scheduled, false, f.points)
+            return (start, end, f, false)
         }.sorted { $0.start < $1.start }
         // A window ends where the next one starts, at the latest; an observed end stays where the
         // popover has it.
@@ -849,7 +851,9 @@ public struct LimitWeeks: Sendable, Equatable {
             windows[i].end = max(windows[i].start, windows[i + 1].start)
         }
         return windows.filter { $0.end > $0.start }.map {
-            WindowSpan(start: $0.start, end: $0.end, scheduledEnd: $0.scheduled, points: $0.points)
+            WindowSpan(start: $0.start, end: $0.end, scheduledEnd: $0.found.scheduled,
+                       deadlines: Deadlines(earliest: $0.found.earliest, latest: $0.found.scheduled),
+                       points: $0.found.points)
         }
     }
 
