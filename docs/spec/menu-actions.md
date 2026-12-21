@@ -223,6 +223,10 @@ the panel comes to the front. (`MenuBarController.showAbout`)
   app with no app menu, and a menu shown only on click handles no shortcut while it is closed. The
   app window therefore handles ⌘Q and ⌘W itself (`QuotaWindowController.installKeyMonitor`;
   [app lifecycle](app-lifecycle.md)).
+- **An open Plan Check sheet does not stop Quit.** AppKit ignores a quit while a sheet is up unless
+  the sheet's window allows it, so the Plan Check window allows it on every sheet it puts up
+  (`PlanCheckWindow`; `PlanCheckWindowControllerTests.testAnOpenSheetLetsTheAppQuit`). An unfinished
+  form is lost with the quit.
 
 ## Rejected alternatives
 

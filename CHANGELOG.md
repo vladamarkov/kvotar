@@ -5,6 +5,9 @@ the line of their change.
 
 ## Unreleased
 
+- **Quit Kvotar** and ⌘Q work while Compare plans or another Plan Check panel is open. An unfinished
+  form in it is not kept.
+
 ## [0.3.0 beta.17 (26)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.17) — 2026-12-21
 
 - Kvotar no longer warns of a usage jump when Codex briefly withdraws a weekly limit and brings
