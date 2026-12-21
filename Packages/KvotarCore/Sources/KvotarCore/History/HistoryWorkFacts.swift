@@ -110,9 +110,12 @@ public struct HistoryWorkFacts: Sendable, Equatable {
     public let isCovered: Bool
     /// The read failed: nothing is known, and a reader must not say "none".
     public let isUnread: Bool
+    /// The work is one known account's. False with no account proven, in the "account not
+    /// identified" mode (every session of the tool is read), and for an unread tool.
+    public let ownerKnown: Bool
 
     public init(tool: Tool, start: Date, end: Date, daysInRange: Int, work: Work?,
-                recordsFrom: Date?, isCovered: Bool, isUnread: Bool) {
+                recordsFrom: Date?, isCovered: Bool, isUnread: Bool, ownerKnown: Bool) {
         self.tool = tool
         self.start = start
         self.end = end
@@ -121,6 +124,7 @@ public struct HistoryWorkFacts: Sendable, Equatable {
         self.recordsFrom = recordsFrom
         self.isCovered = isCovered
         self.isUnread = isUnread
+        self.ownerKnown = ownerKnown
     }
 }
 
@@ -211,6 +215,6 @@ extension HistoryWorkFacts {
             tool: tool, start: start, end: end, daysInRange: spans.days.count, work: work,
             recordsFrom: recordsFrom,
             isCovered: recordsFrom.map { $0 <= start } ?? (spans.days.count <= assumedCoveredDays),
-            isUnread: false)
+            isUnread: false, ownerKnown: read.owner != nil)
     }
 }

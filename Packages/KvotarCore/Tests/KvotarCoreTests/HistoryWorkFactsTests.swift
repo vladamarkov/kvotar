@@ -269,6 +269,24 @@ final class HistoryWorkFactsTests: XCTestCase {
         }
     }
 
+    /// Whose work it is: one proven account's, or every session of the tool.
+    func testTheWorkSaysWhetherItsAccountIsKnown() async throws {
+        for (live, known) in [(nil, false), (AccountKey.unidentified, false), (account("a"), true)] {
+            try startOver()
+            try await poll(d("2026-06-01T10:00:00Z"), account: live)
+            try await request(d("2026-06-25T09:00:00Z"), input: 5, account: live)
+            let found = try await facts(days: 7)
+            XCTAssertEqual(found.work?.tokens, 5, "\(String(describing: live))")
+            XCTAssertEqual(found.ownerKnown, known, "\(String(describing: live))")
+        }
+        struct Refused: Error {}
+        SQLiteStore.historyWorkHookForTesting = { _ in throw Refused() }
+        defer { SQLiteStore.historyWorkHookForTesting = nil }
+        let unread = try await facts(days: 7)
+        XCTAssertTrue(unread.isUnread)
+        XCTAssertFalse(unread.ownerKnown)
+    }
+
     func testNoComparisonWhileTheRecordsStartIsNotEstablished() async throws {
         let mine = account("personal")
         try await poll(d("2026-06-29T11:00:00Z"), account: mine)

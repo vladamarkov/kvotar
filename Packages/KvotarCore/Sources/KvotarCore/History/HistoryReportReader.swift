@@ -88,7 +88,8 @@ public struct HistoryReportReader: Sendable {
             Logger.warning("Work facts were not read", component: .sqliteStore,
                            metadata: ["tool": tool.rawValue, "error": SQLiteStore.errorKind(error)])
             return HistoryWorkFacts(tool: tool, start: start, end: end, daysInRange: spans.days.count,
-                                    work: nil, recordsFrom: nil, isCovered: false, isUnread: true)
+                                    work: nil, recordsFrom: nil, isCovered: false, isUnread: true,
+                                    ownerKnown: false)
         }
         let report = await DailyLocalReportReader.fold(
             tool: tool, read: read.cells, population: DateInterval(start: start, end: max(start, end)),

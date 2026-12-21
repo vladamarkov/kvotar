@@ -258,6 +258,20 @@ public struct HistoryLimitFacts: Sendable, Equatable {
     public let coverage: Coverage
     public let unread: Set<Unread>
 
+    public init(tool: Tool, start: Date, end: Date, closed: Closed?, windows: [Window],
+                unplacedWeekly: Unplaced?, changes: [HistoryReport.AccountChange], coverage: Coverage,
+                unread: Set<Unread>) {
+        self.tool = tool
+        self.start = start
+        self.end = end
+        self.closed = closed
+        self.windows = windows
+        self.unplacedWeekly = unplacedWeekly
+        self.changes = changes
+        self.coverage = coverage
+        self.unread = unread
+    }
+
     /// The windows of one limit, counted. Nil when none ended in the range.
     private func counted(_ limit: Limit) -> Windows? { Windows(windows.filter { $0.limit == limit }) }
     /// The account's weekly limit.
