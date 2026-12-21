@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+## [0.3.0 beta.17 (26)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.17) — 2026-12-21
+
 - Kvotar no longer warns of a usage jump when Codex briefly withdraws a weekly limit and brings
   it back, and a held jump warning reads `Usage jumped recently.` instead of `+0%`.
 - Estimated token value prices `gpt-6.3-astra` at its published rates ($8.00 input, $0.40
