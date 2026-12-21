@@ -13,8 +13,9 @@ step lands, this page replaces `history.md` and is renamed to it.
 This work sits on top of the plan check ([stops, past readings and the plan check](stops-and-plan-check.md))
 and its [next version](plan-check-v2.md), both on the main branch.
 
-**Built so far:** step A, the limit facts for a date range (`HistoryLimitFacts`). Nothing on
-screen has changed.
+**Built so far:** step A, the limit facts for a date range (`HistoryLimitFacts`), and step B, the
+work facts for a date range with where a tool's local records start (`HistoryWorkFacts`). Nothing
+on screen has changed.
 
 ## Questions for owner
 
@@ -257,7 +258,14 @@ Rows, in order:
 
 - **The change line needs a fair comparison.** It is shown only when the period before, of the same
   length, lies wholly inside the tool's local coverage and belongs to the same account. Otherwise
-  it is left out. It is never shown where either period is partly covered.
+  it is left out. It is never shown where either period is partly covered. The period before has as
+  many local days, all of them whole; before `12 months` it is the twelve months before.
+- **No change line while the account is not known.** With no account proven, or in the "account not
+  identified" mode, every session of the tool is read, so the two periods can be two accounts'. The
+  totals are shown all the same.
+- **An active day** is a local calendar day with at least one request that carried tokens. Of two
+  days with equal tokens the more recent is the busiest.
+- **`≈` looks at every model of the period,** also one that neither list shows.
 - **`Top`, never `favourite`.** The ranking is by tokens on this Mac and says only that.
 - **No total across tools,** for tokens, sessions, models or value. The two tools count tokens
   differently ([local usage](local-usage.md#counting-tokens)).
@@ -277,13 +285,24 @@ most Macs. The page says so in three places and nowhere else.
   weekly readings start on different dates (earlier readings exist), both are named:
   `Weekly readings since Aug 2 · stops since Sep 20`.
   Weekly readings start at the first reading that one of the account's weeks counted, whatever the
-  period. The Claude app's earlier readings name no reset and still count here.
+  period, also where that reading was saved without its window's length and only a later one says
+  that it was a week. The Claude app's earlier readings name no reset and still count here.
 - **The footer** (below).
 
-Where local records start is not the date of the oldest request: the first sweep reads files
-changed in the last 90 days, and one old request inside such a file can sit months before the next
-([local usage](local-usage.md)). Step B settles the date the page may name. Until it can be
-established for a tool, any period longer than 30 days is marked partial for that tool.
+**Where local records start** (ruled 21 December 2026): the local day of the tool's oldest stored
+request among the sessions shown, but no earlier than the day 90 days before Kvotar first watched
+the tool. The date is the same whatever the period.
+
+- **Why the 90 days.** The first sweep reads the session files changed in the last 90 days, and one
+  old request inside such a file can sit months before the next
+  ([local usage](local-usage.md#where-a-tools-local-records-start)).
+- **First watched** is the earliest poll on record of the tool, on any account: the sweep is the
+  tool's, not an account's. Each record counts by a poll's own time. An hour's summary counts by its
+  last poll, because the hour's start can lie on the local day before the first poll.
+- **The accepted cost:** the days just after that date can hold less than what happened (*Known
+  gaps*).
+- **Not established** when no stored request is shown, or nothing says that Kvotar ever watched the
+  tool. A period longer than 30 days is then marked partial for that tool; a shorter one is not.
 
 Limit records start on three dates of their own, whatever the period: the first run of the stop
 record, the first of Kvotar's own weekly readings, and the first weekly reading the tool kept
@@ -365,7 +384,8 @@ The popover's footer label becomes `History ›`, which settles the open label r
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| Where local records start | No stored date says from when a tool's local records are complete | Step B settles it; until then periods over 30 days are marked partial |
+| Early days can be thin | A tool may have deleted older session files before Kvotar's first sweep, and a long-lived file can hold one early request, so the days just after the local records start can show less work than there was, and a change against them can be too large | None; accepted with the rule |
+| An hour of old polls that is all there is | Where the first polls of an old install left nothing but an hour's summary, the first poll is taken at that hour's last one. In a time zone off the whole hour the records can then start a day late | None; late is the safe side |
 | A year of limits | Limit records start when Kvotar began watching the account, so `12 months` will be partial for a long time | None; the coverage line says so |
 | Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
 | Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
@@ -374,7 +394,6 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | Two zeros on a moved reset | When Codex moves a running window's reset later by exactly the time between two readings at 0 %, both are taken for a window that has not started and left out | None scheduled |
 | A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
 | An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
-| Weekly readings can start a day after a hit that counts | When the first 100 % comes from an earlier reading saved without its window's length, and only Kvotar's own first poll says that it was a week, the week shows the hit but the weekly readings start at that poll | The next step settles it, with where local records start |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
 | Speed | A year of readings was timed once, in a debug build, with one tool | Time a release build with both tools before the page uses it |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
@@ -415,14 +434,25 @@ network request, a migration or a command.
 
 ### Step B — work facts for a date range
 
-- Reuses the period report the usage breakdown reads (`AttributionEngine.periodReport`) and the
-  popover's project grouping, so the popover and History agree on a project's tokens for the same
-  dates.
-- Settles where a tool's local records start, and records the rule here.
+- **Built.** `HistoryWorkFacts`, one per tool, read by `HistoryReportReader.workFacts` from
+  `SQLiteStore.readHistoryWork`.
+- **The popover's own report.** The cells are read and folded as every period of the
+  [Usage breakdown](usage-breakdown.md#by-project) is (`SQLiteStore.dailyLocalRead`,
+  `DailyLocalReportReader.fold`), so the popover and History agree on a project's tokens for the
+  same dates.
+- **One moment.** The owner, where the records start, the period, its days and the range before are
+  read in one database transaction. A sweep that stores old requests meanwhile cannot make one day
+  larger than the period.
+- **Whose work:** the sessions today's History reads
+  ([local usage](local-usage.md#sessions-by-account)).
+- The active days are given with their tokens, per tool. The days on which either tool worked, for
+  the headline, are step C's to count.
+- A tool with no work in the period has no row data and keeps the date its records start. A failed
+  read is `isUnread`, never "none".
 - Done when fixtures prove: day counts follow whole local days, including across a clock change;
   the change against the previous range is offered only when that range is fully covered and the
   same account's; no figure is summed across tools; a fallback price marks the value; a tool with
-  no work gives no row data.
+  no work gives no row data. (`HistoryWorkFactsTests`)
 
 ### Step C — the display model
 

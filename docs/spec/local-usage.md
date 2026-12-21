@@ -1045,6 +1045,16 @@ What the section's figures mean (`DisplayFormatter.localActivitySection`; tests
   worked.
 - The value rows are [estimated value](estimated-value.md)'s.
 
+### Where a tool's local records start
+
+History names one date from which a tool's local records are taken as complete: the local day of the
+oldest stored request among the sessions shown, but no earlier than the day 90 days before Kvotar
+first watched the tool, on any account. Reason: the first sweep reads the files changed in the last
+90 days, and one old request inside a long-lived file can lie months before the next. Days just after
+the date can still be thin where the tool had already deleted a session file. The full rule, and when
+the date is not established, is on [History v2](history-v2.md#coverage).
+(`SQLiteStore.readHistoryWork`, `HistoryWorkFacts.recordsStart`; test `HistoryWorkFactsTests`)
+
 ## Worktrees
 
 An agent that works in a git worktree records the worktree's folder, not the repository's. Two
@@ -1259,7 +1269,7 @@ Code:
   `Packages/KvotarCore/Sources/KvotarCore/History/ProjectGrouping.swift`,
   `Packages/KvotarCore/Sources/KvotarCore/Forecast/OffMachineEstimator.swift`.
 - Storage: `Packages/KvotarCore/Sources/KvotarCore/Storage/` (`SQLiteStore+TokenEvents.swift`,
-  `+Attribution.swift`, `+DailyLocal.swift`, `+LocalOwner.swift`; `processRunningSince` in
+  `+Attribution.swift`, `+DailyLocal.swift`, `+HistoryWork.swift`, `+LocalOwner.swift`; `processRunningSince` in
   `+DiagnosticsCapture.swift`); `Packages/KvotarCore/Sources/KvotarCore/Accounts/AccountKey.swift`
   (`localOwner`).
 - Display: `Packages/KvotarUI/Sources/KvotarUI/Model/DisplayFormatter+LocalActivity.swift`,
@@ -1273,7 +1283,7 @@ Tests:
   `LocalDayPolicyTests`, `LocalPeriodReportTests`, `LocalReportPeriodTests`,
   `LocalReportRetentionTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),
   `ProjectGroupingTests`, `WorktreePointerTests`, `SQLiteStoreProjectRootTests`,
-  `HistoryReportReaderAccountTests`, `CompressedSessionReadingTests` (the zstd decoder, the choice
+  `HistoryReportReaderAccountTests`, `HistoryWorkFactsTests`, `CompressedSessionReadingTests` (the zstd decoder, the choice
   between the two names, damage, the line limit, the decoder-only rule).
 - `AppTests/PollCoordinatorAccountSwitchTests.swift`: the pass, late daily reports, local signals
   across a switch. `AppTests/PollCoordinatorClaudeAccountTests.swift`: the same for Claude, and the
