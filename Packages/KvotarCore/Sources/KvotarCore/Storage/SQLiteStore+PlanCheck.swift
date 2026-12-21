@@ -104,18 +104,22 @@ extension SQLiteStore {
     /// Codex's weekly windows as Kvotar recorded them and OpenAI reported them, for the plan
     /// check's weeks (docs/spec/plan-check-v2.md, "Weeks"): the same sources the popover's
     /// `This week` and `Last week` read. A report with no start names no window here.
-    static func codexWindowSources(_ db: Database, account: AccountKey) throws -> [LimitWeeks.WindowSource] {
+    /// `clock` given (unix seconds): only what was known before it.
+    static func codexWindowSources(_ db: Database, account: AccountKey,
+                                   before clock: Int = .max) throws -> [LimitWeeks.WindowSource] {
         guard !account.isUnidentified else { return [] }
         let seconds = { (d: Date) in Int(d.timeIntervalSince1970) }
-        let records = try Self.weeklyWindowRecords(db, tool: .codex, account: account).map { r in
+        let records = try Self.weeklyWindowRecords(db, tool: .codex, account: account)
+            .filter { seconds($0.firstSeenAt) < clock }.map { r in
             // The popover's bounds: the record's start and, where it was replaced, its observed end.
             LimitWeeks.WindowSource(start: seconds(r.start),
                                     scheduledEnd: seconds(r.scheduledResetAt),
-                                    end: r.observedEndAt.map(seconds), width: r.windowSeconds,
+                                    end: r.observedEndAt.map(seconds).flatMap { $0 < clock ? $0 : nil },
+                                    width: r.windowSeconds,
                                     recorded: true, earliest: seconds(r.earliestResetAt))
         }
         let reports = try Self.reports(db, account: account, faultable: false).compactMap { report -> LimitWeeks.WindowSource? in
-            guard let start = report.startsAt.map(seconds) else { return nil }
+            guard let start = report.startsAt.map(seconds), seconds(report.readAt) < clock else { return nil }
             let width = report.windowSeconds ?? QuotaSnapshot.weeklyWindowSeconds
             let scheduled = start + width
             let end = report.endsAt.map(seconds).flatMap { $0 < scheduled ? $0 : nil }
