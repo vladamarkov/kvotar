@@ -49,7 +49,7 @@ final class HistoryPageCoverageTests: HistoryPageTestCase {
     }
 
     func testNoLimitFactsNoLine() {
-        let p = page([limits(.claude, stops: nil, readings: nil)], [work(.claude)])
+        let p = page([limits(.claude, stops: "2026-12-01", readings: nil)], [work(.claude)])
         XCTAssertNil(p.coverage[.claude])
     }
 
