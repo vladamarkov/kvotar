@@ -56,6 +56,12 @@ public struct DailyLocalReportReader: Sendable {
     static func storeBounds(period: LocalReportPeriod,
                             interval: DateInterval) -> (since: Date, until: Date) {
         guard period != .today else { return (interval.start, interval.end) }
+        return wholeSecondBounds(interval)
+    }
+
+    /// Each bound rounded up to the whole second: the rule of every period but today, and of
+    /// History's work facts.
+    static func wholeSecondBounds(_ interval: DateInterval) -> (since: Date, until: Date) {
         func ceiling(_ date: Date) -> Date {
             Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.up))
         }
@@ -172,7 +178,7 @@ public struct DailyLocalReportReader: Sendable {
     /// Stable tie-break keys: a named identity sorts before the `(no project)` / `Unknown model`
     /// group, so two equal-token rows keep their order across reads.
     private static func projectSortKey(_ name: String?) -> String { name.map { "0" + $0 } ?? "1" }
-    private static func modelSortKey(_ model: String?) -> String { model.map { "0" + $0 } ?? "1" }
+    static func modelSortKey(_ model: String?) -> String { model.map { "0" + $0 } ?? "1" }
 
     private static func merged(_ a: SQLiteStore.ModelTokenTotals,
                                _ b: SQLiteStore.ModelTokenTotals) -> SQLiteStore.ModelTokenTotals {
