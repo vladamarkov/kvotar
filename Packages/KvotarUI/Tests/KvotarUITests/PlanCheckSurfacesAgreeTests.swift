@@ -132,7 +132,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
     }
 
     private func history(_ store: SQLiteStore, tool: Tool, now: Date) async throws
-        -> (from: Date, report: HistoryReport.ToolReport) {
+        -> (from: Date, report: HistoryReport.ToolReport, facts: HistoryLimitFacts) {
         let table = PricingTable(
             version: "1.0.0", updated: "2026-06-08", models: [:],
             fallback: Dictionary(uniqueKeysWithValues: Tool.allCases.map {
@@ -143,28 +143,77 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         try JSONEncoder().encode(table).write(to: bundle.appendingPathComponent("pricing.json"))
         let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: bundle)))
-        let report = await HistoryReportReader(store: store, valueEngine: engine).report(now: now, calendar: calendar)
-        return (report.periodStart, try XCTUnwrap(report.tools.first { $0.tool == tool }))
+        let reader = HistoryReportReader(store: store, valueEngine: engine)
+        let report = await reader.report(now: now, calendar: calendar)
+        let facts = await reader.limitFacts(from: now.addingTimeInterval(-365 * day), until: now)
+        return (report.periodStart, try XCTUnwrap(report.tools.first { $0.tool == tool }),
+                try XCTUnwrap(facts.first { $0.tool == tool }))
+    }
+
+    /// A store with the account's readings, through the real writer.
+    private func stored(_ r: F.Recorder) async throws -> SQLiteStore {
+        let store = try SQLiteStore(path: directory.appendingPathComponent("\(UUID().uuidString).sqlite").path)
+        let ordered = r.readings.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
+        for (_, reading) in ordered { try await store.writePoll(snapshot: reading.snapshot, now: F.base + reading.at) }
+        return store
+    }
+
+    /// The Plan check of the account on the evidence the app reads: its runs, the earlier
+    /// readings and plan names, and Codex's weekly windows.
+    private func evaluate(_ store: SQLiteStore, _ r: F.Recorder, state: PlanCheckState = .init(), now: Date,
+                          table: PlanTable) async throws -> PlanCheckResult {
+        let since = now.addingTimeInterval(-TimeInterval(PlanCheckRules.lookBackDays) * day)
+        let record = try await store.readPlanCheckRecord(tool: r.tool, account: r.account, since: since,
+                                                         olderAsOf: now)
+        return PlanCheck.evaluate(.init(tool: r.tool, account: r.account, runs: record.runs, table: table,
+                                        asOf: now, calendar: calendar, state: state,
+                                        firstOwnReading: record.firstOwnReading, older: record.older,
+                                        windows: record.windows))
+    }
+
+    /// Every finished week the Plan check has a figure for is one of the limit facts' windows:
+    /// the same limit, the same dates, the same peak and the same first hit. The count compared.
+    private func assertSameWeeks(_ result: PlanCheckResult, _ facts: HistoryLimitFacts, now: Date,
+                                 _ name: String) -> Int {
+        var compared = 0
+        let time = { (t: Int) in Date(timeIntervalSince1970: TimeInterval(t)) }
+        for record in result.weeklyHistory.limits where record.limit.isWeekly {
+            for week in record.completed where time(week.period.end) < now {
+                let earlier = week.earlierPeak.flatMap { $0.hourly ? nil : $0.percent }
+                guard let peak = [week.observed, earlier].compactMap({ $0 }).max() else { continue }
+                compared += 1
+                let label = "\(name) \(record.limit.model ?? "account") week to \(time(week.period.end))"
+                let own = facts.windows.filter { w in
+                    let same = switch w.limit {
+                    case .accountWeekly: record.limit.isAccount
+                    case .model(let key, _): record.limit.model == key
+                    default: false
+                    }
+                    return same && w.actualEnd == time(week.period.end)
+                }
+                XCTAssertEqual(own.count, 1, label)
+                XCTAssertEqual(own.first?.scheduledEnd, time(week.period.scheduledEnd ?? week.period.end), label)
+                XCTAssertEqual(own.first?.endedEarly, week.period.endedEarly, label)
+                XCTAssertEqual(own.first?.peak, peak, label)
+                XCTAssertEqual(own.first?.firstHitAt, week.datedHits.first.map { time($0.at) }, label)
+            }
+        }
+        return compared
     }
 
     func testEverySurfaceTellsTheSameFacts() async throws {
         let table = try PlanCheckTestTable.load()
         let now = F.base + end
-        var compared = (lines: 0, requests: 0, blocks: 0, hits: 0)
+        var compared = (lines: 0, requests: 0, blocks: 0, hits: 0, weeks: 0)
         for account in accounts() {
             let r = account.recorder
             let name = account.name
-            let store = try SQLiteStore(path: directory.appendingPathComponent("\(UUID().uuidString).sqlite").path)
-            let ordered = r.readings.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
-            for (_, reading) in ordered { try await store.writePoll(snapshot: reading.snapshot, now: F.base + reading.at) }
-
-            let runs = try await store.readReadingRuns(tool: r.tool, account: r.account)
-            let result = PlanCheck.evaluate(.init(tool: r.tool, account: r.account, runs: runs, table: table,
-                                                  asOf: now, calendar: calendar, state: account.state))
+            let store = try await stored(r)
+            let result = try await evaluate(store, r, state: account.state, now: now, table: table)
             let badge = DisplayFormatter.planDisplayName(account.word, tool: r.tool)
             let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true,
                                                                       planBadge: badge, table: table, now: now))
-            let (from, report) = try await history(store, tool: r.tool, now: now)
+            let (from, report, facts) = try await history(store, tool: r.tool, now: now)
 
             // Blocks: the same list, the same rows.
             XCTAssertEqual(result.evidence.blocks.map(\.firedAt), report.limitBlocks.map(\.firedAt), name)
@@ -186,6 +235,9 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                 guard stop > from else { continue }
                 XCTAssertTrue(historyHits.contains { $0 >= start && $0 < stop }, "\(name): week to \(stop)")
             }
+
+            // The limit facts of a date range: the same weeks, window by window.
+            compared.weeks += assertSameWeeks(result, facts, now: now, name)
 
             // Plan names: the window's title takes the popover's name for this plan; where the
             // seat's tier is unknown it names each row the plan can be, each under that name.
@@ -233,5 +285,65 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         XCTAssertGreaterThan(compared.requests, 0, "a request was compared")
         XCTAssertGreaterThan(compared.blocks, 0)
         XCTAssertGreaterThan(compared.hits, 0)
+        XCTAssertGreaterThan(compared.weeks, 30, "weeks were compared")
+    }
+
+    /// The weeks no run alone can date: one replaced before its reset, one OpenAI's saved report
+    /// ends early, ones read only from the tool's own logs, and a model's.
+    func testTheLimitFactsHaveThePlanChecksWeeks() async throws {
+        let table = try PlanCheckTestTable.load()
+        let now = F.base + end
+        let time = { (t: TimeInterval) in F.base + t }
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let replaced = 40 * day, reported = 50 * day, scheduled = 54 * day
+        let reset = { (t: TimeInterval) -> TimeInterval in
+            // 100 % from day 39, replaced at day 40. The week after next is not watched past day
+            // 49, and OpenAI says it ended on day 50.
+            if t < replaced { return 43 * self.day }
+            if t < 47 * self.day { return 47 * self.day }
+            if t < scheduled { return scheduled }
+            return t < 61 * self.day ? 61 * self.day : 68 * self.day
+        }
+        var t = 37 * day
+        while t <= end {
+            defer { t += hour }
+            if t > 49 * day, t < scheduled + hour { continue }
+            let full = t >= 39 * day && t < replaced
+            r.write(r.codex(five: L(5, t + 5 * hour), weekly: L(full ? 100 : 20 + (t / day).rounded(.down) / 10, reset(t)),
+                            models: [("model-a", L(full ? 40 : 7, reset(t)))], at: t), at: t)
+        }
+        let store = try await stored(r)
+
+        // The tool's own logs: two weeks before the first reading.
+        let earlier = { (percent: Double, at: TimeInterval, reset: TimeInterval) in
+            SQLiteStore.PastLimitImport.Candidate(
+                sessionId: nil, headerAccount: F.codexKey, reading: PastLimitReading(
+                    tool: .codex, source: .codexLog, account: nil,
+                    readAt: Int(time(at).timeIntervalSince1970), slot: .secondary, usedPct: percent,
+                    resetsAt: Int(time(reset).timeIntervalSince1970), windowSeconds: 604_800, planType: "plus"))
+        }
+        let imported = try await store.importPastLimitReadings(.init(
+            source: .codexLog, start: Int(time(38 * day).timeIntervalSince1970),
+            candidates: [earlier(100, 20 * day, 22 * day), earlier(64, 27 * day, 29 * day)], expectedLiveAccount: nil))
+        XCTAssertEqual(imported, .written(rows: 2))
+
+        let read = time(51 * day)
+        let week = CodexWeekReport(
+            periodId: "period-synthetic", plan: "plus", startsAt: time(47 * day), endsAt: time(reported),
+            windowSeconds: 604_800, usedBasisPoints: 100, hasSurfaceGroup: false, rows: [],
+            accountingComplete: true, dataAsOf: read, approximate: true, coverageComplete: true, readAt: read)
+        let reserved = await store.beginHistoryAttempt(account: F.codexKey, now: read)
+        let accepted = await store.acceptHistory(
+            ticket: try XCTUnwrap(reserved), outcome: .reply(CodexHistoryReply(periods: [week], dropped: 0)),
+            readAt: read, stillValid: { true })
+        XCTAssertEqual(accepted.saved, 1)
+
+        let result = try await evaluate(store, r, now: now, table: table)
+        let (_, _, facts) = try await history(store, tool: .codex, now: now)
+        XCTAssertGreaterThan(assertSameWeeks(result, facts, now: now, "every source"), 8)
+        let account = facts.windows.filter { $0.limit == .accountWeekly }
+        XCTAssertEqual(account.map(\.actualEnd), [22, 29, 40, 47, 50, 61].map { time($0 * day) })
+        XCTAssertEqual(account.map(\.endedEarly), [false, false, true, false, true, false])
+        XCTAssertEqual(account.map(\.hitFromEarlierReading), [true, false, false, false, false, false])
     }
 }
