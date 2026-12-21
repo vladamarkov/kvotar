@@ -17,7 +17,7 @@ extension HistoryLimitFacts {
     /// Where the longest period a reader can choose starts: local midnight of the day after the
     /// same date last year. Which plan names count as settled is decided from here to the clock
     /// for every range, so a change outside every period never decides one inside.
-    static func longestRangeStart(until end: Date, calendar: Calendar) -> Date {
+    public static func longestRangeStart(until end: Date, calendar: Calendar) -> Date {
         let lastYear = calendar.date(byAdding: .year, value: -1, to: end) ?? end
         return calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: lastYear) ?? lastYear)
     }
