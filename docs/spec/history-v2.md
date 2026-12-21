@@ -160,7 +160,7 @@ Rules that follow:
   limit's window is wide, by more than 60 seconds, makes the reading no reading of it, for every
   limit and whether the width was saved or worked out.
 - **A window that has not started is no window.** Codex can send 0 % with a reset that moves on with
-  each poll. Those readings are no series of weeks, 5-hour windows or months. A week's
+  each poll. The whole run of such zeros is judged together, whatever the time between polls. Those readings are no series of weeks, 5-hour windows or months. A week's
   are read as the plan check reads a 0 % that names no reset: they end the week before them once
   another week is read.
 - **Plans.** Flapping plan names are settled from the first day of `12 months` whatever the period,
@@ -371,6 +371,9 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
 | A window given back at the report time | Codex takes a week away, replaces it, and gives the old one back at the exact second of the report. The report may then lose the old week's reading at 100 % | None scheduled |
 | A calendar month that resets seconds after midnight | It is counted from midnight, so a reading in those seconds is lost and the month can count a few seconds early | None scheduled |
+| Two zeros on a moved reset | When Codex moves a running window's reset later by exactly the time between two readings at 0 %, both are taken for a window that has not started and left out | None scheduled |
+| A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
+| An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
 | Weekly readings can start a day after a hit that counts | When the first 100 % comes from an earlier reading saved without its window's length, and only Kvotar's own first poll says that it was a week, the week shows the hit but the weekly readings start at that poll | The next step settles it, with where local records start |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
 | Speed | A year of readings was timed once, in a debug build, with one tool | Time a release build with both tools before the page uses it |
