@@ -103,12 +103,15 @@ for a usage limit, seen in that tool's session log, together with how much of th
 at the time. Its purpose is to be the input to the personal ceiling. It is never Kvotar's own
 refused poll ([polling](polling.md#a-refused-poll-is-not-an-exhausted-quota)).
 
-**What a row holds:** tool, the moment (for Claude, the log line's time, falling back to when
-Kvotar read the line; for Codex, always when Kvotar read it, because its error line carries no
-time Kvotar parses), the used percent, a window type, the session file's
+**What a row holds:** tool, the moment (the log line's own time when it parses, for both tools,
+falling back to when Kvotar read the line), the used percent, a window type, the session file's
 **base name** only, and the plan string (empty when the reading had none). The same tool, file and
-moment are stored once; for Codex that moment is the read time, so the key cannot tell one
-refusal read twice from two refusals read in the same second. (`writeQuotaLimitEvent`, `INSERT OR IGNORE`; migration `v1` unique key;
+moment are stored once, the moment in whole seconds; a line read twice keeps its own time and is
+stored once, but a line with no parsable time takes the read time, so the key cannot tell one
+refusal read twice from two refusals read in the same second. A line read live whose own time is
+more than 15 minutes old is history and gives no row
+([local usage](local-usage.md#the-live-watcher)). Rows written before this rule keep the time
+they were stored with. (`writeQuotaLimitEvent`, `INSERT OR IGNORE`; migration `v1` unique key;
 test `testDuplicateObservationIgnored`)
 
 **The detector is a guess.** No real quota 429 line from either tool has been captured. A Claude
