@@ -28,15 +28,27 @@ final class HistoryPageCoverageTests: HistoryPageTestCase {
 
     func testRecordsThatStartInsideThePeriod() {
         XCTAssertEqual(line("2026-09-20", "2026-08-02"), "Weekly readings since Aug 2 · stops since Sep 20")
-        XCTAssertEqual(line("2026-09-20", "2025-01-01"), "Stops since Sep 20 · 12 finished weeks",
-                       "a start before the period is not named")
-        XCTAssertEqual(line("2025-01-01", "2026-08-02"), "Weekly readings since Aug 2 · 12 finished weeks")
+        XCTAssertEqual(line("2026-09-20", "2025-01-01"), "Weekly readings since Jan 1, 2025 · stops since Sep 20",
+                       "a date before the period is named too, with its year")
+        XCTAssertEqual(line("2025-01-01", "2026-08-02"), "Weekly readings since Aug 2 · stops since Jan 1, 2025")
         XCTAssertEqual(line("2026-09-20 08:00", "2026-09-20 17:00"), "Since Sep 20 · 12 finished weeks")
         XCTAssertEqual(line("2026-09-20", "2026-09-20", weeks: 0), "Since Sep 20")
         XCTAssertEqual(line(nil, "2026-08-02"), "Weekly readings since Aug 2 · 12 finished weeks")
         XCTAssertEqual(line(nil, "2025-08-02"), "12 finished weeks")
         XCTAssertEqual(line("2026-09-20", nil, weeks: 0), "Stops since Sep 20")
         XCTAssertEqual(line(nil, nil, weeks: 3), nil)
+    }
+
+    /// Two starts on different days, one of them before the period: both named, in both directions.
+    func testOneStartBeforeThePeriodAndOneInsideIt() {
+        XCTAssertEqual(line("2026-12-01", "2026-11-15", weeks: 4, period: .thirtyDays),
+                       "Weekly readings since Nov 15 · stops since Dec 1")
+        XCTAssertEqual(line("2026-11-15", "2026-12-01", weeks: 4, period: .thirtyDays),
+                       "Weekly readings since Dec 1 · stops since Nov 15")
+        XCTAssertEqual(line("2026-12-01", "2025-11-15", weeks: 4, period: .thirtyDays),
+                       "Weekly readings since Nov 15, 2025 · stops since Dec 1")
+        XCTAssertEqual(line("2026-11-15", "2026-11-10", weeks: 4, period: .thirtyDays), "4 finished weeks",
+                       "both before the period")
     }
 
     /// A date that was not read is not shown, and neither is a count of weeks not read.

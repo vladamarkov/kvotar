@@ -35,6 +35,9 @@ final class HistoryPageHeadlineTests: HistoryPageTestCase {
         }
         let fromStart = page([claude, limits(.codex, closed: closed(0), stops: "2026-11-20")], [work(.claude)])
         XCTAssertEqual(fromStart.supporting, "Last on Dec 10. About 10m unavailable in total. Codex: no stop recorded.")
+        // Watched from 23:00 of the first day: its first 23 hours were not watched.
+        let lateFirstDay = page([claude, limits(.codex, closed: closed(0), stops: "2026-11-20 23:00")], [work(.claude)])
+        XCTAssertEqual(lateFirstDay.supporting, "Last on Dec 10. About 10m unavailable in total.")
     }
 
     func testBothToolsClosed() {
@@ -214,6 +217,9 @@ final class HistoryPageHeadlineTests: HistoryPageTestCase {
         var p = page([], [claude, codex])
         XCTAssertEqual(lead(p), ["25 active days out of 30", "Kvotar has no limit readings for these dates."],
                        "days on which either tool worked")
+        p = page([], [work(.claude, on: ["2026-12-01", "2026-12-02", "2026-12-03"]),
+                      work(.codex, on: ["2026-12-03", "2026-12-04"])])
+        XCTAssertEqual(p.headline, "4 active days out of 30", "a union of the days, not the larger count")
         p = page([], [work(.claude, activeDays: 1)])
         XCTAssertEqual(p.headline, "1 active day out of 30")
         p = page([], [work(.claude, period: .twelveMonths, activeDays: 81, recordsFrom: "2026-09-20")],

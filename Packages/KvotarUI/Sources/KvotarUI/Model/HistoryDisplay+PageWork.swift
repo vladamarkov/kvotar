@@ -50,11 +50,29 @@ extension HistoryDisplay {
     /// before held no work.
     static func changeLine(now: Int, comparison: HistoryWorkFacts.Comparison?, period: HistoryPeriod) -> String? {
         guard let before = comparison?.previousTokens, before > 0 else { return nil }
-        let change = (Double(now) - Double(before)) / Double(before) * 100
-        guard abs(change) >= 1 else { return "About the same as \(Self.before(period))" }
-        let arrow = change > 0 ? "↑" : "↓"
-        let pct = Int(abs(change).rounded())
-        let figure = pct > 999 ? "over 999%" : "\(pct)%"
+        // Whole-number comparisons of the two counts, so no figure drifts at a boundary: under 1 %,
+        // over 999 % and the half-way rounding are decided on the counts themselves. A product too
+        // large to hold is larger than any other side it is compared with.
+        let delta = now - before
+        let size = delta.magnitude, base = UInt(before)
+        func times(_ a: UInt, _ b: UInt) -> UInt? {
+            let (value, overflow) = a.multipliedReportingOverflow(by: b)
+            return overflow ? nil : value
+        }
+        func exceeds(_ a: UInt?, _ b: UInt?) -> Bool {
+            guard let a else { return b != nil }
+            return b.map { a > $0 } ?? false
+        }
+        guard !exceeds(base, times(size, 100)) else { return "About the same as \(Self.before(period))" }
+        let arrow = delta > 0 ? "↑" : "↓"
+        let figure: String
+        if exceeds(times(size, 100), times(base, 999)) {
+            figure = "over 999%"
+        } else if let twice = times(size, 200), let rounded = times(base, 2) {
+            figure = "\((twice + base) / rounded)%"
+        } else {
+            figure = "over 999%"
+        }
         return "\(arrow) \(figure) vs \(Self.before(period))"
     }
 

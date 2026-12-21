@@ -149,6 +149,7 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
             XCTAssertNotNil(Self.bannedWord(in: bad), bad)
         }
         for bad in ["Used 1.2M of the allowance", "980k left", "$20 left", "1,000 credits", "45.5 used",
+                    "500 credits a week", "2000 tokens",
                     "Reached at 2,000"] {
             XCTAssertNotNil(Self.sizeToken(in: bad), bad)
         }
@@ -159,16 +160,32 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
             XCTAssertNil(Self.sizeToken(in: good), good)
             XCTAssertNil(Self.bannedWord(in: good), good)
         }
-        // A whole page with a size in its Limits table, and a dollar outside the value line.
+        // Each bad page fails on its own, wherever the bad words stand.
         let p = page([limits(.claude, closed: closed(0), windows: weeks([40]))], [work(.claude)])
-        let sized = HistoryPage(
-            title: p.title, periodLabels: p.periodLabels, period: p.period, limitsHeading: p.limitsHeading,
-            workHeading: p.workHeading, loadingText: p.loadingText, noReportText: p.noReportText, eyebrow: p.eyebrow,
-            headline: "Claude’s plan gives $200 of usage", supporting: p.supporting, partialMark: p.partialMark,
-            tools: p.tools, toolNames: p.toolNames, coverage: p.coverage,
-            limits: p.limits + [HistoryPage.Row(label: "Allowance", cells: [.init([.init("1.2M tokens a week", .value)])])],
-            work: p.work, footerNotes: p.footerNotes, planCheckLink: p.planCheckLink, emptyLine: nil)
-        XCTAssertEqual(Self.copyProblems(sized).count, 2, "\(Self.copyProblems(sized))")
         XCTAssertEqual(Self.copyProblems(p), [])
+        func variant(headline: String? = nil, supporting: String? = nil, limits: [HistoryPage.Row]? = nil) -> HistoryPage {
+            HistoryPage(
+                title: p.title, periodLabels: p.periodLabels, period: p.period, limitsHeading: p.limitsHeading,
+                workHeading: p.workHeading, loadingText: p.loadingText, noReportText: p.noReportText,
+                eyebrow: p.eyebrow, headline: headline ?? p.headline, supporting: supporting ?? p.supporting,
+                partialMark: p.partialMark, tools: p.tools, toolNames: p.toolNames, coverage: p.coverage,
+                limits: limits ?? p.limits, work: p.work, footerNotes: p.footerNotes, planCheckLink: p.planCheckLink,
+                emptyLine: nil)
+        }
+        let relabelled = p.limits.map { $0.label == "Weekly limit" ? HistoryPage.Row(label: "Weekly limit 1.2M tokens",
+                                                                                    cells: $0.cells) : $0 }
+        let bad = [
+            variant(supporting: "Weekly allowance 500 credits"),
+            variant(limits: relabelled),
+            variant(headline: "Claude’s plan gives $200 of usage"),
+            variant(limits: p.limits + [HistoryPage.Row(label: "Allowance",
+                                                        cells: [.init([.init("1.2M tokens a week", .value)])])]),
+        ]
+        for page in bad {
+            XCTAssertFalse(Self.copyProblems(page).isEmpty, "\(page.supporting ?? "") \(page.limits.map(\.label))")
+        }
+        XCTAssertNotNil(Self.sizeToken(in: "Weekly allowance 500 credits"))
+        XCTAssertNil(Self.sizeToken(in: "Work went on with usage credits."))
+        XCTAssertNil(Self.sizeToken(in: "Est. token value is this work at API rates checked Dec 1."))
     }
 }

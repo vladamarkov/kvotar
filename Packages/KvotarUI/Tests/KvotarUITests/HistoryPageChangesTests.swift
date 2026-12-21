@@ -102,7 +102,7 @@ final class HistoryPageChangesTests: HistoryPageTestCase {
                        ["Plan changed Pro → Max on Dec 18", "4 of the 4 weeks were on Pro"])
         XCTAssertEqual(changesCell([change(.planChanged, "2026-12-18", old: "pro", new: "max")],
                                    windows: planWeeks([("pro", "pro", false)])),
-                       ["Plan changed Pro → Max on Dec 18", "1 of the 1 week was on Pro"])
+                       ["Plan changed Pro → Max on Dec 18", "The 1 finished week was on Pro"])
     }
 
     /// A plan not known at a week's end, and a span whose start is not known: each week in one
@@ -132,11 +132,22 @@ final class HistoryPageChangesTests: HistoryPageTestCase {
         XCTAssertEqual(changesCell([change(.planChanged, "2026-12-02", old: "prolite", new: "pro")], tool: .codex,
                                    windows: weeks),
                        ["Plan changed prolite → pro on Dec 2", "2 of the 4 weeks were on prolite"])
-        let back = changesCell([change(.planChanged, "2026-11-25", old: "prolite", new: "plus"),
-                                change(.planChanged, "2026-12-02", old: "pro", new: "prolite")], tool: .codex,
-                               windows: planWeeks([("prolite", "prolite", false), ("plus", "plus", false),
+        let back = changesCell([change(.planChanged, "2026-11-25", old: "prolite", new: "pro"),
+                                change(.planChanged, "2026-12-08", old: "pro", new: "prolite")], tool: .codex,
+                               windows: planWeeks([("prolite", "prolite", false), ("prolite", "prolite", false),
                                                    ("pro", "pro", false), ("prolite", "prolite", false)]))
-        XCTAssertEqual(back, ["Plan changed pro → prolite on Dec 2", "2 of the 4 weeks were on prolite",
-                              "1 of the 4 weeks was on pro", "Plan changed prolite → Plus on Nov 25"])
+        XCTAssertEqual(back, ["Plan changed pro → prolite on Dec 8", "3 of the 4 weeks were on prolite",
+                              "1 of the 4 weeks was on pro", "Plan changed prolite → pro on Nov 25"])
+    }
+
+    /// Two plans that read alike, never side by side in one change: one cell still keeps every
+    /// plan's own word, in the lines and the counts.
+    func testPlansThatReadAlikeAcrossTwoChanges() {
+        let weeks = planWeeks([("prolite", "prolite", false), ("plus", "plus", false), ("pro", "pro", false)])
+        XCTAssertEqual(changesCell([change(.planChanged, "2026-12-03", old: "prolite", new: "plus"),
+                                    change(.planChanged, "2026-12-10", old: "plus", new: "pro")], tool: .codex,
+                                   windows: weeks),
+                       ["Plan changed plus → pro on Dec 10", "1 of the 3 weeks was on prolite",
+                        "1 of the 3 weeks was on plus", "Plan changed prolite → plus on Dec 3"])
     }
 }

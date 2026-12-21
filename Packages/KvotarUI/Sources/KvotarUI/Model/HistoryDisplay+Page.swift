@@ -56,7 +56,7 @@ extension HistoryDisplay {
         let summaries = Tool.allCases.map {
             ToolSummary(tool: $0, limits: limits[$0], work: work[$0], start: start, calendar: calendar)
         }.filter(\.hasColumn)
-        let dates = PageDates(calendar: calendar)
+        let dates = PageDates(calendar: calendar, lastDay: now)
         let eyebrow = eyebrow(period: period, start: start, now: now, dates: dates)
         guard !summaries.isEmpty else {
             let empty = emptyReportMessage(for: period)
@@ -215,7 +215,7 @@ extension HistoryDisplay {
             for other in tools where other.tool != s.tool {
                 // Only where the other tool's stops were read, and watched for the whole period.
                 guard let c = other.closed, c.stops == 0, let from = other.limits?.coverage.stopsFrom,
-                      dates.day(from) <= other.start else { continue }
+                      from <= other.start else { continue }
                 parts.append("\(other.name): no stop recorded.")
             }
             return ("\(s.name) access closed \(times(closed.stops))", sentence(parts))
@@ -427,6 +427,8 @@ extension HistoryDisplay {
     /// Dates in the page's calendar and its time zone, never the machine's.
     struct PageDates {
         let calendar: Calendar
+        /// The period's last day; a date in another year is written with its year.
+        var lastDay: Date?
 
         private func format(_ pattern: String, _ date: Date) -> String {
             let f = DateFormatter()
@@ -441,6 +443,12 @@ extension HistoryDisplay {
         func monthDay(_ date: Date) -> String { format("MMM d", date) }
         /// `Dec 10, 2026`.
         func monthDayYear(_ date: Date) -> String { format("MMM d, yyyy", date) }
+        /// `Dec 10`, or `Nov 15, 2025` in a year other than the period's last day's.
+        func monthDayInPeriodYear(_ date: Date) -> String {
+            guard let lastDay, calendar.component(.year, from: date) != calendar.component(.year, from: lastDay)
+            else { return monthDay(date) }
+            return monthDayYear(date)
+        }
         /// `Wed Dec 9`.
         func weekdayMonthDay(_ date: Date) -> String { format("EEE MMM d", date) }
         func day(_ date: Date) -> Date { calendar.startOfDay(for: date) }
@@ -448,12 +456,15 @@ extension HistoryDisplay {
 
         /// The price table's own date, `2026-12-01` → `Dec 1`, read as the table writes it.
         static func stampDay(_ stamp: String) -> String? {
-            let parts = stamp.split(separator: "-").compactMap { Int($0) }
+            let parts = stamp.split(separator: "-", omittingEmptySubsequences: false).compactMap { Int($0) }
             guard parts.count == 3 else { return nil }
             var utc = Calendar(identifier: .gregorian)
             utc.timeZone = TimeZone(identifier: "UTC")!
             guard let date = utc.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
             else { return nil }
+            // Only a stamp that is a real day: the calendar would carry `2026-02-30` over into March.
+            let back = utc.dateComponents([.year, .month, .day], from: date)
+            guard back.year == parts[0], back.month == parts[1], back.day == parts[2] else { return nil }
             return PageDates(calendar: utc).monthDay(date)
         }
     }

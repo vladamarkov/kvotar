@@ -185,21 +185,23 @@ extension HistoryDisplay {
         let readings = s.weeksUnread ? nil : coverage.readingsFrom.map(dates.day)
         guard stops != nil || readings != nil else { return nil }
         let count = finishedCount(s)
-        let inside = { (day: Date?) in day.flatMap { $0 > s.start ? $0 : nil } }
-        let since: String
-        switch (inside(stops), inside(readings)) {
-        case (nil, nil):
-            return count
-        case let (stops?, readings?) where stops != readings:
-            return "Weekly readings since \(dates.monthDay(readings)) · stops since \(dates.monthDay(stops))"
-        case let (stops?, _?):
-            since = "Since \(dates.monthDay(stops))"
+        let named = dates.monthDayInPeriodYear
+        let inside = { (day: Date) in day > s.start }
+        switch (stops, readings) {
+        case let (stops?, readings?):
+            // Both at or before the period's start: the whole period is covered, whatever the days.
+            if !inside(stops), !inside(readings) { return count }
+            if stops != readings { return "Weekly readings since \(named(readings)) · stops since \(named(stops))" }
+            return (["Since \(named(stops))"] + [count].compactMap { $0 }).joined(separator: " · ")
         case let (stops?, nil):
-            since = "Stops since \(dates.monthDay(stops))"
+            guard inside(stops) else { return count }
+            return (["Stops since \(named(stops))"] + [count].compactMap { $0 }).joined(separator: " · ")
         case let (nil, readings?):
-            since = "Weekly readings since \(dates.monthDay(readings))"
+            guard inside(readings) else { return count }
+            return (["Weekly readings since \(named(readings))"] + [count].compactMap { $0 }).joined(separator: " · ")
+        case (nil, nil):
+            return nil
         }
-        return ([since] + [count].compactMap { $0 }).joined(separator: " · ")
     }
 
     /// `4 finished weeks`; `finished months` for an account whose period holds monthly windows and
@@ -235,7 +237,7 @@ extension HistoryDisplay {
         guard !changes.isEmpty else { return .empty }
         let entries = changeEntries(changes)
         let buckets = planBuckets(s, changes: changes)
-        let names = PlanNames(changes: changes, counted: buckets?.left ?? [], tool: s.tool)
+        let names = PlanNames(changes: changes, counted: buckets.map { Array($0.onPlan.keys) } ?? [], tool: s.tool)
 
         var lines: [ChangeLine] = []
         var groups: [String: [ChangeEntry]] = [:]
@@ -354,6 +356,10 @@ extension HistoryDisplay {
         var lines: [Line] = []
         for plan in b.left {
             let n = b.onPlan[plan] ?? 0
+            if b.total == 1 {
+                lines.append(Line("The 1 finished week was on \(names.name(plan))", .small))
+                continue
+            }
             lines.append(Line("\(n) of the \(b.total) \(b.total == 1 ? "week" : "weeks") \(n == 1 ? "was" : "were") on "
                               + names.name(plan), .small))
         }
@@ -368,27 +374,28 @@ extension HistoryDisplay {
         return lines
     }
 
-    /// How a plan is named on the page: its display name, or the provider's own word where two
-    /// plans said together would read the same (`prolite → pro`).
+    /// How a plan is named in one tool's Changes cell. Every plan the cell names (both sides of
+    /// each plan change, and each plan a week is counted on) is taken together: where any two
+    /// different plans would read the same (`prolite` and `pro` are both `Pro`), the whole cell
+    /// uses the provider's own words, in the lines and the counts alike.
     struct PlanNames {
         let tool: Tool
-        private var raw: Set<String> = []
+        private let recorded: Bool
 
         init(changes: [HistoryReport.AccountChange], counted: [String], tool: Tool) {
             self.tool = tool
-            let display = { (p: String) in DisplayFormatter.planDisplayName(p, tool: tool) }
+            var plans = Set(counted)
             for change in changes where change.kind == .planChanged {
-                if let old = change.oldValue, let new = change.newValue, old != new, display(old) == display(new) {
-                    raw.formUnion([old, new])
-                }
+                plans.formUnion([change.oldValue, change.newValue].compactMap { $0 })
             }
-            for a in counted { for b in counted where a != b && display(a) == display(b) { raw.formUnion([a, b]) } }
+            let shown = plans.map { DisplayFormatter.planDisplayName($0, tool: tool) }
+            recorded = Set(shown).count < plans.count
         }
 
         func name(_ plan: String?) -> String {
             guard let plan else { return "—" }
-            return raw.contains(plan) ? DisplayFormatter.planChangeName(plan, tool: tool)
-                                      : DisplayFormatter.planDisplayName(plan, tool: tool)
+            return recorded ? DisplayFormatter.planChangeName(plan, tool: tool)
+                            : DisplayFormatter.planDisplayName(plan, tool: tool)
         }
     }
 }

@@ -19,6 +19,14 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
         XCTAssertEqual(tokens(11_000_000, before: 1_000_000).last, "↑ over 999% vs the 30 days before")
         XCTAssertEqual(tokens(10_980_000, before: 1_000_000).last, "↑ 998% vs the 30 days before")
         XCTAssertEqual(tokens(500, before: 0), ["500"], "no work before: no line")
+        XCTAssertEqual(tokens(1_145_000, before: 1_000_000).last, "↑ 15% vs the 30 days before", "half-way rounds up")
+        XCTAssertEqual(tokens(855_000, before: 1_000_000).last, "↓ 15% vs the 30 days before")
+        XCTAssertEqual(tokens(1_144_999, before: 1_000_000).last, "↑ 14% vs the 30 days before")
+        XCTAssertEqual(tokens(10_994_000, before: 1_000_000).last, "↑ over 999% vs the 30 days before",
+                       "999.4 % is over 999 %")
+        XCTAssertEqual(tokens(10_990_000, before: 1_000_000).last, "↑ 999% vs the 30 days before")
+        XCTAssertEqual(tokens(990_001, before: 1_000_000).last, "About the same as the 30 days before")
+        XCTAssertEqual(tokens(990_000, before: 1_000_000).last, "↓ 1% vs the 30 days before")
         XCTAssertEqual(tokens(500, before: nil), ["500"])
         XCTAssertEqual(tokens(1_120_000, before: 1_000_000, period: .sevenDays).last, "↑ 12% vs the 7 days before")
         XCTAssertEqual(tokens(1_120_000, before: 1_000_000, period: .twelveMonths).last,
@@ -104,6 +112,15 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
             "Est. token value is this work at API rates checked Dec 1. Not a bill, and not what you paid."])
     }
 
+    /// A stamp that is no date is no price table: no value, no value note.
+    func testAStampThatIsNoDateIsNoPriceTable() {
+        for stamp in ["2026-02-30", "2026-13-01", "2026-12", "checked"] {
+            let p = page([], [work()], prices: stamp)
+            XCTAssertEqual(cell(p, "Sessions and est. value"), ["164 sessions"], stamp)
+            XCTAssertEqual(p.footerNotes, ["Work is your current account’s on this Mac."], stamp)
+        }
+    }
+
     /// The price table's own date, whatever the page's time zone.
     func testThePriceDateIsTheTablesOwn() {
         calendar.timeZone = TimeZone(identifier: "Pacific/Honolulu")!
@@ -126,5 +143,15 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
                        "Work is your current account’s on this Mac.", "unknown + no work")
         XCTAssertEqual(page([limits(.claude, closed: closed(0)), limits(.codex, closed: closed(0))],
                             [noWork(.claude), unreadWork(.codex)]).footerNotes, [], "no work on either")
+        XCTAssertEqual(page([limits(.codex, closed: closed(0))], [work(.claude, ownerKnown: false), noWork(.codex)])
+                        .footerNotes.first,
+                       "Work is everything on this Mac for Claude: its account is not identified.",
+                       "unidentified work beside a tool read with none")
+        let idle = page([limits(.claude, closed: closed(0)), limits(.codex, closed: closed(0))],
+                        [noWork(.claude), noWork(.codex)])
+        XCTAssertEqual(idle.tools, [.claude, .codex])
+        XCTAssertEqual(idle.footerNotes, [], "two tools read, neither with work")
+        XCTAssertEqual(cell(idle, "Tokens", .claude), ["No local work"])
+        XCTAssertEqual(cell(idle, "Tokens", .codex), ["No local work"])
     }
 }

@@ -25,18 +25,22 @@ class HistoryPageTestCase: XCTestCase {
     // MARK: The copy sweep
 
     /// What no string of the page may say (docs/spec/history-v2.md, "Step C"): `lost`, `locked
-    /// out`, `favourite`, a polling word; a dollar outside the value line and the footer; and in the
-    /// Limits table, a size: any figure other than a percentage, a count, a date or a length.
+    /// out`, `favourite`, a polling word; a dollar outside the value line and the footer; and a size
+    /// of an allowance anywhere: any figure other than a percentage, a count, a date or a length.
+    /// The Work table's totals and value are the only figures exempt from the size check.
     static func copyProblems(_ page: Page) -> [String] {
         var problems: [String] = []
         let valued = Set((page.work.first { $0.label == "Sessions and est. value" }?.cells.flatMap(\.texts) ?? [])
                          + page.footerNotes)
+        let workFigures = Set(page.work.filter {
+            ["Tokens", "Top projects by tokens", "Top models by tokens", "Sessions and est. value"].contains($0.label)
+        }.flatMap { $0.cells.flatMap { $0.lines.flatMap(\.strings) } })
         for text in page.allStrings {
             if let word = bannedWord(in: text) { problems.append("\(word) in \(text)") }
             if text.contains("$"), !valued.contains(text) { problems.append("a dollar in \(text)") }
-        }
-        for text in page.limitStrings {
-            if let size = sizeToken(in: text) { problems.append("a size \(size) in \(text)") }
+            if !workFigures.contains(text), let size = sizeToken(in: text) {
+                problems.append("a size \(size) in \(text)")
+            }
         }
         return problems
     }
@@ -53,8 +57,10 @@ class HistoryPageTestCase: XCTestCase {
     /// decimal or grouped number. A percentage, a whole count, a day of a date, a length (`3h`,
     /// `40m`, `2d`) and a window's width (`5-hour`) are not; nor a name that holds a digit.
     static func sizeToken(in text: String) -> String? {
-        if text.range(of: "\\b(credit|credits|token|tokens|units?)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-            return "credit or token amount"
+        // An amount of credits, tokens or units; `usage credits` and `token value` name no amount.
+        if let amount = text.range(of: "\\d[\\d.,]*[kKMB]?\\s+(credits?|tokens?|units?)\\b",
+                                   options: [.regularExpression, .caseInsensitive]) {
+            return String(text[amount])
         }
         let allowed = "^(\\d+%?|\\d+[dhm]|\\d+-(hour|day))$"
         for raw in text.split(whereSeparator: \.isWhitespace) {
@@ -159,13 +165,16 @@ class HistoryPageTestCase: XCTestCase {
               activeDays: Int = 24, busiest: String? = nil, previous: Int? = nil, sessions: Int = 164,
               value: Double = 1_460, approximate: Bool = false, projects: [(String?, Int)]? = nil,
               models: [(String?, Int)]? = nil, recordsFrom: String? = "2025-01-01", covered: Bool? = nil,
-              ownerKnown: Bool = true) -> Work {
+              ownerKnown: Bool = true, on activeDates: [String]? = nil) -> Work {
         let periodStart = start(period)
         let total = dayCount(period)
         let today = calendar.startOfDay(for: now)
         var days: [Work.Day] = (0..<activeDays).map { i in
             Work.Day(start: today - Double(i + 1) * day, tokens: max(1, tokens / max(activeDays, 1)))
         }.reversed()
+        if let activeDates {
+            days = activeDates.map { Work.Day(start: d($0), tokens: max(1, tokens / activeDates.count)) }
+        }
         if let busiest, let i = days.firstIndex(where: { $0.start == d(busiest) }) {
             days[i] = Work.Day(start: days[i].start, tokens: days[i].tokens + 1)
         } else if let busiest {
