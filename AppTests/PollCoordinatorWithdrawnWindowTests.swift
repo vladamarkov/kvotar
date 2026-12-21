@@ -4,6 +4,12 @@ import ClaudeAdapter
 import CodexAdapter
 import KvotarUI
 
+/// Set while the poll under test runs, and in the tasks it starts: tells its clock reads from
+/// those of work an earlier poll left running.
+private enum PollUnderTest {
+    @TaskLocal static var reads = false
+}
+
 /// A withdrawn weekly window through the coordinator: the forecast takes the state engine's
 /// withdrawal test, so a stale recovery (which clears the forecast) cannot turn the withdrawn
 /// zero into the baseline of a 46-point rise. Everything is synthetic: scripted readings, a
@@ -180,18 +186,23 @@ final class PollCoordinatorWithdrawnWindowTests: XCTestCase {
         clock.now = reset.addingTimeInterval(-120)
         await poll(weekly(personal, used: 46, reset: reset))
 
-        // Each read of the clock moves it 2 s: the first read is R + 59, every later one is past
-        // the tolerance.
+        // Each read of the clock by the poll moves it 2 s: the first read is R + 59, every later
+        // one is past the tolerance. The work the first poll left running (today's report, the
+        // products setting, the spans) reads the clock at moments of its own, which may fall
+        // before this poll takes its instant: those reads neither move the clock nor count.
         let clock = self.clock
         clock.now = reset.addingTimeInterval(59)
         var reads: [Date] = []
         coordinator.clock = {
             let now = clock.now
+            guard PollUnderTest.reads else { return now }
             reads.append(now)
             clock.now = now.addingTimeInterval(2)
             return now
         }
-        let inputs = try await pollCapturing(weekly(personal, used: 0, reset: nil))
+        let inputs = try await PollUnderTest.$reads.withValue(true) {
+            try await pollCapturing(weekly(personal, used: 0, reset: nil))
+        }
         XCTAssertEqual(inputs.now, reset.addingTimeInterval(59), "evaluated at the first read")
         XCTAssertEqual(reads.first, inputs.now)
 
