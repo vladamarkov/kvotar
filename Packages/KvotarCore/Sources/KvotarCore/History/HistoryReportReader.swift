@@ -63,6 +63,44 @@ public struct HistoryReportReader: Sendable {
                                        evidence: evidence ?? .init())
     }
 
+    // MARK: - Work facts for a date range (docs/spec/history-v2.md)
+
+    /// Each tool's work for `[start, end)`: `start` a local midnight, `end` the report clock. One
+    /// tool's figures are read in one transaction (`SQLiteStore.readHistoryWork`) and folded by
+    /// the popover's own report. Never throws: a tool that could not be read is `isUnread`.
+    public func workFacts(from start: Date, until end: Date,
+                          calendar: Calendar = .current) async -> [HistoryWorkFacts] {
+        var facts: [HistoryWorkFacts] = []
+        for tool in Tool.allCases {
+            facts.append(await workFacts(tool: tool, from: start, until: end, calendar: calendar))
+        }
+        return facts
+    }
+
+    func workFacts(tool: Tool, from start: Date, until end: Date,
+                   calendar: Calendar) async -> HistoryWorkFacts {
+        let spans = HistoryWorkFacts.Spans(from: start, until: end, calendar: calendar)
+        let read: SQLiteStore.HistoryWorkRead
+        do {
+            read = try await store.readHistoryWork(tool: tool, period: spans.period, days: spans.days,
+                                                   previous: spans.previous)
+        } catch {
+            Logger.warning("Work facts were not read", component: .sqliteStore,
+                           metadata: ["tool": tool.rawValue, "error": SQLiteStore.errorKind(error)])
+            return HistoryWorkFacts(tool: tool, start: start, end: end, daysInRange: spans.days.count,
+                                    work: nil, recordsFrom: nil, isCovered: false, isUnread: true)
+        }
+        let report = await DailyLocalReportReader.fold(
+            tool: tool, read: read.cells, population: DateInterval(start: start, end: max(start, end)),
+            valueEngine: valueEngine)
+        var approximate = false
+        for model in Set(report.projects.flatMap(\.models).map(\.model)) where !approximate {
+            approximate = await valueEngine.isPricedAtFallback(model: model, tool: tool)
+        }
+        return HistoryWorkFacts.build(tool: tool, from: start, until: end, spans: spans, calendar: calendar,
+                                      read: read, report: report, approximate: approximate)
+    }
+
     private func toolReport(tool: Tool, from start: Date, until end: Date,
                             calendar: Calendar) async -> HistoryReport.ToolReport {
         // Whose quota-side rows the whole report reads: one legacy read decision for every
