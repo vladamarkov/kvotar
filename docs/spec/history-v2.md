@@ -115,8 +115,8 @@ a selection of those records, so no figure can drift from the windows behind it.
 
 **The record.** Each window holds its limit, its scheduled and its actual end, whether it ended
 early, its highest reading, its first reading at 100 % and what the stop record says of access
-then, whether it was watched to its end, its last reading, and the plan held at its start, at its end
-and at that first reading.
+then, whether it was watched to its end, its last reading, the plan held at its start, at its end and
+at that first reading, and whether the plan changed inside it.
 
 Rules that follow:
 
@@ -149,10 +149,14 @@ Rules that follow:
   model's week, and a model's reading only its own. A Codex week read only from its logs is a week
   like any other, with no stop. The Claude desktop app's readings name no reset, so they belong to
   no week: they prove a high reading on a date and count no week.
-- **Plans.** Flapping plan names are settled over the last twelve months whatever the period, so 7
-  days, 30 days and 12 months agree. A window that a plan change ended keeps the outgoing plan at
-  its end, and the next one starts on the incoming. Where the two names around a moment differ and
-  nobody read between them, or two names keep trading places, the plan is not known.
+- **One limit never ends or fills another.** Two windows of different widths are two limits, also
+  on one reset, and a change row ends only the limit it names.
+- **Plans.** Flapping plan names are settled from the first day of `12 months` whatever the period,
+  so 7 days, 30 days and 12 months agree. A plan read at the very second of a start or a first
+  100 % is the plan there. Where a plan change replaced a window, the old one keeps the outgoing plan
+  at its end and the next one starts on the incoming; that change is inside neither. Where the two
+  names around a moment differ and nobody read between them, or two names keep trading places, the
+  plan is not known, and neither is whether it changed inside a window that such a gap touches.
 - **What could not be read is not known.** A failed read is never `No stop recorded` or a count,
   and a scheduled end never stands in for a recorded one that could not be read
   (`HistoryLimitFacts.unread`).
@@ -220,9 +224,8 @@ order. A row is left out when neither tool has anything for it, except the first
   windows`), and so does the coverage line.
 - **The monthly row** covers both monthly shapes (*One record, many dates*). Which one shows for an
   account that has both is settled in step C.
-- **A week belongs to a plan when it started and ended on it.** One that started on one plan and
-  ended on another spans the change and is counted apart, under neither. A week the change itself
-  ended was on the earlier plan throughout, so it counts there.
+- **A week spans a plan change when the plan changed inside it,** also when it came back to the
+  first plan before the week ended. Such a week is counted apart, under neither plan.
 - **Only windows seen to their end are the denominator** of the 5-hour count, as today's sentence
   counts them ([History window](history.md#explore-quota)).
 - **Changes** are the kinds today's allowance history lists, with flapping plan names collapsed the
@@ -352,6 +355,11 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | A year of limits | Limit records start when Kvotar began watching the account, so `12 months` will be partial for a long time | None; the coverage line says so |
 | Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
 | Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
+| A window given back at the report time | Codex takes a week away, replaces it, and gives the old one back at the exact second of the report. The report may then lose the old week's reading at 100 % | None scheduled |
+| A Codex model's early end | When the account's week was read with several slightly different resets and then replaced early, a model's week on the first of those resets can stay open until its scheduled reset | None scheduled |
+| A calendar month that resets seconds after midnight | It is counted from midnight, so a reading in those seconds is lost and the month can count a few seconds early | None scheduled |
+| A coverage date on the second of a reset | A first Codex reading at the exact second of its reset sets the coverage date and counts in no week, so the record can look longer than it is | None scheduled |
+| Speed | A year of readings was timed once, in a debug build, with one tool | Time a release build with both tools before the page uses it |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
 
 ## How it lands
