@@ -161,14 +161,20 @@ extension SQLiteStore {
         out.events = try discontinuityEvents(db, tool: tool, start: 0, end: clock,
                                              types: QuotaWindowOutcomes.evidenceEventTypes, filter: filter)
 
-        // Coverage: the same windows, worked out from the start of the record until one of them
-        // takes an own reading. Each step holds every week that begins in its first half whole, and
-        // the readings before it that can show a reset to be a longer window's.
+        // Coverage: the same windows, worked out from the start of the record, whatever `since` was,
+        // until one of them takes a reading. Each step holds every week that begins in its first
+        // half whole, and the readings before it that can show a reset to be a longer window's.
         let step = weeklyWindowSeconds + 86_400
+        var start = HistoryEvidence.Readings(events: out.events)
+        // The earlier readings, with Kvotar's own of every week they can be in: an own reading can
+        // be the only one that says how wide such a week is.
+        if let last = earlier.map(\.at).max() {
+            start.account = ordered(try ownReadings(db, tool: tool, owner: owner, from: 0,
+                                                    to: min(last + 2 * step, clock)) + earlier)
+            out.earlierWeeklyFrom = HistoryLimitFacts.firstWeekly(tool: tool, readings: start, sources: sources,
+                                                                  clock: clock).earlier
+        }
         var from = try firstWeeklyCandidate(db, tool: tool, owner: owner, from: 0, clock: clock)
-        var start = HistoryEvidence.Readings(account: earlier, events: out.events)
-        out.earlierWeeklyFrom = HistoryLimitFacts.firstWeekly(tool: tool, readings: start, sources: sources,
-                                                              clock: clock).earlier
         while let at = from, out.ownWeeklyFrom == nil, tool != .codex || sources != nil {
             start.account = ordered(try ownReadings(db, tool: tool, owner: owner,
                                                     from: at - HistoryLimitFacts.readAheadSeconds,

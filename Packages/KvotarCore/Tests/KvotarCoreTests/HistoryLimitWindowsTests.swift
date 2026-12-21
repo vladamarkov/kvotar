@@ -1284,6 +1284,35 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         }
     }
 
+    /// The same where Monday's reading is one Codex kept, saved with no width, and Kvotar's first
+    /// poll on Tuesday is the only one that calls that reset weekly. The hit is Monday's, and so is
+    /// the start of the weekly readings in every range, read near the week or long after it.
+    func testAnEarlierHitProvenByTheFirstPollStartsTheCoverage() async throws {
+        let monday = 10 * day, tuesday = 11 * day, reset = 14 * day
+        try await importing([
+            // Older, and no week's: read after its own reset; and a reset nothing calls weekly.
+            imported(40, at: 3 * day, reset: 2 * day, seconds: nil, slot: .primary),
+            imported(40, at: 5 * day, reset: 8 * day, seconds: nil, slot: .primary),
+            imported(100, at: monday, reset: reset, seconds: nil, slot: .primary)], start: tuesday)
+        let alone = try await facts(days: 7, at: tuesday)
+        XCTAssertNil(alone.coverage.readingsFrom, "nothing says yet that it was a week")
+
+        try await weekly(100, reset: reset, from: tuesday, to: tuesday + hour, inPrimary: true)
+        try await weekly(5, reset: 57 * day, from: 55 * day, to: 55 * day + hour, inPrimary: true)
+        let expected = Facts.Coverage(stopsFrom: date(tuesday), ownReadingsFrom: date(tuesday),
+                                      earlierReadingsFrom: date(monday))
+        let near = try await facts(days: 7, at: 15 * day)
+        XCTAssertEqual(windows(near, .accountWeekly).map(\.firstHitAt), [date(monday)])
+        XCTAssertEqual(near.coverage, expected)
+        XCTAssertEqual(near.coverage.readingsFrom, date(monday))
+        // At day 60 the 7 days read back to day 13, past Monday and Tuesday.
+        for days in [7.0, 30, 365] {
+            let found = try await facts(days: days)
+            XCTAssertEqual(found.coverage, expected, "\(days) days")
+            XCTAssertEqual(found.coverage.readingsFrom, date(monday), "\(days) days")
+        }
+    }
+
     /// A first reading at the very second of its reset is in no week, whatever table or slot holds
     /// it, so the record starts with the next one, a month later.
     func testAReadingNoWeekTookStartsNoCoverage() async throws {
