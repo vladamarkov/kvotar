@@ -391,6 +391,11 @@ final class PlanCheckSnapshots: XCTestCase {
 
     /// Each picture with a line differs from the same popover without it, so the line is drawn;
     /// `no-line-footer` has none to take away.
+    ///
+    /// Each popover is drawn at its own height, as the app sizes it. The hosting view caps its
+    /// window at that height on a later turn of the main loop, so a popover drawn at any other
+    /// height (once a 200 pt floor, taller than the loading popover's 176) came out at either
+    /// height, depending on whether that turn came before the drawing settled.
     func testThePopoverLineDraws() throws {
         func draw(_ vm: AppViewModel, maxHeight: CGFloat?, dark: Bool) throws -> NSBitmapImageRep {
             vm.popoverMaxHeight = maxHeight
@@ -403,10 +408,15 @@ final class PlanCheckSnapshots: XCTestCase {
             window.layoutIfNeeded()
             defer { window.contentView = nil }
             _ = try Self.settled(hosting)
-            hosting.frame.size.height = max(hosting.fittingSize.height, 200)
+            let height = hosting.fittingSize.height
+            hosting.frame.size.height = height
             window.setContentSize(hosting.frame.size)
             window.layoutIfNeeded()
-            return try Self.settled(hosting)
+            let rep = try Self.settled(hosting)
+            // The settled drawing is the popover at its own height, not one it is still leaving.
+            XCTAssertEqual(hosting.bounds.height, height)
+            XCTAssertEqual(CGFloat(rep.pixelsHigh), height * window.backingScaleFactor)
+            return rep
         }
         func bytes(_ rep: NSBitmapImageRep) -> Data { Data(bytes: rep.bitmapData!, count: rep.bytesPerPlane) }
         for name in Self.popoverPictures {
