@@ -53,6 +53,8 @@ The maintainer's rulings, 19 and 20 December 2026.
 14. **The word is `weeks`.** Only in a period that holds a week that ended early does the row say
     `weekly windows`, because such a period can hold more of them than calendar weeks
     (21 December 2026).
+15. **A week that spans a plan change is counted apart,** under neither plan: `1 week spanned the
+    change` (21 December 2026).
 
 ## Why it exists
 
@@ -204,7 +206,7 @@ order. A row is left out when neither tool has anything for it, except the first
 | `Weekly limit` | `Reached in 2 of 4 finished weeks`, then `Highest other reading 81%`. None reached: `Not reached in 4 finished weeks`, then `Highest reading 71%`. One finished week: `Not reached`, then `Week ending Dec 17: 81%`. No finished week: `No week finished in these dates`. Then one small line per model limit that was reached: `Fable weekly limit reached once`. Weeks not watched to their end are counted apart: `2 more were only partly seen` |
 | `Monthly limit` | As the weekly row, by finished months: `Reached in 2 of 3 finished months`, then `Highest other reading 81%`. Months not watched to their end are counted apart: `1 more was only partly seen` |
 | `5-hour limit` | `3 of 38 windows hit the limit`, then `3 more were only partly seen` when there are any. None hit: `None of 22 windows hit the limit`. No such window in the period: `No 5-hour windows recorded` |
-| `Changes` | Dated changes in the period, newest first, at most three lines per tool, then `2 more changes`. One of a kind: `Plan changed Pro → Max on Oct 14`. Two: `Week reset early on Nov 29 and Dec 6`. More: `Week reset early 5 times · last Dec 6`. A plan change adds `3 of the 12 weeks were on Pro` |
+| `Changes` | Dated changes in the period, newest first, at most three lines per tool, then `2 more changes`. One of a kind: `Plan changed Pro → Max on Oct 14`. Two: `Week reset early on Nov 29 and Dec 6`. More: `Week reset early 5 times · last Dec 6`. A plan change adds `3 of the 12 weeks were on Pro`, then `1 week spanned the change` when one did |
 
 - **Counted once.** A stop with several closings in the period counts once. A week counts once per
   limit, however many times the limit was reached in it.
@@ -217,8 +219,10 @@ order. A row is left out when neither tool has anything for it, except the first
   that ended early it says `finished weekly windows` instead (`Reached in 3 of 6 finished weekly
   windows`), and so does the coverage line.
 - **The monthly row** covers both monthly shapes (*One record, many dates*). Which one shows for an
-  account that has both is settled in step C, as is which plan a week that spans a plan change is
-  shown under.
+  account that has both is settled in step C.
+- **A week belongs to a plan when it started and ended on it.** One that started on one plan and
+  ended on another spans the change and is counted apart, under neither. A week the change itself
+  ended was on the earlier plan throughout, so it counts there.
 - **Only windows seen to their end are the denominator** of the 5-hour count, as today's sentence
   counts them ([History window](history.md#explore-quota)).
 - **Changes** are the kinds today's allowance history lists, with flapping plan names collapsed the
@@ -434,5 +438,5 @@ Each is a synthetic fixture and the page it must give. `30 days` unless said.
 | `12 months` on a Mac watched for three months | By rules 1–4 over the covered dates | `Partial history · …`; `Since <date> · <n> finished weeks`; no change line; `Active days` without a denominator |
 | Only Claude installed | Any | One column; no Codex name anywhere |
 | Codex has stops and no local work | Any | Codex column in both tables; `No local work` |
-| A plan change inside the period | Any | `Changes` dates it and says how many of the weeks were on the earlier plan |
+| A plan change inside the period | Any | `Changes` dates it and says how many of the weeks were on the earlier plan, and apart from them how many spanned the change |
 | The same fixture at `7 days`, `30 days`, `12 months` | — | The week ending on one date shows one figure in all three |
