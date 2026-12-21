@@ -705,6 +705,149 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         }
     }
 
+    // MARK: Readings no window can hold
+
+    private func widthChange(at t: TimeInterval) async throws {
+        try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(t), events: [
+            .init(eventType: .windowWidthChanged, windowType: "5h", oldValue: "604800", newValue: "18000",
+                  utilizationPct: nil)], account: codexKey)
+    }
+
+    private func forgetWidths() async throws {
+        try await sql("""
+            UPDATE quota_series SET primary_window_seconds = NULL;
+            DELETE FROM weekly_window_polls; DELETE FROM weekly_windows
+            """)
+    }
+
+    /// A window that has not started: 0 %, its reset moving on with each poll, here four weeks
+    /// ahead. It is no week, with the width a later change row gives or one stored with it, and it
+    /// leaves the real week after it alone, though one of those polls named that week's reset.
+    func testAResetThatMovesWithEachPollIsNoWeek() async throws {
+        let ahead = 28 * day, reset = 45 * day, start = reset - 7 * day
+        for widthStored in [false, true] {
+            for polledNearIt in [false, true] {
+                try startOver()
+                for at in stride(from: 16 * day, through: 20 * day, by: 3 * hour) {
+                    try await weekly(0, reset: at + ahead, from: at, to: at, inPrimary: true)
+                }
+                // With the reset the real week will have.
+                try await weekly(0, reset: reset, from: reset - ahead, to: reset - ahead, inPrimary: true)
+                let none = try await facts(days: 365, at: 21 * day)
+                XCTAssertEqual(none.windows, [])
+                if polledNearIt {
+                    for used in 1...6 {
+                        let at = start + Double(used) * day
+                        try await weekly(Double(used * 10), reset: reset, from: at, to: at + 4 * minute, inPrimary: true)
+                    }
+                }
+                if !widthStored { try await forgetWidths() }
+                try await widthChange(at: 50 * day)
+                for days in [30.0, 365] {
+                    let found = try await facts(days: days)
+                    let note = "stored \(widthStored), real week \(polledNearIt), \(days) days"
+                    XCTAssertEqual(found.windows.map(\.actualEnd), polledNearIt ? [date(reset)] : [], note)
+                    XCTAssertEqual(found.windows.map(\.peak), polledNearIt ? [60] : [], note)
+                    XCTAssertEqual(found.windows.map(\.endedEarly), polledNearIt ? [false] : [], note)
+                    XCTAssertEqual(found.coverage.ownReadingsFrom, polledNearIt ? date(start + day) : nil, note)
+                }
+            }
+        }
+    }
+
+    /// The same at a week's own distance: nothing contradicts the width, yet no week runs. A week
+    /// read before it ends there once another is read, as with the 0 % that names no reset.
+    func testAWeekThatHasNotStartedIsNoSeriesOfWeeks() async throws {
+        let gone = 45 * day, reset = 48 * day
+        for replaced in [false, true] {
+            try startOver()
+            try await weekly(40, reset: reset, from: gone - day, to: gone - 2 * minute, inPrimary: true)
+            for at in stride(from: gone, through: gone + 8 * day, by: 2 * hour) {
+                try await weekly(0, reset: at + week, from: at, to: at, inPrimary: true)
+            }
+            if replaced {
+                try await weekly(5, reset: 61 * day, from: 54 * day, to: 54 * day + hour, inPrimary: true)
+            }
+            try await forgetWidths()
+            try await widthChange(at: 56 * day)
+            for days in [30.0, 365] {
+                let found = try await facts(days: days)
+                XCTAssertEqual(found.windows.map(\.actualEnd), [date(replaced ? gone : reset)], "\(replaced)")
+                XCTAssertEqual(found.windows.map(\.peak), [40])
+            }
+        }
+    }
+
+    /// Four weeks wide and started: its last seven days would fit a week, and are still not one.
+    func testAWidthTheResetsReadingsContradictIsNotUsed() async throws {
+        let reset = 45 * day
+        for at in stride(from: reset - 27 * day, to: reset, by: 12 * hour) {
+            try await weekly(30, reset: reset, from: at, to: at, inPrimary: true)
+        }
+        try await forgetWidths()
+        try await widthChange(at: 50 * day)
+        for days in [15.0, 30, 365] {
+            let found = try await facts(days: days)
+            XCTAssertEqual(found.windows, [], "\(days) days")
+            XCTAssertNil(found.coverage.ownReadingsFrom, "\(days) days")
+        }
+    }
+
+    /// Rising use inside one reset's seven days is a week, and so is one nobody used.
+    func testARealWidthlessWeekCountsUsedOrNot() async throws {
+        let reset = 45 * day, start = reset - 7 * day
+        for used in [10.0, 0] {
+            try startOver()
+            for n in 0..<7 {
+                let at = start + Double(n) * day
+                try await weekly(Double(n) * used, reset: reset, from: at, to: at + 6 * minute, inPrimary: true)
+            }
+            try await weekly(6 * used, reset: reset, from: reset - hour, to: reset - 2 * minute, inPrimary: true)
+            try await forgetWidths()
+            try await widthChange(at: 50 * day)
+            for days in [30.0, 365] {
+                let found = try await facts(days: days)
+                XCTAssertEqual(windows(found, .accountWeekly).map(\.actualEnd), [date(reset)])
+                XCTAssertEqual(found.windows.map(\.peak), [6 * used])
+                XCTAssertEqual(found.windows.map(\.completeness), [.seen])
+                XCTAssertEqual(found.coverage.ownReadingsFrom, date(start))
+            }
+        }
+    }
+
+    /// Weeks nobody used, each read once at the same hour: the same distance, but each reset had
+    /// passed before the next was read.
+    func testWeeksReadOnceEachAreStillWeeks() async throws {
+        let ends = [38 * day, 45 * day, 52 * day]
+        for end in ends { try await weekly(0, reset: end, from: end - 6 * day, to: end - 6 * day, inPrimary: true) }
+        let found = try await facts(days: 30)
+        XCTAssertEqual(windows(found, .accountWeekly).map(\.actualEnd), ends.map(date))
+    }
+
+    /// Every limit: a reset further ahead than the limit's window is wide is no reading of it.
+    func testNoLimitTakesAReadingItsWindowCannotHold() async throws {
+        for (width, limit) in [(18_000, Facts.Limit.fiveHour), (30 * 86_400, .monthWindow), (604_800, .accountWeekly)] {
+            for (past, count) in [(60.0, 1), (61, 0)] {
+                try startOver()
+                let at = 20 * day, reset = at + TimeInterval(width) + past
+                try await write(main(30, reset: reset, seconds: width), at: at)
+                let found = try await facts(days: 40)
+                XCTAssertEqual(windows(found, limit).count, count, "\(width) and \(past)")
+                XCTAssertEqual(found.windows.count, count)
+            }
+        }
+        try startOver()
+        let at = 40 * day
+        try await write(codex(weekly: L(20, at + 5 * day), models: [M(key: "model-a", used: 30, reset: at + 9 * day)],
+                              at: at), at: at)
+        try await poll(from: at, to: at) { t in
+            claude(five: L(5, t + 6 * hour), weekly: L(9, t + 9 * day), at: t)
+        }
+        let onCodex = try await facts(days: 30), onClaude = try await facts(.claude, days: 30)
+        XCTAssertEqual(onCodex.windows.map(\.limit), [.accountWeekly])
+        XCTAssertEqual(onClaude.windows, [])
+    }
+
     // MARK: Months
 
     /// A provider window 30 or 31 days wide, in the main slot, on its own dates.

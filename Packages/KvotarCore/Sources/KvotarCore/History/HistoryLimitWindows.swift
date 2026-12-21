@@ -111,7 +111,7 @@ extension HistoryLimitFacts {
         // The main window's readings, each with its own width. Two widths are two limits, also on
         // one reset: each is folded alone, with the changes that name it. The other slot's weekly
         // readings are the weekly limit's.
-        let account = withWidths(readings.account, tool: tool, events: readings.events)
+        let (account, refused) = accountReadings(readings, tool: tool)
         let main = account.filter { $0.slot == "primary" || !$0.isWeekly }
         let fiveHours = QuotaWindowOutcomes.primaryContractSeconds
         var out: [Span] = []
@@ -124,11 +124,12 @@ extension HistoryLimitFacts {
             }
         }
 
-        let accountWeeks = weeks(tool: tool, account, events: readings.events, sources: sources, clock: clock)
+        let accountWeeks = weeks(tool: tool, account, refused: refused, events: readings.events,
+                                 sources: sources, clock: clock)
         out += accountWeeks
 
         // Each model's weekly limit on its own readings alone, Kvotar's and the earlier ones.
-        for (key, own) in Dictionary(grouping: readings.models.filter(\.isWeekly), by: { $0.model ?? "" }) {
+        for (key, own) in Dictionary(grouping: readings.models.filter { $0.isWeekly && fits($0) }, by: { $0.model ?? "" }) {
             let limit = Limit.model(key: key, name: own.last { $0.name != nil }?.name)
             if tool == .codex {
                 // One window holds every weekly limit of a Codex account, as in the plan check:
@@ -158,9 +159,10 @@ extension HistoryLimitFacts {
         return out
     }
 
-    /// The account's weekly limit's windows. `account`: its readings, widths known (`withWidths`).
+    /// The account's weekly limit's windows. `account`, `refused`: as `accountReadings` gives them.
     /// None on Codex where the recorded week ends were not read.
-    private static func weeks(tool: Tool, _ account: [Reading], events: [SQLiteStore.DiscontinuityRow],
+    private static func weeks(tool: Tool, _ account: [Reading], refused: [Reading],
+                              events: [SQLiteStore.DiscontinuityRow],
                               sources: [LimitWeeks.WindowSource]?, clock: Int) -> [Span] {
         let week = QuotaWindowOutcomes.weeklyContractSeconds
         if tool == .codex {
@@ -168,8 +170,16 @@ extension HistoryLimitFacts {
             // Every reading as read, those with no reset among them: they can end a window. An
             // earlier reading gives its window's dates alone, as in the plan check, so one with no
             // reset is left out.
-            return codexWeeks(account.filter { $0.isWeekly && !($0.isEarlier && $0.reset == nil) },
-                              limit: .accountWeekly, identity: .accountWeekly, sources: sources, clock: clock)
+            let weekly = account.filter { $0.isWeekly && !($0.isEarlier && $0.reset == nil) }
+            // A recorded week that only refused readings name was no week either.
+            let kept = Set(weekly.compactMap(\.reset))
+            let not = Set(refused.filter(\.isWeekly).compactMap(\.reset)).subtracting(kept)
+            let real = sources.filter { source in
+                let named = LimitWeeks.Deadlines(earliest: source.earliest ?? source.scheduledEnd,
+                                                 latest: source.scheduledEnd).admits
+                return !source.recorded || !not.contains(where: named) || kept.contains(where: named)
+            }
+            return codexWeeks(weekly, limit: .accountWeekly, identity: .accountWeekly, sources: real, clock: clock)
         }
         let weekly = account.filter { $0.slot == "secondary" && $0.isWeekly }
         return fold(tool: tool, weekly, events: events.filter { $0.windowType == "weekly" }, contract: week,
@@ -183,19 +193,74 @@ extension HistoryLimitFacts {
     /// `readings`, or on a reading no window took.
     static func firstWeekly(tool: Tool, readings: Evidence.Readings,
                             sources: [LimitWeeks.WindowSource]?, clock: Int) -> (own: Int?, earlier: Int?) {
-        let account = withWidths(readings.account, tool: tool, events: readings.events)
-        let taken = weeks(tool: tool, account, events: readings.events, sources: sources, clock: clock)
-            .flatMap(\.readings)
+        let (account, refused) = accountReadings(readings, tool: tool)
+        let taken = weeks(tool: tool, account, refused: refused, events: readings.events, sources: sources,
+                          clock: clock).flatMap(\.readings)
         let undated = tool == .claude ? account.filter { $0.isEarlier && $0.isWeekly && $0.reset == nil } : []
         return (taken.lazy.filter { !$0.isEarlier }.map(\.at).min(),
                 (taken + undated).lazy.filter(\.isEarlier).map(\.at).min())
     }
 
+    /// Whether a reading can be of a window of its width: its reset lies no further ahead.
+    private static func fits(_ r: Reading) -> Bool {
+        guard let reset = r.reset, let width = r.width else { return true }
+        return reset - r.at <= width + jitter
+    }
+
+    private static let jitter = Int(QuotaWindowOutcomes.anchorJitterTolerance)
+
+    /// The account's readings that can count, widths known (`withWidths`), and those refused: a
+    /// reading its window cannot hold (`fits`), and Codex's main window before it has started. That
+    /// one stays among the readings with no reset, as the plan check has a not-started weekly: it
+    /// shows that no window runs.
+    private static func accountReadings(_ readings: Evidence.Readings,
+                                        tool: Tool) -> (counted: [Reading], refused: [Reading]) {
+        let rolling = tool == .codex ? notStarted(readings.account) : []
+        var counted: [Reading] = [], refused: [Reading] = []
+        for (i, r) in withWidths(readings.account, rolling: rolling, tool: tool,
+                                 events: readings.events).enumerated() {
+            let fits = fits(r), rolls = rolling.contains(i)
+            if !fits || rolls { refused.append(r) }
+            guard fits else { continue }
+            var own = r
+            if rolls { own.reset = nil }
+            counted.append(own)
+        }
+        return (counted, refused)
+    }
+
+    /// The main window's readings, as indices, taken before it started: 0 %, with a reset that
+    /// keeps its distance from the poll instead of coming nearer. The nearest reading more than two
+    /// minutes away on either side shows it. A started window's next one can have the same distance
+    /// too, but only once the first has reset.
+    private static func notStarted(_ all: [Reading]) -> Set<Int> {
+        let dated = all.indices.filter { all[$0].slot == "primary" && all[$0].reset != nil }
+        func ahead(_ i: Int) -> Int { (all[i].reset ?? all[i].at) - all[i].at }
+        func rolls(_ i: Int, _ other: Int) -> Bool {
+            all[other].percent == 0 && abs(ahead(i) - ahead(other)) <= jitter
+                && abs(all[i].at - all[other].at) < ahead(i)
+        }
+        var out = Set<Int>()
+        // `before`: how many lie more than two minutes before `i`; `after`: the first as far after it.
+        var before = 0, after = 0
+        for i in dated {
+            while all[i].at - all[dated[before]].at > 2 * jitter { before += 1 }
+            while after < dated.count, all[dated[after]].at - all[i].at <= 2 * jitter { after += 1 }
+            guard all[i].percent == 0 else { continue }
+            if before > 0 && rolls(i, dated[before - 1]) || after < dated.count && rolls(i, dated[after]) {
+                out.insert(i)
+            }
+        }
+        return out
+    }
+
     /// The account's readings with every width of the main window that is known. A Codex reading
     /// stored with none takes the width the recorded changes give its moment: the new one from the
     /// change on, the old one before it. With none recorded there, it takes the one width its reset
-    /// was read with between the same two changes. Where these disagree the width stays unknown.
-    private static func withWidths(_ all: [Reading], tool: Tool,
+    /// was read with between the same two changes. Where these disagree the width stays unknown, and
+    /// where a reading of that reset lies outside such a window. `rolling`: the readings taken before
+    /// a window started, whose resets are no window's and so say nothing of another reading's.
+    private static func withWidths(_ all: [Reading], rolling: Set<Int>, tool: Tool,
                                    events: [SQLiteStore.DiscontinuityRow]) -> [Reading] {
         guard tool == .codex else {
             return all.map {
@@ -216,9 +281,13 @@ extension HistoryLimitFacts {
 
         struct Key: Hashable { let stretch: Int; let reset: Int }
         var read: [Key: Set<Int>] = [:]
-        for r in all where r.slot == "primary" {
-            guard let reset = r.reset, let seconds = r.seconds else { continue }
-            read[Key(stretch: stretch(r.at), reset: reset), default: []].insert(seconds)
+        /// How far ahead each reset was first read.
+        var ahead: [Key: Int] = [:]
+        for (i, r) in all.enumerated() where r.slot == "primary" && !rolling.contains(i) {
+            guard let reset = r.reset else { continue }
+            let key = Key(stretch: stretch(r.at), reset: reset)
+            ahead[key] = max(ahead[key] ?? 0, reset - r.at)
+            if let seconds = r.seconds { read[key, default: []].insert(seconds) }
         }
         var known: [Key: Int?] = [:]
         func width(_ key: Key) -> Int? {
@@ -226,11 +295,14 @@ extension HistoryLimitFacts {
             var said = Set<Int?>()
             if key.stretch > 0 { said.insert(changes[key.stretch - 1].newValue.flatMap(Int.init)) }
             if key.stretch < changes.count { said.insert(changes[key.stretch].oldValue.flatMap(Int.init)) }
-            let jitter = Int(QuotaWindowOutcomes.anchorJitterTolerance)
+            var farthest = 0
             for reset in key.reset - jitter ... key.reset + jitter {
-                for seconds in read[Key(stretch: key.stretch, reset: reset)] ?? [] { said.insert(seconds) }
+                let near = Key(stretch: key.stretch, reset: reset)
+                for seconds in read[near] ?? [] { said.insert(seconds) }
+                farthest = max(farthest, ahead[near] ?? 0)
             }
-            let width = said.count == 1 ? said.first ?? nil : nil
+            var width = said.count == 1 ? said.first ?? nil : nil
+            if let known = width, farthest > known + jitter { width = nil }
             known[key] = .some(width)
             return width
         }

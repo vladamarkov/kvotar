@@ -162,14 +162,16 @@ extension SQLiteStore {
                                              types: QuotaWindowOutcomes.evidenceEventTypes, filter: filter)
 
         // Coverage: the same windows, worked out from the start of the record until one of them
-        // takes an own reading. Each step holds every week that begins in its first half whole.
+        // takes an own reading. Each step holds every week that begins in its first half whole, and
+        // the readings before it that can show a reset to be a longer window's.
         let step = weeklyWindowSeconds + 86_400
         var from = try firstWeeklyCandidate(db, tool: tool, owner: owner, from: 0, clock: clock)
         var start = HistoryEvidence.Readings(account: earlier, events: out.events)
         out.earlierWeeklyFrom = HistoryLimitFacts.firstWeekly(tool: tool, readings: start, sources: sources,
                                                               clock: clock).earlier
-        while let at = from, out.ownWeeklyFrom == nil {
-            start.account = ordered(try ownReadings(db, tool: tool, owner: owner, from: at,
+        while let at = from, out.ownWeeklyFrom == nil, tool != .codex || sources != nil {
+            start.account = ordered(try ownReadings(db, tool: tool, owner: owner,
+                                                    from: at - HistoryLimitFacts.readAheadSeconds,
                                                     to: min(at + 2 * step, clock)) + earlier)
             out.ownWeeklyFrom = HistoryLimitFacts.firstWeekly(tool: tool, readings: start, sources: sources,
                                                               clock: clock).own
@@ -230,13 +232,14 @@ extension SQLiteStore {
     private static func firstWeeklyCandidate(_ db: Database, tool: Tool, owner: HistoryOwner, from: Int,
                                              clock: Int) throws -> Int? {
         let filter = owner.filter, week = weeklyWindowSeconds
+        let farthest = week + Int(QuotaWindowOutcomes.anchorJitterTolerance)
         // A main reading with no width may prove weekly on Codex, never on Claude.
         let main = tool == .codex
-            ? "(primary_resets_at IS NOT NULL AND IFNULL(primary_window_seconds, \(week)) = \(week)) OR " : ""
+            ? "(primary_resets_at - polled_at <= \(farthest) AND IFNULL(primary_window_seconds, \(week)) = \(week)) OR " : ""
         var found = [try Int.fetchOne(db, sql: """
             SELECT polled_at FROM quota_series
             WHERE tool = ? AND polled_at >= ? AND polled_at < ? \(filter.sql)
-              AND (\(main)(secondary_used_pct IS NOT NULL AND secondary_resets_at IS NOT NULL
+              AND (\(main)(secondary_used_pct IS NOT NULL AND secondary_resets_at - polled_at <= \(farthest)
                    AND IFNULL(secondary_window_seconds, \(week)) = \(week)))
             ORDER BY polled_at LIMIT 1
             """, arguments: StatementArguments([tool.rawValue, from, clock] + filter.arguments))]
@@ -244,9 +247,9 @@ extension SQLiteStore {
             found.append(try Int.fetchOne(db, sql: """
                 SELECT polled_at FROM weekly_series
                 WHERE tool = ? AND account_key = ? AND polled_at >= ? AND polled_at < ?
-                  AND used_pct IS NOT NULL AND resets_at IS NOT NULL
+                  AND used_pct IS NOT NULL AND resets_at - polled_at <= ?
                 ORDER BY polled_at LIMIT 1
-                """, arguments: [tool.rawValue, live.rawValue, from, clock]))
+                """, arguments: [tool.rawValue, live.rawValue, from, clock, farthest]))
         }
         return found.compactMap { $0 }.min()
     }
