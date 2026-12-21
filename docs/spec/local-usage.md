@@ -141,6 +141,39 @@ Each read that found any new line (a *flush*) produces, in this order:
    What it triggers is [state](state.md#when-state-is-evaluated) and
    [polling](polling.md#extra-polls).
 
+   **Only lines that are not history feed it.** A line is *history* when its own time (a
+   request's `recordedAt`, a limit line's `observedAt`) is more than 15 minutes before the flush,
+   judged once per flush. History adds no bucket to either first-seen set, no tokens to the burn
+   tier and no limit observation. A flush that held history and nothing live does not touch the
+   burn tracker at all: recording zero could expire an earlier burst and report a crossing that no
+   current work caused. A flush with nothing in it (a write with no usage and no limit line) still
+   records zero, as before. Outputs 1 and 2 are unchanged: history's requests are delivered and
+   stored with their own times (dedup drops what is already stored), and the flush still reports
+   its local write.
+   Reason: a file found after launch, or one that shrank, is read from its start. Resuming a
+   compressed Codex session writes the whole old log back as a plain file; resuming or forking a
+   Claude session copies earlier lines into a new file. Those old lines crossed burn tiers, added
+   first-seen buckets and (Codex) dated old limit lines with the read time, which could wake a poll
+   early or store a false limit observation against today's reading. The launch backfill already
+   keeps old lines out of the signal the same way.
+   The 15 minutes is the window of the worktree rule's live request (`WorktreeRootCache.liveWindow`).
+   The two rules differ at the edges on purpose: a line with no parsable time carries the read time
+   and is never history (dropping untimed lines could lose real limits, whose shape is unconfirmed),
+   and a line dated in the future is not history either. Accepted trade-offs (Known gaps): a copied
+   line younger than 15 minutes still signals; a line with no parsable time counts as written now,
+   however old it is; a genuine limit line first read more than 15 minutes after it was written is
+   not recorded as an observation (its requests are still stored).
+   The turn-end poll needs no change: it already ignores a flush whose newest request is older than
+   2 minutes, judged by each request's own time ([polling](polling.md#extra-polls)).
+   (`LiveFlush`, each adapter's `emitDelta`; tests `LiveFlushTests`,
+   `CodexLocalAdapterWatcherTests.testRestoredHistoryWithALiveLineSignalsOnlyTheLiveLine`,
+   `testHistoryOnlyRaisesNoSignalAndTheNextLiveLineIsTheFirst`,
+   `testRestoredPrefixWithATokenlessAppendReportsTheWriteOnly`,
+   `testHistoryOnlyFlushAfterTheBurnWindowLeavesTheTierAlone` in both watcher suites,
+   `ClaudeLocalAdapterWatcherTests.testForkedHistoryWithALiveLineSignalsOnlyTheLiveLine`,
+   `testHistoryOnlyRaisesNoSignalAndTheNextLiveHelperLineIsTheFirst`,
+   `TurnBoundaryPolicyTests`)
+
 **Burn tiers** count input plus output tokens over the last 2 minutes: below 100 tokens a minute
 is none, then low to 1,000, mid to 3,000, high above. Only a crossing matters; the tier is never
 shown. These are fixed starting values, because the adapter knows no plan and no provider states a
@@ -363,17 +396,19 @@ Kvotar's own refused poll ([polling](polling.md#a-refused-poll-is-not-an-exhaust
 | Tool | A line counts when | Its time |
 |---|---|---|
 | Claude | It decodes with `isApiErrorMessage == true` | The line's `timestamp`, else the read time |
-| Codex | It decodes with `payload.type == "error"` or top-level `type == "error"` | Always the read time |
+| Codex | It decodes with `payload.type == "error"` or top-level `type == "error"` | The line's `timestamp`, else the read time |
 
 …and its raw text, lower-cased, contains one of `usage limit`, `rate limit`, `limit reached`,
 `rate_limit`, `usage_limit`, `429` or `529`. (`Quota429Observation.lineContainsQuotaLimitMarker`,
 `ClaudeJSONLParser.detectQuota429`, `CodexJSONLParser.detectQuota429`; tests
 `BurnTierTrackerTests.testQuotaLimitMarkerMatches`, `testQuotaLimitMarkerRejectsOrdinaryErrors`,
-`testQuota429ObservationEmittedFromTokenlessFlush` in both watcher suites)
+`testQuota429ObservationEmittedFromTokenlessFlush`, `testQuota429LineWithoutTimeIsDatedByTheRead`
+in both watcher suites, `CodexJSONLParserTests.testQuota429ObservationTakesTheLinesOwnTime`)
 
 - **Both shapes are an unverified working assumption.** No real Claude Code or Codex limit line has
   been captured; the detectors are isolated so the shape can be corrected in one place when one is.
-- **Live path only**, never the backfill.
+- **Live path only**, never the backfill, and only when the line is not history (see the
+  meaningful-change signal under [The live watcher](#the-live-watcher)).
 - Observations ride on the meaningful-change signal (a flush with no requests still carries them).
   Whether one becomes a row is [polling](polling.md#a-refused-poll-is-not-an-exhausted-quota)'s
   rule; what the row is for is [capacity learning](capacity-learning.md).
@@ -1182,10 +1217,12 @@ From the private records; reopening any needs the maintainer's approval.
 | One invalid byte hides its slice's other lines | The Codex parser reads each slice it is handed (the whole lines one read completes: about 1 MiB, more when a line carried over from earlier reads ends in it) as UTF-8 text and drops the whole slice when it is not, so one line with an invalid byte hides every other line of that slice, token lines included, from the backfill and the repairs. This is the same for plain files and predates compressed-file reading. The two deleting repairs do not act on such a read | Decode each line on its own, so one bad line costs only itself |
 | A damaged archive can lose valid data beside the damage | The decoder can refuse a whole call when it meets the damage, so valid bytes in the same input read (up to 128 KiB compressed) are lost with it; a small archive damaged in its second block gives nothing, header included, and its session stays unassigned | Decode at block boundaries that keep verified earlier output, or accept: Codex writes archives whole, so damage is rare |
 | A catch-up whose first attempt stored nothing can lose an archive near 90 days | If the database refuses both the catch-up bound and the inserts on the first attempt, nothing fixes the range; when the retry comes days later, its recomputed range (the earlier of the kept watermark and 90 days before the retry) can leave out an archive that was just inside 90 days at the first attempt, and it stays unread | Accept: the 90-day range is fixed only at the first stored bound |
-| Resuming a compressed Codex session can replay it live | Resuming writes the plain file back with the archive's contents. The watcher reads a file it discovers after launch from byte 0, so when an append promotes it, its old tokens can cross a burn tier and a past limit line is stamped with the read time, which can wake a poll early or store a false limit observation against today's reading. Dedup keeps the tokens from counting twice, not the signals. This predates compressed-file reading | A watcher change: suppress the restored prefix and deliver the new suffix, including token-less activity; seeding every new file to its end would lose new work. A regression test that restores old history and appends a real turn before the first rescan |
+| Old lines younger than 15 minutes still count as live | A fork or resume of a session that was just active, or a file re-read from its start, copies lines whose own time is within 15 minutes of the read; they feed the burn tier, the first-seen buckets and the limit observations as current work. A line with no parsable time counts as written now, however old it is | Accept: telling a recent copy from new work needs state the watcher does not keep. Pinned by `LiveFlushTests.testCopiedLineYoungerThanFifteenMinutesStillSignals` and the untimed-limit tests |
+| Overlapping history-only reads can report a burn drop | The watcher's rescan and debounce can overlap at the parse step, and the adapter keeps one shared list of pending limit observations. If one read's old limit line is parsed while another history-only read is still to emit, that other read's emission takes the observation, discards it as history and leaves the tracker alone; the read that held the limit line then emits with nothing in it, records zero and, after an earlier burst has left the 2-minute window, reports a downward burn crossing. Two files each holding only an old limit line are one example; the first read may equally hold just an old request. It needs an earlier burst and the overlap, and can cause one early poll: the tripwire's idle and hold checks and the 45-second floor still apply | Keep each read's limit observations with its own batch, or serialize the watcher's drain through emission with a follow-up read for work that arrives during it; a regression that forces the overlap |
+| A limit line read more than 15 minutes late is not observed | A genuine limit line first read more than 15 minutes after it was written (machine asleep, file past the 128-source cap) is history: no observation is recorded. Its requests are still stored | Accept: late, never wrong. Pinned by `LiveFlushTests.testLimitLineReadMoreThanFifteenMinutesLateIsDropped` |
+| The local write marks lines read, not work done | A flush reports its local write at the read time, so a file promoted after a quiet spell, or a restored file, reports "written now" for lines that may be older. This predates the history rule, which leaves output 1 as it was | Revisit with evidence that it misleads the Elsewhere check |
 | Directory change sources are unbounded | One file handle per directory under the roots, forever; Codex's `sessions` gains a folder per day | One file-system event stream per root, or bound directory sources the way file sources are |
 | The quota-limit marker is broad | Any error line containing `429` or `529` anywhere (an id, a count) matches | Tighten to the real shape when a capture exists |
-| Codex quota-limit lines use the read time | Claude uses the line's timestamp; Codex always the read time | Use the line's `timestamp` when it parses, as for requests; a test |
 | Yesterday's midnight is computed as midnight − 86,400 s | `PollCoordinator.localDayGrain`, on the monthly layout; wrong by an hour on the day after a 23- or 25-hour day | Use `Calendar` arithmetic, as `LocalDayPolicy` does |
 | Two render paths skip the day anchor and the recap | The launch restore and the stale render (`PollCoordinator`, the restore loop and `evaluateStaleness`) pass only the window start, so on a monthly layout or an empty window their local figures can cover a different span from the next poll's | Use `localDayGrain` and the recap on both paths, as the poll and between-poll paths do |
 | The last-resort span can be days long | With no window, no day anchor and no recap, the span starts at the most recently seen session's start | Bound it (for example to local midnight), with evidence first |
@@ -1209,7 +1246,7 @@ Code:
 
 - Watching and backfill: `Packages/KvotarCore/Sources/KvotarCore/Adapters/` (`LocalAdapter.swift`,
   `JSONLDirectoryWatcher.swift`, `JSONLBackfillReader.swift`, `SessionOwnerPass.swift`,
-  `SessionFile.swift`, `ZstdStreamReader.swift`, `WorktreePointer.swift`); `App/PollCoordinator.swift`
+  `SessionFile.swift`, `ZstdStreamReader.swift`, `WorktreePointer.swift`, `LiveFlush.swift`); `App/PollCoordinator.swift`
   (`startJSONLBackfill`, `runBackfill`, `zstCatchUp`, `sessionsReadWhole`, `repairMayDelete`, `runSessionOwnerPass`, `holdsLocalRead`, the four repairs, `handleLocalDelta`, `writeQuota429Events`,
   `localDayGrain`, the daily report refresh).
 - Parsing: `Packages/ClaudeAdapter/Sources/ClaudeAdapter/` (`ClaudeJSONLParser.swift`,
@@ -1231,7 +1268,7 @@ Code:
 Tests:
 
 - `Packages/KvotarCore/Tests/KvotarCoreTests/`: `JSONLDirectoryWatcherTests`,
-  `JSONLBackfillReaderTests`, `BurnTierTrackerTests`, `AttributionEngineTests`,
+  `JSONLBackfillReaderTests`, `BurnTierTrackerTests`, `LiveFlushTests`, `AttributionEngineTests`,
   `SurfaceWorkSplitTests`, `OffMachineEstimatorTests`, `DailyLocalReportReaderTests`,
   `LocalDayPolicyTests`, `LocalPeriodReportTests`, `LocalReportPeriodTests`,
   `LocalReportRetentionTests`, `SQLiteStoreTokenEventsTests`, `HistoryReportReaderTests` (project grouping),

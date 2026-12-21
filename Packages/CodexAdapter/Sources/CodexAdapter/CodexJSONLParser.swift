@@ -416,7 +416,10 @@ struct CodexJSONLParser {
             guard let raw = try? JSONDecoder().decode(RawEvent.self, from: lineData),
                   raw.payload?.type == "error" || raw.type == "error",
                   Quota429Observation.lineContainsQuotaLimitMarker(trimmed) else { continue }
-            observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: recordedAt,
+            // The line's own time when it parses, as Claude's detector does, so a limit line
+            // read late keeps the time it was written and an old one is known as history.
+            let observedAt = raw.timestamp.flatMap(Self.parseISOTimestamp) ?? recordedAt
+            observations.append(Quota429Observation(sourceFile: sourceFile, observedAt: observedAt,
                                                     accountKey: account, sessionId: sessionId))
         }
         return observations

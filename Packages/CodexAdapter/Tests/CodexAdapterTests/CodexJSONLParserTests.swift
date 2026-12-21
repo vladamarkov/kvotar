@@ -718,4 +718,22 @@ final class CodexJSONLParserTests: XCTestCase {
                                          account: SyntheticAccount.businessKey)
         XCTAssertEqual(seen.map(\.accountKey), [SyntheticAccount.businessKey])
     }
+
+    /// A limit line is dated by its own time, with or without fractional seconds, so one read
+    /// late keeps the time it was written; without a parsable time it takes the read time.
+    func testQuota429ObservationTakesTheLinesOwnTime() {
+        let readAt = Date(timeIntervalSince1970: 1_900_000_000)
+        func observed(_ timestamp: String?) -> Date? {
+            let field = timestamp.map { #","timestamp":"\#($0)""# } ?? ""
+            let line = #"{"type":"event_msg"\#(field),"payload":{"type":"error","message":"Rate limit exceeded (429)"}}"#
+            return parser.detectQuota429(Data(line.utf8), sourceFile: "rollout.jsonl",
+                                         recordedAt: readAt).first?.observedAt
+        }
+        XCTAssertEqual(observed("2026-07-01T10:06:00Z"),
+                       Date(timeIntervalSince1970: 1_782_900_360))
+        XCTAssertEqual(observed("2026-07-01T10:06:00.250Z"),
+                       Date(timeIntervalSince1970: 1_782_900_360.25))
+        XCTAssertEqual(observed("yesterday"), readAt, "an unparsable time falls back to the read")
+        XCTAssertEqual(observed(nil), readAt, "no time falls back to the read")
+    }
 }
