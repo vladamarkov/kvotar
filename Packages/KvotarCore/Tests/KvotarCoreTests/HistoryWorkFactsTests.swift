@@ -77,7 +77,8 @@ final class HistoryWorkFactsTests: XCTestCase {
 
     private func engine() async throws -> EstimatedValueEngine {
         let price = ModelPricing(inputPerMtok: 2, outputPerMtok: 8, cacheCreationPerMtok: 1, cacheReadPerMtok: 1)
-        let table = PricingTable(version: "1.0.0", updated: "2026-06-08", models: ["exact-model": price],
+        let table = PricingTable(version: "1.0.0", updated: "2026-06-08",
+                                 models: ["exact-model": price, "exact-second": price],
                                  fallback: ["claude": price, "codex": price])
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("work-facts-pricing-\(UUID().uuidString).bundle")
@@ -196,6 +197,32 @@ final class HistoryWorkFactsTests: XCTestCase {
             XCTAssertEqual(found.work?.days, [.init(start: d("2026-06-30T00:00:00Z"), tokens: 7)])
             XCTAssertEqual(found.daysInRange, 7)
         }
+    }
+
+    /// At a local midnight the new day is already one of the period's, with nothing in it yet: the
+    /// day count and the range before are those of half a second later.
+    func testTheReportAtMidnightHasAsManyDaysAsJustAfterIt() async throws {
+        let mine = account("personal"), midnight = d("2026-06-30T00:00:00Z")
+        for (days, previousStart) in [(7, d("2026-06-17T00:00:00Z")), (30, d("2026-05-02T00:00:00Z"))] {
+            for (missing, compared) in [(0.0, true), (1, false)] {
+                try startOver()
+                try await poll(d("2026-06-29T11:00:00Z"), account: mine)
+                try await request(previousStart.addingTimeInterval(missing * 86_400), input: 3, account: mine)
+                try await request(d("2026-06-25T09:00:00Z"), input: 50, account: mine)
+                try await request(midnight, input: 700, account: mine)
+                let at = try await facts(days: days, until: midnight)
+                let after = try await facts(days: days, until: midnight.addingTimeInterval(0.5))
+                XCTAssertEqual([at.daysInRange, after.daysInRange], [days, days])
+                XCTAssertEqual([at.work?.tokens, after.work?.tokens], [50, 750], "the clock's own second is out")
+                XCTAssertEqual(at.work?.activeDays, 1)
+                let expected = compared ? Facts.Comparison(start: previousStart, previousTokens: 3) : nil
+                XCTAssertEqual(at.work?.comparison, expected, "\(days) days, \(missing) missing")
+                XCTAssertEqual(after.work?.comparison, expected, "\(days) days, \(missing) missing")
+            }
+        }
+        // The last half second of a day selects no day more.
+        let late = try await facts(from: d("2026-06-24T00:00:00Z"), until: midnight.addingTimeInterval(-0.5))
+        XCTAssertEqual(late.daysInRange, 6)
     }
 
     // MARK: The range before
@@ -378,6 +405,32 @@ final class HistoryWorkFactsTests: XCTestCase {
         }
     }
 
+    /// Two first polls at 23:50 and 00:10 in Kolkata, of one UTC hour. The first had a model's
+    /// limit and no main window, so once the hour is folded only the model's row has its time.
+    func testAFirstPollWithOnlyAModelsLimitKeepsItsDayThroughTheCleanup() async throws {
+        let kolkata = Self.calendar("Asia/Kolkata"), first = d("2026-06-10T18:20:00Z")
+        try await request(d("2025-11-05T18:00:00Z"))
+        try await store.writePoll(snapshot: QuotaSnapshot(
+            tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil, primaryWindowSeconds: nil,
+            secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: false,
+            additionalRateLimits: [AdditionalRateLimit(
+                id: "model-a", name: "model-a", usedPercent: 5, resetsAt: first.addingTimeInterval(3_600),
+                primaryWindowSeconds: 18_000)],
+            accountKey: nil), now: first)
+        try await poll(d("2026-06-10T18:40:00Z"), account: nil)
+        try await poll(d("2026-06-28T10:00:00Z"), account: account("personal"))
+        try await ownerPassDone()
+        // 90 days before 10 June in Kolkata: 12 March there.
+        let expected = d("2026-03-11T18:30:00Z")
+        let before = try await facts(days: 7, calendar: kolkata).recordsFrom
+        XCTAssertEqual(before, expected)
+        try await store.runRetentionCleanup()
+        let left = try await count("poll_snapshots"), hours = try await count("history_rollups")
+        XCTAssertEqual([left, hours], [1, 1], "both first polls are in one hour")
+        let after = try await facts(days: 7, calendar: kolkata).recordsFrom
+        XCTAssertEqual(after, expected, "after the cleanup")
+    }
+
     /// An hour's summary alone, from before the other records existed: its last poll counts.
     func testAnHourAloneCountsByItsLastPoll() async throws {
         let hour = Int(d("2026-06-10T18:00:00Z").timeIntervalSince1970)
@@ -471,17 +524,19 @@ final class HistoryWorkFactsTests: XCTestCase {
         let still = try await facts(days: 7).work
         XCTAssertEqual(still?.valueIsApproximate, false)
 
-        for (index, model) in ["model-x", "model-y"].enumerated() {
-            try startOver()
-            for i in 0..<3 { try await request(day, input: 1_000, project: "/work/\(i)") }
-            try await request(day, input: 10, model: model, project: "/work/small")
-            // The second case adds a larger model between them, so the small one is third.
-            if index == 1 { try await request(day, input: 500, model: "model-x") }
-            let work = try await facts(days: 7).work
-            XCTAssertEqual(work?.valueIsApproximate, true)
-            XCTAssertFalse(work?.topProjects.contains { $0.name == "/work/small" } ?? true)
-            XCTAssertEqual(work?.topModels.contains { $0.name == model }, index == 0)
-        }
+        // Two priced models hold both rows; then a small unpriced one, third in its list and
+        // fourth in the projects', turns the mark on and moves nothing else.
+        try startOver()
+        for i in 0..<3 { try await request(day, input: 1_000, project: "/work/\(i)") }
+        try await request(day, input: 500, model: "exact-second")
+        let priced = try await facts(days: 7)
+        XCTAssertEqual(priced.work?.valueIsApproximate, false)
+        XCTAssertEqual(priced.work?.topModels.map(\.name), ["exact-model", "exact-second"])
+        try await request(day, input: 10, model: "model-hidden", project: "/work/small")
+        let hidden = try await facts(days: 7)
+        XCTAssertEqual(hidden.work?.valueIsApproximate, true)
+        XCTAssertEqual(hidden.work?.topModels, priced.work?.topModels)
+        XCTAssertEqual(hidden.work?.topProjects, priced.work?.topProjects)
     }
 
     // MARK: Two tools, no work, a failed read
@@ -560,7 +615,11 @@ final class HistoryWorkFactsTests: XCTestCase {
         try await request(d("2026-06-10T09:00:00Z"), input: 1, account: mine)
         try await request(d("2026-06-18T09:00:00Z"), input: 20, account: mine)
         let session = try await request(d("2026-06-25T09:00:00Z"), input: 300, account: mine)
-        let before = try await facts(days: 7)
+        // One tool alone: the hook writes once, and no other tool's read can meet it.
+        let reader = HistoryReportReader(store: store, valueEngine: try await engine())
+        let start = d("2026-06-24T00:00:00Z"), end = now, calendar = utc
+        func read() async -> Facts { await reader.workFacts(tool: .claude, from: start, until: end, calendar: calendar) }
+        let before = await read()
         XCTAssertEqual(before.work?.tokens, 300)
         XCTAssertEqual(before.work?.comparison?.previousTokens, 20)
 
@@ -569,7 +628,7 @@ final class HistoryWorkFactsTests: XCTestCase {
             .map { Int(d($0).timeIntervalSince1970) }
         // The first part's own read opens the snapshot, so the writes start with the second.
         for part in SQLiteStore.HistoryWorkPart.allCases where part != .owner {
-            let known = try await facts(days: 7)
+            let known = await read()
             SQLiteStore.historyWorkHookForTesting = { reached in
                 guard reached == part else { return }
                 try backfill.write { db in
@@ -583,11 +642,12 @@ final class HistoryWorkFactsTests: XCTestCase {
                     }
                 }
             }
-            let during = try await facts(days: 7)
+            let during = await read()
+            XCTAssertFalse(during.isUnread, "\(part)")
             XCTAssertEqual(during, known, "written before \(part)")
             SQLiteStore.historyWorkHookForTesting = nil
         }
-        let after = try await facts(days: 7)
+        let after = await read()
         XCTAssertEqual(after.work?.tokens, 300 + 4 * 5_000)
         XCTAssertEqual(after.work?.busiestDay?.tokens, 300 + 4 * 5_000)
         XCTAssertEqual(after.work?.comparison?.previousTokens, 20 + 4 * 5_000)

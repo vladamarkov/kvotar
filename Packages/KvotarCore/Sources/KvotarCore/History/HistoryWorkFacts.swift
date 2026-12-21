@@ -98,7 +98,7 @@ public struct HistoryWorkFacts: Sendable, Equatable {
     public let tool: Tool
     public let start: Date
     public let end: Date
-    /// The local dates the period touches.
+    /// The local dates the period selects, the report clock's own included.
     public let daysInRange: Int
     /// Nil: no work in the period, or not read (`isUnread`).
     public let work: Work?
@@ -138,7 +138,8 @@ extension HistoryWorkFacts {
     /// The spans one period asks the store for.
     struct Spans {
         let period: Bounds
-        /// Each local day of the period, cut to it; oldest first.
+        /// Each local day the period selects, cut to it; oldest first. The report clock's own day
+        /// is one of them also at its very midnight, when it holds nothing yet.
         let days: [Bounds]
         let previous: Bounds
 
@@ -149,7 +150,7 @@ extension HistoryWorkFacts {
                 DateInterval(start: start, end: max(start, end)))
             var days: [Bounds] = []
             var from = period.since
-            while from < period.until {
+            while from <= end {
                 let midnight = calendar.startOfDay(for: from)
                 // A day is a calendar day, of 23 or 25 hours where the clocks change.
                 guard let next = calendar.date(byAdding: .day, value: 1, to: midnight)

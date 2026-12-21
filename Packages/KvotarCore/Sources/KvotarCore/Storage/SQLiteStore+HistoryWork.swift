@@ -79,7 +79,8 @@ extension SQLiteStore {
     /// date would claim records nobody has.
     static func firstWatched(_ db: Database, tool: Tool, before clock: Int) throws -> Int? {
         let records = [("known_accounts", "first_seen_at"), ("quota_series", "polled_at"),
-                       ("weekly_series", "polled_at"), ("poll_snapshots", "polled_at"),
+                       ("weekly_series", "polled_at"), ("model_limit_series", "polled_at"),
+                       ("poll_snapshots", "polled_at"),
                        ("reading_runs", "first_at"), ("history_rollups", "last_polled_at")]
         return try records.compactMap { table, time in
             try Int.fetchOne(db, sql: "SELECT MIN(\(time)) FROM \(table) WHERE tool = ? AND \(time) < ?",
