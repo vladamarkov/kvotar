@@ -13,9 +13,10 @@ step lands, this page replaces `history.md` and is renamed to it.
 This work sits on top of the plan check ([stops, past readings and the plan check](stops-and-plan-check.md))
 and its [next version](plan-check-v2.md), both on the main branch.
 
-**Built so far:** step A, the limit facts for a date range (`HistoryLimitFacts`), and step B, the
-work facts for a date range with where a tool's local records start (`HistoryWorkFacts`). Nothing
-on screen has changed.
+**Built so far:** step A, the limit facts for a date range (`HistoryLimitFacts`), step B, the
+work facts for a date range with where a tool's local records start (`HistoryWorkFacts`), and
+step C, the display model that holds every string of the page (`HistoryPage`, built by
+`HistoryDisplay.page`). Nothing on screen has changed.
 
 ## Questions for owner
 
@@ -208,6 +209,33 @@ The first rule that applies gives the headline and its supporting line.
 | 5 | No limit records for these dates, local work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` |
 | 6 | Nothing at all | The empty line of today's window | — |
 
+- **Which limit rule 3 names:** the longest kind any shown tool reached: the account's weekly
+  limit, then the provider's monthly window, then the calendar month, then a model's weekly limit,
+  then the 5-hour limit. One tool is named, the one with more reached windows of that kind (Claude
+  on a tie); nothing is added across tools. A model is named by the model the tool reached most
+  often (on a tie by name, an unnamed one last): `Claude’s Fable weekly limit was reached once`,
+  or `One of Claude’s model limits was reached once`. The provider's month is `monthly`, the
+  calendar month `calendar-month`.
+- **The other tool's count** of the same kind opens the supporting line: `Codex’s once.`; for a
+  model, its own model: `Codex’s GPT-6 weekly limit once.`
+- **The access sentence** speaks of exactly the named tool's counted hits: `Work went on with usage
+  credits.` when the stop record shows credit spending at every one, `Access stayed open.` when it
+  shows access open at every one, and nothing when any hit has no stop, or a closing (one that began
+  before the period), or the stop record was not read. Beside the other tool's count it carries the
+  tool's name (`Claude’s access stayed open.`) unless it holds for the other tool's hits too. An
+  earlier reading that names no reset never makes rule 3, even at 100 %.
+- **Rule 4 for one tool:** `No stop recorded` speaks for the page only when every shown tool's stops
+  were read and watched. Otherwise the watched tool is named: `Claude: no stop recorded`. The
+  supporting line names only weeks that were read; a reading below 100 % never prints `100%`.
+- **Rule 5** counts the days of the tools whose work was read; where the other tool's work could not
+  be read the line names the tool: `Claude: 5 active days out of 30`. Where any shown tool's work is
+  only partly covered, the count alone: `81 active days`. `Kvotar has no limit readings for these
+  dates.` only when no shown tool has limit facts and nothing failed to read; otherwise the rule 4
+  newest-week line, or nothing.
+- **Rule 5 without local work:** `Kvotar couldn’t read its records just now` when a part could not
+  be read; otherwise `No stop records for these dates`, with the newest-week line.
+- **Rule 6 is the empty page only:** no tool has a column. The empty line names the period:
+  `No local Claude Code or Codex activity in the last 12 months yet.`
 - **A closing is access closed,** not a full limit. A limit can be reached while work goes on with
   usage credits, or for one model only. The stop record tells them apart
   ([counting](stops-and-plan-check.md#the-stop-record)).
@@ -238,8 +266,35 @@ order. A row is left out when neither tool has anything for it, except the first
 - **`weeks`, or `weekly windows`.** The row says `finished weeks`. In a period that holds a week
   that ended early it says `finished weekly windows` instead (`Reached in 3 of 6 finished weekly
   windows`), and so does the coverage line.
-- **The monthly row** covers both monthly shapes (*One record, many dates*). Which one shows for an
-  account that has both is settled in step C.
+- **The monthly row** covers both monthly shapes (*One record, many dates*). An account with a
+  provider window that ended in the period shows it in the row's ordinary lines; the calendar month
+  then adds one small line only when it was reached: `Calendar-month limit reached once`. An account
+  with one shape shows that one. The row is left out when no shown tool has a monthly limit or a
+  part it rests on that could not be read.
+- **Cell forms not shown above.** One finished week that was reached: `Reached`, then `Week ending
+  Dec 17`. Only partly seen weeks: `2 weeks were only partly seen`, then `Highest reading 64%`. An
+  unnamed model: `A model’s weekly limit reached once`. The Claude app's earlier readings, which
+  name no reset: `Earlier reading: 93% on Aug 4`, a small line that counts no week. 5-hour, one
+  window: `1 window, which hit the limit`; only partly seen ones: `3 windows were only partly
+  seen`, never `None of 0`. A missing length: `Total unknown: 1 stop has no recorded end` only for
+  one stop still under way, else `Total unknown: 2 stops have no known length`.
+- **What could not be read** reads `Kvotar couldn’t read its records just now` in the cells that
+  rest on it, and nowhere else: the stop record (`Access closed`, the calendar month and every
+  access word), the readings (`Weekly`, the provider month, `5-hour`), Codex's recorded week ends
+  (`Weekly`), the changes (`Changes` and the plan counts). A row is kept for a part that could not be
+  read.
+- **Changes, in detail.** Every plan change is a line of its own; other changes group by kind and
+  width: `Account changed on Oct 2` (never an email or a key), `Connected again to the Claude app on
+  Oct 2`, `5-hour window reset early on Nov 29`, `Window changed weekly → 14-day on Aug 25`,
+  `Windows changed weekly → 5-hour + weekly on Aug 25`, `Weekly window added on Aug 25`. Lines sort
+  by their newest date; the newest plan change is always among the three; `2 more changes` counts
+  the changes no line shows. Plans are named as the badge names them (`Pro`, Codex `team` is
+  `Business`), except two plans that would read alike, which keep the provider's words in the line
+  and the counts (`Plan changed prolite → pro`).
+- **The plan counts** sort each finished week of the period into one place: wholly on one plan, a
+  week that spanned a change, or a week whose plan is not known. Under the newest plan change: for
+  each plan left in the period, oldest first, `3 of the 12 weeks were on Pro`; then `1 week spanned
+  the change`; then `Plan not known for 2 weeks`.
 - **A week spans a plan change when the plan changed inside it,** also when it came back to the
   first plan before the week ended. Such a week is counted apart, under neither plan.
 - **Only windows seen to their end are the denominator** of the 5-hour count, as today's sentence
@@ -268,6 +323,10 @@ Rows, in order:
   totals are shown all the same.
 - **An active day** is a local calendar day with at least one request that carried tokens. Of two
   days with equal tokens the more recent is the busiest.
+- **The change figure.** `About the same` when the change is under 1 % before rounding; `↑ over
+  999%` above that. No line when the range before held no work.
+- **With no price table** the cell is the count alone (`164 sessions`) and the footer has no value
+  note.
 - **`≈` looks at every model of the period,** also one that neither list shows.
 - **`Top`, never `favourite`.** The ranking is by tokens on this Mac and says only that.
 - **No total across tools,** for tokens, sessions, models or value. The two tools count tokens
@@ -282,11 +341,19 @@ Limit records and local records reach back different distances, and neither reac
 most Macs. The page says so in three places and nowhere else.
 
 - **The `Partial history` mark** under the headline, when the period starts before the local
-  records of any shown tool: `Partial history · records on this Mac start Sep 20, 2026`.
+  records of any shown tool: `Partial history · records on this Mac start Sep 20, 2026`. With two
+  columns that differ, the tools are named: `Partial history · Claude records on this Mac start Jul
+  2, 2026`, or `Partial history · records on this Mac start Jul 2, 2026 (Claude) and Apr 29, 2026
+  (Codex)`. A start that is not established gives no date: `Partial history` alone. Work that could
+  not be read makes no mark.
 - **The coverage line under each tool's name in the Limits table:** `4 finished weeks` when the
-  whole period is covered; `Since Sep 20 · 12 finished weeks` when it is not. Where stops and
-  weekly readings start on different dates (earlier readings exist), both are named:
-  `Weekly readings since Aug 2 · stops since Sep 20`.
+  whole period is covered, also where stops and weekly readings start on different days before it;
+  `Since Sep 20 · 12 finished weeks` when it is not. Where stops and weekly readings start on
+  different dates inside the period (earlier readings exist), both are named: `Weekly readings since
+  Aug 2 · stops since Sep 20`. Where only one starts inside the period, it is named by its kind:
+  `Weekly readings since Aug 2 · 12 finished weeks`, `Stops since Sep 20`. A start before the period
+  is not named. An account whose period holds monthly windows and no weekly one counts `finished
+  months`. A date or a count that could not be read is left out.
   Weekly readings start at the first reading that one of the account's weeks counted, whatever the
   period, also where that reading was saved without its window's length and only a later one says
   that it was a week. The date is read off the weeks themselves, worked out once over the whole
@@ -322,7 +389,11 @@ records, as today; the `Changes` row dates the switch.
 
 Two note lines on the left, one link on the right.
 
-- `Work is your current accounts’ on this Mac.`
+- `Work is your current accounts’ on this Mac.` (one tool with work: `account’s`). Where a tool's
+  account is not identified and every session is read: `Work is everything on this Mac for Codex:
+  its account is not identified.`, after `Claude’s work is your current account’s.` where the other
+  tool's is. The line speaks only of tools whose work was read and that have work; with none, it is
+  left out, and so is the value note.
 - `Est. token value is this work at API rates checked <date>. Not a bill, and not what you paid.`
   The date is the price table's. `≈ includes models priced at a fallback rate.` is added when a
   value shown carries `≈`.
@@ -402,6 +473,7 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
 | Speed | The account's whole record of limits is read for every period. On a made-up year of two-minute readings, one tool, in a debug build, each period takes 1.3 to 1.7 seconds, and 4.6 where a year of moving resets was half saved without widths. It grows with the record. No release build was timed | Time a release build with both tools before the page uses it |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
+| A monthly limit with no month in the period | An account whose only limit is monthly and whose last month ended before the period shows no `Monthly limit` row, so nothing on the page says it has one | None scheduled |
 
 ## How it lands
 
@@ -461,6 +533,14 @@ network request, a migration or a command.
 
 ### Step C — the display model
 
+- **Built.** `HistoryPage`, with `HistoryPeriod`, built by `HistoryDisplay.page` in
+  `HistoryDisplay+Page.swift`, `+PageLimits` and `+PageWork`. One summary per tool decides what each
+  source holds or that it was not read; the headline, the rows and the coverage lines read only it.
+  Lines carry a role (value, detail, small, the token figure, a ranked name and value) for the view
+  to style. Dates are written in the injected calendar's zone. A model limit is named by its newest
+  name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
+  whose work the footer speaks of. Tests: `HistoryPage*Tests`, which also sweep every page they
+  build.
 - Every string comes typed from the model; the view computes nothing, as today
   ([History window](history.md#four-modes-one-report)).
 - Done when tests pin each headline rule of the table above, each cell form of both tables, the
