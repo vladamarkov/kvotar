@@ -174,11 +174,35 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
     }
 
     /// Every finished week the Plan check has a figure for is one of the limit facts' windows:
-    /// the same limit, the same dates, the same peak and the same first hit. The count compared.
+    /// the same limit, the same dates, the same peak and the same first hit. And the other way:
+    /// every weekly window the limit facts have is one of those, but for a week older than the
+    /// twelve the Plan check keeps. The count compared.
     private func assertSameWeeks(_ result: PlanCheckResult, _ facts: HistoryLimitFacts, now: Date,
                                  _ name: String) -> Int {
         var compared = 0
         let time = { (t: Int) in Date(timeIntervalSince1970: TimeInterval(t)) }
+        for w in facts.windows {
+            let model: String?
+            switch w.limit {
+            case .accountWeekly: model = nil
+            case .model(let key, _): model = key
+            default: continue
+            }
+            let label = "\(name) \(model ?? "account") week to \(w.actualEnd), from History"
+            guard let record = result.weeklyHistory.limits.first(where: {
+                $0.limit.isWeekly && (model == nil ? $0.limit.isAccount : $0.limit.model == model)
+            }) else {
+                XCTFail("\(label): the Plan check has no such limit")
+                continue
+            }
+            if record.completed.count == 12, let oldest = record.completed.last, w.actualEnd <= time(oldest.period.start) {
+                continue
+            }
+            let same = record.completed.filter {
+                time($0.period.end) == w.actualEnd && ($0.observed != nil || $0.earlierPeak != nil)
+            }
+            XCTAssertEqual(same.count, 1, label)
+        }
         for record in result.weeklyHistory.limits where record.limit.isWeekly {
             for week in record.completed where time(week.period.end) < now {
                 let earlier = week.earlierPeak.flatMap { $0.hourly ? nil : $0.percent }
