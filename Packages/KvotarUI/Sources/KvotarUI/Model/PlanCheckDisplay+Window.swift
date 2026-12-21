@@ -275,8 +275,9 @@ extension PlanCheckDisplay.Parts {
         for (id, r) in result.weeklyHistory.latestOlder where r.at > (lasts[id]?.at ?? Int.min) {
             lasts[id] = (r.at, r.percent, r.reset)
         }
-        // The account's latest poll: every limit it reported carries its time.
-        let newest = evidence.weeks.limits.compactMap { $0.points.last?.at }.max() ?? lasts.values.map(\.at).max() ?? now
+        // The account's latest poll: every limit it reported carries its time, a withdrawn
+        // reading's too, which has no figure.
+        let newest = evidence.weeks.limits.compactMap(\.lastReadAt).max() ?? lasts.values.map(\.at).max() ?? now
         return rows.compactMap { row in
             guard let last = lasts[row.limit] else { return nil }
             let value = "\(floorPercent(last.percent))%"

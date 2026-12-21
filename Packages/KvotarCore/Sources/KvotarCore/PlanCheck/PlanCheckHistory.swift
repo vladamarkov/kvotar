@@ -367,7 +367,7 @@ public struct PlanCheckHistory: Equatable, Sendable {
             // series is built once: every slot reads it.
             var pairs: [(reading: EarlyLook.Older.Reading, claim: EarlyLook.Hit.Claim)] = []
             var exact: [LimitWeeks.Point] = []
-            var latest: EarlyLook.Older.Reading?
+            var exactReadings: [EarlyLook.Older.Reading] = []
             pairs.reserveCapacity(readings.count)
             eachIndex(readings.count) { i in
                 let r = readings[i]
@@ -375,12 +375,16 @@ public struct PlanCheckHistory: Equatable, Sendable {
                 pairs.append((r, claim))
                 if claim == .assumedCurrentPlan { out.assumedAt.append(r.at) }
                 guard claim.counts, !r.hourly else { return }
-                latest = r
+                exactReadings.append(r)
                 exact.append(.init(at: r.at, percent: r.percent, reset: r.reset,
                                    spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i))
             }
             out.olderOf[limit] = pairs
-            if let latest { out.latestOlder[limit] = latest }
+            // The latest exact reading that is a figure: a withdrawn one is none.
+            let withdrawn = LimitWeeks.withdrawn(exact, limit: limit)
+            if let k = exact.indices.last(where: { !withdrawn.contains($0) }) {
+                out.latestOlder[limit] = exactReadings[k]
+            }
             if let first = readings.first?.at { out.earliestOlder = min(out.earliestOlder ?? first, first) }
             guard !exact.isEmpty else { continue }
             out.olderExact[limit] = exact

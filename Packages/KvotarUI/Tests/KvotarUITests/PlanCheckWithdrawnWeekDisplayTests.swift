@@ -47,4 +47,54 @@ final class PlanCheckWithdrawnWeekDisplayTests: XCTestCase {
         XCTAssertEqual(shown.detail?.resets, [])
         XCTAssertEqual(shown, try bar(panel(withdrawn: false)))
     }
+
+    // MARK: The Overview's latest readings (review c26, 4)
+
+    /// A weekly-only Codex account read 46 % yesterday, due later this week; today's only reading
+    /// is a withdrawn zero. The 46 % is yesterday's: dated, never shown as today's.
+    func testYesterdaysReadingBeforeAWithdrawalTodayIsDated() throws {
+        let table = try PlanCheckTestTable.load()
+        let d = F.day, h = F.hour
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        var t = 40 * d
+        while t <= 44 * d {
+            r.write(r.codex(weekly: F.L(46, 46 * d), at: t), at: t)
+            t += 4 * h
+        }
+        r.write(r.codex(weekly: F.L(0), at: 45 * d), at: 45 * d)
+        let result = r.evaluate(asOf: 45 * d + F.minute, table: table)
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + 45 * d + F.minute))
+        let weekly = try XCTUnwrap(panel.latest.first { $0.limit == .accountWeekly }, "\(panel.latest.map(\.title))")
+        XCTAssertEqual(weekly.value, "46%")
+        XCTAssertEqual(weekly.when, "Last read \(Fmt.monthDay(F.base + 44 * d))")
+    }
+
+    /// A model read only in older readings, the last of them a withdrawn zero after 46 %, and only
+    /// the weekly limit read now: the card shows the 46 %, dated.
+    func testAnOlderMeterEndingInAWithdrawalShowsItsLastDatedReading() throws {
+        let table = try PlanCheckTestTable.load()
+        let d = F.day, h = F.hour
+        let at = { (t: TimeInterval) in Int(F.base.timeIntervalSince1970 + t) }
+        let m1 = PlanCheckLimit(slot: "secondary", model: "m1", seconds: 604_800)
+        var older: [EarlyLook.Older.Reading] = []
+        var t = 40 * d
+        while t <= 43 * d - 2 * h {
+            older.append(.init(at: at(t), percent: 10, reset: at(47 * d), source: .codexLog))
+            older.append(.init(at: at(t), percent: 46, reset: at(47 * d), source: .codexLog, limit: m1))
+            t += 4 * h
+        }
+        older.append(.init(at: at(43 * d - h), percent: 0, reset: nil, source: .codexLog, limit: m1))
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        t = 43 * d
+        while t <= 45 * d {
+            r.write(r.codex(five: F.L(4, t + 5 * h), weekly: F.L(10, 50 * d), at: t), at: t)
+            t += 4 * h
+        }
+        let result = r.evaluate(asOf: 45 * d, table: table,
+                                older: .init(readings: older, words: [F.word(30, "plus")], planNow: "plus"))
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + 45 * d))
+        let model = try XCTUnwrap(panel.latest.first { $0.limit.model == "m1" }, "\(panel.latest.map(\.title))")
+        XCTAssertEqual(model.value, "46%")
+        XCTAssertEqual(model.when, "Last read \(Fmt.monthDay(F.base + 43 * d - 4 * h))")
+    }
 }

@@ -365,4 +365,208 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
         XCTAssertEqual(new.earlyResets.map(\.usedAt), [46])
         XCTAssertEqual(new.earlyResets.map(\.refillProven), [true])
     }
+
+    // MARK: A different window after a withdrawal (review c26, 1)
+
+    /// The old window, withdrawn zeros, then a replacement with its own deadline: each window is
+    /// its own, so the replacement starts from its own first reading and the old window takes
+    /// nothing of it. Higher (full), equal, slightly lower and lower, beside the same deadline
+    /// coming back, and beside a direct change of window with no zero, which is read as before.
+    func testAReplacementWindowStartsFromItsOwnFirstReading() async throws {
+        let t = 5 * day, R = 7 * day, n = t + hour, R2 = n + 7 * day
+        struct Case { let name: String; let old: Double; let new: [Double]; let sums: (old: Double, new: Double) }
+        let cases = [Case(name: "full", old: 100, new: [100], sums: (100, 100)),
+                     Case(name: "equal", old: 46, new: [46, 50], sums: (46, 50)),
+                     Case(name: "slightly", old: 46, new: [43, 45], sums: (46, 45)),
+                     Case(name: "lower", old: 10, new: [20, 23], sums: (10, 23))]
+        for c in cases {
+            do {
+                let zeros = true
+                let a = key("\(c.name)-\(zeros)")
+                var seq: [R] = [(hour, 10, R), (t, c.old, R)]
+                seq += [(t + 2 * m, 0, nil), (t + 4 * m, 0, nil)]
+                for (k, used) in c.new.enumerated() { seq.append((n + TimeInterval(k) * hour, used, R2)) }
+                try await codexWeeklyOnly(a, seq)
+                for recorded in [false, true] {
+                    let w = try await weeks(.codex, a, asOf: 6 * day, recorded: recorded)
+                    let label = "\(c.name) zeros \(zeros) recorded \(recorded)"
+                    let old = try week(w, codexWeekly, at: t), new = try week(w, codexWeekly, at: n)
+                    XCTAssertNotEqual(old.week, new.week, label)
+                    XCTAssertEqual([old.lowSum, old.highSum], [c.sums.old, c.sums.old], label)
+                    XCTAssertEqual([new.lowSum, new.highSum], [c.sums.new, c.sums.new], label)
+                    XCTAssertEqual(new.highestUsable, c.new.max(), label)
+                    if c.name == "full" {
+                        XCTAssertEqual(w.limit(codexWeekly)?.runOuts.count, 2, label)
+                        XCTAssertEqual([old.runOuts, new.runOuts], [1, 1], label)
+                        XCTAssertEqual(new.hits, 1, label)
+                    }
+                    XCTAssertEqual(w.earlyResets.filter { $0.windowEnd != nil }.map(\.usedAt), [c.old], "\(label) \(keys(w))")
+                }
+                if c.name == "full" {
+                    let result = try await read(a, 6 * day)
+                    XCTAssertEqual(try row(result, at: t).datedHits.count, 1, "\(c.name) zeros \(zeros)")
+                    XCTAssertEqual(try row(result, at: n).datedHits.count, 1, "\(c.name) zeros \(zeros)")
+                }
+            }
+        }
+        // Known gap, pinned so that a change to it is deliberate: with no zero between, a new
+        // window whose deadline overlaps the old one's and starts at the old reading is read as
+        // one period with it (StopReader's moved deadline), as before the withdrawal rule.
+        let direct = key("direct")
+        try await codexWeeklyOnly(direct, [(hour, 10, R), (t, 100, R), (n, 100, R2)])
+        for recorded in [false, true] {
+            let w = try await weeks(.codex, direct, asOf: 6 * day, recorded: recorded)
+            let new = try week(w, codexWeekly, at: n)
+            XCTAssertEqual([new.lowSum, new.highSum], [0, 0], "recorded \(recorded)")
+            XCTAssertEqual(w.limit(codexWeekly)?.runOuts.count, 1, "recorded \(recorded)")
+        }
+        let directResult = try await read(direct, 6 * day)
+        XCTAssertEqual(try row(directResult, at: n).datedHits.count, 0)
+
+        // The same deadline back after the zeros stays one window.
+        let same = key("same")
+        try await codexWeeklyOnly(same, [(hour, 10, R), (t, 46, R), (t + 2 * m, 0, nil), (n, 46, R), (n + hour, 50, R)])
+        for recorded in [false, true] {
+            let w = try await weeks(.codex, same, asOf: 6 * day, recorded: recorded)
+            let one = try week(w, codexWeekly, at: t)
+            XCTAssertEqual(one.week, try week(w, codexWeekly, at: n + hour).week)
+            XCTAssertEqual([one.lowSum, one.highSum], [50, 50], "recorded \(recorded)")
+            XCTAssertEqual(keys(w), [])
+        }
+    }
+
+    // MARK: A withdrawal with nothing after it yet (review c26, 2)
+
+    /// 93, then a withdrawn zero, and nothing since: the window is still open, nothing ended, no
+    /// pressure and no question. The same window back changes nothing; a replacement ends the old
+    /// window at its first withdrawn zero, with the 93 % and its key.
+    func testATrailingWithdrawalStaysProvisional() async throws {
+        let t = 5 * day, R = 7 * day, R2 = t + hour + 7 * day
+        let head: [R] = [(hour, 10, R), (t, 93, R), (t + 2 * m, 0, nil)]
+        try await codexWeeklyOnly(key("trailing"), head)
+        try await codexWeeklyOnly(key("back"), head + [(t + 4 * m, 93, R)])
+        try await codexWeeklyOnly(key("replaced"), head + [(t + 3 * m, 0, nil), (t + hour, 5, R2)])
+        for recorded in [false, true] {
+            for (name, asOf) in [("trailing", t + 3 * m), ("back", t + 5 * m)] {
+                let w = try await weeks(.codex, key(name), asOf: asOf, recorded: recorded)
+                let label = "\(name) recorded \(recorded)"
+                XCTAssertEqual(keys(w), [], label)
+                let open = try week(w, codexWeekly, at: t)
+                XCTAssertTrue(open.week.isOpen, label)
+                XCTAssertEqual(open.mark, .tight, "93 % with two days to go, never a rescue: \(label)")
+                XCTAssertEqual(open.lowSum, 93, label)
+            }
+            let w = try await weeks(.codex, key("replaced"), asOf: t + 2 * hour, recorded: recorded)
+            let end = try XCTUnwrap(w.earlyResets.first { $0.windowEnd != nil }, "recorded \(recorded)")
+            XCTAssertEqual(w.earlyResets.count, 1, "\(keys(w))")
+            XCTAssertEqual(end.before, time(t), "keyed on the last usable reading")
+            XCTAssertEqual(end.windowEnd?.percent, 93)
+            XCTAssertEqual(end.windowEnd?.pressure, true)
+            if !recorded { XCTAssertEqual(try week(w, codexWeekly, at: t).week.end, time(t + 2 * m)) }
+        }
+        for (name, asOf) in [("trailing", t + 3 * m), ("back", t + 5 * m)] {
+            let result = try await read(key(name), asOf)
+            XCTAssertEqual(result.resets.count, 0, name)
+        }
+    }
+
+    /// The earliest withdrawn zero after the window's last sighting, by time, where the readings
+    /// are not in time order.
+    func testTheEndIsTheEarliestWithdrawnZeroByTime() {
+        let t = time(5 * day), R = time(7 * day), R2 = t + 3_600 + 7 * 86_400
+        let p = { (at: Int, used: Double, reset: Int?, run: Int) in
+            LimitWeeks.Point(at: at, percent: used, reset: reset, spent: false, run: run)
+        }
+        let points = [p(t - 86_400, 10, R, 0), p(t, 93, R, 1), p(t + 600, 0, nil, 3), p(t + 120, 0, nil, 2),
+                      p(t + 3_600, 5, R2, 4)]
+        let weeks = LimitWeeks.codexWindows(sources: [], weekly: LimitWeeks.Series(id: codexWeekly, points: points),
+                                            runs: [], now: t + 7_200)
+        XCTAssertEqual(weeks.last?.end, t + 120, "\(weeks)")
+    }
+
+    /// A not-started reading (no window running, not withdrawn: the last dated window before it
+    /// had passed) ends the window seen before it at once, the earliest by time.
+    func testANotStartedReadingEndsItsWindowByTime() {
+        let t = time(5 * day)
+        let p = { (at: Int, used: Double, reset: Int?, run: Int) in
+            LimitWeeks.Point(at: at, percent: used, reset: reset, spent: false, run: run)
+        }
+        // Window A due in three days; window B, read after it, due two hours on; then 0 % with
+        // no reset at +5 h and at +3 h, after B's deadline.
+        let points = [p(t, 10, t + 3 * 86_400, 0), p(t + 3_600, 10, t + 7_200, 1),
+                      p(t + 5 * 3_600, 0, nil, 3), p(t + 3 * 3_600, 0, nil, 2)]
+        let series = LimitWeeks.Series(id: codexWeekly, points: points)
+        XCTAssertEqual(LimitWeeks.withdrawn(points, limit: codexWeekly), [])
+        let weeks = LimitWeeks.codexWindows(sources: [], weekly: series, runs: [], now: t + 6 * 3_600)
+        XCTAssertEqual(weeks.first?.scheduledEnd, t + 3 * 86_400, "\(weeks)")
+        XCTAssertEqual(weeks.first?.end, t + 3 * 3_600, "\(weeks)")
+    }
+
+    // MARK: Regression cases (review c26, known gaps)
+
+    /// The zeros found in time order whatever order they come in; the tolerance's edge; the last
+    /// dated reading decides, not an earlier deadline.
+    func testWhichZerosAreWithdrawn() {
+        let R = time(7 * day)
+        let p = { (at: Int, used: Double, reset: Int?) in
+            LimitWeeks.Point(at: at, percent: used, reset: reset, spent: false, run: at)
+        }
+        let shuffled = [p(R - 300, 0, nil), p(R - 900, 46, R), p(R - 100, 46, R), p(R - 600, 0, nil), p(R - 2_000, 0, nil)]
+        XCTAssertEqual(LimitWeeks.withdrawn(shuffled, limit: codexWeekly), [0, 3], "the first zero precedes any dated reading")
+        XCTAssertEqual(LimitWeeks.withdrawn([p(R - 900, 46, R), p(R + 60, 0, nil)], limit: codexWeekly), [1])
+        XCTAssertEqual(LimitWeeks.withdrawn([p(R - 900, 46, R), p(R + 61, 0, nil)], limit: codexWeekly), [])
+        let short = R - 3_600, long = R + 86_400
+        XCTAssertEqual(LimitWeeks.withdrawn([p(short - 900, 46, long), p(short - 600, 20, short), p(R, 0, nil)],
+                                            limit: codexWeekly), [], "the last dated deadline has passed")
+        XCTAssertEqual(LimitWeeks.withdrawn([p(short - 900, 20, short), p(short - 600, 46, long), p(R, 0, nil)],
+                                            limit: codexWeekly), [2], "the last dated deadline is still open")
+        XCTAssertEqual(LimitWeeks.withdrawn([p(R - 900, 46, R), p(R - 600, 0, nil)], limit: PlanCheckLimit.accountFiveHour), [],
+                       "a weekly limit only")
+    }
+
+    /// Equal dated weekly readings around a six-hour gap of the 5-hour limit, a withdrawn zero
+    /// between them: the gap is proven idle, as without the zero.
+    func testASixHourGapAroundAWithdrawalIsProvenIdle() async throws {
+        let t = 2 * day, R = 6 * day
+        for (name, zero) in [("gap", true), ("control", false)] {
+            try await write(codex(five: L(5, t + 5 * hour), weekly: L(46, R), account: key(name), at: t), at: t)
+            if zero { try await write(codex(weekly: L(0), account: key(name), at: t + 3 * hour), at: t + 3 * hour) }
+            try await write(codex(five: L(5, t + 11 * hour), weekly: L(46, R), account: key(name), at: t + 6 * hour),
+                            at: t + 6 * hour)
+        }
+        let five = PlanCheckLimit.accountFiveHour
+        let gap = try await weeks(.codex, key("gap"), asOf: t + 7 * hour)
+        let control = try await weeks(.codex, key("control"), asOf: t + 7 * hour)
+        let w = try week(gap, five, at: t)
+        XCTAssertFalse(w.gaps.contains { $0.kind == .unprovenIdle && $0.at == time(t + 6 * hour) }, "\(w.gaps)")
+        XCTAssertEqual(w.gaps, try week(control, five, at: t).gaps)
+    }
+
+    /// The oldest window held by a withdrawn zero alone is kept: the zero is a reading in it.
+    func testTheOldestWindowHeldByAWithdrawnZeroIsKept() async throws {
+        let a0 = 2 * day, sA = a0 + 7 * day, a1 = 4 * day, sB = a1 + 7 * day
+        try await codexWeeklyOnly(key("oldest"), [(a0 - hour, 46, sA), (a0 + hour, 0, nil), (a1 + hour, 10, sB)])
+        let r = try await runs(.codex, key("oldest"))
+        let record = PlanOnRecord.read(runs: r, tool: .codex, table: table, asOf: date(5 * day))
+        let windows = [LimitWeeks.WindowSource(start: time(a0), scheduledEnd: time(sA), end: time(a1), width: 604_800, recorded: true),
+                       LimitWeeks.WindowSource(start: time(a1), scheduledEnd: time(sB), end: nil, width: 604_800, recorded: true)]
+        let w = LimitWeeks.read(runs: r, record: record, table: table, tool: .codex, asOf: date(5 * day), windows: windows)
+        XCTAssertEqual(w.accountWeeks.map(\.start), [time(a1), time(a0)])
+        XCTAssertNil(w.noWeeklyBefore)
+    }
+
+    /// The older line and new points out of time order around a zero: the joined line gives way
+    /// to the series of them all, which reads the zero as withdrawn.
+    func testTheJoinedLineOutOfOrderFallsBackToTheWholeSeries() {
+        let R = time(7 * day), t = time(2 * day)
+        let older = [LimitWeeks.Point(at: t, percent: 10, reset: R, spent: false, run: -1),
+                     LimitWeeks.Point(at: t + 3_600, percent: 46, reset: R, spent: false, run: -2)]
+        let new = [LimitWeeks.Point(at: t + 7_200, percent: 0, reset: nil, spent: false, run: 0),
+                   LimitWeeks.Point(at: t + 7_000, percent: 46, reset: R, spent: false, run: 1),
+                   LimitWeeks.Point(at: t + 9_000, percent: 50, reset: R, spent: false, run: 2)]
+        let line = LimitWeeks.Series(id: codexWeekly, points: older).low
+        XCTAssertNil(line.appending(new))
+        let week = LimitWeeks.Week(start: R - 604_800, end: R, isOpen: false)
+        XCTAssertEqual(LimitWeeks.Series(id: codexWeekly, points: older + new).low.lowSum(week, early: []), 50)
+    }
 }

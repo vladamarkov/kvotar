@@ -188,9 +188,18 @@ public enum EarlyLook {
             for p in newPoints { entries.append(Entry(point: p, claim: p.at >= cut ? .counted : .otherTier, older: nil)) }
             entries = entries.inOrder { ($0.point.at, $0.point.run) < ($1.point.at, $1.point.run) }
             // A withdrawn reading, older or new, is no reading of the window (`LimitWeeks.isWithdrawn`):
-            // no zero that proves a refill, and nothing between two readings of one run-out.
-            let withdrawn = LimitWeeks.withdrawn(entries.map(\.point), limit: id)
-            if !withdrawn.isEmpty { entries = entries.indices.filter { !withdrawn.contains($0) }.map { entries[$0] } }
+            // no zero that proves a refill, and nothing between two readings of one run-out. The
+            // reading after it with another deadline opens another window, with run-outs of its own.
+            let (withdrawn, opens) = LimitWeeks.withdrawals(entries.map(\.point), limit: id)
+            if !withdrawn.isEmpty {
+                entries = entries.indices.compactMap { k in
+                    guard !withdrawn.contains(k) else { return nil }
+                    guard opens.contains(k) else { return entries[k] }
+                    var point = entries[k].point
+                    point.opensWindow = true
+                    return Entry(point: point, claim: entries[k].claim, older: entries[k].older)
+                }
+            }
 
             // Comparable intervals: the plan now (counted or uncertain), another plan, no window.
             func interval(_ c: Hit.Claim) -> Int {

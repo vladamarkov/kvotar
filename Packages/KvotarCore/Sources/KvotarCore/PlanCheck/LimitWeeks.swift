@@ -28,6 +28,11 @@ public struct LimitWeeks: Sendable, Equatable {
         public let spent: Bool
         /// The run's index in the runs read.
         public let run: Int
+        /// The first reading of another window than the reading before it in the series: one
+        /// that follows a withdrawal with another deadline than the one withdrawn (`Withdrawal`).
+        /// The step into it is a reset, and nothing of it belongs to the window before; how much
+        /// came back stays unproven.
+        public var opensWindow = false
 
         /// A percent was read and its deadline had not passed.
         public var isUsable: Bool {
@@ -50,31 +55,78 @@ public struct LimitWeeks: Sendable, Equatable {
         return p.at <= reset + StopReader.tolerance
     }
 
-    /// The indices of `points` that are withdrawn readings, judged in time order (an equal time in
-    /// the order given).
-    static func withdrawn(_ points: [Point], limit: PlanCheckLimit) -> Set<Int> {
-        guard limit.isWeekly, points.contains(where: { $0.percent == 0 && $0.reset == nil }) else { return [] }
+    /// The one decision, reading by reading in time order: a withdrawn reading is dropped, and
+    /// the first reading with a percent after a withdrawal opens a window where its deadline is
+    /// another than the one the withdrawal hid (the replacement, not the window come back).
+    struct Withdrawal {
+        let limit: PlanCheckLimit
+        /// The reset of the last dated reading.
+        var dated: Int?
+        /// The deadline the withdrawals since the last reading with a percent hid.
+        var hidden: Int?
+
+        init(limit: PlanCheckLimit, dated: Int? = nil) {
+            self.limit = limit
+            self.dated = dated
+        }
+
+        /// Nil for a withdrawn reading; else `p`, marked where it opens a window.
+        mutating func read(_ p: Point) -> Point? {
+            if LimitWeeks.isWithdrawn(p, limit: limit, lastDatedReset: dated) {
+                hidden = hidden ?? dated
+                return nil
+            }
+            guard p.percent != nil else { return p }
+            var p = p
+            if let hidden, let reset = p.reset, abs(reset - hidden) > StopReader.tolerance { p.opensWindow = true }
+            hidden = nil
+            if let reset = p.reset { dated = reset }
+            return p
+        }
+    }
+
+    /// The indices of `points` that are withdrawn readings, and of those that open a window after
+    /// one (`Withdrawal`), judged in time order (an equal time in the order given).
+    static func withdrawals(_ points: [Point], limit: PlanCheckLimit) -> (withdrawn: Set<Int>, opens: Set<Int>) {
+        guard limit.isWeekly, points.contains(where: { $0.percent == 0 && $0.reset == nil }) else { return ([], []) }
         var inOrder = true
         eachIndex(points.count) { k in
             if k > 0, points[k].at < points[k - 1].at { inOrder = false }
         }
         let order = inOrder ? Array(points.indices)
             : points.indices.sorted { (points[$0].at, $0) < (points[$1].at, $1) }
-        var out = Set<Int>()
-        var dated: Int?
+        var withdrawn = Set<Int>()
+        var opens = Set<Int>()
+        var judge = Withdrawal(limit: limit)
         for k in order {
-            let p = points[k]
-            if isWithdrawn(p, limit: limit, lastDatedReset: dated) { out.insert(k) }
-            if p.percent != nil, let reset = p.reset { dated = reset }
+            guard let p = judge.read(points[k]) else {
+                withdrawn.insert(k)
+                continue
+            }
+            if p.opensWindow, !points[k].opensWindow { opens.insert(k) }
         }
-        return out
+        return (withdrawn, opens)
     }
 
-    /// `points` without the withdrawn readings: the same array where none is withdrawn.
+    /// The indices of `points` that are withdrawn readings.
+    static func withdrawn(_ points: [Point], limit: PlanCheckLimit) -> Set<Int> {
+        withdrawals(points, limit: limit).withdrawn
+    }
+
+    /// `points` without the withdrawn readings, each that opens a window after one marked: the
+    /// same array where there is none.
     static func withoutWithdrawn(_ points: [Point], limit: PlanCheckLimit) -> [Point] {
-        let gone = withdrawn(points, limit: limit)
+        let (gone, opens) = withdrawals(points, limit: limit)
         guard !gone.isEmpty else { return points }
-        return points.indices.filter { !gone.contains($0) }.map { points[$0] }
+        var out: [Point] = []
+        out.reserveCapacity(points.count - gone.count)
+        eachIndex(points.count) { k in
+            guard !gone.contains(k) else { return }
+            var p = points[k]
+            if opens.contains(k) { p.opensWindow = true }
+            out.append(p)
+        }
+        return out
     }
 
     /// The one decision for each step between two readings, made once, before weeks are cut.
@@ -244,6 +296,9 @@ public struct LimitWeeks: Sendable, Equatable {
         public var runOuts: [Int] { runOutPoints.map(\.at) }
         /// The limit's points, in run order, without the withdrawn readings.
         public let points: [Point]
+        /// Unix seconds: the limit's latest reading, a withdrawn one included. A withdrawn reading
+        /// is no figure, but it was read then.
+        public let lastReadAt: Int?
     }
 
     public enum SavedResetUse: Sendable, Equatable {
@@ -462,7 +517,7 @@ public struct LimitWeeks: Sendable, Equatable {
             let weeks = cut(own)
             return Limit(id: id, weeks: weeks,
                          onAccountWeeks: own == accountWeeks ? weeks : cut(accountWeeks),
-                         runOutPoints: s.runOuts, points: s.points)
+                         runOutPoints: s.runOuts, points: s.points, lastReadAt: s.observed.map(\.at).max())
         }
         let limits = order.sorted().map { build($0, series[$0]!) }
         let counting = limits.compactMap { limit -> Limit? in
@@ -685,25 +740,44 @@ public struct LimitWeeks: Sendable, Equatable {
         }
         // Every reading as read: a withdrawn one still says no window was running then.
         let points = weekly?.observed ?? []
+        // The latest dated reading of each window found.
+        var latestIn: [Int: Int] = [:]
         for p in points {
             guard let reset = p.reset, p.at < reset else { continue }
-            if let i = joining(reset) {
+            let i: Int
+            if let joined = joining(reset) {
+                i = joined
                 widen(i, reset)
                 found[i].lastSeen = max(found[i].lastSeen ?? p.at, p.at)
             } else {
+                i = found.count
                 found.append(Found(start: nil, earliest: reset, scheduled: reset, end: nil, observed: nil,
                                    width: weekly?.id.seconds ?? width, lastSeen: p.at, recorded: false))
             }
+            latestIn[i] = max(latestIn[i] ?? p.at, p.at)
         }
-        // Readings of the weekly limit that show no window running: Codex's not-started weekly.
-        let idle = points.filter { $0.reset == nil && $0.percent != nil }.map(\.at)
-        var windows: [(start: Int, end: Int, scheduled: Int, observed: Bool)] = found.compactMap { f in
+        // Readings of the weekly limit that show no window running: Codex's not-started weekly,
+        // and a withdrawn window. A withdrawal ends its window only once a dated reading of
+        // another window follows it; until then the window may come back.
+        let gone = weekly.map { withdrawn(points, limit: $0.id) } ?? []
+        var idle: [Int] = []
+        var withdrawals: [Int] = []
+        eachIndex(points.count) { k in
+            guard points[k].reset == nil, points[k].percent != nil else { return }
+            if gone.contains(k) { withdrawals.append(points[k].at) } else { idle.append(points[k].at) }
+        }
+        var windows: [(start: Int, end: Int, scheduled: Int, observed: Bool)] = found.indices.compactMap { i in
+            let f = found[i]
             let start = f.start ?? f.scheduled - f.width
             guard start <= now else { return nil }
             if let observed = f.observed { return (start, min(f.scheduled, observed), f.scheduled, true) }
             var end = min(f.scheduled, f.end ?? f.scheduled)
-            if let seen = f.lastSeen, let gone = idle.first(where: { $0 > seen && $0 < end }) {
-                end = gone
+            if let seen = f.lastSeen {
+                let replaced = latestIn.filter { $0.key != i }.values.max() ?? Int.min
+                // The earliest, by time.
+                let ends = idle.filter { $0 > seen && $0 < end }
+                    + withdrawals.filter { $0 > seen && $0 < end && $0 < replaced }
+                if let first = ends.min() { end = first }
             }
             return (start, end, f.scheduled, false)
         }.sorted { $0.start < $1.start }
@@ -864,15 +938,14 @@ public struct LimitWeeks: Sendable, Equatable {
                     t = p.at
                 }
             }
-            var dated = self.withPercent.last { $0.reset != nil }?.reset
+            var judge = Withdrawal(limit: id, dated: self.withPercent.last { $0.reset != nil }?.reset)
             var withPercent = self.withPercent
             var kinds = self.kinds
             var usableTimes = self.usableTimes
             var ordered = self.ordered
             var last = lastTime
-            for p in points {
-                if LimitWeeks.isWithdrawn(p, limit: id, lastDatedReset: dated) { continue }
-                if p.percent != nil, let reset = p.reset { dated = reset }
+            for point in points {
+                guard let p = id.isWeekly ? judge.read(point) : point else { continue }
                 if let last, p.at < last { ordered = false }
                 last = p.at
                 if p.percent != nil {
@@ -943,7 +1016,8 @@ public struct LimitWeeks: Sendable, Equatable {
                     // zero, or a full refill the table states.
                     if within, b.isUsable, refilled(i, early: early) {
                         lowSum += q
-                    } else if !within, inside(b.at), b.isUsable, startsInside(b, length: length, from: week.start) {
+                    } else if !within, inside(b.at), b.isUsable,
+                              b.opensWindow || startsInside(b, length: length, from: week.start) {
                         lowSum += q
                     }
                     waitAbove = nil
@@ -1224,6 +1298,7 @@ public struct LimitWeeks: Sendable, Equatable {
             guard let p = a.percent, let q = b.percent else { return .unknown }
             if a.run == b.run { return .rise }
             if b.at < a.at { return .unknown }
+            if b.opensWindow { return .reset }
             let relation = StopReader.relation(
                 slot: id.isMonthly ? "monthly" : (id.slot ?? "primary"), laterSeconds: id.seconds,
                 old: a.reset, new: b.reset, at: b.at)
@@ -1390,8 +1465,12 @@ public struct LimitWeeks: Sendable, Equatable {
             let firstAfter: Int? = ordered
                 ? { let i = Self.first(percentTimes, atOrAfter: e); return i > 0 && i < withPercent.count ? i : nil }()
                 : withPercent.indices.dropFirst().first { i in withPercent[i].at >= e && withPercent[i - 1].at < e }
+            // Nor where the first point after is another window's first: the window before ended
+            // without it.
             let beyond = firstAfter.flatMap { i -> Int? in
-                guard kinds[i] == .reset, let deadline = withPercent[i - 1].reset,
+                guard kinds[i] == .reset else { return i }
+                if withPercent[i].opensWindow { return nil }
+                guard let deadline = withPercent[i - 1].reset,
                       abs(deadline - e) <= StopReader.tolerance else { return i }
                 return nil
             }
