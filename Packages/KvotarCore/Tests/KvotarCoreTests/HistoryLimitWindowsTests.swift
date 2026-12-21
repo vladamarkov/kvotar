@@ -551,6 +551,23 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(names, ["Fable", "Fable", "Fable"])
     }
 
+    /// An earlier reading's name and Kvotar's own: the newer own name is kept, and a later reading
+    /// of a window that is not a week cannot take its place.
+    func testANewerOwnNameBeatsAnOlderEarlierReading() async throws {
+        var named = imported(40, at: 5 * day - hour, reset: 5 * day, limit: "model-a", tool: .claude)
+        named.reading.limitName = "Imported name"
+        try await importing([named], start: clock, tool: .claude)
+        try await modelWeek(10 * day, name: "Own name")
+        try await modelWeek(20 * day, name: "Not a week")
+        try await sql("""
+            UPDATE model_limit_series SET window_seconds = 18000
+            WHERE limit_name = 'Not a week'
+            """)
+        try await modelWeek(57 * day, name: nil)
+        let names = try await modelNames()
+        XCTAssertEqual(names, ["Own name", "Own name", "Own name"])
+    }
+
     /// The name is the only thing the lookup moves: with every name gone the windows are the same.
     func testTheNameMovesNoOtherFactOfTheWindows() async throws {
         try await modelWeek(5 * day, 100, name: "Fable")
