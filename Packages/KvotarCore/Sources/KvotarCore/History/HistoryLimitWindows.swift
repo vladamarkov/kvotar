@@ -217,7 +217,7 @@ extension HistoryLimitFacts {
                                         tool: Tool) -> (counted: [Reading], refused: [Reading]) {
         let rolling = tool == .codex ? notStarted(readings.account) : []
         var counted: [Reading] = [], refused: [Reading] = []
-        for (i, r) in withWidths(readings.account, rolling: rolling, tool: tool,
+        for (i, r) in withWidths(readings.account, evidence: readings.widths, tool: tool,
                                  events: readings.events).enumerated() {
             let fits = fits(r), rolls = rolling.contains(i)
             if !fits || rolls { refused.append(r) }
@@ -269,9 +269,10 @@ extension HistoryLimitFacts {
     /// stored with none takes the width the recorded changes give its moment: the new one from the
     /// change on, the old one before it. With none recorded there, it takes the one width its reset
     /// was read with between the same two changes. Where these disagree the width stays unknown, and
-    /// where a reading of that reset lies outside such a window. `rolling`: the readings taken before
-    /// a window started, whose resets are no window's and so say nothing of another reading's.
-    private static func withWidths(_ all: [Reading], rolling: Set<Int>, tool: Tool,
+    /// where a reading of that reset lies outside such a window. `evidence`: the main window's dated
+    /// readings of the whole record (`Evidence.Readings.widths`). Those taken before a window
+    /// started say nothing: their resets are no window's.
+    private static func withWidths(_ all: [Reading], evidence: [Reading], tool: Tool,
                                    events: [SQLiteStore.DiscontinuityRow]) -> [Reading] {
         guard tool == .codex else {
             return all.map {
@@ -294,7 +295,8 @@ extension HistoryLimitFacts {
         var read: [Key: Set<Int>] = [:]
         /// How far ahead each reset was first read.
         var ahead: [Key: Int] = [:]
-        for (i, r) in all.enumerated() where r.slot == "primary" && !rolling.contains(i) {
+        let rolling = notStarted(evidence)
+        for (i, r) in evidence.enumerated() where !rolling.contains(i) {
             guard let reset = r.reset else { continue }
             let key = Key(stretch: stretch(r.at), reset: reset)
             ahead[key] = max(ahead[key] ?? 0, reset - r.at)

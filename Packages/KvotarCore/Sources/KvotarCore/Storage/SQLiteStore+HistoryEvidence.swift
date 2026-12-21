@@ -33,6 +33,11 @@ extension SQLiteStore {
             /// What ended a window or changed its width, over the account's whole record: a width
             /// that changed long before the range still says how wide a window in it was.
             var events: [DiscontinuityRow] = []
+            /// Codex, where a reading of the main window was saved without its width: every dated
+            /// main reading of the account's whole record. A reading saved long after a week can be
+            /// the only one that says how wide it was, so what a width rests on has no time limit
+            /// and is the same for every range and for the dates below.
+            var widths: [Reading] = []
             /// The first reading of each kind that a window of the account's weekly limit took
             /// (`HistoryLimitFacts.firstWeekly`), whatever `since` was; unix seconds.
             var ownWeeklyFrom: Int?
@@ -161,13 +166,23 @@ extension SQLiteStore {
         out.events = try discontinuityEvents(db, tool: tool, start: 0, end: clock,
                                              types: QuotaWindowOutcomes.evidenceEventTypes, filter: filter)
 
+        if tool == .codex {
+            func isWidthless(_ r: Reading) -> Bool { r.slot == "primary" && r.seconds == nil && r.reset != nil }
+            let needed = earlier.contains(where: isWidthless)
+            if try needed || hasWidthlessReading(db, tool: tool, owner: owner, clock: clock) {
+                out.widths = ordered(try ownReadings(db, tool: tool, owner: owner, from: 0, to: clock) + earlier)
+                    .filter { $0.slot == "primary" && $0.reset != nil }
+            }
+        }
+
         // Coverage: the same windows, worked out from the start of the record, whatever `since` was,
         // until one of them takes a reading. Each step holds every week that begins in its first
         // half whole, and the readings before it that can show a reset to be a longer window's.
         let step = weeklyWindowSeconds + 86_400
-        var start = HistoryEvidence.Readings(events: out.events)
-        // The earlier readings, with Kvotar's own of every week they can be in: an own reading can
-        // be the only one that says how wide such a week is.
+        var start = HistoryEvidence.Readings(events: out.events, widths: out.widths)
+        // The earlier readings, with every own reading that can be of the same week. A reading is
+        // of a week only before its reset, eight days after the last earlier one at the latest.
+        // How wide a window was is not decided here: that rests on `widths`.
         if let last = earlier.map(\.at).max() {
             start.account = ordered(try ownReadings(db, tool: tool, owner: owner, from: 0,
                                                     to: min(last + 2 * step, clock)) + earlier)
@@ -184,6 +199,18 @@ extension SQLiteStore {
             from = try firstWeeklyCandidate(db, tool: tool, owner: owner, from: at + step, clock: clock)
         }
         return out
+    }
+
+    /// Whether an own dated reading of the main window was saved without its width.
+    private static func hasWidthlessReading(_ db: Database, tool: Tool, owner: HistoryOwner,
+                                            clock: Int) throws -> Bool {
+        let filter = owner.filter
+        // `weekly_series` holds a main reading only with its width.
+        return try Bool.fetchOne(db, sql: """
+            SELECT EXISTS(SELECT 1 FROM quota_series
+                          WHERE tool = ? AND polled_at < ? AND primary_window_seconds IS NULL
+                            AND primary_resets_at IS NOT NULL \(filter.sql))
+            """, arguments: StatementArguments([tool.rawValue, clock] + filter.arguments)) == true
     }
 
     /// Kvotar's own readings of the account's limits in `[from, to)`.
