@@ -35,6 +35,84 @@ public struct HistoryReportReader: Sendable {
                              pricingVersion: stamp?.version, pricingUpdated: stamp?.updated)
     }
 
+    // MARK: - Limit facts for a date range (docs/spec/history-v2.md)
+
+    /// Each tool's limit facts for `[start, end]`, `end` being the report clock. The same reads
+    /// and folds as `report`, over whatever range is asked: the readings and runs are read from
+    /// `HistoryLimitFacts.readAheadSeconds` before `start`, so a window or a stop that ends in
+    /// the range is read whole, and the range then only selects. Never throws: a failed read is
+    /// a missing fact, never a zero.
+    public func limitFacts(from start: Date, until end: Date,
+                           calendar: Calendar = .current) async -> [HistoryLimitFacts] {
+        var facts: [HistoryLimitFacts] = []
+        for tool in Tool.allCases {
+            facts.append(await limitFacts(tool: tool, from: start, until: end, calendar: calendar))
+        }
+        return facts
+    }
+
+    func limitFacts(tool: Tool, from start: Date, until end: Date,
+                    calendar: Calendar) async -> HistoryLimitFacts {
+        let owner = (try? await store.historyOwner(tool: tool)) ?? .undecided
+        let readFrom = start.addingTimeInterval(-HistoryLimitFacts.readAheadSeconds)
+
+        // Stops: decided on the whole runs, one account at a time, then cut to the range.
+        let runs = (try? await store.stopRecordRuns(tool: tool, since: readFrom, history: owner)) ?? []
+        var stops: [StopReader.Stop] = []
+        var blocks: [HistoryReport.LimitBlock] = []
+        for group in runs {
+            let found = StopReader.stops(runs: group, now: end)
+            stops += found
+            blocks += Self.recordedBlocks(stops: found, runs: group, from: start, until: end)
+        }
+        blocks.sort { $0.firedAt < $1.firedAt }
+
+        let quotaSeries = (try? await store.quotaSeriesRange(tool: tool, since: readFrom,
+                                                             until: end, history: owner)) ?? []
+        let quotaBreaks = (try? await store.discontinuityEvents(
+            tool: tool, since: readFrom, until: end,
+            types: QuotaWindowOutcomes.evidenceEventTypes, history: owner)) ?? []
+        let quotaWindows = QuotaWindowOutcomes.compute(
+            tool: tool, points: quotaSeries, discontinuities: quotaBreaks, now: end)
+        let secondarySeries = (try? await store.quotaSeriesSecondaryRange(
+            tool: tool, since: readFrom, until: end, history: owner)) ?? []
+        let modelLimitRows = (try? await store.modelLimitSeriesRange(
+            tool: tool, since: readFrom, until: end, history: owner)) ?? []
+        let weeklyLimits = Self.weeklyLimits(
+            tool: tool, secondary: secondarySeries, mainWindows: quotaWindows,
+            modelRows: modelLimitRows, discontinuities: quotaBreaks, now: end)
+        let past = await pastLimitHistory(
+            tool: tool, owner: owner, mainPoints: quotaSeries, mainWindows: quotaWindows,
+            secondaryPoints: secondarySeries, weeklyLimits: weeklyLimits,
+            tokenHistoryFrom: nil, from: readFrom, until: end, calendar: calendar)
+        let changes = await accountChanges(tool: tool, from: start, until: end, owner: owner)
+
+        let coverage = HistoryLimitFacts.Coverage(
+            stopsFrom: (try? await store.firstRunAt(tool: tool, history: owner)) ?? nil,
+            ownReadingsFrom: (try? await store.watchingSince(tool: tool, history: owner)) ?? nil,
+            earlierReadingsFrom: await earliestPastLimitReading(tool: tool, owner: owner))
+        return HistoryLimitFacts.build(
+            tool: tool, from: start, until: end, stops: stops, blocks: blocks,
+            quotaWindows: quotaWindows, weeklyLimits: weeklyLimits, past: past, changes: changes,
+            coverage: coverage)
+    }
+
+    /// The earliest past reading of the account's own limit that History may show: the same
+    /// account and the same cut as `pastLimitHistory`, with no date range.
+    func earliestPastLimitReading(tool: Tool, owner: SQLiteStore.HistoryOwner) async -> Date? {
+        guard !owner.readsNothing, let live = owner.live,
+              let cutoffs = try? await store.pastLimitCutoffs(tool: tool),
+              let state = try? await store.readPastLimitState(
+                tool: tool, account: live, source: tool == .claude ? .claudeApp : .codexLog)
+        else { return nil }
+        let firstOwnRecord = cutoffs.cutoff(for: live)
+        return state.readings.lazy
+            .filter { $0.tool == tool && $0.limitKey == PastLimitReading.accountLimit }
+            .filter { reading in firstOwnRecord.map { reading.readAt < $0 } ?? true }
+            .map(\.readAt).min()
+            .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
+
     private func toolReport(tool: Tool, from start: Date, until end: Date,
                             calendar: Calendar) async -> HistoryReport.ToolReport {
         // Whose quota-side rows the whole report reads: one legacy read decision for every
