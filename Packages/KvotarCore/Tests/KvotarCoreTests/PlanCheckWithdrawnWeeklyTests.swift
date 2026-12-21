@@ -569,4 +569,101 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
         let week = LimitWeeks.Week(start: R - 604_800, end: R, isOpen: false)
         XCTAssertEqual(LimitWeeks.Series(id: codexWeekly, points: older + new).low.lowSum(week, early: []), 50)
     }
+
+    // MARK: A return whose deadline moved within the window's own span (review c26-2, 1)
+
+    /// The window comes back after a withdrawal with its deadline 50 s from the window's latest,
+    /// 100 s from the last one read: one window, as the window boundaries (`codexWindows`) and the
+    /// store read it, not a new one. 10 → 46 → [0] → 46 → 50 is 50, with no reset; 10 → 100 → [0]
+    /// → 100 → 100 is one run-out and one dated hit. Each beside the same polls without the zero,
+    /// with and without the recorded windows.
+    func testAReturnWithAShiftedDeadlineStaysTheWindow() async throws {
+        let D = 7 * day, t = 5 * day
+        for (name, old, new) in [("shifted", 46.0, [46.0, 50]), ("shifted-full", 100, [100, 100])] {
+            let seq: [R] = [(day, 10, D + 50), (t, old, D), (t + 2 * m, 0, nil),
+                            (t + hour, new[0], D + 100), (t + hour + 10 * m, new[1], D + 100)]
+            try await codexWeeklyOnly(key(name), seq)
+            try await codexWeeklyOnly(key("\(name)-control"), withoutZeros(seq))
+            for recorded in [false, true] {
+                let w = try await weeks(.codex, key(name), asOf: 6 * day, recorded: recorded)
+                let control = try await weeks(.codex, key("\(name)-control"), asOf: 6 * day, recorded: recorded)
+                let label = "\(name) recorded \(recorded)"
+                let one = try week(w, codexWeekly, at: t)
+                XCTAssertEqual(one.week, try week(w, codexWeekly, at: day).week, label)
+                XCTAssertEqual(one.week, try week(w, codexWeekly, at: t + hour).week, label)
+                XCTAssertEqual([one.lowSum, one.highSum], [new[1], new[1]], label)
+                XCTAssertEqual(one, try week(control, codexWeekly, at: t), label)
+                XCTAssertEqual(keys(w), [], label)
+                XCTAssertEqual(keys(w), keys(control), label)
+                XCTAssertEqual(w.limit(codexWeekly)?.runOuts.count, control.limit(codexWeekly)?.runOuts.count, label)
+                if name == "shifted-full" {
+                    XCTAssertEqual(w.limit(codexWeekly)?.runOuts.count, 1, label)
+                    XCTAssertEqual(one.hits, 1, label)
+                }
+            }
+            if name == "shifted-full" {
+                let result = try await read(key(name), 6 * day)
+                let controlResult = try await read(key("\(name)-control"), 6 * day)
+                XCTAssertEqual(try row(result, at: t).datedHits.count, 1)
+                XCTAssertEqual(try row(controlResult, at: t).datedHits.count, 1)
+            }
+        }
+    }
+
+    /// The same, older readings and new ones joined across the withdrawal: 10 (due D + 50), 46
+    /// (due D) older; [0], 46, 50 (due D + 100) new. One window, 50, with no reset.
+    func testOlderAndNewReadingsJoinedAcrossAShiftedReturn() async throws {
+        try await olderPlan()
+        let D = 7 * day
+        try await older(day, 10, D + 50)
+        try await older(2 * day, 46, D)
+        for (t, used, reset) in [(3 * day, 0.0, nil), (3 * day + 4 * m, 46, D + 100), (4 * day, 50, D + 100)] as [R] {
+            try await write(codex(five: L(5, t + 5 * hour), weekly: L(used, reset), at: t), at: t)
+        }
+        try await sql("UPDATE known_accounts SET plan_type = 'plus' WHERE account_key = ?", [codexKey.rawValue])
+        let result = try await read(codexKey, 5 * day)
+        XCTAssertEqual(try row(result, at: 2 * day).atLeast, 50)
+        XCTAssertEqual(result.resets.map(\.reset.limit), [])
+    }
+
+    /// Which return opens a window: the window's deadlines so far against the return's, by the
+    /// rule of the window boundaries: within 60 s of one of them, the whole span within 120 s. A
+    /// 61 s change with no deadline between is still another window; a return 120 s from the
+    /// window's earliest deadline joins it, 121 s does not. The order of the readings, the series'
+    /// steps and the joined line all take the same decision.
+    func testWhichReturnOpensAWindow() {
+        let D = time(7 * day), t = time(5 * day)
+        let p = { (at: Int, used: Double, reset: Int?, run: Int) in
+            LimitWeeks.Point(at: at, percent: used, reset: reset, spent: false, run: run)
+        }
+        /// The window read at `deadlines`, a withdrawn zero, then 46 % due `back`.
+        func history(_ deadlines: [Int], back: Int) -> [LimitWeeks.Point] {
+            var out = deadlines.enumerated().map { k, d in p(t + k * 600, 40, d, k) }
+            out.append(p(t + 3_600, 0, nil, out.count))
+            out.append(p(t + 7_200, 46, back, out.count))
+            return out
+        }
+        let cases: [(name: String, deadlines: [Int], back: Int, opens: Bool)] = [
+            ("the review's: 50 s from the latest, 100 s from the last", [D + 50, D], D + 100, false),
+            ("61 s, no deadline between", [D], D + 61, true),
+            ("60 s", [D], D + 60, false),
+            ("61 s below", [D], D - 61, true),
+            ("the span's edge, 120 s in", [D, D + 60, D + 70], D + 120, false),
+            ("the span's edge, 121 s out", [D, D + 60, D + 70], D + 121, true),
+            ("from the earliest", [D + 60, D], D + 120, false)]
+        for c in cases {
+            let points = history(c.deadlines, back: c.back)
+            let returned = points.count - 1
+            XCTAssertEqual(LimitWeeks.withdrawals(points, limit: codexWeekly).opens, c.opens ? [returned] : [], c.name)
+            XCTAssertEqual(LimitWeeks.withdrawals(points.reversed(), limit: codexWeekly).opens, c.opens ? [0] : [],
+                           "\(c.name), reversed")
+            let series = LimitWeeks.Series(id: codexWeekly, points: points)
+            XCTAssertEqual(series.kinds.last, c.opens ? .reset : .rise, c.name)
+            let older = points.dropLast(2).map { q in
+                LimitWeeks.Point(at: q.at, percent: q.percent, reset: q.reset, spent: false, run: -1 - q.run)
+            }
+            let joined = LimitWeeks.Series(id: codexWeekly, points: older).low.appending(Array(points.suffix(2)))
+            XCTAssertEqual(joined?.kinds.last, c.opens ? .reset : .rise, "\(c.name), joined")
+        }
+    }
 }

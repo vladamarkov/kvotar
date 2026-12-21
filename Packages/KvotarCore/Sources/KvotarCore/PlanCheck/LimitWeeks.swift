@@ -29,7 +29,7 @@ public struct LimitWeeks: Sendable, Equatable {
         /// The run's index in the runs read.
         public let run: Int
         /// The first reading of another window than the reading before it in the series: one
-        /// that follows a withdrawal with another deadline than the one withdrawn (`Withdrawal`).
+        /// that follows a withdrawal with a deadline not the withdrawn window's (`Withdrawal`).
         /// The step into it is a reset, and nothing of it belongs to the window before; how much
         /// came back stays unproven.
         public var opensWindow = false
@@ -55,33 +55,82 @@ public struct LimitWeeks: Sendable, Equatable {
         return p.at <= reset + StopReader.tolerance
     }
 
+    /// One window's deadlines as its readings gave them, the earliest and the latest: Codex moves
+    /// a window's reset time by a few seconds from reading to reading. The one rule for whether a
+    /// deadline is the same window's, for the window boundaries (`codexWindows`) and for a window
+    /// come back after a withdrawal (`Withdrawal`).
+    struct Deadlines: Sendable, Equatable {
+        var earliest: Int
+        var latest: Int
+
+        init(_ reset: Int) {
+            earliest = reset
+            latest = reset
+        }
+
+        init(earliest: Int, latest: Int) {
+            self.earliest = earliest
+            self.latest = latest
+        }
+
+        /// `reset` is this window's: within 60 s (`StopReader.tolerance`) of one of its deadlines,
+        /// the whole span staying within 120 s. Not a flat 120 s from any one of them: a 61 s
+        /// change with no deadline between is another window.
+        func admits(_ reset: Int) -> Bool {
+            let tolerance = StopReader.tolerance
+            return max(latest, reset) - min(earliest, reset) <= 2 * tolerance
+                && min(abs(reset - latest), abs(reset - earliest)) <= tolerance
+        }
+
+        mutating func widen(_ reset: Int) {
+            earliest = min(earliest, reset)
+            latest = max(latest, reset)
+        }
+    }
+
     /// The one decision, reading by reading in time order: a withdrawn reading is dropped, and
     /// the first reading with a percent after a withdrawal opens a window where its deadline is
-    /// another than the one the withdrawal hid (the replacement, not the window come back).
-    struct Withdrawal {
+    /// not the hidden window's (`Deadlines.admits`): the replacement, not the window come back.
+    struct Withdrawal: Sendable {
         let limit: PlanCheckLimit
         /// The reset of the last dated reading.
         var dated: Int?
-        /// The deadline the withdrawals since the last reading with a percent hid.
-        var hidden: Int?
+        /// The deadlines of the window the last dated reading belongs to.
+        var window: Deadlines?
+        /// The window the withdrawals since the last reading with a percent hid.
+        var hidden: Deadlines?
 
-        init(limit: PlanCheckLimit, dated: Int? = nil) {
+        init(limit: PlanCheckLimit) {
             self.limit = limit
-            self.dated = dated
+        }
+
+        /// The decision as it stands after `points`, read in their order: points a series kept,
+        /// so none of them withdrawn.
+        init(limit: PlanCheckLimit, after points: [Point]) {
+            self.limit = limit
+            for p in points where p.percent != nil {
+                if let reset = p.reset { see(reset) }
+            }
         }
 
         /// Nil for a withdrawn reading; else `p`, marked where it opens a window.
         mutating func read(_ p: Point) -> Point? {
             if LimitWeeks.isWithdrawn(p, limit: limit, lastDatedReset: dated) {
-                hidden = hidden ?? dated
+                hidden = hidden ?? window
                 return nil
             }
             guard p.percent != nil else { return p }
             var p = p
-            if let hidden, let reset = p.reset, abs(reset - hidden) > StopReader.tolerance { p.opensWindow = true }
+            if let hidden, let reset = p.reset, !hidden.admits(reset) { p.opensWindow = true }
             hidden = nil
-            if let reset = p.reset { dated = reset }
+            if let reset = p.reset { see(reset) }
             return p
+        }
+
+        /// A dated reading: its window's deadlines widen, or another window's start.
+        private mutating func see(_ reset: Int) {
+            dated = reset
+            if window?.admits(reset) == true { window?.widen(reset) } else { window = Deadlines(reset) }
         }
     }
 
@@ -713,13 +762,10 @@ public struct LimitWeeks: Sendable, Equatable {
                   scheduled: $0.scheduledEnd, end: nil, observed: $0.end, width: $0.width ?? width,
                   lastSeen: nil, recorded: true)
         }
-        /// The window a reset joins, if any: the nearest whose resets it lies within 60 s of, with
-        /// the whole span within 120 s.
+        /// The window a reset joins, if any: the nearest that admits it (`Deadlines.admits`).
         func joining(_ reset: Int) -> Int? {
             found.indices.filter { i in
-                let f = found[i]
-                return max(f.scheduled, reset) - min(f.earliest, reset) <= 2 * tolerance
-                    && min(abs(reset - f.scheduled), abs(reset - f.earliest)) <= tolerance
+                Deadlines(earliest: found[i].earliest, latest: found[i].scheduled).admits(reset)
             }.min { abs(found[$0].scheduled - reset) < abs(found[$1].scheduled - reset) }
         }
         func widen(_ i: Int, _ reset: Int) {
@@ -890,10 +936,14 @@ public struct LimitWeeks: Sendable, Equatable {
         let ordered: Bool
         /// The time of the series' last point, with a percent or not.
         let lastTime: Int?
+        /// A weekly limit's withdrawal decision as it stands after `withPercent`, for the points
+        /// `appending` takes.
+        let judge: Withdrawal?
 
         init(id: PlanCheckLimit, withPercent: [Point], kinds: [Step?], usableTimes: [Int], ordered: Bool,
-             lastTime: Int?, from previous: LowLine? = nil) {
+             lastTime: Int?, judge: Withdrawal? = nil, from previous: LowLine? = nil) {
             self.id = id
+            self.judge = id.isWeekly ? judge ?? Withdrawal(limit: id, after: withPercent) : nil
             self.withPercent = withPercent
             self.kinds = kinds
             self.usableTimes = usableTimes
@@ -938,7 +988,7 @@ public struct LimitWeeks: Sendable, Equatable {
                     t = p.at
                 }
             }
-            var judge = Withdrawal(limit: id, dated: self.withPercent.last { $0.reset != nil }?.reset)
+            var judge = self.judge ?? Withdrawal(limit: id)
             var withPercent = self.withPercent
             var kinds = self.kinds
             var usableTimes = self.usableTimes
@@ -955,7 +1005,7 @@ public struct LimitWeeks: Sendable, Equatable {
                 if p.isUsable { usableTimes.append(p.at) }
             }
             return LowLine(id: id, withPercent: withPercent, kinds: kinds, usableTimes: usableTimes,
-                           ordered: ordered, lastTime: last, from: self)
+                           ordered: ordered, lastTime: last, judge: judge, from: self)
         }
 
         /// The indices of `withPercent` from `from` up to `to`: all of them out of order.
