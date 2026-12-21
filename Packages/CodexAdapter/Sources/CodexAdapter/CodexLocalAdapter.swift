@@ -101,6 +101,8 @@ public actor CodexLocalAdapter: LocalAdapter {
     private var burnTier = BurnTierTracker()
     /// Quota-429 observations collected during `parse` (per path), drained by the flush's delta.
     private var pendingQuota429s: [Quota429Observation] = []
+    /// The time the flush's signal is judged at; tests move it.
+    private var clock: @Sendable () -> Date = { Date() }
 
     /// The repository of a live request in a linked worktree under `/private/tmp`, one pointer
     /// read per (session, folder) per run (docs/spec/local-usage.md, "Worktrees"). Asked only by
@@ -164,6 +166,11 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     public func stopWatching() async {
         await watcher.stop()
+    }
+
+    /// For tests: the time the delta signal is judged at, history and burn tier alike.
+    func useClock(_ clock: @escaping @Sendable () -> Date) {
+        self.clock = clock
     }
 
     /// Forces a synchronous flush. Public for tests.
@@ -537,21 +544,23 @@ public actor CodexLocalAdapter: LocalAdapter {
 
     // MARK: - Delta detection (Baseline §13.1 — no subagent concept on Codex; the rest fire)
 
+    /// Only lines that are not history feed the signal (`LiveFlush`): a resumed or restored
+    /// session read from its start delivers its old requests, and they raise nothing.
     private func emitDelta(for batch: [TokenEvent]) {
+        let now = clock()
+        let flush = LiveFlush(events: batch, observations: pendingQuota429s, now: now)
+        pendingQuota429s.removeAll()
         let beforeSurfaces = seenSurfaceBuckets.count
-        for event in batch {
+        for event in flush.liveEvents {
             seenSurfaceBuckets.insert(event.surfaceBucket)
         }
-        let burnCrossed = burnTier.record(
-            tokens: batch.reduce(0) { $0 + $1.inputTokens + $1.outputTokens })
-        let quota429s = pendingQuota429s
-        pendingQuota429s.removeAll()
+        let burnCrossed = flush.burnTokens.map { burnTier.record(tokens: $0, at: now) } ?? false
         let signal = LocalDeltaSignal(
             tool: .codex,
             subagentCountChanged: false,
             surfaceBucketChanged: seenSurfaceBuckets.count != beforeSurfaces,
             burnTierCrossed: burnCrossed,
-            quota429Observations: quota429s
+            quota429Observations: flush.liveObservations
         )
         guard signal.isMeaningful else { return }
         deltaContinuation.yield(signal)
