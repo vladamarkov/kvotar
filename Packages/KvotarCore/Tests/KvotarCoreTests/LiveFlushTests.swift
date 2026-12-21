@@ -72,6 +72,16 @@ final class LiveFlushTests: XCTestCase {
         XCTAssertEqual(flush.liveObservations.count, 1)
     }
 
+    /// A copied or re-read line younger than 15 minutes still counts as live (accepted
+    /// trade-off, Known gaps): its tokens feed the burn tier and its limit line is kept.
+    func testCopiedLineYoungerThanFifteenMinutesStillSignals() {
+        let tenMinutesAgo = now.addingTimeInterval(-10 * 60)
+        let flush = LiveFlush(events: [event(25_000, at: tenMinutesAgo)],
+                              observations: [limit(at: tenMinutesAgo)], now: now)
+        XCTAssertEqual(flush.burnTokens, 25_000)
+        XCTAssertEqual(flush.liveObservations.count, 1)
+    }
+
     /// A late genuine limit line is not recorded (accepted trade-off, Known gaps).
     func testLimitLineReadMoreThanFifteenMinutesLateIsDropped() {
         let flush = LiveFlush(events: [],
