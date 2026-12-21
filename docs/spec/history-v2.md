@@ -140,9 +140,11 @@ Rules that follow:
   it keeps only its first figures, and what needs a later one is not said.
 - **The open week, month and window are not counted.** Their readings so far are the popover's.
 - **A longer read.** The plan check reads 93 days and keeps twelve weeks, on the plan held now.
-  History is the record across plans and has neither limit. Runs and readings are read from forty
-  days before the period, so a window of any length that ends in it is read whole; width changes,
-  earlier readings and what says how wide a window was are read from the account's whole record. The stop record, the weekly readings
+  History is the record across plans and has neither limit. The account's own
+  readings, its earlier readings and the width changes are read from its whole record for every
+  period, because a reading long before or after a window can say how wide it was, or that it had not
+  started. Runs and the models' own readings are read from forty days before the period, so a window
+  of any length that ends in it is read whole. The stop record, the weekly readings
   and the quota series are kept permanently ([storage](storage.md#tables-by-purpose)).
 - **What the stop record says of a reached limit.** The stop that holds the first reading at
   100 % says whether access closed, stayed open with credit spending rising, or stayed open with
@@ -287,7 +289,9 @@ most Macs. The page says so in three places and nowhere else.
   `Weekly readings since Aug 2 · stops since Sep 20`.
   Weekly readings start at the first reading that one of the account's weeks counted, whatever the
   period, also where that reading was saved without its window's length and only a later one says
-  that it was a week. The dates and the windows take a width from the same readings. The Claude app's earlier readings name no reset and still count here.
+  that it was a week. The date is read off the weeks themselves, worked out once over the whole
+  record: it is the first reading that one of them holds. The Claude app's earlier readings name no
+  reset and still count here.
 - **The footer** (below).
 
 **Where local records start** (ruled 21 December 2026): the local day of the tool's oldest stored
@@ -396,7 +400,7 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
 | An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
-| Speed | A year of readings was timed only in debug builds, with one tool. Where any Codex reading was saved without its width, the whole record is read for every period, `7 days` included | Time a release build with both tools before the page uses it |
+| Speed | The account's whole record of limits is read for every period. On a made-up year of two-minute readings, one tool, in a debug build, each period takes 1.3 to 1.7 seconds, and 4.6 where a year of moving resets was half saved without widths. It grows with the record. No release build was timed | Time a release build with both tools before the page uses it |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
 
 ## How it lands
