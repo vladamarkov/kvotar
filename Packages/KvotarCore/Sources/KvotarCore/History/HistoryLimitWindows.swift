@@ -14,28 +14,42 @@ extension HistoryLimitFacts {
     /// How far before a range the readings and runs are read, so a window or a stop that ends in
     /// it is read whole: the widest window counted (31 days), and nine days before it.
     static let readAheadSeconds = 40 * 86_400
-    /// The longest range a reader can choose, 12 months: which plan names count as settled is
-    /// decided over this interval for every range.
-    static let longestRangeSeconds = 366 * 86_400
+    /// Where the longest period a reader can choose starts: local midnight of the day after the
+    /// same date last year. Which plan names count as settled is decided from here to the clock
+    /// for every range, so a change outside every period never decides one inside.
+    static func longestRangeStart(until end: Date, calendar: Calendar) -> Date {
+        let lastYear = calendar.date(byAdding: .year, value: -1, to: end) ?? end
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: lastYear) ?? lastYear)
+    }
     /// The widths of a provider window that counts as a month.
     static let monthWidths = 28 * 86_400 ... 31 * 86_400
 
-    static func build(tool: Tool, from start: Date, until end: Date,
+    static func build(tool: Tool, from start: Date, until end: Date, settledFrom: Date,
                       evidence: Evidence) -> HistoryLimitFacts {
         let clock = Int(end.timeIntervalSince1970)
         let date = { (t: Int) in Date(timeIntervalSince1970: TimeInterval(t)) }
         let stops = Stops(evidence.runs, clock: clock)
-        let plans = Plans(evidence.changes)
+        let plans = Plans(evidence.changes, settledFrom: settledFrom)
 
         var spans: [Span] = []
         if let readings = evidence.readings {
             spans = Self.spans(tool: tool, readings: readings, sources: evidence.windowSources, clock: clock)
         }
         spans += monthPools(stops.runs)
+        // Readings from before the limit's last window ended were read in that one, though the next
+        // one's calculated start can lie earlier: its plans are read from there.
+        var planFrom: [Limit: [Int: Int]] = [:]
+        for (limit, own) in Dictionary(grouping: spans, by: \.limit) {
+            let ordered = own.sorted { $0.start < $1.start }
+            for (before, next) in zip(ordered, ordered.dropFirst()) where before.end < next.end {
+                planFrom[limit, default: [:]][next.start] = max(before.end, next.start)
+            }
+        }
         let windows = spans.compactMap { span -> Window? in
             guard date(span.end) >= start, span.end < clock, let last = span.readings.last,
                   let peak = span.readings.map(\.percent).max() else { return nil }
             let hit = span.readings.first { $0.percent >= 100 }
+            let opened = planFrom[span.limit]?[span.start] ?? span.start
             let nearEnd = span.end - last.at <= Int(QuotaWindowOutcomes.fullObservationTolerance)
             return Window(
                 limit: span.limit, start: date(span.start), scheduledEnd: date(span.scheduled),
@@ -45,8 +59,9 @@ extension HistoryLimitFacts {
                 hitFromEarlierReading: hit?.isEarlier ?? false,
                 access: hit.map { $0.isEarlier ? .unknown : stops.access(at: $0.at) } ?? .unknown,
                 completeness: hit != nil || nearEnd ? .seen : .partlySeen,
-                lastReadAt: date(last.at), planAtStart: plans.atStart(span.start),
-                planAtEnd: plans.atEnd(span.end), planAtHit: hit.flatMap { plans.at($0.at) })
+                lastReadAt: date(last.at), planAtStart: plans.atStart(opened),
+                planAtEnd: plans.atEnd(span.end), planAtHit: hit.flatMap { plans.at($0.at) },
+                planChangedInside: plans.changed(from: opened, until: span.end))
         }.sorted { ($0.actualEnd, $0.limit.order) < ($1.actualEnd, $1.limit.order) }
 
         // The Claude app's weekly readings, which name no reset.
@@ -91,21 +106,20 @@ extension HistoryLimitFacts {
 
     private static func spans(tool: Tool, readings: Evidence.Readings, sources: [LimitWeeks.WindowSource]?,
                               clock: Int) -> [Span] {
-        // The main window, whatever its width: the fold reads each window's width from its own
-        // readings, or from the recorded width changes. The other slot's weekly readings stay out:
-        // a week and a 5-hour window can share a reset.
-        let main = readings.account.filter { $0.slot == "primary" || !$0.isWeekly }
-        let folded = fold(tool: tool, main, events: readings.events, contract: nil, clock: clock)
+        // The main window's readings, each with its own width. Two widths are two limits, also on
+        // one reset: each is folded alone, with the changes that name it. The other slot's weekly
+        // readings are the weekly limit's.
+        let account = withWidths(readings.account, tool: tool, events: readings.events, clock: clock)
+        let main = account.filter { $0.slot == "primary" || !$0.isWeekly }
+        let fiveHours = QuotaWindowOutcomes.primaryContractSeconds
         var out: [Span] = []
-        for (outcome, own) in folded {
-            guard let width = outcome.windowSeconds else { continue }
-            let limit: Limit
-            if width == QuotaWindowOutcomes.primaryContractSeconds {
-                limit = .fiveHour
-            } else if monthWidths.contains(width) {
-                limit = .monthWindow
-            } else { continue }
-            out.append(span(outcome, own, limit: limit, width: width, tool: tool, among: main))
+        for width in Set(main.compactMap(\.seconds)).sorted() where width == fiveHours || monthWidths.contains(width) {
+            let own = main.filter { $0.seconds == width }
+            let events = Self.events(readings.events, of: width, main: main)
+            out += fold(tool: tool, own, events: events, contract: width, clock: clock).map {
+                span($0, $1, limit: width == fiveHours ? .fiveHour : .monthWindow, width: width, tool: tool,
+                     among: main)
+            }
         }
 
         var accountWeeks: [Span] = []
@@ -113,22 +127,14 @@ extension HistoryLimitFacts {
             // Every reading as read, those with no reset among them: they can end a window. An
             // earlier reading gives its window's dates alone, as in the plan check, so one with no
             // reset is left out.
-            var widths: [Int: Int] = [:]
-            for (outcome, own) in folded {
-                for r in own where r.seconds == nil { widths[r.at] = outcome.windowSeconds }
-            }
             if let sources {
-                let week = QuotaWindowOutcomes.weeklyContractSeconds
-                let weekly = readings.account.filter { r in
-                    (r.width ?? (r.slot == "primary" ? widths[r.at] : nil)) == week
-                        && !(r.isEarlier && r.reset == nil)
-                }
+                let weekly = account.filter { $0.isWeekly && !($0.isEarlier && $0.reset == nil) }
                 accountWeeks = codexWeeks(weekly, limit: .accountWeekly, identity: .accountWeekly,
                                           sources: sources, clock: clock)
                 out += accountWeeks
             }
         } else {
-            let weekly = readings.account.filter { $0.slot == "secondary" && $0.isWeekly }
+            let weekly = account.filter { $0.slot == "secondary" && $0.isWeekly }
             out += fold(tool: tool, weekly, events: readings.events.filter { $0.windowType == "weekly" },
                         contract: QuotaWindowOutcomes.weeklyContractSeconds, clock: clock)
                 .map { span($0, $1, limit: .accountWeekly, width: QuotaWindowOutcomes.weeklyContractSeconds,
@@ -164,6 +170,67 @@ extension HistoryLimitFacts {
             }
         }
         return out
+    }
+
+    /// The account's readings with every width of the main window that is known. A Codex reading stored before
+    /// widths were takes the one the recorded width changes prove; failing that, the one its reset
+    /// was later read with, where that is a single width and none changed among those readings.
+    private static func withWidths(_ all: [Reading], tool: Tool, events: [SQLiteStore.DiscontinuityRow],
+                                   clock: Int) -> [Reading] {
+        guard tool == .codex else {
+            return all.map {
+                guard $0.slot == "primary", $0.seconds == nil else { return $0 }
+                var own = $0
+                own.seconds = QuotaWindowOutcomes.primaryContractSeconds
+                return own
+            }
+        }
+        let bare = all.filter { $0.slot == "primary" && $0.seconds == nil && $0.reset != nil }
+        guard !bare.isEmpty else { return all }
+        let changes = events.filter {
+            $0.eventType == DiscontinuityObservation.EventType.windowWidthChanged.rawValue
+        }
+        var known: [Int: Set<Int>] = [:]
+        for r in all where r.slot == "primary" { if let reset = r.reset, let seconds = r.seconds { known[reset, default: []].insert(seconds) } }
+        var widths: [Int: Int] = [:]
+        for (outcome, own) in fold(tool: tool, bare, events: changes, contract: nil, clock: clock) {
+            let changed = changes.contains { $0.at > outcome.firstObservedAt && $0.at < outcome.lastObservedAt }
+            let deadlines = Set(own.compactMap(\.reset))
+            let near = Set(known.filter { reset, _ in
+                deadlines.contains { abs($0 - reset) <= Int(QuotaWindowOutcomes.anchorJitterTolerance) }
+            }.flatMap(\.value))
+            guard let width = outcome.windowSeconds ?? (near.count == 1 && !changed ? near.first : nil)
+            else { continue }
+            for r in own { widths[r.at] = width }
+        }
+        return all.map {
+            guard $0.slot == "primary", $0.seconds == nil, $0.reset != nil else { return $0 }
+            var own = $0
+            own.seconds = widths[own.at]
+            return own
+        }
+    }
+
+    /// The change rows of the main limit of one width. A removal names the width; the others name
+    /// the limit and the reset. Rows from before the name followed the width call every main
+    /// window `five_hour`: such a row is another width's where no 5-hour window had its reset.
+    private static func events(_ all: [SQLiteStore.DiscontinuityRow], of width: Int,
+                               main: [Reading]) -> [SQLiteStore.DiscontinuityRow] {
+        let fiveHours = QuotaWindowOutcomes.primaryContractSeconds
+        let name = DiscontinuityObservation.windowTypeName(seconds: width)
+        return all.filter { row in
+            if row.eventType == DiscontinuityObservation.EventType.windowRemoved.rawValue {
+                return row.oldValue.flatMap(Int.init) == width
+            }
+            if row.windowType == name { return true }
+            guard row.windowType == DiscontinuityObservation.windowTypeName(seconds: fiveHours),
+                  let reset = row.oldValue.flatMap(Int.init) else { return false }
+            return !main.contains {
+                $0.seconds == fiveHours && $0.reset.map {
+                    abs($0 - reset) <= Int(QuotaWindowOutcomes.anchorJitterTolerance)
+                } ?? false
+            }
+        }
     }
 
     /// The window fold, each window with the readings it was folded from.
@@ -209,26 +276,34 @@ extension HistoryLimitFacts {
     /// by the reset it names, and only before the window's end.
     private static func codexWeeks(_ all: [Reading], limit: Limit, identity: PlanCheckLimit,
                                    sources: [LimitWeeks.WindowSource], clock: Int) -> [Span] {
-        let readings = condensed(all)
-        let points = readings.enumerated().map { index, r in
-            LimitWeeks.Point(at: r.at, percent: r.percent, reset: r.reset, spent: r.percent >= 100, run: index)
+        // Equal readings in a row say no more of where a window ended than their first and last. The
+        // window then takes every reading of the stretch before its end, not only those two.
+        let stretches = stretches(all)
+        let kept = stretches.flatMap { $0.count == 1 ? [($0.lowerBound, $0)] : [($0.lowerBound, $0), ($0.upperBound - 1, $0)] }
+        let points = kept.enumerated().map { index, entry in
+            let r = all[entry.0]
+            return LimitWeeks.Point(at: r.at, percent: r.percent, reset: r.reset, spent: r.percent >= 100, run: index)
         }
         return LimitWeeks.windowSpans(sources: sources, points: points, limit: identity, now: clock)
             .map { w in
                 Span(limit: limit, start: w.start, scheduled: w.scheduledEnd, end: w.end,
-                     readings: w.points.map { readings[$0] }.filter { $0.at < w.end })
+                     readings: Set(w.points.map { kept[$0].1 }).sorted { $0.lowerBound < $1.lowerBound }
+                         .flatMap { all[$0] }.filter { $0.at < w.end })
             }
     }
 
-    /// The first and the last of each stretch of equal readings: a year of polls says no more.
-    private static func condensed(_ readings: [Reading]) -> [Reading] {
-        func same(_ a: Reading, _ b: Reading) -> Bool {
-            a.percent == b.percent && a.reset == b.reset && a.isEarlier == b.isEarlier
+    /// Each stretch of equal readings, as indices.
+    private static func stretches(_ readings: [Reading]) -> [Range<Int>] {
+        var out: [Range<Int>] = []
+        for i in readings.indices {
+            if let last = out.last, readings[i - 1].percent == readings[i].percent,
+               readings[i - 1].reset == readings[i].reset, readings[i - 1].isEarlier == readings[i].isEarlier {
+                out[out.count - 1] = last.lowerBound..<(i + 1)
+            } else {
+                out.append(i..<(i + 1))
+            }
         }
-        return readings.indices.filter { i in
-            i == 0 || i == readings.count - 1 || !same(readings[i - 1], readings[i])
-                || !same(readings[i], readings[i + 1])
-        }.map { readings[$0] }
+        return out
     }
 
     /// The calendar months of the account's monthly limit, by the reset read with them, whatever
@@ -315,31 +390,58 @@ extension HistoryLimitFacts {
         private let words: [Evidence.PlanWord]
         private let transitions: [PlanTransition]
 
-        init(_ read: Evidence.Changes?) {
+        init(_ read: Evidence.Changes?, settledFrom: Date) {
             let read = read ?? .init()
-            changes = HistoryReportReader.accountChanges(owned: read.owned, toolWide: read.toolWide,
-                                                         known: read.known)
+            changes = HistoryReportReader.accountChanges(
+                owned: read.owned.filter { $0.at >= settledFrom },
+                toolWide: read.toolWide.filter { $0.at >= settledFrom }, known: read.known)
             words = read.words
-            transitions = read.owned
+            transitions = read.owned.filter { $0.at >= settledFrom }
                 .filter { $0.eventType == HistoryReport.AccountChange.Kind.planChanged.rawValue }
                 .map { PlanTransition(at: $0.at, from: $0.oldValue, to: $0.newValue) }
         }
 
-        /// The plan a window started on: where the plan changed around that moment, the new one.
+        /// The plan a window started on: the one read at that second; else, where the plan changed
+        /// around it, the new one.
         func atStart(_ t: Int) -> String? { word(split: words.partitioned { $0.at <= t }, at: t, later: true) }
         /// The plan a window ended on: the one held just before its end.
         func atEnd(_ t: Int) -> String? { word(split: words.partitioned { $0.at < t }, at: t, later: false) }
-        /// The plan held at a reading.
+        /// Whether the plan changed in `[start, end)`. Two names read inside it prove it. A change
+        /// between a reading outside and one inside is the start's or the end's where the two were
+        /// at most ten minutes apart, and may be either where they were not.
+        func changed(from start: Int, until end: Int) -> Bool? {
+            guard let first = words.first else { return nil }
+            // With no name read by the start a change can be told, never that there was none.
+            var unknown = first.at > start
+            let lower = max(1, words.partitioned { $0.at < start })
+            let upper = min(words.count - 1, words.partitioned { $0.at < end })
+            guard lower <= upper else { return unknown ? nil : false }
+            for i in lower...upper {
+                let old = words[i - 1], new = words[i]
+                guard old.word != new.word else { continue }
+                let at = Date(timeIntervalSince1970: TimeInterval(new.at))
+                guard let from = old.word, let to = new.word,
+                      !PlanChangeStability.isUncertain(from: from, to: to, at: at, among: transitions) else {
+                    unknown = true
+                    continue
+                }
+                if old.at >= start, new.at < end { return true }
+                if !StopReader.isFresh(new.at - old.at) { unknown = true }
+            }
+            return unknown ? nil : false
+        }
+
+        /// The plan held at a reading: the one read with it, if any.
         func at(_ t: Int) -> String? { word(split: words.partitioned { $0.at <= t }, at: t, later: false) }
 
-        /// `split`: the first word after the moment. The names on both sides agree, or nothing was
-        /// read after it: that name. They differ: known only where the two were read together, at
+        /// `split`: the first word after the moment. A name read at that very second is the answer.
+        /// Otherwise: the names on both sides agree, or nothing was read after it: that name. They differ: known only where the two were read together, at
         /// most ten minutes apart. A name trading places with another is no answer.
         private func word(split: Int, at t: Int, later: Bool) -> String? {
             guard split > 0 else { return nil }
             let before = words[split - 1]
             var found = before.word
-            if split < words.count, words[split].word != before.word {
+            if before.at != t, split < words.count, words[split].word != before.word {
                 guard StopReader.isFresh(words[split].at - before.at) else { return nil }
                 if later { found = words[split].word }
             }

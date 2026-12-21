@@ -42,21 +42,24 @@ public struct HistoryReportReader: Sendable {
     /// enough before `start` that a window or a stop that ends in the range is read whole; the
     /// range then only selects. Never throws: what could not be read is named in `unread`, never
     /// a zero.
-    public func limitFacts(from start: Date, until end: Date) async -> [HistoryLimitFacts] {
+    public func limitFacts(from start: Date, until end: Date,
+                           calendar: Calendar = .current) async -> [HistoryLimitFacts] {
         var facts: [HistoryLimitFacts] = []
         for tool in Tool.allCases {
-            facts.append(await limitFacts(tool: tool, from: start, until: end))
+            facts.append(await limitFacts(tool: tool, from: start, until: end, calendar: calendar))
         }
         return facts
     }
 
-    func limitFacts(tool: Tool, from start: Date, until end: Date) async -> HistoryLimitFacts {
+    func limitFacts(tool: Tool, from start: Date, until end: Date,
+                    calendar: Calendar) async -> HistoryLimitFacts {
         let from = Int(start.timeIntervalSince1970), clock = Int(end.timeIntervalSince1970)
-        let common = min(from, clock - HistoryLimitFacts.longestRangeSeconds)
+        let settledFrom = min(start, HistoryLimitFacts.longestRangeStart(until: end, calendar: calendar))
         let evidence = try? await store.readHistoryEvidence(
-            tool: tool, since: from - HistoryLimitFacts.readAheadSeconds, changesSince: common,
-            wordsSince: common - HistoryLimitFacts.readAheadSeconds, clock: clock)
-        return HistoryLimitFacts.build(tool: tool, from: start, until: end,
+            tool: tool, since: from - HistoryLimitFacts.readAheadSeconds,
+            changesSince: Int(settledFrom.timeIntervalSince1970) - HistoryLimitFacts.readAheadSeconds,
+            clock: clock)
+        return HistoryLimitFacts.build(tool: tool, from: start, until: end, settledFrom: settledFrom,
                                        evidence: evidence ?? .init())
     }
 

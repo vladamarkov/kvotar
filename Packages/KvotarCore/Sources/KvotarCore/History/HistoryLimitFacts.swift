@@ -94,11 +94,14 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         public let planAtStart: String?
         public let planAtEnd: String?
         public let planAtHit: String?
+        /// The plan changed inside the window, also where it came back to the first one. A change
+        /// that ended the window or began it is not inside it. Nil: the names read cannot tell.
+        public let planChangedInside: Bool?
 
         public init(limit: Limit, start: Date, scheduledEnd: Date, actualEnd: Date, endedEarly: Bool,
                     peak: Double, firstHitAt: Date?, hitFromEarlierReading: Bool, access: Access,
                     completeness: Completeness, lastReadAt: Date, planAtStart: String?,
-                    planAtEnd: String?, planAtHit: String?) {
+                    planAtEnd: String?, planAtHit: String?, planChangedInside: Bool?) {
             self.limit = limit
             self.start = start
             self.scheduledEnd = scheduledEnd
@@ -113,6 +116,7 @@ public struct HistoryLimitFacts: Sendable, Equatable {
             self.planAtStart = planAtStart
             self.planAtEnd = planAtEnd
             self.planAtHit = planAtHit
+            self.planChangedInside = planChangedInside
         }
     }
 

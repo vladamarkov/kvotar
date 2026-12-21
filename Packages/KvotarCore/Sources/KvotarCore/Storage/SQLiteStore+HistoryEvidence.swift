@@ -69,10 +69,9 @@ extension SQLiteStore {
     ///
     /// - Parameters:
     ///   - since: from when readings and runs are read.
-    ///   - changesSince: from when changes are read: one interval whatever the range, so which
-    ///     plan names count as settled does not depend on it.
-    ///   - wordsSince: from when plan names are read, the same way.
-    func readHistoryEvidence(tool: Tool, since: Int, changesSince: Int, wordsSince: Int,
+    ///   - changesSince: from when changes and plan names are read: one interval whatever the
+    ///     range, so the plans of a window do not depend on it.
+    func readHistoryEvidence(tool: Tool, since: Int, changesSince: Int,
                              clock: Int) throws -> HistoryEvidence {
         try withPool { pool in
             try pool.read { db in
@@ -106,7 +105,7 @@ extension SQLiteStore {
                 }
                 evidence.changes = part(.changes) {
                     try Self.historyChanges(db, tool: tool, owner: owner, since: changesSince,
-                                            wordsSince: wordsSince, clock: clock)
+                                            clock: clock)
                 }
                 return evidence
             }
@@ -253,7 +252,7 @@ extension SQLiteStore {
     // MARK: - Changes and plan names
 
     private static func historyChanges(_ db: Database, tool: Tool, owner: HistoryOwner, since: Int,
-                                       wordsSince: Int, clock: Int) throws -> HistoryEvidence.Changes {
+                                       clock: Int) throws -> HistoryEvidence.Changes {
         typealias Kind = HistoryReport.AccountChange.Kind
         let filter = owner.filter
         let shared = [Kind.accountSwitched.rawValue, Kind.accountRebound.rawValue]
@@ -272,7 +271,7 @@ extension SQLiteStore {
             for row in try Row.fetchAll(db, sql: """
                 SELECT \(time), plan_type FROM \(table)
                 WHERE tool = ? AND \(time) >= ? AND \(time) < ? AND plan_type IS NOT NULL \(filter.sql)
-                """, arguments: StatementArguments([tool.rawValue, wordsSince, clock] + filter.arguments)) {
+                """, arguments: StatementArguments([tool.rawValue, since, clock] + filter.arguments)) {
                 words.append(.init(at: row[0], word: row[1]))
             }
         }

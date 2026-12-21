@@ -132,7 +132,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
     }
 
     private func history(_ store: SQLiteStore, tool: Tool, now: Date) async throws
-        -> (from: Date, report: HistoryReport.ToolReport, facts: HistoryLimitFacts) {
+        -> (from: Date, report: HistoryReport.ToolReport, facts: HistoryLimitFacts, closed: HistoryLimitFacts.Closed?) {
         let table = PricingTable(
             version: "1.0.0", updated: "2026-06-08", models: [:],
             fallback: Dictionary(uniqueKeysWithValues: Tool.allCases.map {
@@ -146,8 +146,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         let reader = HistoryReportReader(store: store, valueEngine: engine)
         let report = await reader.report(now: now, calendar: calendar)
         let facts = await reader.limitFacts(from: now.addingTimeInterval(-365 * day), until: now)
+        // The closings of the report's own dates.
+        let same = await reader.limitFacts(from: report.periodStart, until: now)
         return (report.periodStart, try XCTUnwrap(report.tools.first { $0.tool == tool }),
-                try XCTUnwrap(facts.first { $0.tool == tool }))
+                try XCTUnwrap(facts.first { $0.tool == tool }), same.first { $0.tool == tool }?.closed)
     }
 
     /// A store with the account's readings, through the real writer.
@@ -192,6 +194,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                     return same && w.actualEnd == time(week.period.end)
                 }
                 XCTAssertEqual(own.count, 1, label)
+                XCTAssertEqual(own.first?.start, time(week.period.start), label)
                 XCTAssertEqual(own.first?.scheduledEnd, time(week.period.scheduledEnd ?? week.period.end), label)
                 XCTAssertEqual(own.first?.endedEarly, week.period.endedEarly, label)
                 XCTAssertEqual(own.first?.peak, peak, label)
@@ -204,7 +207,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
     func testEverySurfaceTellsTheSameFacts() async throws {
         let table = try PlanCheckTestTable.load()
         let now = F.base + end
-        var compared = (lines: 0, requests: 0, blocks: 0, hits: 0, weeks: 0)
+        var compared = (lines: 0, requests: 0, blocks: 0, hits: 0, weeks: 0, closings: 0)
         for account in accounts() {
             let r = account.recorder
             let name = account.name
@@ -213,7 +216,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
             let badge = DisplayFormatter.planDisplayName(account.word, tool: r.tool)
             let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true,
                                                                       planBadge: badge, table: table, now: now))
-            let (from, report, facts) = try await history(store, tool: r.tool, now: now)
+            let (from, report, facts, closed) = try await history(store, tool: r.tool, now: now)
 
             // Blocks: the same list, the same rows.
             XCTAssertEqual(result.evidence.blocks.map(\.firedAt), report.limitBlocks.map(\.firedAt), name)
@@ -236,7 +239,19 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                 XCTAssertTrue(historyHits.contains { $0 >= start && $0 < stop }, "\(name): week to \(stop)")
             }
 
-            // The limit facts of a date range: the same weeks, window by window.
+            // The limit facts of a date range: the same closings, and the same weeks, window by
+            // window.
+            let closings = report.limitBlocks.filter { $0.isRecorded && !$0.closings.isEmpty }
+            XCTAssertEqual(closed?.stops, closings.count, name)
+            XCTAssertEqual(closed?.lastAt, closings.flatMap(\.closings).map(\.startAt).max(), name)
+            XCTAssertEqual(closed?.withoutLength, closings.filter { $0.closedSeconds == nil }.count, name)
+            XCTAssertEqual(closed?.stillClosed, closings.contains(where: \.isStillClosed), name)
+            if !closings.isEmpty, closings.allSatisfy({ $0.closedSeconds != nil }) {
+                XCTAssertEqual(closed?.closedSeconds, closings.compactMap(\.closedSeconds).reduce(0, +), name)
+            } else {
+                XCTAssertNil(closed?.closedSeconds, name)
+            }
+            compared.closings += closings.count
             compared.weeks += assertSameWeeks(result, facts, now: now, name)
 
             // Plan names: the window's title takes the popover's name for this plan; where the
@@ -286,6 +301,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         XCTAssertGreaterThan(compared.blocks, 0)
         XCTAssertGreaterThan(compared.hits, 0)
         XCTAssertGreaterThan(compared.weeks, 30, "weeks were compared")
+        XCTAssertGreaterThan(compared.closings, 5, "closings were compared")
     }
 
     /// The weeks no run alone can date: one replaced before its reset, one OpenAI's saved report
@@ -339,7 +355,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         XCTAssertEqual(accepted.saved, 1)
 
         let result = try await evaluate(store, r, now: now, table: table)
-        let (_, _, facts) = try await history(store, tool: .codex, now: now)
+        let (_, _, facts, _) = try await history(store, tool: .codex, now: now)
         XCTAssertGreaterThan(assertSameWeeks(result, facts, now: now, "every source"), 8)
         let account = facts.windows.filter { $0.limit == .accountWeekly }
         XCTAssertEqual(account.map(\.actualEnd), [22, 29, 40, 47, 50, 61].map { time($0 * day) })

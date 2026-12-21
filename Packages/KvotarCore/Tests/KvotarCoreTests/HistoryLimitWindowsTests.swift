@@ -91,7 +91,7 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
             try await weekly(46, reset: reset, from: lost - hour, to: lost - 2 * minute, inPrimary: inPrimary, five: five)
             try await weekly(0, reset: nil, from: lost, to: lost + 10 * minute, inPrimary: inPrimary, five: five)
             try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(lost), events: [
-                .init(eventType: .windowDemolished, windowType: inPrimary ? "weekly" : "5h",
+                .init(eventType: .windowDemolished, windowType: inPrimary ? "weekly" : "five_hour",
                       oldValue: String(time(reset)), newValue: nil, utilizationPct: 46)], account: codexKey)
             let taken = try await facts(days: 7, at: lost + hour)
             XCTAssertEqual(windows(taken, .accountWeekly), [], "\(slot): it may still come back")
@@ -144,6 +144,78 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertNil(outside.weekly)
         let edge = try await facts(days: (clock - ended) / day)
         XCTAssertEqual(edge.weekly?.endedEarly, 1, "a window ending at the range's start is in it")
+    }
+
+    /// Equal polls every two minutes, the last of them at the very second the week ended: early, by
+    /// a report read later, and at its scheduled reset. The poll two minutes before is the week's
+    /// last reading, for the account and for a model.
+    func testAPollAtTheEndDoesNotHideTheReadingsBeforeIt() async throws {
+        let scheduled = 57 * day
+        for ended in [55 * day, scheduled] {
+            try startOver()
+            try await weekly(62, reset: scheduled, from: ended - hour, to: ended,
+                             models: [M(key: "model-a", used: 30, reset: scheduled)])
+            if ended < scheduled { try await report(end: ended, scheduled: scheduled, readAt: ended + hour) }
+            let found = try await facts(days: 30)
+            for limit in [Facts.Limit.accountWeekly, .model(key: "model-a", name: "model-a")] {
+                let own = windows(found, limit)
+                XCTAssertEqual(own.map(\.actualEnd), [date(ended)])
+                XCTAssertEqual(own.map(\.lastReadAt), [date(ended - 2 * minute)])
+                XCTAssertEqual(own.map(\.completeness), [.seen])
+            }
+        }
+    }
+
+    // MARK: One limit never ends or fills another
+
+    /// Claude takes the weekly limit away while the 5-hour window goes on.
+    func testAWeeklyRemovalDoesNotEndTheFiveHourWindow() async throws {
+        let gone = 55 * day, five = gone + 3 * hour
+        try await poll(from: gone - hour, to: gone + 10 * minute) { t in
+            claude(five: L(40, five), weekly: t < gone ? L(30, 58 * day) : nil, at: t)
+        }
+        try await store.writeDiscontinuityEvents(tool: .claude, observedAt: date(gone), events: [
+            .init(eventType: .windowRemoved, windowType: "weekly", oldValue: "604800", newValue: nil,
+                  utilizationPct: 30)], account: claudeKey)
+        let open = try await facts(.claude, days: 7, at: gone + minute)
+        XCTAssertNil(open.fiveHour, "still open")
+        XCTAssertEqual(windows(open, .accountWeekly).map(\.actualEnd), [date(gone)])
+        let later = try await facts(.claude, days: 7)
+        XCTAssertEqual(windows(later, .fiveHour).map(\.actualEnd), [date(five)])
+        XCTAssertEqual(later.fiveHour?.partlySeen, 1)
+
+        // The 5-hour window's own removal does end it.
+        try startOver()
+        try await poll(from: gone - hour, to: gone + 10 * minute) { t in
+            claude(five: t < gone ? L(40, five) : nil, weekly: L(30, 58 * day), at: t)
+        }
+        try await store.writeDiscontinuityEvents(tool: .claude, observedAt: date(gone), events: [
+            .init(eventType: .windowRemoved, windowType: "five_hour", oldValue: "18000", newValue: nil,
+                  utilizationPct: 40)], account: claudeKey)
+        let own = try await facts(.claude, days: 7)
+        XCTAssertEqual(windows(own, .fiveHour).map(\.actualEnd), [date(gone)])
+        XCTAssertEqual(windows(own, .accountWeekly).map(\.actualEnd), [date(58 * day)])
+    }
+
+    /// A weekly main window at 100 %, then after a switch a 5-hour one with the same reset.
+    func testTwoWidthsOnOneResetAreTwoWindows() async throws {
+        let reset = 57 * day, switched = reset - 3 * hour
+        try await weekly(100, reset: reset, from: switched - hour, to: switched - 2 * minute, inPrimary: true)
+        try await poll(from: switched, to: reset - 2 * minute) { t in codex(five: L(5, reset), at: t) }
+        for bare in [false, true] {
+            // Bare: the weekly readings from before widths were stored, proved by the change row.
+            if bare {
+                try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(switched), events: [
+                    .init(eventType: .windowWidthChanged, windowType: "five_hour", oldValue: "604800",
+                          newValue: "18000", utilizationPct: nil)], account: codexKey)
+                try await sql("UPDATE quota_series SET primary_window_seconds = NULL WHERE primary_used_pct = 100")
+            }
+            let found = try await facts(days: 7)
+            XCTAssertEqual(windows(found, .fiveHour).map(\.peak), [5], "bare \(bare)")
+            XCTAssertEqual(found.fiveHour?.reached, [])
+            XCTAssertEqual(windows(found, .accountWeekly).map(\.peak), [100], "bare \(bare)")
+            XCTAssertEqual(found.weekly?.reached.map(\.at), [date(switched - hour)])
+        }
     }
 
     func testAnEndSixtySecondsShortIsNormalAndSixtyOneIsEarly() async throws {
@@ -207,6 +279,41 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
                        [.init(at: date(53 * day), windowEnd: date(reset), access: .unknown, fromEarlierReading: true)])
         XCTAssertEqual(found.models.last?.windows.reached.map(\.windowEnd), [date(50 * day)],
                        "a model with no later reading of its own")
+    }
+
+    /// An own week last seen quiet days before its end, filled by an earlier reading at 100 %, and
+    /// a quiet week known from earlier readings alone: two finished weeks.
+    func testAnEarlierHitAndAnEarlierQuietWeekAreTwoFinishedWeeks() async throws {
+        let reset = 57 * day, quiet = 50 * day
+        try await weekly(62, reset: reset, from: 54 * day, to: 54 * day + hour)
+        try await importing([imported(100, at: 52 * day, reset: reset),
+                             imported(88, at: quiet - 3 * minute, reset: quiet)], start: clock)
+        let found = try await facts(days: 30)
+        XCTAssertEqual(found.weekly?.seen, 2)
+        XCTAssertEqual(found.weekly?.partlySeen, 0)
+        XCTAssertEqual(found.weekly?.reached, [
+            .init(at: date(52 * day), windowEnd: date(reset), access: .unknown, fromEarlierReading: true)])
+        XCTAssertEqual(found.weekly?.highestOther, 88, "the earlier quiet week's")
+        XCTAssertEqual(found.closed?.stops, 0, "an earlier reading proves no stop")
+    }
+
+    /// Two weeks of one Claude model, the newer sent without its name.
+    func testAModelKeepsItsNameAndItsWeeks() async throws {
+        let first = 50 * day, second = 57 * day
+        for (reset, percent) in [(first, 100.0), (second, 30)] {
+            try await poll(from: reset - 20 * minute, to: reset - 2 * minute) { t in
+                claude(five: L(5, reset + hour), weekly: L(20, reset),
+                       models: [M(key: "model-a", used: percent, reset: reset)], at: t)
+            }
+        }
+        try await sql("UPDATE model_limit_series SET limit_name = NULL WHERE polled_at > \(time(first))")
+        let found = try await facts(.claude, days: 30)
+        XCTAssertEqual(found.models.map(\.key), ["model-a"])
+        XCTAssertEqual(found.models.first?.name, "model-a")
+        XCTAssertEqual(found.models.first?.windows.seen, 2)
+        XCTAssertEqual(found.models.first?.windows.reached.map(\.at), [date(first - 20 * minute)])
+        XCTAssertEqual(found.models.first?.windows.highestOther, 30)
+        XCTAssertEqual(found.weekly?.reached, [])
     }
 
     /// An earlier hit and a later own one in one week: the first is the hit, with no access known.
@@ -547,6 +654,21 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
                       accountKey: codexKey)
     }
 
+    /// Folds every poll but the newest into its hour, as the app does, and shows that it did.
+    private func cleanUp() async throws {
+        let count = { (table: String) in
+            try await self.store.withPool { pool in
+                try pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(table)") ?? 0 }
+            }
+        }
+        let before = try await count("poll_snapshots")
+        XCTAssertGreaterThan(before, 1)
+        try await store.runRetentionCleanup()
+        let after = try await count("poll_snapshots"), hours = try await count("history_rollups")
+        XCTAssertEqual(after, 1, "every poll but the newest was folded")
+        XCTAssertGreaterThan(hours, 0)
+    }
+
     private func planChange(_ from: String, _ to: String, at: TimeInterval) async throws {
         try await store.writeDiscontinuityEvents(tool: .codex, observedAt: date(at), events: [
             .init(eventType: .planChanged, windowType: nil, oldValue: from, newValue: to, utilizationPct: nil)],
@@ -559,7 +681,8 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
 
     func testThreeOfTwelveWeeksWereOnTheEarlierPlan() async throws {
         // Twelve weeks after a first one; the switch falls where the third ends.
-        let first = 3 * day, end = first + 12 * week
+        // Long before today, so that the cleanup folds them.
+        let first = -400 * day + 3 * day, end = first + 12 * week
         for k in 0...12 {
             let reset = first + TimeInterval(k) * week
             try await poll(from: reset - 10 * minute, to: reset - 2 * minute) {
@@ -571,7 +694,7 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         try await planChange("pro", "max", at: switched)
 
         for cleaned in [false, true] {
-            if cleaned { try await store.runRetentionCleanup() }
+            if cleaned { try await cleanUp() }
             let found = try await facts(days: 12 * 7 + 0.5, at: end + hour)
             let weeks = windows(found, .accountWeekly).suffix(12)
             XCTAssertEqual(weeks.count, 12)
@@ -582,6 +705,7 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
             let new = try XCTUnwrap(weeks.first { $0.start == date(switched) })
             XCTAssertEqual(new.planAtStart, "max", "the incoming plan")
             XCTAssertEqual(weeks.compactMap(\.planAtHit), ["pro"])
+            XCTAssertEqual(weeks.map(\.planChangedInside), Array(repeating: false, count: 12), "cleaned \(cleaned)")
         }
     }
 
@@ -598,6 +722,94 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(windows(found, .accountWeekly).map(\.planAtEnd), ["plus", "pro"])
         XCTAssertEqual(windows(found, .accountWeekly).map(\.planAtHit), ["plus", nil])
         XCTAssertEqual(windows(found, .accountWeekly).last?.planAtStart, "pro")
+        XCTAssertEqual(windows(found, .accountWeekly).last?.planChangedInside, false)
+    }
+
+    /// The new window's calculated start lies a day before the old one ended: what was read in
+    /// between was read in the old window, on the old plan.
+    func testAReplacementsCalculatedStartDoesNotBackdateItsPlan() async throws {
+        let at = 50 * day, reset = at + 6 * day
+        try await poll(from: at - 2 * day, to: at - 2 * minute, every: 10 * minute) {
+            onPlan("plus", weekly: 60, reset: 54 * day, at: $0)
+        }
+        try await poll(from: at, to: at + hour) { onPlan("pro", weekly: 2, reset: reset, at: $0) }
+        try await planChange("plus", "pro", at: at)
+        let weeks = windows(try await facts(days: 30), .accountWeekly)
+        XCTAssertEqual(weeks.map(\.actualEnd), [date(at), date(reset)])
+        XCTAssertEqual(weeks.last?.start, date(at - day))
+        XCTAssertEqual(weeks.last?.planAtStart, "pro")
+        XCTAssertEqual(weeks.map(\.planChangedInside), [nil, false], "nobody read the first week's start")
+    }
+
+    /// One week, its reset unchanged, that a plan change falls in.
+    func testAPlanReadAtTheSecondIsNotReplacedByALaterOne() async throws {
+        let start = 50 * day, reset = start + week
+        // Plus at the very start, Pro two minutes later; and Plus at the hit, then a day unread.
+        try await poll(from: start, to: start) { onPlan("plus", weekly: 100, reset: reset, at: $0) }
+        try await poll(from: start + 2 * minute, to: start + hour) { onPlan("pro", weekly: 100, reset: reset, at: $0) }
+        try await planChange("plus", "pro", at: start + 2 * minute)
+        var found = try await facts(days: 30)
+        var week = try XCTUnwrap(windows(found, .accountWeekly).first)
+        XCTAssertEqual([week.planAtStart, week.planAtHit, week.planAtEnd], ["plus", "plus", "pro"])
+        XCTAssertEqual(week.planChangedInside, true)
+
+        try startOver()
+        let hit = start + 2 * day
+        try await poll(from: start, to: hit - 2 * minute, every: hour) { onPlan("plus", weekly: 40, reset: reset, at: $0) }
+        try await poll(from: hit, to: hit) { onPlan("plus", weekly: 100, reset: reset, at: $0) }
+        try await poll(from: hit + day, to: hit + day + hour) { onPlan("pro", weekly: 100, reset: reset, at: $0) }
+        try await planChange("plus", "pro", at: hit + day)
+        found = try await facts(days: 30)
+        week = try XCTUnwrap(windows(found, .accountWeekly).first)
+        XCTAssertEqual([week.planAtStart, week.planAtHit, week.planAtEnd], ["plus", "plus", "pro"])
+        XCTAssertEqual(week.firstHitAt, date(hit))
+        XCTAssertEqual(week.planChangedInside, true)
+    }
+
+    /// Three plans in one week and back to the first: the ends agree and the week still crossed.
+    /// The changes lie before the shorter range, whose list no longer holds them.
+    func testAReturnToTheFirstPlanIsStillAChangeInside() async throws {
+        let start = 52 * day, reset = start + week
+        let plans = ["plus", "pro", "team", "plus"]
+        for (k, plan) in plans.enumerated() {
+            let from = start + TimeInterval(k) * 10 * minute
+            try await poll(from: from, to: from + 8 * minute) { onPlan(plan, weekly: 10, reset: reset, at: $0) }
+            if k > 0 { try await planChange(plans[k - 1], plan, at: from) }
+        }
+        for days in [3.0, 30] {
+            let found = try await facts(days: days)
+            let week = try XCTUnwrap(windows(found, .accountWeekly).first)
+            XCTAssertEqual([week.planAtStart, week.planAtEnd], ["plus", "plus"])
+            XCTAssertEqual(week.planChangedInside, true, "\(days) days")
+            XCTAssertEqual(planChanges(found).count, days == 3 ? 0 : 3)
+        }
+    }
+
+    /// `12 months` read at noon on 21 December 2026 starts at midnight of 22 December 2025. A
+    /// switch the day before is outside every period and does not make a third of the pair's two.
+    func testSettlingStartsWhereTheLongestPeriodDoes() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Belgrade"))
+        let at = { (y: Int, m: Int, d: Int, h: Int) -> TimeInterval in
+            calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h))!.timeIntervalSince(self.base)
+        }
+        let clock = at(2026, 12, 21, 12), june = at(2026, 6, 10, 9), recent = at(2026, 12, 18, 9)
+        let year = at(2025, 12, 22, 0)
+        try await poll(from: clock - day, to: clock - day) { onPlan("pro", weekly: 5, reset: clock + day, at: $0) }
+        try await planChange("pro", "plus", at: june)
+        try await planChange("plus", "pro", at: recent)
+        func shown(from start: TimeInterval) async throws -> [Date] {
+            planChanges(try await store.limitFactsForTesting(.codex, from: date(start), until: date(clock),
+                                                             calendar: calendar))
+        }
+        let ranges = [at(2026, 12, 15, 0), at(2026, 11, 22, 0), year]
+        for outside in [true, false] {
+            if outside { try await planChange("plus", "pro", at: at(2025, 12, 21, 18)) }
+            else { try await planChange("plus", "pro", at: year + hour) }
+            let seen = [try await shown(from: ranges[0]), try await shown(from: ranges[1]), try await shown(from: ranges[2])]
+            XCTAssertEqual(seen, outside ? [[date(recent)], [date(recent)], [date(june), date(recent)]] : [[], [], []],
+                           "a third switch inside the year does fold them")
+        }
     }
 
     /// The plan changed somewhere in two days nobody watched, and a week ended in them.
@@ -647,24 +859,27 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
 
     func testCoverageIsTheFirstReadingThatCounts() async throws {
         // The first reading holds the 5-hour limit alone; the weekly starts a day later.
-        try await poll(from: 40 * day, to: 40 * day + 4 * minute) { codex(five: L(5, $0 + hour), at: $0) }
-        try await weekly(10, reset: 45 * day, from: 41 * day, to: 41 * day + 4 * minute)
-        let expected = Facts.Coverage(stopsFrom: date(40 * day), ownReadingsFrom: date(41 * day), earlierReadingsFrom: nil)
-        let fresh = try await facts(days: 7)
+        // All of it long before today, so that the cleanup folds the polls.
+        let past = -400 * day
+        try await poll(from: past + 40 * day, to: past + 40 * day + 4 * minute) { codex(five: L(5, $0 + hour), at: $0) }
+        try await weekly(10, reset: past + 45 * day, from: past + 41 * day, to: past + 41 * day + 4 * minute)
+        let expected = Facts.Coverage(stopsFrom: date(past + 40 * day), ownReadingsFrom: date(past + 41 * day),
+                                      earlierReadingsFrom: nil)
+        let fresh = try await facts(days: 7, at: past + clock)
         XCTAssertEqual(fresh.coverage, expected, "before any cleanup, and before the range")
-        try await store.runRetentionCleanup()
-        let cleaned = try await facts(days: 7)
+        try await cleanUp()
+        let cleaned = try await facts(days: 7, at: past + clock)
         XCTAssertEqual(cleaned.coverage, expected)
 
         // Earlier readings of another limit, with no reset, or read after their own, count for nothing.
-        try await importing([imported(5, at: 30 * day, reset: 30 * day + hour, seconds: 18_000, slot: .primary),
-                             imported(5, at: 31 * day, reset: 33 * day, limit: "model-a"),
-                             imported(0, at: 32 * day, reset: nil),
-                             imported(7, at: 33 * day, reset: 33 * day - hour),
-                             imported(9, at: 34 * day, reset: 37 * day)], start: clock)
-        let joined = try await facts(days: 7)
-        XCTAssertEqual(joined.coverage, .init(stopsFrom: date(40 * day), ownReadingsFrom: date(41 * day),
-                                              earlierReadingsFrom: date(34 * day)))
-        XCTAssertEqual(joined.coverage.readingsFrom, date(34 * day))
+        try await importing([imported(5, at: past + 30 * day, reset: past + 30 * day + hour, seconds: 18_000, slot: .primary),
+                             imported(5, at: past + 31 * day, reset: past + 33 * day, limit: "model-a"),
+                             imported(0, at: past + 32 * day, reset: nil),
+                             imported(7, at: past + 33 * day, reset: past + 33 * day - hour),
+                             imported(9, at: past + 34 * day, reset: past + 37 * day)], start: past + clock)
+        let joined = try await facts(days: 7, at: past + clock)
+        XCTAssertEqual(joined.coverage, .init(stopsFrom: date(past + 40 * day), ownReadingsFrom: date(past + 41 * day),
+                                              earlierReadingsFrom: date(past + 34 * day)))
+        XCTAssertEqual(joined.coverage.readingsFrom, date(past + 34 * day))
     }
 }

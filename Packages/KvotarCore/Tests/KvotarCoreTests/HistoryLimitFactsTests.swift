@@ -301,7 +301,8 @@ final class HistoryLimitFactsTests: XCTestCase {
 
 extension SQLiteStore {
     /// `HistoryReportReader.limitFacts` for one tool, with an empty price table.
-    func limitFactsForTesting(_ tool: Tool, from start: Date, until end: Date) async throws -> HistoryLimitFacts {
+    func limitFactsForTesting(_ tool: Tool, from start: Date, until end: Date,
+                              calendar: Calendar = .current) async throws -> HistoryLimitFacts {
         let table = PricingTable(version: "1.0.0", updated: "2026-06-08", models: [:], fallback: [:])
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("limit-facts-pricing-\(UUID().uuidString).bundle")
@@ -309,7 +310,8 @@ extension SQLiteStore {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try JSONEncoder().encode(table).write(to: dir.appendingPathComponent("pricing.json"))
         let engine = EstimatedValueEngine(store: self, bundle: try XCTUnwrap(Bundle(url: dir)))
-        let all = await HistoryReportReader(store: self, valueEngine: engine).limitFacts(from: start, until: end)
+        let all = await HistoryReportReader(store: self, valueEngine: engine)
+            .limitFacts(from: start, until: end, calendar: calendar)
         return try XCTUnwrap(all.first { $0.tool == tool })
     }
 }
