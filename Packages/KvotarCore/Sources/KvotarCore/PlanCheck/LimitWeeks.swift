@@ -37,6 +37,46 @@ public struct LimitWeeks: Sendable, Equatable {
         }
     }
 
+    /// A withdrawn weekly reading (docs/spec/plan-check-v2.md, "A withdrawn weekly reading"): a
+    /// weekly limit's 0 % with no reset time while the window of the last dated reading before it
+    /// is still open, its reset not past by more than the 60 s tolerance (`StopReader.tolerance`,
+    /// as `StateEngine.withdrawnReset` judges it live). The provider took the window away; it is no
+    /// use, no reset, no proof of a refill and no window's last reading, so nothing that reads a
+    /// series sees it. The window comes back as it was, or a new window starts with a dated
+    /// reading. Every series, line and timeline asks here; only the window boundaries
+    /// (`codexWindows`) keep the raw readings.
+    static func isWithdrawn(_ p: Point, limit: PlanCheckLimit, lastDatedReset: Int?) -> Bool {
+        guard limit.isWeekly, p.percent == 0, p.reset == nil, let reset = lastDatedReset else { return false }
+        return p.at <= reset + StopReader.tolerance
+    }
+
+    /// The indices of `points` that are withdrawn readings, judged in time order (an equal time in
+    /// the order given).
+    static func withdrawn(_ points: [Point], limit: PlanCheckLimit) -> Set<Int> {
+        guard limit.isWeekly, points.contains(where: { $0.percent == 0 && $0.reset == nil }) else { return [] }
+        var inOrder = true
+        eachIndex(points.count) { k in
+            if k > 0, points[k].at < points[k - 1].at { inOrder = false }
+        }
+        let order = inOrder ? Array(points.indices)
+            : points.indices.sorted { (points[$0].at, $0) < (points[$1].at, $1) }
+        var out = Set<Int>()
+        var dated: Int?
+        for k in order {
+            let p = points[k]
+            if isWithdrawn(p, limit: limit, lastDatedReset: dated) { out.insert(k) }
+            if p.percent != nil, let reset = p.reset { dated = reset }
+        }
+        return out
+    }
+
+    /// `points` without the withdrawn readings: the same array where none is withdrawn.
+    static func withoutWithdrawn(_ points: [Point], limit: PlanCheckLimit) -> [Point] {
+        let gone = withdrawn(points, limit: limit)
+        guard !gone.isEmpty else { return points }
+        return points.indices.filter { !gone.contains($0) }.map { points[$0] }
+    }
+
     /// The one decision for each step between two readings, made once, before weeks are cut.
     public enum Step: Sendable, Equatable {
         /// The same window, the percent the same or higher.
@@ -202,7 +242,7 @@ public struct LimitWeeks: Sendable, Equatable {
         public let runOutPoints: [Point]
         /// Unix seconds: when each run-out began.
         public var runOuts: [Int] { runOutPoints.map(\.at) }
-        /// The limit's points, in run order.
+        /// The limit's points, in run order, without the withdrawn readings.
         public let points: [Point]
     }
 
@@ -386,7 +426,7 @@ public struct LimitWeeks: Sendable, Equatable {
         var noWeeklyBefore: Int?
         if tool == .codex, !monthlyOnly, givenWeeks == nil {
             let read = (order.filter(\.isWeekly).flatMap { id in
-                (series[id]?.points ?? []).filter { $0.percent != nil }.map(\.at)
+                (series[id]?.observed ?? []).filter { $0.percent != nil }.map(\.at)
             } + olderWeekly).sorted()
             let held = { (w: Week) in read.contains(where: w.holds) }
             if let oldest = accountWeeks.lastIndex(where: held) {
@@ -643,7 +683,8 @@ public struct LimitWeeks: Sendable, Equatable {
                                    width: source.width ?? width, lastSeen: nil, recorded: false))
             }
         }
-        let points = weekly?.points ?? []
+        // Every reading as read: a withdrawn one still says no window was running then.
+        let points = weekly?.observed ?? []
         for p in points {
             guard let reset = p.reset, p.at < reset else { continue }
             if let i = joining(reset) {
@@ -813,12 +854,25 @@ public struct LimitWeeks: Sendable, Equatable {
         /// orders by its own index.
         func appending(_ points: [Point]) -> LowLine? {
             guard points.allSatisfy({ $0.run >= 0 }) else { return nil }
+            // A withdrawn reading is judged against the last dated reading before it in time,
+            // older or new: where that order is not this line's then the points', the series of
+            // them all decides.
+            if id.isWeekly, points.contains(where: { $0.percent == 0 && $0.reset == nil }) {
+                var t = lastTime ?? Int.min
+                for p in points {
+                    guard ordered, p.at >= t else { return nil }
+                    t = p.at
+                }
+            }
+            var dated = self.withPercent.last { $0.reset != nil }?.reset
             var withPercent = self.withPercent
             var kinds = self.kinds
             var usableTimes = self.usableTimes
             var ordered = self.ordered
             var last = lastTime
             for p in points {
+                if LimitWeeks.isWithdrawn(p, limit: id, lastDatedReset: dated) { continue }
+                if p.percent != nil, let reset = p.reset { dated = reset }
                 if let last, p.at < last { ordered = false }
                 last = p.at
                 if p.percent != nil {
@@ -932,13 +986,20 @@ public struct LimitWeeks: Sendable, Equatable {
     /// Immutable, and passed around often: a class, so a copy is one reference.
     final class Series: Sendable {
         let id: PlanCheckLimit
+        /// The points, without the withdrawn readings (`withoutWithdrawn`): all that is read of
+        /// the series.
         let points: [Point]
+        /// Every point as read, withdrawn readings included: only for where a window begins and
+        /// ends (`codexWindows`).
+        let observed: [Point]
         /// The points with a percent, and the step into each (nil for the first).
         let withPercent: [Point]
         let kinds: [Step?]
 
-        init(id: PlanCheckLimit, points: [Point]) {
+        init(id: PlanCheckLimit, points observed: [Point]) {
             self.id = id
+            self.observed = observed
+            let points = LimitWeeks.withoutWithdrawn(observed, limit: id)
             self.points = points
             // One pass over the points, one over those with a percent: thousands of older
             // readings can make one series.

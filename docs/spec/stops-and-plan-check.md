@@ -690,7 +690,9 @@ stopping you`.
   inside the week, and after a reset the first reading from zero only where the refill is
   proven ([Plan Check v2](plan-check-v2.md#build-one-evidence-record)). Use from before the week began
   is not carried in, and a rise across a gap that crosses the boundary is left out, so the sum is
-  a floor. The sum alone proves a tight week, never a run-out.
+  a floor. The sum alone proves a tight week, never a run-out. A weekly reading the provider
+  withdrew (0 % with no reset time while the window is still open) is left out of the sum
+  ([Plan Check v2](plan-check-v2.md#build-one-evidence-record)).
 - **Reaching a limit and losing access are two things.** A stop that continued on usage credits is
   a run-out of its limit and not a stop ([above](#the-reader)).
 - **What a reading proves is one-sided.** One reading at 100 % proves the limit ran out. A low
