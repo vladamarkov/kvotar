@@ -4,7 +4,8 @@ import XCTest
 /// The limit facts for a date range (docs/spec/history-v2.md, "One record, many dates").
 /// Synthetic readings go through the real poll writer, then the real History reader: the stops
 /// are `StopReader`'s and the windows the fold's, and the range only selects. Every reading is
-/// invented.
+/// invented. The window ends, the earlier readings, the months and the plans are in
+/// `HistoryLimitWindowsTests`.
 final class HistoryLimitFactsTests: XCTestCase {
 
     /// Wednesday 2027-01-20 12:00 UTC.
@@ -17,12 +18,6 @@ final class HistoryLimitFactsTests: XCTestCase {
     private var dbPath: String!
     private var store: SQLiteStore!
 
-    private var utc: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        return calendar
-    }
-
     override func setUpWithError() throws {
         dbPath = NSTemporaryDirectory().appending("kvotar-limit-facts-\(UUID().uuidString).db")
         store = try SQLiteStore(path: dbPath)
@@ -34,15 +29,7 @@ final class HistoryLimitFactsTests: XCTestCase {
     }
 
     private func facts(days: Double, tool: Tool = .claude) async throws -> HistoryLimitFacts {
-        let table = PricingTable(version: "1.0.0", updated: "2026-06-08", models: [:], fallback: [:])
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("limit-facts-pricing-\(UUID().uuidString).bundle")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try JSONEncoder().encode(table).write(to: dir.appendingPathComponent("pricing.json"))
-        let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: dir)))
-        let all = await HistoryReportReader(store: store, valueEngine: engine)
-            .limitFacts(from: now.addingTimeInterval(-days * day), until: now, calendar: utc)
-        return try XCTUnwrap(all.first { $0.tool == tool })
+        try await store.limitFactsForTesting(tool, from: now.addingTimeInterval(-days * day), until: now)
     }
 
     // MARK: Readings
@@ -129,7 +116,6 @@ final class HistoryLimitFactsTests: XCTestCase {
         XCTAssertEqual(thirty.weekly?.partlySeen, 1, "a week last read two days before its end is counted apart")
         XCTAssertEqual(thirty.weekly?.reached, [])
         XCTAssertEqual(thirty.weekly?.highestOther, 81)
-        XCTAssertEqual(thirty.weekly?.widthSeconds, 604_800)
     }
 
     /// The provider takes the weekly reading away for a few polls (0 %, no reset time) and
@@ -182,7 +168,7 @@ final class HistoryLimitFactsTests: XCTestCase {
                        reset: now.addingTimeInterval(4 * day), five: 100)
         let thirty = try await facts(days: 30)
         XCTAssertNil(thirty.weekly, "only the open week was read")
-        XCTAssertNil(thirty.short, "only the open 5-hour window was read")
+        XCTAssertNil(thirty.fiveHour, "only the open 5-hour window was read")
     }
 
     func testAYearReadsPastThePlanChecksNinetyThreeDays() async throws {
@@ -278,12 +264,11 @@ final class HistoryLimitFactsTests: XCTestCase {
         try await poll(from: third.addingTimeInterval(-3 * hour), to: third.addingTimeInterval(-2 * hour),
                        weekly: 24, reset: reset, five: 55)
         let seven = try await facts(days: 7)
-        XCTAssertEqual(seven.short?.seen, 2)
-        XCTAssertEqual(seven.short?.partlySeen, 1)
-        XCTAssertEqual(seven.short?.reached.count, 1)
-        XCTAssertEqual(seven.short?.reached.first?.access, .creditsAvailable)
-        XCTAssertEqual(seven.short?.highestOther, 55)
-        XCTAssertEqual(seven.short?.widthSeconds, 18_000)
+        XCTAssertEqual(seven.fiveHour?.seen, 2)
+        XCTAssertEqual(seven.fiveHour?.partlySeen, 1)
+        XCTAssertEqual(seven.fiveHour?.reached.count, 1)
+        XCTAssertEqual(seven.fiveHour?.reached.first?.access, .creditsAvailable)
+        XCTAssertEqual(seven.fiveHour?.highestOther, 55)
         XCTAssertNil(seven.weekly, "the week is still open")
     }
 
@@ -312,70 +297,19 @@ final class HistoryLimitFactsTests: XCTestCase {
         XCTAssertEqual(seven.closed?.stops, 0)
         XCTAssertEqual(seven.coverage.stopsFrom, now.addingTimeInterval(-10 * minute))
     }
+}
 
-    // MARK: Earlier readings (pure)
-
-    private func outcome(_ id: String, endedAgo days: Double, high: Double, hit: Date? = nil,
-                         completion: QuotaWindowOutcome.Completion = .completedFull) -> QuotaWindowOutcome {
-        let end = now.addingTimeInterval(-days * day)
-        return QuotaWindowOutcome(
-            id: id, tool: .codex, resetsAt: end, windowSeconds: 604_800, widthEvidence: .recorded,
-            start: end.addingTimeInterval(-7 * day), firstObservedAt: end.addingTimeInterval(-day),
-            lastObservedAt: end.addingTimeInterval(-minute), observationCount: 2, highWaterPct: high,
-            hitLimitAt: hit, completion: completion, ending: .reachedReset)
-    }
-
-    func testEarlierReadingsProveAHighReadingAndARunOutButNoStop() {
-        let ownEnd = now.addingTimeInterval(-10 * day)
-        let own = outcome("w1", endedAgo: 10, high: 62, completion: .completedPartial)
-        let earlierHit = ownEnd.addingTimeInterval(-5 * day)
-        let past = PastLimitHistory(
-            windows: [.init(outcome: outcome("past-w0", endedAgo: 17, high: 88), source: .codexLog,
-                            openWhenWatchingBegan: false)],
-            earlier: [.init(windowID: "w1", source: .codexLog,
-                            readings: [.init(at: earlierHit, usedPct: 100)])],
-            dots: [.init(at: now.addingTimeInterval(-40 * day), usedPct: 97, isWeekly: true, source: .claudeApp),
-                   .init(at: now.addingTimeInterval(-12 * day), usedPct: 93, isWeekly: true, source: .claudeApp),
-                   .init(at: now.addingTimeInterval(-11 * day), usedPct: 99, isWeekly: false, source: .claudeApp)])
-        let facts = HistoryLimitFacts.build(
-            tool: .codex, from: now.addingTimeInterval(-30 * day), until: now, stops: [], blocks: [],
-            quotaWindows: [], weeklyLimits: [.init(limit: .overall, outcome: own)], past: past,
-            changes: [],
-            coverage: .init(stopsFrom: now.addingTimeInterval(-9 * day),
-                            ownReadingsFrom: now.addingTimeInterval(-9 * day),
-                            earlierReadingsFrom: now.addingTimeInterval(-60 * day)))
-
-        XCTAssertEqual(facts.weekly?.seen, 2, "the past week, and the own week an earlier reading saw at 100 %")
-        XCTAssertEqual(facts.weekly?.partlySeen, 0)
-        XCTAssertEqual(facts.weekly?.reached, [
-            .init(at: earlierHit, windowEnd: ownEnd, access: .unknown, fromEarlierReading: true),
-        ])
-        XCTAssertEqual(facts.weekly?.highestOther, 88)
-        XCTAssertEqual(facts.unplacedWeekly, .init(highestPct: 93, highestAt: now.addingTimeInterval(-12 * day),
-                                                  reachedAt: nil),
-                       "only the weekly dots inside the range")
-        XCTAssertEqual(facts.closed?.stops, 0, "an earlier reading never proves a stop")
-        XCTAssertEqual(facts.coverage.readingsFrom, now.addingTimeInterval(-60 * day))
-    }
-
-    func testModelLimitsAreCountedEachOnItsOwn() {
-        let hit = now.addingTimeInterval(-4 * day)
-        let facts = HistoryLimitFacts.build(
-            tool: .claude, from: now.addingTimeInterval(-30 * day), until: now, stops: [], blocks: [],
-            quotaWindows: [],
-            weeklyLimits: [
-                .init(limit: .overall, outcome: outcome("w", endedAgo: 3, high: 70)),
-                .init(limit: .model(key: "fable", name: "Fable"),
-                      outcome: outcome("w", endedAgo: 3, high: 100, hit: hit)),
-                .init(limit: .model(key: "fable", name: nil), outcome: outcome("v", endedAgo: 10, high: 30)),
-            ],
-            past: .empty, changes: [],
-            coverage: .init(stopsFrom: nil, ownReadingsFrom: nil, earlierReadingsFrom: nil))
-        XCTAssertEqual(facts.weekly?.reached, [])
-        XCTAssertEqual(facts.models.map(\.key), ["fable"])
-        XCTAssertEqual(facts.models.first?.name, "Fable")
-        XCTAssertEqual(facts.models.first?.windows.seen, 2)
-        XCTAssertEqual(facts.models.first?.windows.reached.map(\.at), [hit])
-        XCTAssertNil(facts.closed, "no stop record, so nothing is said of stops")
+extension SQLiteStore {
+    /// `HistoryReportReader.limitFacts` for one tool, with an empty price table.
+    func limitFactsForTesting(_ tool: Tool, from start: Date, until end: Date) async throws -> HistoryLimitFacts {
+        let table = PricingTable(version: "1.0.0", updated: "2026-06-08", models: [:], fallback: [:])
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("limit-facts-pricing-\(UUID().uuidString).bundle")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(table).write(to: dir.appendingPathComponent("pricing.json"))
+        let engine = EstimatedValueEngine(store: self, bundle: try XCTUnwrap(Bundle(url: dir)))
+        let all = await HistoryReportReader(store: self, valueEngine: engine).limitFacts(from: start, until: end)
+        return try XCTUnwrap(all.first { $0.tool == tool })
     }
 }

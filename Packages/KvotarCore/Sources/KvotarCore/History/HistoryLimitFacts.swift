@@ -1,12 +1,15 @@
 import Foundation
 
 /// One tool's limit facts for a date range (docs/spec/history-v2.md, "One record, many dates"):
-/// how often access closed, how each limit's windows ended, and the dated changes. The range only
-/// selects: a stop counts by a closing that starts in it, a window by its actual end, and both are
-/// read whole. The open window is never counted. Nothing here decides a stop, a window or a hit:
-/// `StopReader` and `QuotaWindowOutcomes` do, as they do for the plan check and today's History.
+/// how often access closed, how each limit's windows ended, and the dated changes. The record is
+/// one `Window` per limit and window, with its own dates, peak, first hit and plans; every count is
+/// a view over those the range holds. The range only selects: a stop counts by a closing that
+/// starts in `[start, end)`, a window by its actual end in `[start, end)`, and both are read whole,
+/// so a window is the same in every range. Nothing read at or after `end`, the report clock,
+/// counts, and an open window is never here.
 ///
-/// Pure: no store, no clock of its own, no copy.
+/// Pure: no store, no clock of its own, no copy. The windows are worked out in
+/// `HistoryLimitWindows`.
 public struct HistoryLimitFacts: Sendable, Equatable {
 
     /// Stops in which access closed. A stop with several closings in the range counts once.
@@ -42,6 +45,77 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         case unknown
     }
 
+    /// Which limit a window belongs to. The two monthly shapes are two limits, never added up.
+    public enum Limit: Sendable, Hashable {
+        /// The account's weekly limit, in whichever slot the provider sent it.
+        case accountWeekly
+        /// A model's own weekly limit.
+        case model(key: String, name: String?)
+        /// The 5-hour limit: 18,000 seconds wide and nothing else.
+        case fiveHour
+        /// A provider window about a month long (28 to 31 days), on its own dates.
+        case monthWindow
+        /// The amount for each calendar month (`MonthlyLimit`).
+        case monthPool
+    }
+
+    /// Whether the window was watched to its end.
+    public enum Completeness: Sendable, Equatable {
+        /// Last read close to its end, or read at 100 % however early.
+        case seen
+        /// Last read well before its end: its peak is a floor.
+        case partlySeen
+    }
+
+    /// One limit's one finished window.
+    public struct Window: Sendable, Equatable {
+        public let limit: Limit
+        public let start: Date
+        /// The reset the provider gave.
+        public let scheduledEnd: Date
+        /// When it ended, however that was established: a recorded replacement, OpenAI's report, a
+        /// change row or the readings; else the scheduled reset.
+        public let actualEnd: Date
+        /// It ended more than a minute before its scheduled reset (`LimitWeeks.endedEarly`).
+        public let endedEarly: Bool
+        /// The highest reading.
+        public let peak: Double
+        /// The first reading at 100 %, also where it predates the range.
+        public let firstHitAt: Date?
+        /// The first hit was read by the tool before Kvotar watched the account.
+        public let hitFromEarlierReading: Bool
+        /// What the stop record says of access at the first hit; `.unknown` where there is none,
+        /// and for an earlier reading, which proves no stop.
+        public let access: Access
+        public let completeness: Completeness
+        public let lastReadAt: Date
+        /// The provider's plan names, as the `plan_changed` rows spell them. Nil: not known.
+        /// `planAtEnd` is the plan the window ended on, also where a plan change ended it.
+        public let planAtStart: String?
+        public let planAtEnd: String?
+        public let planAtHit: String?
+
+        public init(limit: Limit, start: Date, scheduledEnd: Date, actualEnd: Date, endedEarly: Bool,
+                    peak: Double, firstHitAt: Date?, hitFromEarlierReading: Bool, access: Access,
+                    completeness: Completeness, lastReadAt: Date, planAtStart: String?,
+                    planAtEnd: String?, planAtHit: String?) {
+            self.limit = limit
+            self.start = start
+            self.scheduledEnd = scheduledEnd
+            self.actualEnd = actualEnd
+            self.endedEarly = endedEarly
+            self.peak = peak
+            self.firstHitAt = firstHitAt
+            self.hitFromEarlierReading = hitFromEarlierReading
+            self.access = access
+            self.completeness = completeness
+            self.lastReadAt = lastReadAt
+            self.planAtStart = planAtStart
+            self.planAtEnd = planAtEnd
+            self.planAtHit = planAtHit
+        }
+    }
+
     /// One window that reached its limit.
     public struct Reached: Sendable, Equatable {
         /// The first reading at 100 %.
@@ -73,7 +147,7 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         }
     }
 
-    /// One limit's windows that ended in the range.
+    /// One limit's windows that ended in the range, counted: a view over their records.
     public struct Windows: Sendable, Equatable {
         /// Seen to the end: the last reading close to the end, or a reading at 100 %.
         public let seen: Int
@@ -84,17 +158,26 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         /// The highest reading of a window that did not reach its limit, partly seen ones too.
         public let highestOther: Double?
         public let latest: Latest?
-        /// The windows' width, when they all share one.
-        public let widthSeconds: Int?
+        /// How many ended early, seen and partly seen.
+        public let endedEarly: Int
 
-        public init(seen: Int, partlySeen: Int, reached: [Reached], highestOther: Double?,
-                    latest: Latest?, widthSeconds: Int?) {
-            self.seen = seen
-            self.partlySeen = partlySeen
-            self.reached = reached
-            self.highestOther = highestOther
-            self.latest = latest
-            self.widthSeconds = widthSeconds
+        /// Nil for no window at all.
+        public init?(_ windows: [Window]) {
+            guard !windows.isEmpty else { return nil }
+            let ordered = windows.sorted { $0.actualEnd < $1.actualEnd }
+            seen = ordered.filter { $0.completeness == .seen }.count
+            partlySeen = ordered.count - seen
+            reached = ordered.compactMap { w in
+                w.firstHitAt.map {
+                    Reached(at: $0, windowEnd: w.actualEnd, access: w.access,
+                            fromEarlierReading: w.hitFromEarlierReading)
+                }
+            }
+            highestOther = ordered.filter { $0.firstHitAt == nil }.map(\.peak).max()
+            latest = ordered.last { $0.completeness == .seen }.map {
+                Latest(endedAt: $0.actualEnd, highWaterPct: $0.peak, reached: $0.firstHitAt != nil)
+            }
+            endedEarly = ordered.filter(\.endedEarly).count
         }
     }
 
@@ -103,12 +186,6 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         public let key: String
         public let name: String?
         public let windows: Windows
-
-        public init(key: String, name: String?, windows: Windows) {
-            self.key = key
-            self.name = name
-            self.windows = windows
-        }
     }
 
     /// Readings of the weekly limit a tool kept before Kvotar watched the account that name no
@@ -127,13 +204,14 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         }
     }
 
-    /// Where each kind of record starts for the account, whatever the range. Nil: none at all.
+    /// Where each kind of record starts for the account, whatever the range: the first reading that
+    /// could count in the row it covers. Nil: none at all, or not read (`unread`).
     public struct Coverage: Sendable, Equatable {
         /// The stop record's first run.
         public let stopsFrom: Date?
-        /// Kvotar's own limit readings.
+        /// Kvotar's own readings of the account's weekly limit.
         public let ownReadingsFrom: Date?
-        /// The readings a tool kept before Kvotar watched the account.
+        /// The weekly readings a tool kept before Kvotar watched the account.
         public let earlierReadingsFrom: Date?
 
         public init(stopsFrom: Date?, ownReadingsFrom: Date?, earlierReadingsFrom: Date?) {
@@ -142,143 +220,62 @@ public struct HistoryLimitFacts: Sendable, Equatable {
             self.earlierReadingsFrom = earlierReadingsFrom
         }
 
-        /// The earliest limit reading of either kind.
+        /// The earliest weekly reading of either kind.
         public var readingsFrom: Date? {
             [ownReadingsFrom, earlierReadingsFrom].compactMap { $0 }.min()
         }
     }
 
+    /// A part of the record that could not be read. What rests on it is missing, not absent:
+    /// a reader must not say "none" of it.
+    public enum Unread: Sendable, Hashable, CaseIterable {
+        /// The stop record: no closings, every hit's access unknown, no calendar-month limit.
+        case stops
+        /// The limit readings: no window but the calendar month's, and no reading date.
+        case readings
+        /// Codex's recorded week ends: no week of any limit, as one may have ended before its reset.
+        case weekEnds
+        /// The dated changes and the plan names.
+        case changes
+    }
+
     public let tool: Tool
     public let start: Date
     public let end: Date
-    /// Nil where the stop record does not reach the range: nothing was watched, so nothing is
-    /// said. Zero stops is a watched range with none.
+    /// Nil where the stop record does not reach the range, or was not read: nothing was watched,
+    /// so nothing is said. Zero stops is a watched range with none.
     public let closed: Closed?
-    /// The account's weekly limit. Nil when no window of it ended in the range.
-    public let weekly: Windows?
-    /// Each model's weekly limit with a window that ended in the range, by key.
-    public let models: [ModelLimit]
-    /// The main window where it is not a week wide (the 5-hour limit). Nil when none ended in
-    /// the range.
-    public let short: Windows?
+    /// Every window that ended in the range, by its end, then its limit.
+    public let windows: [Window]
     public let unplacedWeekly: Unplaced?
     /// The dated changes in the range, oldest first.
     public let changes: [HistoryReport.AccountChange]
     public let coverage: Coverage
+    public let unread: Set<Unread>
 
-    /// Nothing at all for these dates.
-    public var isEmpty: Bool {
-        closed == nil && weekly == nil && models.isEmpty && short == nil
-            && unplacedWeekly == nil && changes.isEmpty
+    /// The windows of one limit, counted. Nil when none ended in the range.
+    private func counted(_ limit: Limit) -> Windows? { Windows(windows.filter { $0.limit == limit }) }
+    /// The account's weekly limit.
+    public var weekly: Windows? { counted(.accountWeekly) }
+    public var fiveHour: Windows? { counted(.fiveHour) }
+    public var monthWindow: Windows? { counted(.monthWindow) }
+    public var monthPool: Windows? { counted(.monthPool) }
+    /// Each model's weekly limit with a window that ended in the range, by key.
+    public var models: [ModelLimit] {
+        var byKey: [String: (name: String?, windows: [Window])] = [:]
+        for window in windows {
+            guard case .model(let key, let name) = window.limit else { continue }
+            byKey[key, default: (name, [])].windows.append(window)
+        }
+        return byKey.keys.sorted().compactMap { key in
+            byKey[key].flatMap { entry in
+                Windows(entry.windows).map { ModelLimit(key: key, name: entry.name, windows: $0) }
+            }
+        }
     }
 
-    /// How far before a range the readings and runs are read, so a window or a stop that ends in
-    /// the range is read whole: the widest window counted, and a day.
-    public static let readAheadSeconds: TimeInterval = 8 * 86_400
-
-    // MARK: - Building
-
-    /// - Parameters:
-    ///   - stops: the account's stops, from runs read from `readAheadSeconds` before `start`.
-    ///   - blocks: the same stops cut to the range (`HistoryReportReader.recordedBlocks`).
-    ///   - quotaWindows, weeklyLimits, past: the folds, over readings read from the same point.
-    ///   - changes: already cut to the range.
-    public static func build(tool: Tool, from start: Date, until end: Date,
-                             stops: [StopReader.Stop], blocks: [HistoryReport.LimitBlock],
-                             quotaWindows: [QuotaWindowOutcome],
-                             weeklyLimits: [WeeklyLimitOutcome], past: PastLimitHistory,
-                             changes: [HistoryReport.AccountChange],
-                             coverage: Coverage) -> HistoryLimitFacts {
-        let weekly = QuotaWindowOutcomes.weeklyContractSeconds
-        let ended = { (o: QuotaWindowOutcome) in
-            o.completion != .current && o.endedAt >= start && o.endedAt <= end
-        }
-        let access = { (at: Date) -> Access in
-            let t = Int(at.timeIntervalSince1970)
-            guard let stop = stops.first(where: { $0.startAt <= t && t <= $0.lastBlockedAt }) else {
-                return .unknown
-            }
-            if !stop.closings.isEmpty { return .closed }
-            return stop.creditsRose ? .creditsSpent : .creditsAvailable
-        }
-        func windows(_ own: [QuotaWindowOutcome], _ earlier: [QuotaWindowOutcome]) -> Windows? {
-            var seen = 0, partly = 0
-            var reached: [Reached] = []
-            var other: Double?
-            var latest: Latest?
-            var widths = Set<Int>()
-            let all = own.filter(ended).map { ($0, false) } + earlier.filter(ended).map { ($0, true) }
-            for (outcome, isEarlier) in all.sorted(by: { $0.0.endedAt < $1.0.endedAt }) {
-                // An earlier reading of an own window can carry a run-out and a higher figure.
-                let before = isEarlier ? nil : past.earlier(for: outcome.id)
-                let hitAt = [outcome.hitLimitAt, before?.hitLimitAt].compactMap { $0 }.min()
-                let high = max(outcome.highWaterPct, before?.readings.map(\.usedPct).max() ?? 0)
-                if let width = outcome.windowSeconds { widths.insert(width) }
-                if let hitAt {
-                    seen += 1
-                    reached.append(Reached(
-                        at: hitAt, windowEnd: outcome.endedAt,
-                        access: isEarlier ? .unknown : outcome.hitLimitAt.map(access) ?? .unknown,
-                        fromEarlierReading: isEarlier || outcome.hitLimitAt.map { hitAt < $0 } ?? true))
-                    latest = Latest(endedAt: outcome.endedAt, highWaterPct: high, reached: true)
-                } else {
-                    other = max(other ?? high, high)
-                    if outcome.completion == .completedFull {
-                        seen += 1
-                        latest = Latest(endedAt: outcome.endedAt, highWaterPct: high, reached: false)
-                    } else {
-                        partly += 1
-                    }
-                }
-            }
-            guard seen + partly > 0 else { return nil }
-            return Windows(seen: seen, partlySeen: partly, reached: reached, highestOther: other,
-                           latest: latest, widthSeconds: widths.count == 1 ? widths.first : nil)
-        }
-
-        let pastWeekly = past.windows.filter(\.isWeekly).map(\.outcome)
-        let pastShort = past.windows.filter { !$0.isWeekly && $0.outcome.windowSeconds != nil }
-            .map(\.outcome)
-        let overall = weeklyLimits.filter { $0.limit == .overall }.map(\.outcome)
-        var modelOrder: [String] = []
-        var modelWindows: [String: (name: String?, outcomes: [QuotaWindowOutcome])] = [:]
-        for limit in weeklyLimits {
-            guard case .model(let key, let name) = limit.limit else { continue }
-            if modelWindows[key] == nil { modelOrder.append(key) }
-            let kept = modelWindows[key]
-            modelWindows[key] = (name ?? kept?.name, (kept?.outcomes ?? []) + [limit.outcome])
-        }
-        let models = modelOrder.sorted().compactMap { key -> ModelLimit? in
-            guard let entry = modelWindows[key], let found = windows(entry.outcomes, []) else {
-                return nil
-            }
-            return ModelLimit(key: key, name: entry.name, windows: found)
-        }
-
-        // The stop record: only where it reaches the range.
-        var closed: Closed?
-        if let from = coverage.stopsFrom, from < end {
-            let counted = blocks.filter { $0.isRecorded && !$0.closings.isEmpty }
-            let lengths = counted.map(\.closedSeconds)
-            closed = Closed(
-                stops: counted.count, lastAt: counted.map(\.lastAt).max(),
-                closedSeconds: counted.isEmpty || lengths.contains(nil)
-                    ? nil : lengths.compactMap { $0 }.reduce(0, +),
-                withoutLength: lengths.filter { $0 == nil }.count,
-                stillClosed: counted.contains(where: \.isStillClosed))
-        }
-
-        let dots = past.dots.filter { $0.isWeekly && $0.at >= start && $0.at <= end }
-        let unplaced = dots.max { ($0.usedPct, $1.at) < ($1.usedPct, $0.at) }.map { top in
-            Unplaced(highestPct: top.usedPct, highestAt: top.at,
-                     reachedAt: dots.first { $0.usedPct >= 100 }?.at)
-        }
-
-        return HistoryLimitFacts(
-            tool: tool, start: start, end: end, closed: closed,
-            weekly: windows(overall, pastWeekly), models: models,
-            short: windows(quotaWindows.filter { $0.windowSeconds != nil && $0.windowSeconds != weekly },
-                           pastShort),
-            unplacedWeekly: unplaced, changes: changes, coverage: coverage)
+    /// Nothing at all for these dates, and every part was read.
+    public var isEmpty: Bool {
+        closed == nil && windows.isEmpty && unplacedWeekly == nil && changes.isEmpty && unread.isEmpty
     }
 }
