@@ -38,10 +38,10 @@ public struct HistoryReportReader: Sendable {
     // MARK: - Limit facts for a date range (docs/spec/history-v2.md)
 
     /// Each tool's limit facts for `[start, end)`, `end` being the report clock. The whole of one
-    /// tool's evidence is read in one transaction (`SQLiteStore.readHistoryEvidence`), from far
-    /// enough before `start` that a window or a stop that ends in the range is read whole; the
-    /// range then only selects. Never throws: what could not be read is named in `unread`, never
-    /// a zero.
+    /// tool's evidence is read in one transaction (`SQLiteStore.readHistoryEvidence`): the
+    /// account's own limits over its whole record, the rest from far enough before `start` that a
+    /// window or a stop that ends in the range is read whole; the range then only selects. Never
+    /// throws: what could not be read is named in `unread`, never a zero.
     public func limitFacts(from start: Date, until end: Date,
                            calendar: Calendar = .current) async -> [HistoryLimitFacts] {
         var facts: [HistoryLimitFacts] = []

@@ -1342,6 +1342,51 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         }
     }
 
+    /// The coverage dates of the three ranges read at `end`, and every weekly peak a range shows.
+    private func coverage(at end: TimeInterval, _ label: String, own: TimeInterval?, earlier: TimeInterval? = nil,
+                          peaks: [Double], line: UInt = #line) async throws {
+        for days in [7.0, 30, 365] {
+            let found = try await facts(days: days, at: end)
+            XCTAssertEqual(found.coverage.ownReadingsFrom, own.map(date), "\(label), \(days) days", line: line)
+            XCTAssertEqual(found.coverage.earlierReadingsFrom, earlier.map(date), "\(label), \(days) days", line: line)
+            XCTAssertEqual(windows(found, .accountWeekly).map(\.peak), peaks, "\(label), \(days) days", line: line)
+        }
+    }
+
+    /// Day 25's zero looks like a week's until day 27's shows that its reset moves with the clock.
+    /// The first reading of all is taken at its own reset. No week holds any of them.
+    func testAZeroThatALaterPollDisqualifiesStartsNoCoverage() async throws {
+        for (percent, reset, at) in [(40.0, 10.0, 10.0), (0, 31, 25), (0, 33, 27), (5, 36, 30)] {
+            try await write(main(percent, reset: reset * day, seconds: 604_800), at: at * day)
+        }
+        try await coverage(at: 40 * day, "own", own: 30 * day, peaks: [5])
+    }
+
+    /// The zeros of days 9 and 27 both have their reset 27 days ahead: a window that had not
+    /// started, and so is the zero between them, though alone it reads as a week.
+    func testAnEarlierZeroThatALaterPollDisqualifiesStartsNoCoverage() async throws {
+        try await importing([imported(0, at: 9 * day, reset: 36 * day, seconds: nil, slot: .primary),
+                             imported(0, at: 10 * day, reset: 14 * day, slot: .primary)], start: 27 * day)
+        try await write(main(0, reset: 54 * day, seconds: 28 * 86_400), at: 27 * day)
+        try await write(main(5, reset: 33 * day, seconds: 604_800), at: 28 * day)
+        try await coverage(at: 35 * day, "earlier", own: 28 * day, peaks: [5])
+    }
+
+    /// A reading of day 1 named the reset of day 57, further ahead than a week reaches. So the
+    /// reading of day 55 saved without its width is not known to be a week's, also in a range that
+    /// starts long after day 1.
+    func testAWidthContradictedLongBeforeTheRangeIsNotUsed() async throws {
+        for (percent, at, seconds) in [(20.0, 1.0, nil), (100, 55, nil), (5, 56, 604_800)] as [(Double, Double, Int?)] {
+            try await write(QuotaSnapshot(
+                tool: .codex, primaryUsedPct: percent, primaryResetsAt: date(57 * day), primaryWindowSeconds: seconds,
+                secondaryUsedPct: nil, secondaryResetsAt: nil, rateLimitReached: percent >= 100,
+                accountKey: codexKey), at: at * day)
+        }
+        try await coverage(at: 60 * day, "contradicted", own: 56 * day, peaks: [5])
+        let week = try await facts(days: 7, at: 60 * day), year = try await facts(days: 365, at: 60 * day)
+        XCTAssertEqual(week.windows, year.windows)
+    }
+
     /// A first reading at the very second of its reset is in no week, whatever table or slot holds
     /// it, so the record starts with the next one, a month later.
     func testAReadingNoWeekTookStartsNoCoverage() async throws {

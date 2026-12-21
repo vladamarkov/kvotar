@@ -11,8 +11,8 @@ extension HistoryLimitFacts {
     typealias Evidence = SQLiteStore.HistoryEvidence
     typealias Reading = SQLiteStore.HistoryEvidence.Reading
 
-    /// How far before a range the readings and runs are read, so a window or a stop that ends in
-    /// it is read whole: the widest window counted (31 days), and nine days before it.
+    /// How far before a range the runs and the models' readings are read, so a window or a stop that
+    /// ends in it is read whole: the widest window counted (31 days), and nine days before it.
     static let readAheadSeconds = 40 * 86_400
     /// Where the longest period a reader can choose starts: local midnight of the day after the
     /// same date last year. Which plan names count as settled is decided from here to the clock
@@ -65,9 +65,14 @@ extension HistoryLimitFacts {
         }.sorted { ($0.actualEnd, $0.limit.order) < ($1.actualEnd, $1.limit.order) }
 
         // The Claude app's weekly readings, which name no reset.
-        let unplaced = tool != .claude ? [] : (evidence.readings?.account ?? []).filter {
-            $0.isEarlier && $0.isWeekly && $0.reset == nil && date($0.at) >= start && $0.at < clock
+        let undated = tool != .claude ? [] : (evidence.readings?.account ?? []).filter {
+            $0.isEarlier && $0.isWeekly && $0.reset == nil
         }
+        let unplaced = undated.filter { date($0.at) >= start }
+        // The weekly readings start at the first one that counts: one a week above holds, the open
+        // week too, or one of the undated ones. Nothing else decides it, so no date starts after a
+        // hit that is shown, or on a reading no week took.
+        let weekly = spans.filter { $0.limit == .accountWeekly }.flatMap(\.readings) + undated
         var highest = unplaced.first
         for r in unplaced where r.percent > highest?.percent ?? 0 { highest = r }
 
@@ -87,8 +92,8 @@ extension HistoryLimitFacts {
             },
             changes: plans.changes.filter { $0.at >= start },
             coverage: Coverage(stopsFrom: evidence.firstRunAt.map(date),
-                               ownReadingsFrom: evidence.readings?.ownWeeklyFrom.map(date),
-                               earlierReadingsFrom: evidence.readings?.earlierWeeklyFrom.map(date)),
+                               ownReadingsFrom: weekly.filter { !$0.isEarlier }.map(\.at).min().map(date),
+                               earlierReadingsFrom: weekly.filter(\.isEarlier).map(\.at).min().map(date)),
             unread: unread)
     }
 
@@ -187,20 +192,6 @@ extension HistoryLimitFacts {
             .map { span($0, $1, limit: .accountWeekly, width: week, tool: tool, among: weekly) }
     }
 
-    /// The first of Kvotar's own readings and the first earlier one that the account's weekly
-    /// limit counts: those its windows took, an open one's too, and the Claude app's, which name
-    /// no reset. Where the coverage dates come from, so no date starts after a hit shown from
-    /// `readings`, or on a reading no window took.
-    static func firstWeekly(tool: Tool, readings: Evidence.Readings,
-                            sources: [LimitWeeks.WindowSource]?, clock: Int) -> (own: Int?, earlier: Int?) {
-        let (account, refused) = accountReadings(readings, tool: tool)
-        let taken = weeks(tool: tool, account, refused: refused, events: readings.events, sources: sources,
-                          clock: clock).flatMap(\.readings)
-        let undated = tool == .claude ? account.filter { $0.isEarlier && $0.isWeekly && $0.reset == nil } : []
-        return (taken.lazy.filter { !$0.isEarlier }.map(\.at).min(),
-                (taken + undated).lazy.filter(\.isEarlier).map(\.at).min())
-    }
-
     /// Whether a reading can be of a window of its width: its reset lies no further ahead.
     private static func fits(_ r: Reading) -> Bool {
         guard let reset = r.reset, let width = r.width else { return true }
@@ -217,7 +208,7 @@ extension HistoryLimitFacts {
                                         tool: Tool) -> (counted: [Reading], refused: [Reading]) {
         let rolling = tool == .codex ? notStarted(readings.account) : []
         var counted: [Reading] = [], refused: [Reading] = []
-        for (i, r) in withWidths(readings.account, evidence: readings.widths, tool: tool,
+        for (i, r) in withWidths(readings.account, rolling: rolling, tool: tool,
                                  events: readings.events).enumerated() {
             let fits = fits(r), rolls = rolling.contains(i)
             if !fits || rolls { refused.append(r) }
@@ -269,10 +260,9 @@ extension HistoryLimitFacts {
     /// stored with none takes the width the recorded changes give its moment: the new one from the
     /// change on, the old one before it. With none recorded there, it takes the one width its reset
     /// was read with between the same two changes. Where these disagree the width stays unknown, and
-    /// where a reading of that reset lies outside such a window. `evidence`: the main window's dated
-    /// readings of the whole record (`Evidence.Readings.widths`). Those taken before a window
-    /// started say nothing: their resets are no window's.
-    private static func withWidths(_ all: [Reading], evidence: [Reading], tool: Tool,
+    /// where a reading of that reset lies outside such a window. `rolling`: the readings taken before
+    /// a window started, whose resets are no window's and so say nothing of another reading's.
+    private static func withWidths(_ all: [Reading], rolling: Set<Int>, tool: Tool,
                                    events: [SQLiteStore.DiscontinuityRow]) -> [Reading] {
         guard tool == .codex else {
             return all.map {
@@ -295,8 +285,7 @@ extension HistoryLimitFacts {
         var read: [Key: Set<Int>] = [:]
         /// How far ahead each reset was first read.
         var ahead: [Key: Int] = [:]
-        let rolling = notStarted(evidence)
-        for (i, r) in evidence.enumerated() where !rolling.contains(i) {
+        for (i, r) in all.enumerated() where r.slot == "primary" && !rolling.contains(i) {
             guard let reset = r.reset else { continue }
             let key = Key(stretch: stretch(r.at), reset: reset)
             ahead[key] = max(ahead[key] ?? 0, reset - r.at)
