@@ -92,7 +92,8 @@ unchanged ([History window](history.md#the-30-day-report)).
 
 - **Whole local days.** `7 days` is today and the six local days before it. `30 days` is today and
   the 29 before. `12 months` runs from the day after the same date last year to today. A period
-  starts at a local midnight and ends now. Reason: a period of 30 × 24 hours touches 31 dates, and
+  starts at a local midnight and ends now. Today is one of its days from its first instant, also when
+  the page is read at midnight exactly. Reason: a period of 30 × 24 hours touches 31 dates, and
   the page would then say `31 active days` under `30 days`.
 - **Dates shown once,** in the eyebrow: `Last 30 days · Nov 20 – Dec 19, 2026`.
 - **Every ordinary open starts on `30 days`.** The choice is not saved.
@@ -140,8 +141,8 @@ Rules that follow:
 - **The open week, month and window are not counted.** Their readings so far are the popover's.
 - **A longer read.** The plan check reads 93 days and keeps twelve weeks, on the plan held now.
   History is the record across plans and has neither limit. Runs and readings are read from forty
-  days before the period, so a window of any length that ends in it is read whole; width changes and
-  earlier readings are read from the account's whole record. The stop record, the weekly readings
+  days before the period, so a window of any length that ends in it is read whole; width changes,
+  earlier readings and what says how wide a window was are read from the account's whole record. The stop record, the weekly readings
   and the quota series are kept permanently ([storage](storage.md#tables-by-purpose)).
 - **What the stop record says of a reached limit.** The stop that holds the first reading at
   100 % says whether access closed, stayed open with credit spending rising, or stayed open with
@@ -155,7 +156,7 @@ Rules that follow:
   last before it: its row is named after the reading that came instead, which can be of another width.
 - **A width is never borrowed across a width change.** A Codex reading saved without its width takes
   the new one from the change on and the old one before it. With no change recorded, it takes the
-  width its reset was read with. Where these disagree the width is not known, and the reading is no
+  width its reset was read with, however long after the window that reading came. Where these disagree the width is not known, and the reading is no
   limit's. The same where that reset was read further ahead than a window of that width reaches.
 - **A reading outside a window is not that window's.** A reset further ahead of the poll than the
   limit's window is wide, by more than 60 seconds, makes the reading no reading of it, for every
@@ -286,7 +287,7 @@ most Macs. The page says so in three places and nowhere else.
   `Weekly readings since Aug 2 · stops since Sep 20`.
   Weekly readings start at the first reading that one of the account's weeks counted, whatever the
   period, also where that reading was saved without its window's length and only a later one says
-  that it was a week. The Claude app's earlier readings name no reset and still count here.
+  that it was a week. The dates and the windows take a width from the same readings. The Claude app's earlier readings name no reset and still count here.
 - **The footer** (below).
 
 **Where local records start** (ruled 21 December 2026): the local day of the tool's oldest stored
@@ -297,7 +298,7 @@ the tool. The date is the same whatever the period.
   old request inside such a file can sit months before the next
   ([local usage](local-usage.md#where-a-tools-local-records-start)).
 - **First watched** is the earliest poll on record of the tool, on any account: the sweep is the
-  tool's, not an account's. Each record counts by a poll's own time. An hour's summary counts by its
+  tool's, not an account's. Each record counts by a poll's own time, a model's limit readings included. An hour's summary counts by its
   last poll, because the hour's start can lie on the local day before the first poll.
 - **The accepted cost:** the days just after that date can hold less than what happened (*Known
   gaps*).
@@ -395,7 +396,7 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
 | An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
-| Speed | A year of readings was timed once, in a debug build, with one tool | Time a release build with both tools before the page uses it |
+| Speed | A year of readings was timed only in debug builds, with one tool. Where any Codex reading was saved without its width, the whole record is read for every period, `7 days` included | Time a release build with both tools before the page uses it |
 | Contrast of the dark look | Not measured | Check the text colours against the background in step D |
 
 ## How it lands
