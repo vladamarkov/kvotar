@@ -50,28 +50,27 @@ extension HistoryDisplay {
     /// before held no work.
     static func changeLine(now: Int, comparison: HistoryWorkFacts.Comparison?, period: HistoryPeriod) -> String? {
         guard let before = comparison?.previousTokens, before > 0 else { return nil }
-        // Whole-number comparisons of the two counts, so no figure drifts at a boundary: under 1 %,
-        // over 999 % and the half-way rounding are decided on the counts themselves. A product too
-        // large to hold is larger than any other side it is compared with.
-        let delta = now - before
-        let size = delta.magnitude, base = UInt(before)
-        func times(_ a: UInt, _ b: UInt) -> UInt? {
-            let (value, overflow) = a.multipliedReportingOverflow(by: b)
-            return overflow ? nil : value
+        // Exact whole-number arithmetic on the two counts, so no figure drifts at a boundary and
+        // none traps: every product is taken at full width (two words), and the rounded figure
+        // is a full-width division. Under 1 %, over 999 % and the half-way rounding are decided so.
+        let size = now >= before ? UInt(now - before) : UInt(before - now)
+        let base = UInt(before)
+        func wide(_ a: UInt, _ b: UInt) -> (UInt, UInt) {
+            let product = a.multipliedFullWidth(by: b)
+            return (product.high, product.low)
         }
-        func exceeds(_ a: UInt?, _ b: UInt?) -> Bool {
-            guard let a else { return b != nil }
-            return b.map { a > $0 } ?? false
-        }
-        guard !exceeds(base, times(size, 100)) else { return "About the same as \(Self.before(period))" }
-        let arrow = delta > 0 ? "↑" : "↓"
+        guard wide(size, 100) >= wide(base, 1) else { return "About the same as \(Self.before(period))" }
+        let arrow = now > before ? "↑" : "↓"
         let figure: String
-        if exceeds(times(size, 100), times(base, 999)) {
+        if wide(size, 100) > wide(base, 999) {
             figure = "over 999%"
-        } else if let twice = times(size, 200), let rounded = times(base, 2) {
-            figure = "\((twice + base) / rounded)%"
         } else {
-            figure = "over 999%"
+            // round(size × 100 / base) = ⌊(size × 200 + base) / (base × 2)⌋. The quotient is at most
+            // 999, and base × 2 fits one word since base is a positive Int.
+            let (high, low) = wide(size, 200)
+            let (sum, carry) = low.addingReportingOverflow(base)
+            let pct = (base * 2).dividingFullWidth((high: high + (carry ? 1 : 0), low: sum)).quotient
+            figure = "\(pct)%"
         }
         return "\(arrow) \(figure) vs \(Self.before(period))"
     }

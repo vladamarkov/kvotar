@@ -292,7 +292,8 @@ order. A row is left out when neither tool has anything for it, except the first
   by their newest date; the newest plan change is always among the three; `2 more changes` counts
   the changes no line shows. Plans are named as the badge names them (`Pro`, Codex `team` is
   `Business`), except where two different plans named in one tool's cell would read alike (both
-  sides of every plan change shown and every plan a week is counted on, taken together): then the
+  sides of every plan change the cell shows and every plan a week is counted on, taken together; a
+  change that `2 more changes` hides names nothing): then the
   whole cell keeps the provider's words, in the lines and the counts (`Plan changed prolite → plus`,
   `1 of the 3 weeks was on pro`).
 - **The plan counts** sort each finished week of the period into one place: wholly on one plan, a
@@ -330,10 +331,11 @@ Rows, in order:
   days with equal tokens the more recent is the busiest.
 - **The change figure.** `About the same` when the change is under 1 % before rounding; `↑ over
   999%` above 999 % before rounding, `↑ 999%` at exactly 999 %; a half rounds away from zero
-  (1,000,000 → 1,145,000 is `↑ 15%`). Each is decided on the two token counts themselves, with no
-  fractional arithmetic. No line when the range before held no work.
+  (1,000,000 → 1,145,000 is `↑ 15%`). Each is decided on the two token counts themselves, in exact
+  whole-number arithmetic that holds for any two counts, however large. No line when the range before held no work.
 - **With no price table** the cell is the count alone (`164 sessions`) and the footer has no value
-  note. A table stamp that is not a real day (`2026-02-30`) counts as no table.
+  note. A table stamp that is not exactly three numbers naming a real day (`2026-02-30`,
+  `2026-extra-12-01`) counts as no table.
 - **`≈` looks at every model of the period,** also one that neither list shows.
 - **`Top`, never `favourite`.** The ranking is by tokens on this Mac and says only that.
 - **No total across tools,** for tokens, sessions, models or value. The two tools count tokens
@@ -357,9 +359,9 @@ most Macs. The page says so in three places and nowhere else.
   whole period is covered, also where stops and weekly readings both start, on different days,
   at or before it; `Since Sep 20 · 12 finished weeks` when it is not. Where stops and weekly readings start on
   different dates inside the period (earlier readings exist), both are named: `Weekly readings since
-  Aug 2 · stops since Sep 20`. Where only one starts inside the period, it is named by its kind:
-  `Weekly readings since Aug 2 · 12 finished weeks`, `Stops since Sep 20`; one that starts at or
-  before the period gives the count alone. Two starts on different days are both named also when one
+  Aug 2 · stops since Sep 20`. Where only one of the two sources exists (or was read) and it starts
+  inside the period, it is named by its kind: `Weekly readings since Aug 2 · 12 finished weeks`,
+  `Stops since Sep 20`; a single source that starts at or before the period gives the count alone. Two starts on different days are both named also when one
   of them lies before the period (`Weekly readings since Nov 15 · stops since Dec 1`); only both at
   or before its start give the count alone. A named date in a year other than that of the period's
   last day carries its year: `Weekly readings since Nov 15, 2025 · stops since Dec 1`. An account
@@ -551,7 +553,9 @@ network request, a migration or a command.
   to style. Dates are written in the injected calendar's zone. A model limit is named by its newest
   name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
   whose work the footer speaks of. Tests: `HistoryPage*Tests`, which also sweep every string of
-  every page they build; the size check spares only the Work table's totals and value.
+  every page they build. The size check spares, by role and place, only the Work table's token
+  figures, the values of its ranked lines and the est.-value part of the sessions line; it checks
+  every other string, the Work table's labels, names and detail lines included.
 - Every string comes typed from the model; the view computes nothing, as today
   ([History window](history.md#four-modes-one-report)).
 - Done when tests pin each headline rule of the table above, each cell form of both tables, the

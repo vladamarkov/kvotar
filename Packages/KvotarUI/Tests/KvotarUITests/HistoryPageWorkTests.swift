@@ -35,6 +35,25 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
         XCTAssertEqual(p.work[0].cells[0].lines.map(\.role), [.figure, .detail])
     }
 
+    /// Any two positive counts: the figure is exact and nothing traps, however large they are.
+    func testTheChangeHoldsForEveryCount() {
+        func change(_ now: Int, before: Int) -> String? {
+            HistoryDisplay.changeLine(now: now, comparison: .init(start: d("2026-10-21"), previousTokens: before),
+                                      period: .thirtyDays)
+        }
+        let base = 100_000_000_000_000_000
+        XCTAssertEqual(change(192_000_000_000_000_000, before: base), "↑ 92% vs the 30 days before")
+        XCTAssertEqual(change(200_000_000_000_000_000, before: base), "↑ 100% vs the 30 days before")
+        XCTAssertEqual(change(Int.max, before: Int.max), "About the same as the 30 days before")
+        XCTAssertEqual(change(Int.max, before: 1), "↑ over 999% vs the 30 days before")
+        XCTAssertEqual(change(1, before: Int.max), "↓ 100% vs the 30 days before")
+        XCTAssertEqual(change(Int.max - Int.max / 100, before: Int.max), "About the same as the 30 days before")
+        XCTAssertEqual(change(Int.max - (Int.max / 100 + 1), before: Int.max), "↓ 1% vs the 30 days before")
+        XCTAssertEqual(change(1_145_000, before: 1_000_000), "↑ 15% vs the 30 days before")
+        XCTAssertEqual(change(10_994_000, before: 1_000_000), "↑ over 999% vs the 30 days before")
+        XCTAssertEqual(change(10_990_000, before: 1_000_000), "↑ 999% vs the 30 days before")
+    }
+
     /// No change line while the account is not known, nor where the range before is not covered;
     /// the totals stay.
     func testNoChangeLineWithoutAFairComparison() {
@@ -114,7 +133,7 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
 
     /// A stamp that is no date is no price table: no value, no value note.
     func testAStampThatIsNoDateIsNoPriceTable() {
-        for stamp in ["2026-02-30", "2026-13-01", "2026-12", "checked"] {
+        for stamp in ["2026-02-30", "2026-13-01", "2026-12", "checked", "2026-extra-12-01", "2026-12-01-"] {
             let p = page([], [work()], prices: stamp)
             XCTAssertEqual(cell(p, "Sessions and est. value"), ["164 sessions"], stamp)
             XCTAssertEqual(p.footerNotes, ["Work is your current account’s on this Mac."], stamp)

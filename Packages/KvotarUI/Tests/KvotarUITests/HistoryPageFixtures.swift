@@ -25,24 +25,47 @@ class HistoryPageTestCase: XCTestCase {
     // MARK: The copy sweep
 
     /// What no string of the page may say (docs/spec/history-v2.md, "Step C"): `lost`, `locked
-    /// out`, `favourite`, a polling word; a dollar outside the value line and the footer; and a size
-    /// of an allowance anywhere: any figure other than a percentage, a count, a date or a length.
-    /// The Work table's totals and value are the only figures exempt from the size check.
+    /// out`, `favourite`, a polling word; and a size of an allowance: a dollar, an amount of credits
+    /// or tokens, or a figure other than a percentage, a count, a date or a length.
     static func copyProblems(_ page: Page) -> [String] {
         var problems: [String] = []
-        let valued = Set((page.work.first { $0.label == "Sessions and est. value" }?.cells.flatMap(\.texts) ?? [])
-                         + page.footerNotes)
-        let workFigures = Set(page.work.filter {
-            ["Tokens", "Top projects by tokens", "Top models by tokens", "Sessions and est. value"].contains($0.label)
-        }.flatMap { $0.cells.flatMap { $0.lines.flatMap(\.strings) } })
         for text in page.allStrings {
             if let word = bannedWord(in: text) { problems.append("\(word) in \(text)") }
-            if text.contains("$"), !valued.contains(text) { problems.append("a dollar in \(text)") }
-            if !workFigures.contains(text), let size = sizeToken(in: text) {
-                problems.append("a size \(size) in \(text)")
-            }
+        }
+        for text in sizeChecked(page) {
+            if let size = sizeToken(in: text) { problems.append("a size \(size) in \(text)") }
         }
         return problems
+    }
+
+    /// Every string of the page but the Work table's own figures, chosen by role and place: a
+    /// `figure` line, the value of a `ranked` line, and the est.-value part of the sessions line.
+    /// Everything else, the Work table's labels, names and detail lines included, is checked.
+    static func sizeChecked(_ page: Page) -> [String] {
+        var out = [page.title, page.limitsHeading, page.workHeading, page.loadingText, page.noReportText,
+                   page.eyebrow, page.headline, page.planCheckLink]
+        out += page.periodLabels + page.toolNames + page.footerNotes + page.coverage.values.sorted()
+        out += [page.supporting, page.partialMark, page.emptyLine].compactMap { $0 }
+        for row in page.limits {
+            out.append(row.label)
+            out += row.cells.flatMap { $0.lines.flatMap(\.strings) }
+        }
+        for row in page.work {
+            out.append(row.label)
+            for line in row.cells.flatMap(\.lines) {
+                switch line.role {
+                case .figure:
+                    continue
+                case .ranked(let name, _):
+                    out.append(name)
+                default:
+                    guard row.label == HistoryDisplay.pageSessionsLabel else { out.append(line.text); continue }
+                    let parts = line.text.components(separatedBy: " · ")
+                    out += parts.filter { !$0.hasPrefix("est. token value") }
+                }
+            }
+        }
+        return out
     }
 
     static func bannedWord(in text: String) -> String? {
@@ -57,10 +80,15 @@ class HistoryPageTestCase: XCTestCase {
     /// decimal or grouped number. A percentage, a whole count, a day of a date, a length (`3h`,
     /// `40m`, `2d`) and a window's width (`5-hour`) are not; nor a name that holds a digit.
     static func sizeToken(in text: String) -> String? {
-        // An amount of credits, tokens or units; `usage credits` and `token value` name no amount.
-        if let amount = text.range(of: "\\d[\\d.,]*[kKMB]?\\s+(credits?|tokens?|units?)\\b",
-                                   options: [.regularExpression, .caseInsensitive]) {
-            return String(text[amount])
+        // An amount: a number followed, in the same phrase, by credits, usage credits, tokens,
+        // units or a currency sign. `Work went on with usage credits.` names no amount.
+        for phrase in text.components(separatedBy: CharacterSet(charactersIn: ".;:·!?")).flatMap({
+            $0.components(separatedBy: ", ")
+        }) {
+            if let amount = phrase.range(of: "\\d.*?(\\b(credits?|tokens?|units?)\\b|[$€£¥])",
+                                         options: [.regularExpression, .caseInsensitive]) {
+                return String(phrase[amount])
+            }
         }
         let allowed = "^(\\d+%?|\\d+[dhm]|\\d+-(hour|day))$"
         for raw in text.split(whereSeparator: \.isWhitespace) {

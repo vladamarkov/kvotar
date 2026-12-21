@@ -163,18 +163,27 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
         // Each bad page fails on its own, wherever the bad words stand.
         let p = page([limits(.claude, closed: closed(0), windows: weeks([40]))], [work(.claude)])
         XCTAssertEqual(Self.copyProblems(p), [])
-        func variant(headline: String? = nil, supporting: String? = nil, limits: [HistoryPage.Row]? = nil) -> HistoryPage {
+        func variant(headline: String? = nil, supporting: String? = nil, limits: [HistoryPage.Row]? = nil,
+                     work: [HistoryPage.Row]? = nil) -> HistoryPage {
             HistoryPage(
                 title: p.title, periodLabels: p.periodLabels, period: p.period, limitsHeading: p.limitsHeading,
                 workHeading: p.workHeading, loadingText: p.loadingText, noReportText: p.noReportText,
                 eyebrow: p.eyebrow, headline: headline ?? p.headline, supporting: supporting ?? p.supporting,
                 partialMark: p.partialMark, tools: p.tools, toolNames: p.toolNames, coverage: p.coverage,
-                limits: limits ?? p.limits, work: p.work, footerNotes: p.footerNotes, planCheckLink: p.planCheckLink,
+                limits: limits ?? p.limits, work: work ?? p.work, footerNotes: p.footerNotes, planCheckLink: p.planCheckLink,
                 emptyLine: nil)
         }
         let relabelled = p.limits.map { $0.label == "Weekly limit" ? HistoryPage.Row(label: "Weekly limit 1.2M tokens",
                                                                                     cells: $0.cells) : $0 }
+        let underTokens = p.work.map { row -> HistoryPage.Row in
+            guard row.label == "Tokens" else { return row }
+            return HistoryPage.Row(label: row.label, cells: row.cells.map {
+                HistoryPage.Cell($0.lines + [.init("Weekly allowance 500 credits", .detail)])
+            })
+        }
         let bad = [
+            variant(work: underTokens),
+            variant(supporting: "Weekly allowance 500 usage credits"),
             variant(supporting: "Weekly allowance 500 credits"),
             variant(limits: relabelled),
             variant(headline: "Claude’s plan gives $200 of usage"),
@@ -185,6 +194,8 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
             XCTAssertFalse(Self.copyProblems(page).isEmpty, "\(page.supporting ?? "") \(page.limits.map(\.label))")
         }
         XCTAssertNotNil(Self.sizeToken(in: "Weekly allowance 500 credits"))
+        XCTAssertNotNil(Self.sizeToken(in: "Weekly allowance 500 usage credits"))
+        XCTAssertNil(Self.sizeToken(in: "Claude’s weekly limit was reached once. Work went on with usage credits."))
         XCTAssertNil(Self.sizeToken(in: "Work went on with usage credits."))
         XCTAssertNil(Self.sizeToken(in: "Est. token value is this work at API rates checked Dec 1."))
     }

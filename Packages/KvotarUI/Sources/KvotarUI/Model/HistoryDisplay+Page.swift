@@ -456,7 +456,11 @@ extension HistoryDisplay {
 
         /// The price table's own date, `2026-12-01` → `Dec 1`, read as the table writes it.
         static func stampDay(_ stamp: String) -> String? {
-            let parts = stamp.split(separator: "-", omittingEmptySubsequences: false).compactMap { Int($0) }
+            // Exactly three parts of the original string, each a number.
+            let pieces = stamp.split(separator: "-", omittingEmptySubsequences: false)
+            guard pieces.count == 3, pieces.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) })
+            else { return nil }
+            let parts = pieces.compactMap { Int($0) }
             guard parts.count == 3 else { return nil }
             var utc = Calendar(identifier: .gregorian)
             utc.timeZone = TimeZone(identifier: "UTC")!

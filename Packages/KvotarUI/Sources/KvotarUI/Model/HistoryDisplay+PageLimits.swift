@@ -176,9 +176,11 @@ extension HistoryDisplay {
 
     // MARK: - Coverage
 
-    /// The line under a tool's name: what its limit figures rest on. Nil: no line. A record that
-    /// starts at or before the period's first day covers it and is not named: only a start inside
-    /// the period is, so no date needs its year.
+    /// The line under a tool's name: what its limit figures rest on. Nil: no line. Stops and weekly
+    /// readings both starting at or before the period's first day cover it: the count alone. Two
+    /// starts on different days are both named, also when one lies before the period; a single
+    /// source is named only when it starts inside it. A date in another year than the period's last
+    /// day carries its year.
     static func coverageLine(_ s: ToolSummary, dates: PageDates) -> String? {
         guard s.hasLimits, let coverage = s.limits?.coverage else { return nil }
         let stops = s.stopsUnread ? nil : coverage.stopsFrom.map(dates.day)
@@ -221,9 +223,11 @@ extension HistoryDisplay {
     /// At most this many lines of changes per tool; the plan's counts come on top.
     static let changeLineLimit = 3
 
-    /// One line of the Changes cell, before the cap.
+    /// One line of the Changes cell, before the cap. A plan change's words wait until the shown
+    /// lines are chosen: only they name the plans.
     private struct ChangeLine {
-        let text: String
+        var text: String
+        var plan: HistoryReport.AccountChange?
         /// Its newest change.
         let at: Date
         let isPlan: Bool
@@ -237,17 +241,13 @@ extension HistoryDisplay {
         guard !changes.isEmpty else { return .empty }
         let entries = changeEntries(changes)
         let buckets = planBuckets(s, changes: changes)
-        let names = PlanNames(changes: changes, counted: buckets.map { Array($0.onPlan.keys) } ?? [], tool: s.tool)
 
         var lines: [ChangeLine] = []
         var groups: [String: [ChangeEntry]] = [:]
         var order: [String] = []
         for entry in entries {
             if case .single(let change) = entry, change.kind == .planChanged {
-                lines.append(ChangeLine(
-                    text: "Plan changed \(names.name(change.oldValue)) → \(names.name(change.newValue)) on "
-                        + dates.monthDay(change.at),
-                    at: change.at, isPlan: true, entries: 1))
+                lines.append(ChangeLine(text: "", plan: change, at: change.at, isPlan: true, entries: 1))
                 continue
             }
             let key = groupKey(entry, tool: s.tool)
@@ -263,7 +263,7 @@ extension HistoryDisplay {
             case 2: text = "\(lead) on \(dates.monthDay(group[0].at)) and \(dates.monthDay(newest.at))"
             default: text = "\(lead) \(group.count) times · last \(dates.monthDay(newest.at))"
             }
-            lines.append(ChangeLine(text: text, at: newest.at, isPlan: false, entries: group.count))
+            lines.append(ChangeLine(text: text, plan: nil, at: newest.at, isPlan: false, entries: group.count))
         }
         lines.sort { $0.at > $1.at }
         var shown = Array(lines.prefix(changeLineLimit))
@@ -271,12 +271,21 @@ extension HistoryDisplay {
             shown[shown.count - 1] = newestPlan
             shown.sort { $0.at > $1.at }
         }
+        // The plans named are those of the shown plan changes and the weeks counted: a change the
+        // cap hides renames nothing.
+        let names = PlanNames(changes: shown.compactMap(\.plan), counted: buckets.map { Array($0.onPlan.keys) } ?? [],
+                              tool: s.tool)
+        for i in shown.indices {
+            guard let change = shown[i].plan else { continue }
+            shown[i].text = "Plan changed \(names.name(change.oldValue)) → \(names.name(change.newValue)) on "
+                + dates.monthDay(change.at)
+        }
         var out: [Line] = []
         let planLines = buckets.map { planCountLines($0, names: names) } ?? []
         let newestShownPlan = shown.first(where: \.isPlan)
         for line in shown {
             out.append(Line(line.text, .value))
-            if line.at == newestShownPlan?.at, line.text == newestShownPlan?.text { out += planLines }
+            if line.isPlan, line.at == newestShownPlan?.at, line.text == newestShownPlan?.text { out += planLines }
         }
         let hidden = entries.count - shown.map(\.entries).reduce(0, +)
         if hidden > 0 {
@@ -375,7 +384,7 @@ extension HistoryDisplay {
     }
 
     /// How a plan is named in one tool's Changes cell. Every plan the cell names (both sides of
-    /// each plan change, and each plan a week is counted on) is taken together: where any two
+    /// each shown plan change, and each plan a week is counted on) is taken together: where any two
     /// different plans would read the same (`prolite` and `pro` are both `Pro`), the whole cell
     /// uses the provider's own words, in the lines and the counts alike.
     struct PlanNames {

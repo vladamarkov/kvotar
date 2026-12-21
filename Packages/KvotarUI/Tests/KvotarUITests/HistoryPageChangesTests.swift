@@ -132,12 +132,12 @@ final class HistoryPageChangesTests: HistoryPageTestCase {
         XCTAssertEqual(changesCell([change(.planChanged, "2026-12-02", old: "prolite", new: "pro")], tool: .codex,
                                    windows: weeks),
                        ["Plan changed prolite → pro on Dec 2", "2 of the 4 weeks were on prolite"])
-        let back = changesCell([change(.planChanged, "2026-11-25", old: "prolite", new: "pro"),
-                                change(.planChanged, "2026-12-08", old: "pro", new: "prolite")], tool: .codex,
+        let back = changesCell([change(.planChanged, "2026-12-03", old: "prolite", new: "pro"),
+                                change(.planChanged, "2026-12-10", old: "pro", new: "prolite")], tool: .codex,
                                windows: planWeeks([("prolite", "prolite", false), ("prolite", "prolite", false),
                                                    ("pro", "pro", false), ("prolite", "prolite", false)]))
-        XCTAssertEqual(back, ["Plan changed pro → prolite on Dec 8", "3 of the 4 weeks were on prolite",
-                              "1 of the 4 weeks was on pro", "Plan changed prolite → pro on Nov 25"])
+        XCTAssertEqual(back, ["Plan changed pro → prolite on Dec 10", "3 of the 4 weeks were on prolite",
+                              "1 of the 4 weeks was on pro", "Plan changed prolite → pro on Dec 3"])
     }
 
     /// Two plans that read alike, never side by side in one change: one cell still keeps every
@@ -149,5 +149,25 @@ final class HistoryPageChangesTests: HistoryPageTestCase {
                                    windows: weeks),
                        ["Plan changed plus → pro on Dec 10", "1 of the 3 weeks was on prolite",
                         "1 of the 3 weeks was on plus", "Plan changed prolite → plus on Dec 3"])
+    }
+
+    /// Only what the cell shows names the plans: a change the cap hides never renames a plan a
+    /// line shows, but a week counted on a plan does.
+    func testAHiddenChangeRenamesNoPlan() {
+        let changes = [change(.planChanged, "2026-11-26", old: "pro", new: "plus"),
+                       change(.planChanged, "2026-12-03", old: "plus", new: "prolite"),
+                       change(.earlyReset, "2026-12-12", type: "weekly"),
+                       change(.earlyReset, "2026-12-15", type: "five_hour")]
+        XCTAssertEqual(changesCell(changes, tool: .codex),
+                       ["5-hour window reset early on Dec 15", "Week reset early on Dec 12",
+                        "Plan changed Plus → Pro on Dec 3", "1 more change"],
+                       "the hidden pro is the only plan that reads like prolite")
+        let weeks = planWeeks([("pro", "pro", false), ("plus", "plus", false), ("prolite", "prolite", false),
+                               ("prolite", "prolite", false)])
+        XCTAssertEqual(changesCell(changes, tool: .codex, windows: weeks),
+                       ["5-hour window reset early on Dec 15", "Week reset early on Dec 12",
+                        "Plan changed plus → prolite on Dec 3", "1 of the 4 weeks was on pro",
+                        "1 of the 4 weeks was on plus", "1 more change"],
+                       "a week counted on pro beside the shown prolite")
     }
 }
