@@ -336,6 +336,42 @@ extension ClaudeLocalAdapterWatcherTests {
         XCTAssertEqual(signals[1].quota429Observations.map(\.observedAt), [limitAt])
     }
 
+    /// A fork found with an old heavy request and, after it, a current line with no usage that
+    /// names another session. That session's write is reported, only the old request is
+    /// delivered, and no signal comes before a later current limit line's.
+    func testForkWithOldRequestAndCurrentTokenlessLineReportsTheWriteOnly() async throws {
+        let (root, _) = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (adapter, collector, tasks) = observedAdapter(root)
+        defer { tasks.forEach { $0.cancel() } }
+        await adapter.startWatching()
+
+        let old = Date().addingTimeInterval(-86_400).wholeMilliseconds()
+        let currentUser = #"{"type":"user","sessionId":"s-fork","timestamp":"\#(Self.iso(Date().addingTimeInterval(-3)))","message":{"role":"user"}}"# + "\n"
+        let file = try discover(Self.assistantLine(at: old, id: "m-old", tokens: 900_000)
+                                + currentUser, named: "fork", in: root)
+        let read = await flushUntil(adapter, collector) {
+            let events = await $0.count
+            let writes = await $0.writes
+            return events >= 1 && writes.contains { $0.sessionId == "s-fork" }
+        }
+        XCTAssertTrue(read, "the current line's session reports its write")
+        let batches = await collector.batches
+        XCTAssertEqual(batches.count, 1, "one read, one batch")
+        XCTAssertEqual(batches.first?.map(\.recordedAt), [old],
+                       "only the old request is delivered; the current line carries no usage")
+        XCTAssertEqual(batches.first?.map(\.inputTokens), [900_000])
+
+        let limitAt = Date().addingTimeInterval(-1).wholeMilliseconds()
+        try append(Self.limitLine(at: limitAt, id: "e-now"), to: file)
+        let first = await flushUntil(adapter, collector) { await $0.signalCount >= 1 }
+        await adapter.stopWatching()
+        XCTAssertTrue(first)
+        let signals = await collector.signals
+        XCTAssertEqual(signals.count, 1, "the fork's read raised nothing before it")
+        XCTAssertEqual(signals[0].quota429Observations.map(\.observedAt), [limitAt])
+    }
+
     /// A current heavy turn with real timestamps still crosses the burn tier.
     func testCurrentHeavyTimedTurnCrossesTheBurnTier() async throws {
         let (root, file) = try makeRoot()

@@ -534,14 +534,23 @@ extension CodexLocalAdapterWatcherTests {
         await adapter.startWatching()
 
         let old = Date().addingTimeInterval(-86_400).rounded()
+        // The suffix is current: a mid-turn line with no usage, written seconds ago.
+        let currentMidTurn =
+            #"{"type":"response_item","timestamp":"\#(Self.iso(Date().addingTimeInterval(-3)))","payload":{"type":"reasoning","summary":[]}}"# + "\n"
         let file = try discover(cliHeader + Self.tokenLine(at: old, tokens: 900_000)
-                                + midTurnLine, named: "rollout-prefix", in: root)
+                                + currentMidTurn, named: "rollout-prefix", in: root)
         let read = await flushUntil(adapter, collector) {
             let events = await $0.count
             let writes = await $0.writes
             return events >= 1 && writes.contains { $0.sessionId == "rollout-prefix" }
         }
         XCTAssertTrue(read)
+        let batches = await collector.batches
+        XCTAssertEqual(batches.count, 1, "one read, one batch")
+        XCTAssertEqual(batches.first?.map(\.recordedAt), [old],
+                       "only the old request is delivered; the current line carries no usage")
+        XCTAssertEqual(batches.first?.map(\.inputTokens), [900_000])
+        XCTAssertEqual(batches.first?.map(\.sessionId), ["rollout-prefix"])
 
         try append(quota429Line, to: file)
         let first = await flushUntil(adapter, collector) { await $0.signalCount >= 1 }
