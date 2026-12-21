@@ -492,6 +492,97 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(found.weekly?.reached, [])
     }
 
+    // MARK: A model's name in every range
+
+    /// A Claude model's week of readings near `reset`, named `name` (nil: sent without one).
+    private func modelWeek(_ reset: TimeInterval, _ percent: Double = 30, name: String?,
+                           account: AccountKey? = nil) async throws {
+        try await poll(from: reset - 20 * minute, to: reset - 2 * minute) { t in
+            claude(five: L(5, reset + hour), weekly: L(20, reset),
+                   models: [M(key: "model-a", used: percent, reset: reset, name: name ?? "unnamed")],
+                   account: account, at: t)
+        }
+        if name == nil {
+            try await sql("""
+                UPDATE model_limit_series SET limit_name = NULL
+                WHERE polled_at >= \(time(reset - 20 * minute)) AND polled_at <= \(time(reset))
+                """)
+        }
+    }
+
+    private func modelNames(_ tool: Tool = .claude) async throws -> [String?] {
+        var names: [String?] = []
+        for days in [7.0, 30, 365] {
+            let found = try await facts(tool, days: days)
+            XCTAssertEqual(found.models.map(\.key), ["model-a"], "\(days) days")
+            names.append(found.models.first?.name)
+        }
+        return names
+    }
+
+    /// Named only in readings long before the runs and models a 7-day range reads from.
+    func testAModelNamedLongAgoHasTheSameNameInEveryRange() async throws {
+        try await modelWeek(5 * day, name: "Fable")
+        try await modelWeek(57 * day, name: nil)
+        let names = try await modelNames()
+        XCTAssertEqual(names, ["Fable", "Fable", "Fable"])
+    }
+
+    /// Of two older names the newer is kept; another account's newer name, a name read at or after
+    /// the clock, and a recent row with no name change nothing.
+    func testTheNewestOwnNameBeforeTheClockIsTheName() async throws {
+        let other = AccountKey(rawValue: "claude:synthetic-b")
+        try await modelWeek(5 * day, name: "Old name")
+        try await modelWeek(10 * day, name: "New name")
+        try await modelWeek(33 * day, name: "Another account", account: other)
+        try await modelWeek(57 * day, name: nil)
+        try await modelWeek(clock + 20 * minute, name: "After the clock")
+        let names = try await modelNames()
+        XCTAssertEqual(names, ["New name", "New name", "New name"])
+    }
+
+    /// A name read by the tool before Kvotar watched the account, then Kvotar's own unnamed rows.
+    func testAnEarlierReadingsNameIsTheNameInEveryRange() async throws {
+        try await modelWeek(57 * day, name: nil)
+        var named = imported(40, at: 5 * day - hour, reset: 5 * day, limit: "model-a", tool: .claude)
+        named.reading.limitName = "Fable"
+        try await importing([named], start: clock, tool: .claude)
+        let names = try await modelNames()
+        XCTAssertEqual(names, ["Fable", "Fable", "Fable"])
+    }
+
+    /// The name is the only thing the lookup moves: with every name gone the windows are the same.
+    func testTheNameMovesNoOtherFactOfTheWindows() async throws {
+        try await modelWeek(5 * day, 100, name: "Fable")
+        try await modelWeek(50 * day, 70, name: nil)
+        try await modelWeek(57 * day, name: nil)
+        let unnamed = { (facts: Facts) in
+            facts.windows.map { w -> Facts.Window in
+                guard case .model(let key, _) = w.limit else { return w }
+                return Facts.Window(
+                    limit: .model(key: key, name: nil), start: w.start, scheduledEnd: w.scheduledEnd,
+                    actualEnd: w.actualEnd, endedEarly: w.endedEarly, peak: w.peak, firstHitAt: w.firstHitAt,
+                    hitFromEarlierReading: w.hitFromEarlierReading, access: w.access,
+                    completeness: w.completeness, lastReadAt: w.lastReadAt, planAtStart: w.planAtStart,
+                    planAtEnd: w.planAtEnd, planAtHit: w.planAtHit, planChangedInside: w.planChangedInside)
+            }
+        }
+        var named: [Facts] = []
+        for days in [7.0, 30, 365] { named.append(try await facts(.claude, days: days)) }
+        XCTAssertEqual(named.map { $0.models.first?.name }, ["Fable", "Fable", "Fable"])
+        try await sql("UPDATE model_limit_series SET limit_name = NULL")
+        for (days, before) in zip([7.0, 30, 365], named) {
+            let after = try await facts(.claude, days: days)
+            XCTAssertEqual(after.models.first?.name, nil)
+            XCTAssertEqual(unnamed(after), unnamed(before), "\(days) days")
+            XCTAssertEqual(after.closed, before.closed)
+            XCTAssertEqual(after.coverage, before.coverage)
+            XCTAssertEqual(after.unplacedWeekly, before.unplacedWeekly)
+            XCTAssertEqual(after.changes, before.changes)
+        }
+        XCTAssertEqual(named[2].models.first?.windows.seen, 3)
+    }
+
     /// An earlier hit and a later own one in one week: the first is the hit, with no access known.
     func testAccessFollowsTheFirstHit() async throws {
         let reset = 57 * day

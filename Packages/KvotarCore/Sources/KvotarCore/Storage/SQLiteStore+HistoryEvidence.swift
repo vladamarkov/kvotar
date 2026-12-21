@@ -36,6 +36,10 @@ extension SQLiteStore {
             /// What ended a window or changed its width, over the account's whole record: a width
             /// that changed long before the range still says how wide a window in it was.
             var events: [DiscontinuityRow] = []
+            /// Each model's newest name before the clock, by key, over the account's whole record
+            /// and its earlier readings: a model is called the same whatever the range. Read for
+            /// the name alone; no window rests on it.
+            var modelNames: [String: String] = [:]
         }
 
         /// A plan name read at an instant; nil: the provider gave none.
@@ -156,10 +160,40 @@ extension SQLiteStore {
         }
         out.account = ordered(try ownReadings(db, tool: tool, owner: owner, before: clock) + earlier)
         out.models = ordered(out.models)
+        out.modelNames = try modelNames(db, tool: tool, owner: owner, clock: clock,
+                                        earlier: out.models.filter(\.isEarlier))
         out.events = try discontinuityEvents(db, tool: tool, start: 0, end: clock,
                                              types: QuotaWindowOutcomes.evidenceEventTypes, filter: filter)
 
         return out
+    }
+
+    /// Each model's newest name before `clock`: of the rows the models' read takes (a weekly
+    /// reading its window can hold, of the same owner), over the whole record rather than from
+    /// `since`, and of the earlier readings. A row sent without a name erases none.
+    private static func modelNames(_ db: Database, tool: Tool, owner: HistoryOwner, clock: Int,
+                                   earlier: [HistoryEvidence.Reading]) throws -> [String: String] {
+        let filter = owner.filter
+        let week = QuotaWindowOutcomes.weeklyContractSeconds
+        let jitter = Int(QuotaWindowOutcomes.anchorJitterTolerance)
+        var newest: [String: (at: Int, name: String)] = [:]
+        // One row per key: SQLite takes the other columns from the row that holds the MAX.
+        for row in try Row.fetchAll(db, sql: """
+            SELECT limit_key, limit_name, MAX(polled_at) FROM model_limit_series
+            WHERE tool = ? AND polled_at < ? AND used_pct IS NOT NULL AND limit_name IS NOT NULL
+              AND (window_seconds = ? OR (window_seconds IS NULL AND window_slot = 'secondary'))
+              AND (resets_at IS NULL OR resets_at - polled_at <= ?) \(filter.sql)
+            GROUP BY limit_key
+            """, arguments: StatementArguments([tool.rawValue, clock, week, week + jitter] + filter.arguments)) {
+            newest[row[0]] = (row[2], row[1])
+        }
+        for r in earlier where r.isWeekly && r.at < clock {
+            guard let key = r.model, let name = r.name,
+                  r.reset.map({ $0 - r.at <= week + jitter }) ?? true,
+                  r.at > newest[key]?.at ?? Int.min else { continue }
+            newest[key] = (r.at, name)
+        }
+        return newest.mapValues(\.name)
     }
 
     /// Every own reading of the account's limits before `clock`.

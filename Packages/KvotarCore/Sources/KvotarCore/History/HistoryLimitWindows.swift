@@ -135,7 +135,8 @@ extension HistoryLimitFacts {
 
         // Each model's weekly limit on its own readings alone, Kvotar's and the earlier ones.
         for (key, own) in Dictionary(grouping: readings.models.filter { $0.isWeekly && fits($0) }, by: { $0.model ?? "" }) {
-            let limit = Limit.model(key: key, name: own.last { $0.name != nil }?.name)
+            // Its newest name over the whole record, so every range calls it the same.
+            let limit = Limit.model(key: key, name: readings.modelNames[key])
             if tool == .codex {
                 // One window holds every weekly limit of a Codex account, as in the plan check:
                 // where the account's week has the model's reset, its dates are the model's. With
