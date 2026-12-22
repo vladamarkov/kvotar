@@ -15,9 +15,13 @@ import KvotarCore
 /// - **Changes are counted at once, read when released.** `noteRecordsChanged` counts a write
 ///   the moment it is committed; `recordsChanged` lets the worker read for every change counted
 ///   so far. The window gathers a burst of writes between the two, so a burst is one read.
-/// - **Oldest first.** Behind a page not held yet, stale pages are read by the age of what they
-///   hold, the one asked for first among equals: a stream of changes cannot keep the other two
-///   from being read.
+/// - **The page asked for first, then in turn.** The page asked for is read first while it is
+///   not held, and its owed refresh goes first once; after that refresh every other page owed a
+///   read goes before it again, in the order they were last tried, the one tried longest ago
+///   first. The order counts attempts, not what a page holds, so a page that keeps failing or a
+///   zone change that moves midnight cannot keep the other two from being read.
+/// - **Fresh means read today** after the last released change: the day is compared for
+///   equality, never ordered.
 /// - **A held page swaps in at once,** without dimming. One not held yet dims the page on screen,
 ///   with the progress mark, until it lands. A period asked for that could not be read sets the
 ///   switch back; a page that could not be read keeps what it held, stale, and is not tried
@@ -93,6 +97,12 @@ public final class HistoryPageViewModel: ObservableObject {
     private var stamps: [HistoryPeriod: Stamp] = [:]
     /// The stamp of a read that gave nothing: not tried again while the stamp would be the same.
     private var failed: [HistoryPeriod: Stamp] = [:]
+    /// Every read picked gets the next number: the order pages were last tried in.
+    private var attempts = 0
+    private var lastTried: [HistoryPeriod: Int] = [:]
+    /// The last read picked was the page asked for, refreshing a page it held: the next turn goes
+    /// to the others owed a read.
+    private var refreshedTarget = false
 
     public init(load: @escaping Load,
                 today: @escaping () -> Date = { Calendar.current.startOfDay(for: Date()) }) {
@@ -132,6 +142,7 @@ public final class HistoryPageViewModel: ObservableObject {
     public func select(_ period: HistoryPeriod) {
         guard period != target else { return }
         target = period
+        refreshedTarget = false
         if let ready = held[period] { page = ready }
         failed[period] = nil
         run()
@@ -183,18 +194,17 @@ public final class HistoryPageViewModel: ObservableObject {
 
     // MARK: The worker
 
-    /// The page wanted now: the one asked for while not held, then the others not held, then the
-    /// stale ones, the oldest stamp first and the one asked for first among equals. A page whose
-    /// read just gave nothing waits for a new stamp, a focus or being asked for.
+    /// The page wanted now. Of the pages owed a read (not held, or stale), the one asked for goes
+    /// first while it is not held, and once for its refresh; otherwise the one tried longest ago,
+    /// a page never tried first in the usual order. A page whose read just gave nothing waits for
+    /// a released change, a new day, a focus or being asked for.
     private var wanted: HistoryPeriod? {
         let order = [target] + Self.behind.filter { $0 != target }
-        let open = order.filter { !waitsAfterFailing($0) }
-        if let missing = open.first(where: { held[$0] == nil }) { return missing }
-        let stale = open.filter { isStale($0) }
-        return stale.min { a, b in
-            let (sa, sb) = (stamps[a]!, stamps[b]!)
-            if sa.day != sb.day { return sa.day < sb.day }
-            if sa.change != sb.change { return sa.change < sb.change }
+        let owed = order.filter { !waitsAfterFailing($0) && (held[$0] == nil || isStale($0)) }
+        if owed.contains(target), held[target] == nil || !refreshedTarget { return target }
+        return owed.min { a, b in
+            let (ta, tb) = (lastTried[a] ?? -1, lastTried[b] ?? -1)
+            if ta != tb { return ta < tb }
             return order.firstIndex(of: a)! < order.firstIndex(of: b)!
         }
     }
@@ -215,6 +225,8 @@ public final class HistoryPageViewModel: ObservableObject {
         held = [:]
         stamps = [:]
         failed = [:]
+        lastTried = [:]
+        refreshedTarget = false
     }
 
     private func stop() {
@@ -263,6 +275,9 @@ public final class HistoryPageViewModel: ObservableObject {
         picked = true
         guard let period = wanted else { return nil }
         reading = (period, Stamp(change: changes, day: today()))
+        lastTried[period] = attempts
+        attempts += 1
+        refreshedTarget = period == target && held[period] != nil
         return period
     }
 

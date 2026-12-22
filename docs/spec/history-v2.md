@@ -120,10 +120,13 @@ lines keep their words. Whose history is shown follows the one-account-per-tool 
 - **Three pages in memory.** While the window is open it holds a page for each period. An open
   reads `30 days`, then `7 days` and `12 months` behind it; a period the reader picks always goes
   first. Closing the window drops all three; nothing is kept on disk.
-- **One worker, one read at a time.** It always reads the page wanted now: the one asked for while
-  it is not held, then the others not held (`30 days`, `7 days`, `12 months`), then the stale ones,
-  the one read longest ago first and the one asked for first among equals. A stream of changes so
-  cannot keep the other two from being read. The period is picked just before the read starts,
+- **One worker, one read at a time.** It always reads the page wanted now. Of the pages owed a
+  read (not held, or stale), the one asked for goes first while it is not held, and its owed
+  refresh goes first once; after that refresh the others owed a read go before it again, the one
+  tried longest ago first (`30 days`, `7 days`, `12 months` for pages never tried). The turn
+  counts attempts, never what a page holds, so neither a page that keeps failing nor a zone change
+  that moves midnight can keep the other two from being read, and a window opened just before
+  midnight corrects the page on screen before it reads the others. The period is picked just before the read starts,
   after any owner-pass wait and after a dropped read has ended (`PollCoordinator.historyPage(pick:)`
   calls back once), and the page is stamped with the writes counted and the local day at that
   moment: a write before the pick is in what it reads, a write after it leaves that page stale,
@@ -138,7 +141,7 @@ lines keep their words. Whose history is shown follows the one-account-per-tool 
   worker read for it when about 1.5 s have passed since the first write of a burst, so a burst is
   one refresh, and a page whose read was picked after the write is not read again for it. Held
   pages stay on screen and are read again quietly, keeping the reader's scroll position. A page
-  read on another local day is stale; one already read on the new day is not, however often the
+  read on another local day is stale (the day is compared, never ordered); one already read on the new day is not, however often the
   day is checked (on wake, at midnight, on a clock or zone change and on focus). A focus with fresh
   pages reads nothing.
 - **Closing stops the window's work.** The running read is cancelled and its result dropped, and
@@ -642,7 +645,7 @@ network request, a migration or a command.
   Lines carry a role (value, detail, small, the token figure, a ranked name and value) for the view
   to style. Dates are written in the injected calendar's zone. A model limit is named by its newest
   name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
-  whose work the footer speaks of. Tests: `HistoryPage*Tests`, which also sweep every string of
+  whose work the line under each tool's Work heading speaks of (`Current account · this Mac`). Tests: `HistoryPage*Tests`, which also sweep every string of
   every page they build. The size check spares, by role and place, only the Work table's token and
   value figures, the values of its ranked lines and the squares' tooltips, chosen by where each
   stands and never by its text; it checks every other string, the Work table's labels, names and

@@ -268,7 +268,8 @@ final class HistoryPageViewModelTests: XCTestCase {
     }
 
     /// Rows that change while a page reads leave that page stale: exactly one more read of it,
-    /// however many changes came. It waits behind the two pages read before it: oldest first.
+    /// however many changes came. Its refresh just had its turn, so the page tried longest ago
+    /// goes between; then the page shown, then the last.
     func testAChangeDuringAReadOwesExactlyOneMore() async {
         await opened()
         model.recordsChanged()
@@ -279,7 +280,7 @@ final class HistoryPageViewModelTests: XCTestCase {
         model.focus()
         for _ in 0..<4 { await answerRead() }
         await settle()
-        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .twelveMonths, .thirtyDays])
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .thirtyDays, .twelveMonths])
         XCTAssertEqual(loader.unanswered, 0)
         XCTAssertFalse(model.isLoading)
     }
@@ -366,26 +367,30 @@ final class HistoryPageViewModelTests: XCTestCase {
         await settle()
         model.recordsChanged()      // during 30 days' read
         await loader.answer(nil)
-        await answerRead()          // 30 days again, first among equals
-        await answerRead()          // 7 days
+        await answerRead()          // 7 days: the refresh of the page shown just had its turn
+        await answerRead()          // 30 days again
         await answerRead()          // 12 months
         await settle()
-        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .thirtyDays, .sevenDays, .twelveMonths])
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .thirtyDays, .twelveMonths])
         XCTAssertEqual(model.stale, [])
         XCTAssertEqual(loader.unanswered, 0)
     }
 
-    /// A first read across midnight is stamped with the day it was picked on: stale at once.
+    /// Review 5, finding 3: a window opened just before midnight. The first read is stamped with
+    /// the day it was picked on, so it is stale when it lands; the page on screen shows
+    /// yesterday's dates, and its refresh goes before the two pages behind it.
     func testAReadAcrossMidnightIsStale() async {
         model.open()
         await settle()
         day = day.addingTimeInterval(86_400)
         await answerRead()          // 30 days, picked yesterday
-        await answerRead()          // 7 days, picked today
-        await answerRead()          // 12 months
-        await answerRead()          // 30 days again
         await settle()
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths, .thirtyDays])
+        XCTAssertEqual(loader.periods, [.thirtyDays, .thirtyDays], "the page shown is corrected first")
+        await answerRead()          // 30 days, picked today
+        await answerRead()          // 7 days
+        await answerRead()          // 12 months
+        await settle()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .thirtyDays, .sevenDays, .twelveMonths])
         XCTAssertEqual(model.stale, [])
     }
 
@@ -416,7 +421,48 @@ final class HistoryPageViewModelTests: XCTestCase {
         }
         await settle()
         XCTAssertEqual(Array(loader.periods.dropFirst(3).prefix(6)),
-                       [.twelveMonths, .thirtyDays, .sevenDays, .twelveMonths, .thirtyDays, .sevenDays])
+                       [.twelveMonths, .thirtyDays, .twelveMonths, .sevenDays, .twelveMonths, .thirtyDays])
+        while loader.unanswered > 0 { await answerRead() }
+    }
+
+    /// Review 5, finding 2: the year asked for fails on every read, and a change is released
+    /// during each. Each release lets it be tried again, but never twice in a row while the
+    /// other two are owed a read: across several releases both are read.
+    func testAPageThatKeepsFailingStarvesNoOther() async {
+        await opened()
+        model.select(.twelveMonths)
+        model.recordsChanged()
+        for _ in 0..<8 {
+            await settle()
+            let reading = loader.periods.last
+            model.recordsChanged()
+            if reading == .twelveMonths { await loader.answer(nil) } else { await answerRead() }
+        }
+        await settle()
+        let after = Array(loader.periods.dropFirst(3).prefix(8))
+        XCTAssertEqual(after, [.twelveMonths, .thirtyDays, .twelveMonths, .sevenDays,
+                               .twelveMonths, .thirtyDays, .twelveMonths, .sevenDays])
+        while loader.unanswered > 0 { await loader.answer(nil) }
+    }
+
+    /// Review 5, finding 2: a zone change at noon moves local midnight an hour earlier. The year
+    /// asked for is read on the new day while a change is released during every read; the day is
+    /// compared for equality, so the year's new day does not sort before the others' and both
+    /// other pages are read.
+    func testAZoneChangeStarvesNoPage() async {
+        await opened()
+        model.select(.twelveMonths)
+        day = day.addingTimeInterval(-3_600)
+        model.checkDay()
+        for _ in 0..<6 {
+            await settle()
+            model.recordsChanged()
+            await answerRead()
+        }
+        await settle()
+        let after = Array(loader.periods.dropFirst(3).prefix(6))
+        XCTAssertTrue(after.contains(.thirtyDays) && after.contains(.sevenDays), "\(after)")
+        XCTAssertEqual(after, [.twelveMonths, .thirtyDays, .twelveMonths, .sevenDays, .twelveMonths, .thirtyDays])
         while loader.unanswered > 0 { await answerRead() }
     }
 
@@ -431,10 +477,10 @@ final class HistoryPageViewModelTests: XCTestCase {
         XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays], "7 days picked after the change")
         model.releaseChanges()      // the burst's time is up
         await answerRead()          // 7 days
+        await answerRead()          // 30 days, shown, owed for the change after its pick
         await answerRead()          // 12 months, not held yet
-        await answerRead()          // 30 days, owed for the change after its pick
         await settle()
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths, .thirtyDays])
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .thirtyDays, .twelveMonths])
         XCTAssertEqual(loader.periods.filter { $0 == .thirtyDays }.count, 2, "one follow-up, for the change after its pick")
         XCTAssertEqual(loader.periods.filter { $0 == .sevenDays }.count, 1, "picked after the change: used it up")
         XCTAssertEqual(loader.periods.filter { $0 == .twelveMonths }.count, 1)
