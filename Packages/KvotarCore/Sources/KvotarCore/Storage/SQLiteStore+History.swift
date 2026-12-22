@@ -320,4 +320,19 @@ extension SQLiteStore {
             }
         }
     }
+
+    /// Timestamp of the oldest local usage event for `tool`, or nil when the corpus is empty. The
+    /// owner's `MIN` is the same query the History page's records start uses
+    /// (`readHistoryWork`); its tests check that query's plan.
+    public func oldestEventDate(tool: Tool, owner: LocalOwner? = nil) throws -> Date? {
+        let filter = LocalOwnerFilter(owner)
+        return try withPool { pool in
+            try pool.read { db in
+                try Int.fetchOne(db, sql: filter.eventTimeExtremeSQL("MIN") ?? """
+                    SELECT MIN(recorded_at) FROM local_usage_events WHERE tool = ?
+                    """, arguments: StatementArguments([tool.rawValue] + filter.arguments))
+                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            }
+        }
+    }
 }
