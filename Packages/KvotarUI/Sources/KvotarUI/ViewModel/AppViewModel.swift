@@ -513,7 +513,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// Opens the hidden projects in place, on the period shown now; only where the overflow
-    /// opens in place (every period but `Today`).
+    /// opens in place (every period, `Today` included).
     public func expandProjects(tool: Tool) {
         let section = tool == .claude ? claudeState.localActivity : codexState.localActivity
         guard let section, case .expands? = section.overflow else { return }

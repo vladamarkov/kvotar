@@ -213,8 +213,11 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         ]))
         XCTAssertEqual(many.projects.count, 5)
         XCTAssertEqual(many.moreCount, 1)
-        XCTAssertEqual(many.overflow, .opensHistory(label: "1 more project"),
-                       "on Today the overflow opens that day's History")
+        guard case .expands(let label, let hidden)? = many.overflow else {
+            return XCTFail("on Today the overflow opens the list in place, as on every period")
+        }
+        XCTAssertEqual(label, "1 more project")
+        XCTAssertEqual(hidden.map(\.fullName), ["/Users/u/y"])
 
         let two = built(report([
             project("/Users/u/big", tokens: 400, at: 10 * 3600, models: [("m", 400)]),
