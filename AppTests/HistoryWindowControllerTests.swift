@@ -55,7 +55,7 @@ final class HistoryWindowControllerTests: XCTestCase {
         let window = try XCTUnwrap(controller.windowForTesting)
         XCTAssertEqual(window.title, "History")
         XCTAssertEqual(window.appearance?.name, .darkAqua, "dark on every Mac")
-        XCTAssertEqual(window.minSize, NSSize(width: 560, height: 420))
+        XCTAssertEqual(window.contentMinSize, NSSize(width: 560, height: 420), "of content, title bar not counted")
         XCTAssertEqual(window.frameAutosaveName, "Kvotar.History")
         XCTAssertFalse(window.isReleasedWhenClosed)
         window.close()
@@ -114,6 +114,43 @@ final class HistoryWindowControllerTests: XCTestCase {
         await land()
         XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays)
         XCTAssertEqual(presented, 3)
+    }
+
+    /// The page keeps at least 560 × 420 of content (docs/spec/history-v2.md, "The look"): after
+    /// layout, after a resize below it, and after a saved frame that was smaller. SwiftUI never
+    /// sizes the window.
+    func testTheContentNeverGoesBelowItsMinimum() async throws {
+        NSWindow.removeFrame(usingName: "Kvotar.History")
+        defer { NSWindow.removeFrame(usingName: "Kvotar.History") }
+        let controller = make()
+        controller.show()
+        let window = try XCTUnwrap(controller.windowForTesting)
+        let hosting = try XCTUnwrap(window.contentViewController as? NSHostingController<HistoryPageView>)
+        XCTAssertEqual(hosting.sizingOptions, [])
+        let minimum = NSSize(width: 560, height: 420)
+        func content(_ note: String) {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let size = window.contentLayoutRect.size
+            XCTAssertGreaterThanOrEqual(size.width, minimum.width, note)
+            XCTAssertGreaterThanOrEqual(size.height, minimum.height, note)
+            XCTAssertEqual(hosting.preferredContentSize, .zero, "\(note): no size asked for")
+        }
+        content("after layout")
+        XCTAssertEqual(window.contentLayoutRect.size, NSSize(width: 860, height: 640), "the first open")
+        // A drag to a smaller frame is held at the minimum.
+        let small = NSRect(x: 40, y: 40, width: 300, height: 200)
+        window.setFrame(window.constrainFrameRect(small, to: nil), display: false)
+        let dragged = window.delegate?.windowWillResize?(window, to: NSSize(width: 300, height: 200))
+            ?? NSSize(width: 300, height: 200)
+        window.setFrame(NSRect(origin: window.frame.origin, size: dragged), display: false)
+        content("after a resize below it")
+        // A saved frame smaller than the minimum, as an older build may have left.
+        window.setFrame(from: "40 40 300 200 0 0 1440 900 ")
+        controller.show()
+        content("after a small saved frame")
+        await land()
+        window.close()
     }
 
     /// Closed with periods queued and no account change: nothing more is read while closed, and

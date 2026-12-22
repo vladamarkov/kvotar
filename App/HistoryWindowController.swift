@@ -42,6 +42,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     func show(destination: HistoryDestination? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window
+        Self.keepMinimum(window)
         // Not in `windowDidBecomeKey`: a focus is a reload, not an open, and keeps the period.
         viewModel.prepareForOpen()
         viewModel.reload()
@@ -90,7 +91,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         // Two tool columns side by side on first open; at the 560-pt minimum every line wraps
         // inside its cell.
         window.setContentSize(NSSize(width: 860, height: 640))
-        window.minSize = NSSize(width: 560, height: 420)
+        window.contentMinSize = Self.minimumContent
         // The window is a long-lived singleton: closing hides it, and the next `show()` brings the
         // same instance back with a fresh report. Releasing on close would leave `self.window`
         // dangling and the next open would touch a freed object.
@@ -101,12 +102,32 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         return window
     }
 
+    /// The least content the page is laid out for, title bar not counted.
+    static let minimumContent = NSSize(width: 560, height: 420)
+
+    /// A frame restored from an older save, or set in code, can be smaller than the minimum:
+    /// grown back to it, keeping its top-left corner.
+    private static func keepMinimum(_ window: NSWindow) {
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard content.width < minimumContent.width || content.height < minimumContent.height else { return }
+        let grown = NSRect(x: content.minX, y: content.maxY - max(content.height, minimumContent.height),
+                           width: max(content.width, minimumContent.width),
+                           height: max(content.height, minimumContent.height))
+        window.setFrame(window.frameRect(forContentRect: grown), display: false)
+    }
+
     // MARK: NSWindowDelegate
 
     /// Focus is a reopen: whatever the sweep or the live watchers landed since the last look is
     /// picked up here.
     func windowDidBecomeKey(_ notification: Notification) {
         viewModel.reload()
+    }
+
+    /// A resize stops at the minimum content size.
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let least = sender.frameRect(forContentRect: NSRect(origin: .zero, size: Self.minimumContent)).size
+        return NSSize(width: max(frameSize.width, least.width), height: max(frameSize.height, least.height))
     }
 
     /// Closing hides the window: what it was reading is dropped and nothing owed is read until
