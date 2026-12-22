@@ -7,13 +7,13 @@ the line of their change.
 
 - Plan Check no longer suggests a larger plan under a Keep heading: the tab offers Compare plans
   instead, and says why keeping your plan wins when a limit ran out once or a few times and you got
-  through.
+  through. Where a smaller plan can't be checked, the reason is one of the tab's lines.
 - The Plan Check option to hide a suggestion is gone; a suggestion you hid before shows again.
 - The Plan Check window opens taller, unless you resized it yourself.
 - Compare plans keeps its header still while you drag, gives its verdict in one line with the rest
   under Details, and draws your recorded use on a fixed scale with the selected allowance as a moving
-  track. Codex windows that end on the same day are told apart, and the plans next to yours are
-  named under the slider.
+  track with a marked end. Codex windows that end on the same day are told apart, and the Codex
+  plans next to yours are named under the slider.
 - After you answer how often limits changed or delayed your work, Plan Check repeats it in the
   same words (`You said limits changed or delayed your work a few times.`).
 
