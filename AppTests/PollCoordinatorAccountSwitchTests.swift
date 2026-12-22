@@ -771,6 +771,22 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                                                     startedUnder: coordinator.activation[.codex]))
     }
 
+    /// A load cancelled while it ran across a switch (the History window closed) is not run
+    /// again, and returns nothing.
+    func testACancelledLoadAcrossASwitchIsNotRepeated() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var loads = 0
+        let loaded: Int? = await coordinator.loadUnderOneAccount {
+            loads += 1
+            await self.poll(self.reading(loads % 2 == 1 ? self.business : self.personal, used: 40,
+                                         plan: "team", email: "work@example.com"))
+            withUnsafeCurrentTask { $0?.cancel() }
+            return loads
+        }
+        XCTAssertNil(loaded)
+        XCTAssertEqual(loads, 1, "no second read after the cancel")
+    }
+
     /// A first proof and a switch ask an open History window to load again: the adopted rows
     /// appear without a refocus. An unchanged poll does not. Only the switch writes an event
     /// and a popover line.
