@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "updated": "2026-12-02",
   "models": {
     "claude-fable-5-2": {
@@ -54,6 +54,15 @@
       "cache_write_5m_per_mtok": 12.50,
       "cache_write_1h_per_mtok": 20.00,
       "cache_read_per_mtok": 1.00,
+      "currency": "USD"
+    },
+    "claude-opus-5-6": {
+      "provider": "claude",
+      "input_per_mtok": 4.00,
+      "output_per_mtok": 20.00,
+      "cache_write_5m_per_mtok": 5.00,
+      "cache_write_1h_per_mtok": 8.00,
+      "cache_read_per_mtok": 0.20,
       "currency": "USD"
     },
     "claude-opus-5-5": {
@@ -162,6 +171,15 @@
       "cache_write_5m_per_mtok": 18.75,
       "cache_write_1h_per_mtok": 30.00,
       "cache_read_per_mtok": 1.50,
+      "currency": "USD"
+    },
+    "claude-sonnet-5-6": {
+      "provider": "claude",
+      "input_per_mtok": 2.00,
+      "output_per_mtok": 10.00,
+      "cache_write_5m_per_mtok": 2.50,
+      "cache_write_1h_per_mtok": 4.00,
+      "cache_read_per_mtok": 0.10,
       "currency": "USD"
     },
     "claude-sonnet-5-5": {

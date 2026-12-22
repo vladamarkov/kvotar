@@ -5,6 +5,8 @@ the line of their change.
 
 ## Unreleased
 
+- Estimated token value now uses the published API rates for Claude Opus 5.6 and Sonnet 5.6.
+
 ## [0.3.0 beta.18 (27)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.18) — 2026-12-22
 
 - Kvotar no longer warns of a usage jump when Codex briefly withdraws a weekly limit and brings
