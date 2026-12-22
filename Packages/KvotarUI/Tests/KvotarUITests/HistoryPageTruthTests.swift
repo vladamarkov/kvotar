@@ -44,6 +44,20 @@ final class HistoryPageTruthTests: HistoryPageTestCase {
         XCTAssertEqual(p.limitsEmptyLine, "No completed limit windows to show")
     }
 
+    /// Review 6, finding 2: Codex's only reading is an open calendar month, from its runs: no
+    /// window, no coverage date, no column. The page keeps the neutral line; with both sources
+    /// truly empty it says the stronger sentence.
+    func testAnOpenCalendarMonthIsNotNoReadings() {
+        let empty = limits(.claude, closed: nil, stops: nil, readings: nil)
+        let month = page([empty, limits(.codex, closed: closed(0), stops: "2026-12-19 08:00", readings: nil, recorded: true)],
+                         [work(.claude)])
+        XCTAssertEqual(month.tools, [.claude])
+        XCTAssertNil(month.supporting)
+        XCTAssertEqual(month.limitsEmptyLine, "No completed limit windows to show")
+        let none = page([empty, limits(.codex, closed: nil, stops: nil, readings: nil)], [work(.claude)])
+        XCTAssertEqual(none.supporting, "Kvotar has no limit readings for these dates.")
+    }
+
     /// Review 5, finding 4: a 5-hour reading in an open window starts no coverage date, and a
     /// failed run can leave no stop record; the readings still hold it, so no claim of none.
     func testAReadingNoCoverageDateNamesIsNotNoReadings() {

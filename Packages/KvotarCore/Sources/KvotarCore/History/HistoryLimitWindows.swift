@@ -95,7 +95,17 @@ extension HistoryLimitFacts {
                                ownReadingsFrom: weekly.filter { !$0.isEarlier }.map(\.at).min().map(date),
                                earlierReadingsFrom: weekly.filter(\.isEarlier).map(\.at).min().map(date)),
             unread: unread,
-            readingsRecorded: evidence.readings.map { !$0.account.isEmpty || !$0.models.isEmpty })
+            readingsRecorded: readingsRecorded(evidence, monthly: spans.contains { $0.limit == .monthPool }))
+    }
+
+    /// A reading of any limit is held: the account's and the models' readings, and the calendar
+    /// month's, which the runs carry, counted before any window is kept or dropped (an open month
+    /// is a reading too). False only where both sources were read and hold none.
+    static func readingsRecorded(_ evidence: Evidence, monthly: Bool) -> Bool? {
+        if monthly { return true }
+        guard let readings = evidence.readings else { return nil }
+        if !readings.account.isEmpty || !readings.models.isEmpty { return true }
+        return evidence.runs == nil ? nil : false
     }
 
     // MARK: - Windows

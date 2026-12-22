@@ -1531,6 +1531,21 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(open.readingsRecorded, true)
     }
 
+    /// Review 6, finding 2: a Codex poll whose only reading is the calendar month's, its month
+    /// still open, has no window, no coverage date and no account reading; the runs hold the
+    /// reading all the same.
+    func testAnOpenCalendarMonthIsARecordedReading() async throws {
+        let reset = clock + 20 * day
+        try await poll(from: clock - hour, to: clock - hour + 4 * minute) {
+            codex(monthly: MonthlyLimit(limitAmount: 1_000, usedAmount: 30, remainingPercent: 97,
+                                        resetsAt: date(reset), unit: .credits), at: $0)
+        }
+        let found = try await facts(days: 30)
+        XCTAssertTrue(found.windows.isEmpty, "the month is still open")
+        XCTAssertNil(found.coverage.readingsFrom)
+        XCTAssertEqual(found.readingsRecorded, true)
+    }
+
     func testCoverageIsTheFirstReadingThatCounts() async throws {
         // The first reading holds the 5-hour limit alone; the weekly starts a day later.
         // All of it long before today, so that the cleanup folds the polls.
