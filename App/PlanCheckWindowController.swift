@@ -90,7 +90,7 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         hosting.view.frame = container.view.bounds
         hosting.view.autoresizingMask = [.width, .height]
         container.view.addSubview(hosting.view)
-        let window = NSWindow(contentViewController: container)
+        let window = PlanCheckWindow(contentViewController: container)
         window.title = PlanCheckDisplay.windowTitle
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 640, height: 660))
@@ -138,5 +138,20 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
     /// closed are forgotten.
     func windowWillClose(_ notification: Notification) {
         viewModel.windowClosed()
+    }
+}
+
+/// The Plan check window. A sheet stops the app from quitting unless its own window says otherwise,
+/// so `Quit Kvotar` did nothing while Compare plans was up. Every sheet here lets the app quit: a
+/// choice is saved when it is clicked, and an unfinished form is not worth a Quit that does nothing.
+final class PlanCheckWindow: NSWindow {
+    override func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        sheetWindow.preventsApplicationTerminationWhenModal = false
+        super.beginSheet(sheetWindow, completionHandler: handler)
+    }
+
+    override func beginCriticalSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        sheetWindow.preventsApplicationTerminationWhenModal = false
+        super.beginCriticalSheet(sheetWindow, completionHandler: handler)
     }
 }

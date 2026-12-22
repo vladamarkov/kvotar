@@ -332,6 +332,31 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         controller.windowForTesting?.close()
     }
 
+    /// The sheet SwiftUI puts up lets the app quit. By default a sheet refuses, and `Quit Kvotar`
+    /// did nothing while one was open. SwiftUI attaches a sheet only to a window that is on
+    /// screen, so this one is, fully transparent.
+    func testAnOpenSheetLetsTheAppQuit() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        url.deleteLastPathComponent()
+        url.deleteLastPathComponent()
+        let table = try JSONDecoder().decode(PlanTable.self,
+                                             from: Data(contentsOf: url.appendingPathComponent("Resources/plans.json")))
+        let state = try XCTUnwrap(PlanCheckPreviews.state("request-replace", table: table))
+        let (controller, _) = raised(state.viewModel)
+        controller.show()
+        let window = try XCTUnwrap(controller.windowForTesting)
+        window.alphaValue = 0
+        window.orderFrontRegardless()
+        defer { window.close() }
+        let deadline = Date().addingTimeInterval(10)
+        while window.attachedSheet == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let sheet = try XCTUnwrap(window.attachedSheet, "the sheet is up")
+        XCTAssertFalse(sheet.preventsApplicationTerminationWhenModal)
+        window.endSheet(sheet)
+    }
+
     func testKeysActOnlyInThisWindow() {
         typealias Rule = PlanCheckKeyRule
         XCTAssertEqual(Rule.action(key: "w", commandOnly: true, place: .window, sheetAttached: false), .close)
