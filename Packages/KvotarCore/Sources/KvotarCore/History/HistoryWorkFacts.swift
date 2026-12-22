@@ -218,3 +218,17 @@ extension HistoryWorkFacts {
             isUnread: false, ownerKnown: read.owner != nil)
     }
 }
+
+/// What the History page is built from: every tool's limit and work facts for one period, read
+/// for one account per tool, and the price table's `yyyy-MM-dd` stamp (nil with no table).
+public struct HistoryPageFacts: Sendable, Equatable {
+    public let limits: [Tool: HistoryLimitFacts]
+    public let work: [Tool: HistoryWorkFacts]
+    public let pricesCheckedOn: String?
+
+    public init(limits: [Tool: HistoryLimitFacts], work: [Tool: HistoryWorkFacts], pricesCheckedOn: String?) {
+        self.limits = limits
+        self.work = work
+        self.pricesCheckedOn = pricesCheckedOn
+    }
+}

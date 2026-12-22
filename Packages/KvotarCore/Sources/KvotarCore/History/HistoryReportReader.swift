@@ -53,14 +53,21 @@ public struct HistoryReportReader: Sendable {
 
     func limitFacts(tool: Tool, from start: Date, until end: Date,
                     calendar: Calendar) async -> HistoryLimitFacts {
+        await ownedLimitFacts(tool: tool, from: start, until: end, calendar: calendar).facts
+    }
+
+    /// The same, with the owner the read's own transaction resolved; nil where it failed.
+    func ownedLimitFacts(tool: Tool, from start: Date, until end: Date,
+                         calendar: Calendar) async -> (facts: HistoryLimitFacts, owner: SQLiteStore.HistoryOwner?) {
         let from = Int(start.timeIntervalSince1970), clock = Int(end.timeIntervalSince1970)
         let settledFrom = min(start, HistoryLimitFacts.longestRangeStart(until: end, calendar: calendar))
         let evidence = try? await store.readHistoryEvidence(
             tool: tool, since: from - HistoryLimitFacts.readAheadSeconds,
             changesSince: Int(settledFrom.timeIntervalSince1970) - HistoryLimitFacts.readAheadSeconds,
             clock: clock)
-        return HistoryLimitFacts.build(tool: tool, from: start, until: end, settledFrom: settledFrom,
-                                       evidence: evidence ?? .init())
+        return (HistoryLimitFacts.build(tool: tool, from: start, until: end, settledFrom: settledFrom,
+                                        evidence: evidence ?? .init()),
+                evidence?.owner)
     }
 
     // MARK: - Work facts for a date range (docs/spec/history-v2.md)
@@ -79,6 +86,12 @@ public struct HistoryReportReader: Sendable {
 
     func workFacts(tool: Tool, from start: Date, until end: Date,
                    calendar: Calendar) async -> HistoryWorkFacts {
+        await ownedWorkFacts(tool: tool, from: start, until: end, calendar: calendar).facts
+    }
+
+    /// The same, with the owner the read's own transaction resolved; nil where it failed.
+    func ownedWorkFacts(tool: Tool, from start: Date, until end: Date,
+                        calendar: Calendar) async -> (facts: HistoryWorkFacts, owner: SQLiteStore.HistoryOwner?) {
         let spans = HistoryWorkFacts.Spans(from: start, until: end, calendar: calendar)
         let read: SQLiteStore.HistoryWorkRead
         do {
@@ -87,9 +100,9 @@ public struct HistoryReportReader: Sendable {
         } catch {
             Logger.warning("Work facts were not read", component: .sqliteStore,
                            metadata: ["tool": tool.rawValue, "error": SQLiteStore.errorKind(error)])
-            return HistoryWorkFacts(tool: tool, start: start, end: end, daysInRange: spans.days.count,
-                                    work: nil, recordsFrom: nil, isCovered: false, isUnread: true,
-                                    ownerKnown: false)
+            return (HistoryWorkFacts(tool: tool, start: start, end: end, daysInRange: spans.days.count,
+                                     work: nil, recordsFrom: nil, isCovered: false, isUnread: true,
+                                     ownerKnown: false), nil)
         }
         let report = await DailyLocalReportReader.fold(
             tool: tool, read: read.cells, population: DateInterval(start: start, end: max(start, end)),
@@ -98,8 +111,59 @@ public struct HistoryReportReader: Sendable {
         for model in Set(report.projects.flatMap(\.models).map(\.model)) where !approximate {
             approximate = await valueEngine.isPricedAtFallback(model: model, tool: tool)
         }
-        return HistoryWorkFacts.build(tool: tool, from: start, until: end, spans: spans, calendar: calendar,
-                                      read: read, report: report, approximate: approximate)
+        return (HistoryWorkFacts.build(tool: tool, from: start, until: end, spans: spans, calendar: calendar,
+                                       read: read, report: report, approximate: approximate),
+                read.history)
+    }
+
+    // MARK: - The History page's facts (docs/spec/history-v2.md, "The page")
+
+    /// How often the page's reads are repeated when an owner changed under them.
+    static let pageAttempts = 4
+
+    /// Tests only: run between the limit reads and the work reads of one attempt, and after
+    /// both, before the owners are looked up again.
+    var betweenPageReadsForTesting: (@Sendable () async -> Void)?
+    var afterPageReadsForTesting: (@Sendable () async -> Void)?
+
+    /// Every tool's limit and work facts for `[start, end)` and the price table's stamp, read for
+    /// **one account per tool**. The limit read and the work read each look the owner up in
+    /// their own transaction; after both, the owner is looked up once more. The facts are
+    /// returned only when, for every tool, the three agree. Otherwise the attempt is thrown away
+    /// and read again, a bounded number of times; then nil, never a page that mixes two
+    /// accounts. A read that failed resolved no owner and carries no account's figures: it is
+    /// left out of the comparison, and the facts say it was not read.
+    public func pageFacts(from start: Date, until end: Date,
+                          calendar: Calendar = .current) async -> HistoryPageFacts? {
+        for _ in 0..<Self.pageAttempts {
+            var limits: [Tool: HistoryLimitFacts] = [:], work: [Tool: HistoryWorkFacts] = [:]
+            var owners: [Tool: [SQLiteStore.HistoryOwner?]] = [:]
+            for tool in Tool.allCases {
+                let read = await ownedLimitFacts(tool: tool, from: start, until: end, calendar: calendar)
+                limits[tool] = read.facts
+                owners[tool, default: []].append(read.owner)
+            }
+            await betweenPageReadsForTesting?()
+            for tool in Tool.allCases {
+                let read = await ownedWorkFacts(tool: tool, from: start, until: end, calendar: calendar)
+                work[tool] = read.facts
+                owners[tool, default: []].append(read.owner)
+            }
+            let stamp = await valueEngine.tableStamp()
+            await afterPageReadsForTesting?()
+            var oneAccount = true
+            for tool in Tool.allCases {
+                guard let after = try? await store.historyOwner(tool: tool),
+                      owners[tool, default: []].allSatisfy({ $0 == nil || $0 == after }) else {
+                    oneAccount = false
+                    break
+                }
+            }
+            if oneAccount {
+                return HistoryPageFacts(limits: limits, work: work, pricesCheckedOn: stamp?.updated)
+            }
+        }
+        return nil
     }
 
     private func toolReport(tool: Tool, from start: Date, until end: Date,

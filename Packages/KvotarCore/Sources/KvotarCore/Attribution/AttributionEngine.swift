@@ -427,6 +427,14 @@ public actor AttributionEngine {
         await HistoryReportReader(store: store, valueEngine: valueEngine).report(now: now)
     }
 
+    /// The History page's facts for `[start, end)`, one account per tool, priced by this engine's
+    /// own table (`HistoryReportReader.pageFacts`). Nil when no attempt could prove one account.
+    public func historyPageFacts(from start: Date, until end: Date,
+                                 calendar: Calendar = .current) async -> HistoryPageFacts? {
+        await HistoryReportReader(store: store, valueEngine: valueEngine)
+            .pageFacts(from: start, until: end, calendar: calendar)
+    }
+
     public func pricingTableStamp() async -> (version: String, updated: String)? {
         await valueEngine.tableStamp()
     }

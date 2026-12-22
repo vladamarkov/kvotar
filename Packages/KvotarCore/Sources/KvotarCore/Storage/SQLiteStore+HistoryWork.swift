@@ -10,6 +10,9 @@ extension SQLiteStore {
     struct HistoryWorkRead: Sendable {
         /// Whose sessions were read; nil: every session of the tool, no account being known.
         var owner: LocalOwner?
+        /// The owner as this read's own transaction resolved it. Never shown: the History page
+        /// compares it with the limit read's and a later look (one account per page).
+        var history: HistoryOwner? = nil
         /// The oldest request of those sessions before the clock; unix seconds.
         var oldestRequest: Int?
         /// When Kvotar is first known to have watched the tool, on any account; unix seconds.
@@ -40,32 +43,33 @@ extension SQLiteStore {
                          days: [(since: Date, until: Date)],
                          previous: (since: Date, until: Date)) throws -> HistoryWorkRead {
         try withPool { pool in
-            try pool.read { db in
+            try pool.read { db -> HistoryWorkRead in
                 func part<T>(_ part: HistoryWorkPart, _ read: () throws -> T) throws -> T {
                     try Self.historyWorkHookForTesting?(part)
                     return try read()
                 }
                 let query = Self.historyWorkQueryHookForTesting
                 let clock = Int(period.until.timeIntervalSince1970)
-                let owner = try part(.owner) { try Self.historyOwner(db, tool: tool).localOwner }
-                let (oldest, watched) = try part(.recordsStart) {
+                let history: HistoryOwner = try part(.owner) { try Self.historyOwner(db, tool: tool) }
+                let owner = history.localOwner
+                let (oldest, watched): (Int?, Int?) = try part(.recordsStart) {
                     query?("oldestRequest")
                     let oldest = try Self.oldestRequest(db, tool: tool, owner: owner, before: clock)
                     query?("firstWatched")
                     return (oldest, try Self.firstWatched(db, tool: tool, before: clock))
                 }
-                let read = try part(.cells) {
+                let read: (cells: DailyLocalRead, days: [ModelTokenTotals]) = try part(.cells) {
                     query?("cells")
                     return try Self.historyCells(db, tool: tool, period: period, days: days, owner: owner)
                 }
-                let sums = try part(.days) { read.days }
-                let before = try part(.previous) {
+                let sums: [ModelTokenTotals] = try part(.days) { read.days }
+                let before: ModelTokenTotals = try part(.previous) {
                     query?("previous")
                     return try Self.tokenSum(db, tool: tool, since: previous.since, until: previous.until,
                                              owner: owner)
                 }
-                return HistoryWorkRead(owner: owner, oldestRequest: oldest, firstWatched: watched,
-                                       cells: read.cells, days: sums, previous: before)
+                return HistoryWorkRead(owner: owner, history: history, oldestRequest: oldest,
+                                       firstWatched: watched, cells: read.cells, days: sums, previous: before)
             }
         }
     }

@@ -56,6 +56,9 @@ extension SQLiteStore {
             var words: [PlanWord] = []
         }
 
+        /// Whose evidence this is, as this read's own transaction resolved it. Never shown: the
+        /// History page compares it with the work read's and a later look (one account per page).
+        var owner: HistoryOwner?
         /// In id order, from the clear run before the first one that reaches the range.
         var runs: [ReadingRun]?
         var firstRunAt: Int?
@@ -101,6 +104,7 @@ extension SQLiteStore {
                     return try result.get()
                 }
                 var evidence = HistoryEvidence()
+                evidence.owner = owner
                 evidence.firstRunAt = try owner.live.flatMap {
                     try Self.firstRunAt(db, tool: tool, account: $0.rawValue)
                 }.flatMap { $0 < clock ? $0 : nil }
