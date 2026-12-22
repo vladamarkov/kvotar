@@ -45,55 +45,41 @@ struct PlanCheckCompareSheetView: View {
     let sheet: PlanCheckCompareSheet
     let options: PlanCheckComparison?
     @ObservedObject var viewModel: PlanCheckViewModel
-    /// False for the layout test, which measures the content itself.
+    /// False for the picture test, which draws the content at its whole height.
     var scrolls = true
-    /// The fit test's probe: where the range selector and the scrolling body were placed.
+    /// Pictures and tests open `Details` from the start.
+    var detailsOpen = false
+    /// The fit test's probe: where the slider, the range selector and the scrolling body were placed.
     var placed: ((Part, CGRect) -> Void)? = nil
-    enum Part { case ranges, body }
+    enum Part { case slider, ranges, body }
     @State private var optionsOpen = false
+    @State private var detailsToggled = false
 
-    /// Pinned through the range selector, inclusive (ui-review step 8): the title and `Done`, the
-    /// scale, the compact verdict and the weeks. A hairline, then the one scrolling body. Where
-    /// that leaves the body too little room (many qualifications in a short sheet), the verdict
-    /// and its qualifications move together to the top of the body, and the controls stay.
+    /// The header is pinned and never changes height while the slider moves (ui-review step 8,
+    /// as revised): the title and `Done`, the scale with its price row always reserved, and the
+    /// weeks control, always `Weeks 4 8 12`. No part of it is chosen by fitting, so the slider is
+    /// one view, never rebuilt mid-drag. A hairline, then the one scrolling body, which starts
+    /// with the verdict.
     var body: some View {
-        if scrolls {
-            ViewThatFits(in: .vertical) {
-                column(pinsVerdict: true)
-                column(pinsVerdict: false)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                header(pinsVerdict: true)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                Rectangle().fill(Theme.borderLight).frame(height: 1)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+            Rectangle().fill(Theme.borderLight).frame(height: 1)
+            if scrolls {
+                ScrollView { content }
+                    .frame(minHeight: 100, idealHeight: 400)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
+            } else {
                 content
             }
         }
     }
 
-    private func column(pinsVerdict: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header(pinsVerdict: pinsVerdict)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-            Rectangle().fill(Theme.borderLight).frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    // The body's own margins: the verdict reads as the body's first part.
-                    if !pinsVerdict { verdict.padding([.horizontal, .top], 18) }
-                    content
-                }
-            }
-            .frame(minHeight: 150, idealHeight: 350)
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
-        }
-    }
-
-    private func header(pinsVerdict: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // It may wrap: the account's name, never the target, decides its height.
                 Text(sheet.heading)
                     .font(.system(size: 15, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
@@ -108,39 +94,16 @@ struct PlanCheckCompareSheetView: View {
                     .fixedSize()
             }
             scale
-            if pinsVerdict { verdict }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    rowsTitle
-                    Spacer(minLength: 8)
-                    ranges(short: false)
-                }
-                HStack(alignment: .firstTextBaseline) {
-                    rowsTitle
-                    Spacer(minLength: 8)
-                    ranges(short: true)
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    rowsTitle
-                    ranges(short: true)
-                }
-            }
+            ranges
         }
     }
 
-    private var rowsTitle: some View {
-        Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    /// `4 weeks · 8 weeks · 12 weeks`, or `Weeks 4 8 12` where narrow; spoken in full.
-    private func ranges(short: Bool) -> some View {
+    /// `Weeks 4 8 12` at every width; each spoken in full.
+    private var ranges: some View {
         HStack(spacing: 4) {
-            if short {
-                Text(sheet.rangeShort).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-            }
+            Text(sheet.rangeShort).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
             ForEach(sheet.ranges, id: \.label) { option in
-                PlanCheckChip(label: short ? option.short : option.label, chosen: option.range == sheet.range,
+                PlanCheckChip(label: option.short, chosen: option.range == sheet.range,
                               enabled: viewModel.isCurrent) { viewModel.setCompareRange(option.range) }
                     .accessibilityLabel(option.label)
             }
@@ -151,28 +114,31 @@ struct PlanCheckCompareSheetView: View {
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.ranges, $0) }
     }
 
-    /// The verdict with what could reverse it, pinned together; the busiest weeks' figures are
-    /// the body's first part.
+    /// The verdict, the one line under it, `Details ›` with the rest, and the assumption, which
+    /// stays outside Details.
     private var verdict: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(sheet.summaryTitle).font(.system(size: 13, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(sheet.pinned, id: \.self) { line in
-                Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+        VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(sheet.summaryTitle).font(.system(size: 13, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                if let lead = sheet.lead {
+                    Text(lead).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 14) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
             if !sheet.details.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(sheet.details, id: \.self) { line in
-                        Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                let open = detailsOpen != detailsToggled
+                PlanCheckLink(title: open ? sheet.hideDetailsLabel : sheet.detailsLabel) { detailsToggled.toggle() }
+                    .fixedSize()
+                    .accessibilityAddTraits(open ? .isSelected : [])
+                if open {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(sheet.details, id: \.self) { line in
+                            Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -180,11 +146,15 @@ struct PlanCheckCompareSheetView: View {
                 Text(assumes).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 6) {
-                Rectangle().fill(Theme.textSecondary).frame(width: 1, height: 12)
-                Text(sheet.lineLabel).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
-            }
-            .accessibilityHidden(true)
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            verdict
+            Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            legend
             ForEach(sheet.limits, id: \.limit) { limit in limitView(limit) }
             if let options, !options.options.isEmpty {
                 DisclosureHeader(title: PlanCheckDisplay.Compare.otherOptions, titleFont: .system(size: 12, weight: .regular),
@@ -201,23 +171,41 @@ struct PlanCheckCompareSheetView: View {
             }
         }
         .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Labelled ends, a clear `100% · Current` mark and the named plans that can be selected.
+    /// The bars' key: recorded use, the selected allowance, use past it.
+    private var legend: some View {
+        HStack(spacing: 12) {
+            ForEach(Array(zip(sheet.legend, [Theme.blue, Theme.meterTrack, Theme.red])), id: \.0) { word, color in
+                HStack(spacing: 4) {
+                    Capsule().fill(color).frame(width: 14, height: 6)
+                    Text(word).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Labelled ends, a clear `100% · Current` mark and the named plans that can be selected. Each
+    /// line keeps its height whatever is selected: the price row is reserved when empty.
     private var scale: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(sheet.value).font(.system(size: 15, weight: .semibold)).monospacedDigit()
-                Text(sheet.caption).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(sheet.selected).font(.system(size: 12, weight: .medium))
-                    if let price = sheet.price {
-                        Text(price).font(.system(size: 12, weight: .semibold))
-                    }
-                }
-                .fixedSize()
+                Text(sheet.selected).font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(sheet.caption).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                Text(sheet.price ?? " ").font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
             }
             HStack(spacing: 6) {
                 Text("\(Int(sheet.minimum))%").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
@@ -226,6 +214,7 @@ struct PlanCheckCompareSheetView: View {
                     .disabled(!viewModel.isCurrent)
                     .accessibilityLabel(sheet.sliderSpoken)
                     .accessibilityValue(sheet.sliderValueSpoken)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.slider, $0) }
                 Text("\(Int(sheet.maximum))%").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
             }
             GeometryReader { geo in
@@ -253,12 +242,24 @@ struct PlanCheckCompareSheetView: View {
                 }
             }
             .frame(height: 30)
+            if sheet.smallerEnd != nil || sheet.largerEnd != nil {
+                // Plain words, not choices: Kvotar can't place these plans on the scale.
+                HStack(alignment: .firstTextBaseline) {
+                    Text(sheet.smallerEnd ?? "")
+                    Spacer(minLength: 8)
+                    Text(sheet.largerEnd ?? "")
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            }
             if let hint = sheet.hint {
                 Text(hint).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
+        .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sectionFill))
     }
 
@@ -267,8 +268,8 @@ struct PlanCheckCompareSheetView: View {
             ?? (sheet.selected == PlanCheckDisplay.Compare.currentName ? nil : .custom(percent: sheet.percent))
     }
 
-    /// Rows of at least 24 pt: 12 pt dates and values, 8 pt rails, the selected allowance's line;
-    /// a missing or unprojected value has neither rail nor tick. Below 480 pt notes go under the row.
+    /// Rows of at least 24 pt: 12 pt dates and values, 8 pt rails; a missing or unprojected value
+    /// has no rail. Below 480 pt notes go under the row.
     private func limitView(_ limit: PlanCheckCompareSheet.Limit) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(limit.name).font(.system(size: 13, weight: .semibold))
@@ -280,12 +281,12 @@ struct PlanCheckCompareSheetView: View {
             ForEach(limit.rows, id: \.period) { row in
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        rowLine(row, projected: limit.note == nil)
+                        rowLine(row)
                         notes(row).frame(width: 110, alignment: .leading)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        rowLine(row, projected: limit.note == nil)
-                        notes(row).padding(.leading, 104)
+                        rowLine(row)
+                        notes(row).padding(.leading, labelWidth + 8)
                     }
                 }
                 .frame(minHeight: 24)
@@ -295,29 +296,19 @@ struct PlanCheckCompareSheetView: View {
         }
     }
 
-    private func rowLine(_ row: PlanCheckCompareSheet.Row, projected: Bool) -> some View {
+    /// Wider, in two lines at most, where a Codex window is labelled by its range.
+    private var labelWidth: CGFloat { sheet.rangeLabels ? 128 : 96 }
+
+    private func rowLine(_ row: PlanCheckCompareSheet.Row) -> some View {
         HStack(spacing: 8) {
             Text(row.label).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(width: 96, alignment: .leading)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    if let f = row.fraction {
-                        Capsule().fill(Theme.segmentTrack).frame(height: 8)
-                        if f > 0 {
-                            Capsule().fill(row.over ? Theme.red : row.full ? Theme.amber : Theme.blue)
-                                .frame(width: max(2, geo.size.width * f), height: 8)
-                        }
-                        Rectangle().fill(Theme.textSecondary)
-                            .frame(width: 1, height: 14)
-                            .offset(x: geo.size.width * sheet.lineAt)
-                    }
-                }
-                .frame(maxHeight: .infinity)
-            }
-            .frame(minWidth: 52)
-            .frame(height: 14)
+                .lineLimit(sheet.rangeLabels ? 2 : 1)
+                .minimumScaleFactor(sheet.rangeLabels ? 1 : 0.85)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: labelWidth, alignment: .leading)
+            PlanCheckCompareRail(fill: row.fill, track: row.track, full: row.full)
+                .frame(minWidth: 52)
+                .frame(height: 14)
             Text(row.value).font(.system(size: 12, weight: .medium)).monospacedDigit()
                 .frame(width: 50, alignment: .trailing)
         }
@@ -342,6 +333,37 @@ struct PlanCheckCompareSheetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sectionFill))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// One week's rail, on the sheet's fixed scale: the grey track is the selected allowance and
+/// moves with the slider; the fill is the recorded use and stays put; use past the track is red.
+/// No minimum length: the figure beside it always says the amount.
+struct PlanCheckCompareRail: View {
+    let fill: Double?
+    let track: Double?
+    var full = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                if let fill, let track {
+                    Capsule().fill(Theme.segmentTrack).frame(height: 8)
+                    Capsule().fill(Theme.meterTrack).frame(width: w * min(1, track), height: 8)
+                    let within = min(fill, track)
+                    if within > 0 {
+                        Capsule().fill(full ? Theme.amber : Theme.blue).frame(width: w * within, height: 8)
+                    }
+                    if fill > track {
+                        Rectangle().fill(Theme.red)
+                            .frame(width: w * (min(1, fill) - track), height: 8)
+                            .offset(x: w * track)
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
+        }
     }
 }
 
