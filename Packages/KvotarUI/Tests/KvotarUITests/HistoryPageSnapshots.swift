@@ -162,6 +162,18 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
                 window(.model(key: "fable", name: "Fable"), end: "2026-12-03", hit: "2026-12-02"),
                 window(.model(key: "m", name: nil), end: "2026-12-10", hit: "2026-12-09")],
                 unplaced: .init(highestPct: 93, highestAt: d("2026-12-04"), reachedAt: nil))], [work(.claude)])),
+            // Code review 4 of the look round.
+            ("first-day-open-week", page(
+                [limits(.claude, closed: closed(0), stops: "2026-12-19 09:00", readings: "2026-12-19 09:00")],
+                [work(.claude, tokens: 2_400_000, activeDays: 1, recordsFrom: "2026-12-19", on: ["2026-12-19"])])),
+            ("work-only-beside-unavailable", page(
+                [limits(.claude, closed: closed(2, last: "2026-12-10 14:00", seconds: 3_600), windows: weeks([70, 100])),
+                 limits(.codex, closed: closed(0), stops: "2026-12-16 08:00")],
+                [textured(work(.claude), seed: 3), textured(work(.codex), seed: 5, share: 3)])),
+            ("12-months-workless", page(
+                [limits(.claude, period: .twelveMonths, closed: closed(0), windows: weeks(Array(repeating: 60, count: 40) + [95])),
+                 limits(.codex, period: .twelveMonths, closed: closed(0), windows: weeks(Array(repeating: 40, count: 40) + [55]))],
+                [noWork(.claude, period: .twelveMonths), noWork(.codex, period: .twelveMonths)], period: .twelveMonths)),
             ("longest", page(
                 [limits(.claude, closed: closed(14, last: "2026-12-18 22:00", seconds: 31 * 3_600 + 59 * 60),
                         windows: planWeeks([("pro", "pro", false), ("pro", "max", true), ("max", "max", false), ("max", "max", false)])
@@ -221,6 +233,10 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
             }
             if narrow.contains(name) {
                 try draw(model, Self.minimum, name: "\(name)-560x420", into: pngs)
+            }
+            // A wide window: the page stops at 960 pt, centred, its header too.
+            if name == "30-days-both" || name == "12-months-full-year" {
+                try draw(model, CGSize(width: 1400, height: 900), name: "\(name)-1400x900-wide", into: pngs)
             }
         }
         try pngs.check(writingTo: outDir)
