@@ -166,7 +166,8 @@ final class AppViewModelTests: XCTestCase {
     }
 
     /// D-26 on both surfaces (REV-80 §3.2): local activity postdating a cached not-started
-    /// snapshot withdraws the claim on the card **and** the bar — `——` on both, never `100%`.
+    /// snapshot withdraws the claim on the card **and** the bar — `——` on the card, no reading
+    /// (`CL ––`, the grey ring) on the bar, never `100%`.
     func testObsoleteNotStartedWithdrawsOnBothSurfaces() {
         let vm = AppViewModel()
         let asOf = now.addingTimeInterval(-15 * 60)
@@ -175,11 +176,13 @@ final class AppViewModelTests: XCTestCase {
                        now: now)
         XCTAssertEqual(vm.claudeState.header?.heroText, "——")
         XCTAssertEqual(vm.claudeState.header?.verdict?.line1, "—")
-        XCTAssertEqual(vm.menuBarRender.lines.first?.text, "CL —— est")
+        XCTAssertEqual(vm.menuBarRender.lines.first?.text, "CL ––")
+        XCTAssertEqual(vm.menuBarRender.lines.first?.dot, .grey)
+        XCTAssertEqual(vm.menuBarRender.lines.first?.kind, .noReading)
     }
 
     /// D-33 re-keyed: a rate-limited freeze over a cached not-started window reads
-    /// "Reconnecting…" on the card and the non-asserting `——` on the bar (Baseline §19).
+    /// "Reconnecting…" on the card and no reading, `CL ––`, on the bar (Baseline §19).
     func testApplyCachedNotStartedUnderRateLimitFreezeReconnects() {
         let vm = AppViewModel()
         vm.applyCached(tool: .claude, state: .idleFallback, snapshot: notStarted(.claude),
@@ -187,7 +190,8 @@ final class AppViewModelTests: XCTestCase {
                        freezeReason: .rateLimited(retryAfter: 600), now: now)
         XCTAssertEqual(vm.claudeState.header?.verdict?.line1, "Reconnecting…")
         XCTAssertEqual(vm.claudeState.header?.heroText, "——")
-        XCTAssertEqual(vm.menuBarRender.lines.first?.text, "CL —— est")
+        XCTAssertEqual(vm.menuBarRender.lines.first?.text, "CL ––")
+        XCTAssertEqual(vm.menuBarRender.lines.first?.kind, .noReading)
     }
 
     func testDefaultTabOpensMoreUrgentTool() {
