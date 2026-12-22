@@ -245,4 +245,17 @@ extension HistoryDisplay {
         let noun = tool == .codex ? "thread" : "session"
         return Cell([Line("\(groupedCount(work.sessions)) \(work.sessions == 1 ? noun : noun + "s")", .small)])
     }
+
+    /// Whole dollars at the page's scale (`$129`, `$1,204`), cents below ten dollars (`$4.20`) where
+    /// rounding would erase the figure. Est. token value is USD by definition (§6.1).
+    static func recapDollars(_ value: Double) -> String {
+        guard value >= 10 else { return Fmt.dollarValue(value) }
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = true
+        f.groupingSeparator = ","
+        f.maximumFractionDigits = 0
+        return "$" + (f.string(from: NSNumber(value: value.rounded())) ?? "\(Int(value.rounded()))")
+    }
 }
