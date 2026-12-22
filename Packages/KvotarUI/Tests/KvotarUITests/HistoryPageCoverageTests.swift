@@ -38,7 +38,9 @@ final class HistoryPageCoverageTests: HistoryPageTestCase {
 
     /// A source that could not be read gives no date; none at all, no line.
     func testUnreadAndMissingSourcesGiveNoDate() {
-        XCTAssertEqual(lines("2026-12-16", "2026-09-13", unread: [.stops]), ["Weekly readings since Sep 13"])
+        XCTAssertEqual(lines("2026-12-16", "2026-09-13", unread: [.stops]),
+                       ["Weekly readings since Sep 13", "Access records couldn’t be read just now"],
+                       "no Unavailable row: the failure is said under the name")
         XCTAssertEqual(lines("2026-12-16", "2026-09-13", unread: [.readings]), ["Access records since Dec 16"])
         XCTAssertEqual(lines(nil, nil), [])
         let codex = page([limits(.codex, closed: closed(0), windows: weeks([40]), stops: "2026-12-16", readings: "2026-12-01",
@@ -46,9 +48,10 @@ final class HistoryPageCoverageTests: HistoryPageTestCase {
         XCTAssertEqual(codex.coverage[.codex], ["Access records since Dec 16"], "no week ends read: no weekly date")
     }
 
-    func testNoLimitFactsNoLine() {
+    /// A column of work alone still says where its access record starts.
+    func testAWorkOnlyColumnKeepsItsAccessStart() {
         let p = page([limits(.claude, stops: "2026-12-01", readings: nil)], [work(.claude)])
-        XCTAssertNil(p.coverage[.claude])
+        XCTAssertEqual(p.coverage[.claude], ["Access records since Dec 1"])
     }
 
     // MARK: Partial history

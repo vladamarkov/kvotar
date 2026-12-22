@@ -66,12 +66,13 @@ extension HistoryDisplay {
                 footerNotes: [], planCheckLink: planCheckLinkLabel, emptyLine: empty)
         }
         let lead = headline(summaries, period: period, dates: dates)
+        let limits = limitRows(summaries, dates: dates)
+        let unavailableRow = limits.contains { $0.label == pageUnavailableLabel }
         var coverage: [Tool: [String]] = [:]
         for s in summaries {
-            let lines = coverageLines(s, dates: dates)
+            let lines = coverageLines(s, dates: dates, unavailableRow: unavailableRow)
             if !lines.isEmpty { coverage[s.tool] = lines }
         }
-        let limits = limitRows(summaries, dates: dates)
         let work = workRows(summaries, period: period, dates: dates, pricesCheckedOn: pricesCheckedOn)
         let squares = work.contains { row in row.cells.contains { !$0.squares.isEmpty } || row.across.contains { $0.grid != nil } }
         return HistoryPage(
@@ -181,9 +182,13 @@ extension HistoryDisplay {
         }
         var weeklyRecord: LimitRecord? { record(.accountWeekly) }
         /// The monthly shape the row shows: the provider window when one ended in the period,
-        /// else the calendar month.
+        /// else the calendar month. Where the readings could not be read the cell shows the
+        /// failure, and a calendar month's reading below 100 % is not on screen: none here either,
+        /// so nothing ranks or cautions on it. The one decision the cell, the ranking and the
+        /// caution all read.
         var shownMonthly: (record: LimitRecord, kind: LimitKind)? {
             if let window = record(.monthWindow) { return (window, .monthWindow) }
+            if readingsUnread { return nil }
             return record(.monthPool).map { ($0, .monthPool) }
         }
         /// The model rows' records, by key.
@@ -200,6 +205,15 @@ extension HistoryDisplay {
             var shown = [weeklyRecord, shownMonthly?.record, record(.fiveHour)].compactMap { $0 }
             shown += modelRecords.map(\.record)
             return shown.contains(where: \.anyEndingUnknown)
+        }
+
+        /// The model's name as its row says it: `Fable`, or `Fable 2` where one name is used twice
+        /// in this tool. Nil for a model with no name.
+        func shownName(_ model: HistoryLimitFacts.ModelLimit) -> String? {
+            guard let name = model.name else { return nil }
+            let same = models.filter { $0.name == name }.sorted { $0.key < $1.key }
+            guard same.count > 1, let i = same.firstIndex(where: { $0.key == model.key }) else { return name }
+            return "\(name) \(i + 1)"
         }
 
         /// The model whose limit was reached most often: by count, then by name, unnamed last.
@@ -293,8 +307,14 @@ extension HistoryDisplay {
             if read.count < tools.count, tools.contains(where: \.workUnread) {
                 line = read.map(\.name).joined(separator: " and ") + ": " + line
             }
-            let quiet = tools.allSatisfy { !$0.showsLimits } && !tools.contains(where: \.anythingUnread)
-            return (line, quiet ? noLimitReadingsSentence : nil)
+            // Only with proof that there is no limit reading at all: every tool's limit record read
+            // and empty from its start. A reading today with no window ended yet is a reading.
+            let none = tools.allSatisfy { s in
+                guard let limits = s.limits, limits.unread.isEmpty, !s.workUnread else { return false }
+                return !s.showsLimits && limits.windows.isEmpty && limits.unplacedWeekly == nil
+                    && limits.coverage.readingsFrom == nil && limits.coverage.stopsFrom == nil
+            }
+            return (line, none ? noLimitReadingsSentence : nil)
         }
         // 4b: no work either: the newest dated change, else what was not read, else the neutral line.
         if let change = newestChange(tools, dates: dates) { return (change, nil) }
@@ -310,12 +330,15 @@ extension HistoryDisplay {
         let ranked = tools.filter { !$0.reached(kind).isEmpty }
             .sorted { $0.reached(kind).count > $1.reached(kind).count }
         let lead = ranked[0]
-        func said(_ s: ToolSummary) -> String {
-            let hits = s.counted(kind)
-            return "\(s.name) reached \(limitPhrase(kind, s)) \(times(hits.count))"
+        func said(_ s: ToolSummary, _ kind: LimitKind) -> String {
+            "\(s.name) reached \(limitPhrase(kind, s)) \(times(s.counted(kind).count))"
         }
-        if let other = ranked.dropFirst().first { return (said(lead), said(other) + ".") }
-        return (said(lead), access(lead, lead.counted(kind))?.plain)
+        // The other tool's own highest-priority hit, of whatever kind: never hidden by the lead's.
+        if let other = tools.first(where: { $0.tool != lead.tool }),
+           let otherKind = LimitKind.allCases.first(where: { !other.reached($0).isEmpty }) {
+            return (said(lead, kind), said(other, otherKind) + ".")
+        }
+        return (said(lead, kind), access(lead, lead.counted(kind))?.plain)
     }
 
     /// `its weekly limit`, `its Fable weekly limit`, `one of its model limits`.
@@ -325,7 +348,7 @@ extension HistoryDisplay {
         case .monthWindow: return "its monthly limit"
         case .monthPool: return "its calendar-month limit"
         case .fiveHour: return "its 5-hour limit"
-        case .model: return s.topReachedModel?.name.map { "its \($0) weekly limit" } ?? "one of its model limits"
+        case .model: return s.topReachedModel.flatMap(s.shownName).map { "its \($0) weekly limit" } ?? "one of its model limits"
         }
     }
 
@@ -387,7 +410,7 @@ extension HistoryDisplay {
                     words: monthly.kind == .monthWindow ? "monthly" : "calendar-month")
             }
             for (model, record) in s.modelRecords {
-                add(record, priority: 3, key: model.key, words: model.name.map { "\($0) weekly" } ?? "model weekly")
+                add(record, priority: 3, key: model.key, words: s.shownName(model).map { "\($0) weekly" } ?? "model weekly")
             }
             add(s.record(.fiveHour), priority: 4, words: "5-hour")
             if !s.weeksUnread, let earlier = s.limits?.unplacedWeekly {

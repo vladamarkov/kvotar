@@ -60,12 +60,13 @@ final class HistoryPageChangesTests: HistoryPageTestCase {
         }
     }
 
+    /// The change falls inside the fourth week (Oct 15–22), the one that spanned it.
     func testWeeksOnTheEarlierPlanAndTheWeekThatSpannedIt() {
         let weeks = planWeeks(Array(repeating: ("pro", "pro", false), count: 3) + [("pro", "max", true)]
                               + Array(repeating: ("max", "max", false), count: 8))
-        XCTAssertEqual(changesCell([change(.planChanged, "2026-10-01", old: "pro", new: "max")], windows: weeks,
+        XCTAssertEqual(changesCell([change(.planChanged, "2026-10-18", old: "pro", new: "max")], windows: weeks,
                                    period: .twelveMonths),
-                       ["Plan changed Pro → Max on Oct 1", "3 of the 12 finished weeks were on Pro", "1 week spanned the change"])
+                       ["Plan changed Pro → Max on Oct 18", "3 of the 12 finished weeks were on Pro", "1 week spanned the change"])
     }
 
     /// A switch after the last finished week: every week was on the plan left.

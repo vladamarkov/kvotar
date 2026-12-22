@@ -15,6 +15,7 @@ extension HistoryDisplay {
     static let limitsCautionLine = "Based on recorded readings. Some limits may have been reached between readings."
     static let noneRecorded = "None recorded"
     static let noAccessRecords = "No access records for these dates"
+    static let accessUnreadLine = "Access records couldn’t be read just now"
 
     // MARK: - One limit's windows
 
@@ -51,7 +52,7 @@ extension HistoryDisplay {
     // MARK: - Rows
 
     static func limitRows(_ tools: [ToolSummary], dates: PageDates) -> [HistoryPage.Row] {
-        // A tool with nothing to show says so once, in the first row, and is empty below it.
+        // A tool with no limit to show is empty in the limits' rows, and says so once below.
         func row(_ label: String, keep: Bool, _ cell: (ToolSummary) -> Cell) -> HistoryPage.Row? {
             guard keep else { return nil }
             return HistoryPage.Row(label: label, cells: tools.map { $0.showsLimits ? cell($0) : .empty })
@@ -72,20 +73,29 @@ extension HistoryDisplay {
         rows.append(row(pageFiveHourLimitLabel, keep: tools.contains { $0.fiveHour != nil || $0.readingsUnread }) {
             fiveHourCell($0, dates: dates)
         })
-        // Only where a tool was unavailable, or the record of it could not be read.
-        rows.append(row(pageUnavailableLabel, keep: tools.contains { $0.closings > 0 || $0.stopsUnread }) {
-            unavailableCell($0, dates: dates)
-        })
+        // Only where a tool was unavailable. Every column shown says what its own record allows, a
+        // column of work alone too: access is a fact of the tool, not of its limit windows.
+        if tools.contains(where: { $0.closings > 0 }) {
+            rows.append(HistoryPage.Row(label: pageUnavailableLabel, cells: tools.map { unavailableCell($0, dates: dates) }))
+        }
         rows.append(row(pageChangesLabel, keep: tools.contains { $0.changesUnread || !$0.shownChanges.isEmpty }) {
             changesCell($0, dates: dates)
         })
         var out = rows.compactMap { $0 }
-        // The tool with nothing to show: its one line, in the first row.
-        if !out.isEmpty {
-            let first = out[0]
-            out[0] = HistoryPage.Row(label: first.label, cells: tools.indices.map { i in
-                tools[i].showsLimits ? first.cells[i] : Cell([Line(noLimitWindowsToShow, .value)])
-            })
+        guard !out.isEmpty else { return out }
+        // The tool with nothing to show: its one line, in the first row where its cell is free.
+        // Another tool's model row is never free: its blank says the model is not this tool's.
+        let reserved = Set(modelRows(tools).map(\.label))
+        for i in tools.indices where !tools[i].showsLimits {
+            let line = Cell([Line(noLimitWindowsToShow, .value)])
+            if let r = out.firstIndex(where: { !reserved.contains($0.label) && $0.cells[i].lines.isEmpty }) {
+                var cells = out[r].cells
+                cells[i] = line
+                out[r] = HistoryPage.Row(label: out[r].label, cells: cells, across: out[r].across)
+            } else {
+                // No free cell: a row of its own, first, with no label of its own.
+                out.insert(HistoryPage.Row(label: "", cells: tools.indices.map { $0 == i ? line : .empty }), at: 0)
+            }
         }
         return out
     }
@@ -269,8 +279,14 @@ extension HistoryDisplay {
     /// `Weekly readings since Sep 13`, `Access records since Dec 16`; each on its own, both on the
     /// same date too. A failed source gives no date. A date in another year than the period's last
     /// day carries its year.
-    static func coverageLines(_ s: ToolSummary, dates: PageDates) -> [String] {
-        guard s.showsLimits, let coverage = s.limits?.coverage else { return [] }
+    static func coverageLines(_ s: ToolSummary, dates: PageDates, unavailableRow: Bool) -> [String] {
+        // The access record's failure shows in the Unavailable row when there is one; else here.
+        if s.stopsUnread, !unavailableRow { return coverageDates(s, dates: dates) + [accessUnreadLine] }
+        return coverageDates(s, dates: dates)
+    }
+
+    static func coverageDates(_ s: ToolSummary, dates: PageDates) -> [String] {
+        guard let coverage = s.limits?.coverage else { return [] }
         var lines: [String] = []
         if !s.weeksUnread, let from = coverage.readingsFrom, from > s.start {
             lines.append("Weekly readings since \(dates.monthDayInPeriodYear(from))")
@@ -318,6 +334,8 @@ extension HistoryDisplay {
         let total: Int
         let onPlan: [String: Int]
         let spanned: Int
+        /// Every week that spanned a change holds the one change the cell names.
+        let spannedTheNamedChange: Bool
         let unknown: Int
         let left: [String]
     }
@@ -329,9 +347,13 @@ extension HistoryDisplay {
         guard !weeks.isEmpty else { return nil }
         var onPlan: [String: Int] = [:]
         var spanned = 0, unknown = 0
+        // A week's flag covers the whole week, which can start before the period and so before
+        // the first change listed: only a week holding the one named change spanned `the change`.
+        var named = planChanges.count == 1
         for week in weeks {
             if week.planChangedInside == true {
                 spanned += 1
+                if let only = planChanges.first, !(week.start <= only.at && only.at < week.actualEnd) { named = false }
             } else if week.planChangedInside == false, let plan = week.planAtStart, week.planAtEnd == plan {
                 onPlan[plan, default: 0] += 1
             } else {
@@ -342,7 +364,8 @@ extension HistoryDisplay {
         for change in planChanges {
             if let old = change.oldValue, !left.contains(old), onPlan[old, default: 0] > 0 { left.append(old) }
         }
-        return PlanBuckets(total: weeks.count, onPlan: onPlan, spanned: spanned, unknown: unknown, left: left)
+        return PlanBuckets(total: weeks.count, onPlan: onPlan, spanned: spanned, spannedTheNamedChange: named,
+                           unknown: unknown, left: left)
     }
 
     /// The plan counts under the plan summary, over the period's finished weeks: `3 of the 12
@@ -360,7 +383,7 @@ extension HistoryDisplay {
                               + names.name(plan), .small))
         }
         if b.spanned > 0 {
-            let change = several ? "a plan change" : "the change"
+            let change = several || !b.spannedTheNamedChange ? "a plan change" : "the change"
             lines.append(Line(b.spanned == 1 ? "1 week spanned \(change)" : "\(b.spanned) weeks spanned \(change)",
                               .small))
         }

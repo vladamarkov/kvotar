@@ -194,14 +194,6 @@ final class HistoryPageLimitsTests: HistoryPageTestCase {
                        ["Kvotar couldn’t read its records just now"])
     }
 
-    /// A stop record that could not be read keeps the row, so the failure is not hidden.
-    func testAnUnreadStopRecordKeepsTheRow() {
-        let p = page([limits(.claude, closed: nil, windows: weeks([40]), unread: [.stops]),
-                      limits(.codex, closed: closed(0), windows: weeks([40]))], [])
-        XCTAssertEqual(cell(p, "Unavailable"), ["Kvotar couldn’t read its records just now"])
-        XCTAssertEqual(cell(p, "Unavailable", .codex), ["None recorded"])
-    }
-
     // MARK: Order, caution, nothing to show
 
     func testTheOrderOfTheRows() {

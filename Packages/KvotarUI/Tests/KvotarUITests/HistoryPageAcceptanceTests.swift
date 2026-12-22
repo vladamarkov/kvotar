@@ -199,7 +199,10 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
                 HistoryPage.Cell($0.lines + [.init("Weekly allowance 500 credits", .detail)])
             })
         }
+        // A Limits line that reads exactly like a Work figure is still checked: exemption by place.
+        let figure = p.work.first { $0.label == "Tokens" }?.cells.first?.lines.first?.text ?? "?"
         let bad = [
+            variant(limits: p.limits + [HistoryPage.Row(label: "Weekly limit", cells: [.init([.init(figure, .value)])])]),
             variant(work: underTokens),
             variant(supporting: "Weekly allowance 500 usage credits"),
             variant(supporting: "Weekly allowance 500 credits"),

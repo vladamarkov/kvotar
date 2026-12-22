@@ -237,7 +237,7 @@ struct HistoryPageBody: View {
     /// `12 months`' Active days: one block per tool across the tool columns, then the key.
     private func across(_ row: HistoryPage.Row) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(row.across.enumerated()), id: \.offset) { i, block in
+            ForEach(Array(row.across.enumerated()), id: \.offset) { _, block in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(block.name)
@@ -251,7 +251,7 @@ struct HistoryPageBody: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(page.spokenCell(row, column: i))
+                    .accessibilityLabel(page.spokenBlock(row, block))
                     if let grid = block.grid, squaresFit {
                         HistoryYearGridView(grid: grid, colour: T.tool(block.tool))
                             .accessibilityHidden(true)

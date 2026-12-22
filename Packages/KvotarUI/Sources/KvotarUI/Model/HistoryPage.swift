@@ -228,6 +228,11 @@ public struct HistoryPage: Sendable, Equatable {
     public let emptyLine: String?
 
     /// One tool's cell of `row` as read aloud: the row, the tool, then the cell's lines.
+    /// What one `12 months` block reads aloud: its own tool's cell, wherever the block stands.
+    public func spokenBlock(_ row: Row, _ block: Across) -> String {
+        spokenCell(row, column: tools.firstIndex(of: block.tool) ?? 0)
+    }
+
     public func spokenCell(_ row: Row, column: Int) -> String {
         let tool = toolNames.indices.contains(column) ? [toolNames[column]] : []
         let lines = row.cells.indices.contains(column) ? row.cells[column].texts : []

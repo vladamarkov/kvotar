@@ -38,36 +38,45 @@ class HistoryPageTestCase: XCTestCase {
         return problems
     }
 
-    /// Every string of the page but the Work table's own figures, chosen by role and place: a
-    /// `figure` line (tokens, est. token value), the value of a `ranked` line, and what a square
-    /// says on hover. Everything else, the Work table's labels, names and detail lines included,
-    /// is checked.
+    /// Every string of the page but the Work table's own figures, chosen by where each stands, never
+    /// by its text: a `figure` line of a Work cell or block (tokens, est. token value), the value of
+    /// a `ranked` line there, and what a square says on hover. Everything else is checked: every
+    /// string outside the Work table, even one that reads like a Work figure, and in the Work table
+    /// its labels, names, detail lines, and what a cell reads aloud without its figures.
     static func sizeChecked(_ page: Page) -> [String] {
-        let tips = Set(page.squareTips)
-        var out: [String] = []
-        for text in page.allStrings where !tips.contains(text) { out.append(text) }
-        var figures: Set<String> = []
-        for row in page.work {
-            for line in row.cells.flatMap(\.lines) + row.across.flatMap(\.lines) {
-                switch line.role {
-                case .figure: figures.insert(line.text)
-                case .ranked(let name, let value):
-                    figures.insert(line.text)
-                    figures.insert(value)
-                    _ = name
-                default: continue
-                }
+        var out = [page.title, page.limitsHeading, page.workHeading, page.loadingText, page.noReportText,
+                   page.eyebrow, page.headline, page.planCheckLink]
+        out += page.periodLabels + page.toolNames + page.footerNotes
+        out += page.coverage.values.flatMap { $0 } + page.workScope.values
+        out += [page.supporting, page.partialMark, page.emptyLine, page.limitsEmptyLine, page.limitsCaution,
+                page.squaresNote, page.squaresKey?.less, page.squaresKey?.more].compactMap { $0 }
+        for row in page.limits {
+            out.append(row.label)
+            out += row.cells.flatMap { $0.lines.flatMap(\.strings) }
+            out += row.cells.indices.map { page.spokenCell(row, column: $0) }
+        }
+        /// A Work line's words, without its figure.
+        func words(_ line: HistoryPage.Line) -> String? {
+            switch line.role {
+            case .figure: return nil
+            case .ranked(let name, _): return name
+            default: return line.text
             }
         }
-        // A spoken cell of the Work table reads its figures too: checked without them.
-        let spoken = Set(page.work.flatMap { row in row.cells.indices.map { page.spokenCell(row, column: $0) } })
-        return out.filter { !figures.contains($0) && !spoken.contains($0) }
-            + page.work.flatMap { row in row.cells.flatMap { cell in
-                cell.lines.compactMap { line -> String? in
-                    if case .ranked(let name, _) = line.role { return name }
-                    return nil
-                }
-            } }
+        for row in page.work {
+            out.append(row.label)
+            for (i, cell) in row.cells.enumerated() {
+                out += cell.lines.compactMap(words)
+                let tool = page.toolNames.indices.contains(i) ? [page.toolNames[i]] : []
+                out.append(([row.label] + tool + cell.lines.compactMap(words)).joined(separator: ", "))
+            }
+            for block in row.across {
+                out.append(block.name)
+                out += block.lines.compactMap(words)
+                out += (block.grid?.months ?? []).map(\.text) + (block.grid?.weekdays ?? []).map(\.text)
+            }
+        }
+        return out
     }
 
     /// The words this page never says: `lost`, `locked out`, `favourite`, a polling word, and the

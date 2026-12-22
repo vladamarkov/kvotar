@@ -23,18 +23,22 @@ extension HistoryDisplay {
         })
         var rows = [tokens]
         if priced {
+            // Per cell too: a tool whose work no rate priced shows no value, never `$0.00`.
             rows.append(row(pageValueLabel) { work, _ in
-                Cell([Line(recapDollars(work.value), .figure), Line(valueSmallLine, .small)])
+                guard work.value > 0 else { return .empty }
+                return Cell([Line(recapDollars(work.value), .figure), Line(valueSmallLine, .small)])
             })
         }
         let days = row(pageActiveDaysLabel) { work, s in activeDaysCell(work, s, period: period, dates: dates) }
         if period == .twelveMonths {
-            rows.append(HistoryPage.Row(label: days.label, cells: days.cells, across: tools.indices.map { i in
+            // A block only for a tool with work: one with none is no block, not a name alone.
+            let blocks = tools.indices.compactMap { i -> HistoryPage.Across? in
                 let s = tools[i]
-                return HistoryPage.Across(tool: s.tool, name: s.name,
-                                          lines: days.cells[i].lines,
-                                          grid: s.work.flatMap { yearGrid($0, s, dates: dates) })
-            }))
+                guard let work = s.work else { return nil }
+                return HistoryPage.Across(tool: s.tool, name: s.name, lines: days.cells[i].lines,
+                                          grid: yearGrid(work, s, dates: dates))
+            }
+            rows.append(HistoryPage.Row(label: days.label, cells: days.cells, across: blocks))
         } else {
             rows.append(days)
         }
@@ -55,7 +59,7 @@ extension HistoryDisplay {
         // A row with nothing in any column (no tool's work was read, or none has work) is a label
         // alone: it leaves the table. Tokens stays, to say why.
         return rows.enumerated().filter { i, row in
-            i == 0 || !row.across.isEmpty || row.cells.contains { !$0.lines.isEmpty || !$0.squares.isEmpty }
+            i == 0 || row.cells.contains { !$0.lines.isEmpty || !$0.squares.isEmpty }
         }.map(\.element)
     }
 
@@ -146,7 +150,8 @@ extension HistoryDisplay {
         return out
     }
 
-    /// 1 to 4: a quarter of the busiest day's tokens or less is 1, the busiest day 4.
+    /// 1 to 4: under a quarter of the busiest day's tokens is 1, a quarter up to a half 2, a half
+    /// up to three quarters 3, and from three quarters to the busiest day 4.
     static func level(_ tokens: Int, of busiest: Int) -> Int {
         guard busiest > 0 else { return 1 }
         return min(4, Int(4 * Double(tokens) / Double(busiest)) + 1)
