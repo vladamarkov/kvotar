@@ -771,6 +771,12 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(noRuns.weekly?.reached.count, 1)
         XCTAssertEqual(noRuns.unread, [.stops])
 
+        let noFirstRun = try await failing(.firstRun)
+        XCTAssertNil(noFirstRun.closed, "the stops cannot be dated")
+        XCTAssertNil(noFirstRun.coverage.stopsFrom)
+        XCTAssertEqual(noFirstRun.unread, [.stops])
+        XCTAssertEqual(noFirstRun.weekly?.reached.count, 1, "the readings are still read")
+
         let noEnds = try await failing(.windowSources)
         XCTAssertNil(noEnds.weekly, "an early end may be missing")
         XCTAssertEqual(noEnds.models, [], "a model's week ends with the account's")

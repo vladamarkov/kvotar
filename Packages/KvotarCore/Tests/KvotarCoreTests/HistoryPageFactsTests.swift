@@ -25,6 +25,7 @@ final class HistoryPageFactsTests: XCTestCase {
 
     override func tearDown() {
         SQLiteStore.historyWorkHookForTesting = nil
+        SQLiteStore.historyEvidenceFaultForTesting = nil
         store = nil
         for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
     }
@@ -224,6 +225,24 @@ final class HistoryPageFactsTests: XCTestCase {
         XCTAssertEqual(attempts.count, 1)
         XCTAssertEqual(found?.work[.claude]?.isUnread, true, "the unread wording stays")
         XCTAssertEqual(peak(found), 74, "the limits are still A's")
+    }
+
+    /// The limits read's first-run lookup fails after the owner was resolved: the page is
+    /// published on the first attempt, the stops said to be unread and the rest read; never
+    /// thrown away until nothing is shown.
+    func testAFailedFirstRunLookupIsPublishedWithStopsUnread() async throws {
+        try await twoAccounts()
+        var reader = try await reader()
+        let attempts = PageReadCounter()
+        reader.betweenPageReadsForTesting = { attempts.add() }
+        SQLiteStore.historyEvidenceFaultForTesting = { part in if part == .firstRun { throw Refused() } }
+        let found = await page(reader)
+        XCTAssertEqual(attempts.count, 1, "published on the first attempt")
+        XCTAssertEqual(found?.limits[.claude]?.unread, [.stops])
+        XCTAssertNil(found?.limits[.claude]?.closed, "not a watched range with no stop")
+        XCTAssertEqual(peak(found), 74, "the readings are still A's")
+        XCTAssertEqual(found?.work[.claude]?.isUnread, false)
+        XCTAssertEqual(tokens(found), 100)
     }
 
     /// A read nobody waits for is not repeated: cancelled during an attempt that must be read

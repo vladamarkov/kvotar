@@ -69,7 +69,7 @@ extension SQLiteStore {
     }
 
     /// Tests only: called before each part is read; a throw fails that part alone.
-    enum HistoryEvidencePart: Sendable { case runs, readings, windowSources, changes }
+    enum HistoryEvidencePart: Sendable { case firstRun, runs, readings, windowSources, changes }
     nonisolated(unsafe) static var historyEvidenceFaultForTesting: ((HistoryEvidencePart) throws -> Void)?
 
     /// The evidence of the account History shows for `tool`, before `clock`.
@@ -105,10 +105,14 @@ extension SQLiteStore {
                 }
                 var evidence = HistoryEvidence()
                 evidence.owner = owner
-                evidence.firstRunAt = try owner.live.flatMap {
-                    try Self.firstRunAt(db, tool: tool, account: $0.rawValue)
-                }.flatMap { $0 < clock ? $0 : nil }
-                evidence.runs = part(.runs) {
+                // Where the stop record starts. A failure keeps the owner and leaves the stops
+                // unread: without a start, no stop can be dated. A start that was read stays when
+                // only the later runs fail.
+                let firstRun: Int?? = part(.firstRun) {
+                    try owner.live.flatMap { try Self.firstRunAt(db, tool: tool, account: $0.rawValue) }
+                }
+                evidence.firstRunAt = firstRun.flatMap { $0 }.flatMap { $0 < clock ? $0 : nil }
+                evidence.runs = firstRun == nil ? nil : part(.runs) {
                     try owner.live.map {
                         try Self.stopRecordRuns(db, tool: tool, account: $0.rawValue, start: since)
                     } ?? []
