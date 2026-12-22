@@ -5,7 +5,7 @@
 # although no test ran (about one run in seven in December 2026). This workflow reruns such a run,
 # and only such a run:
 #
-# - it is a run of .github/workflows/checks.yml, for a pull request or a push;
+# - it is a run of .github/workflows/checks.yml, for a pull request or a push to main here;
 # - every job of the attempt was cancelled with no machine and no step, and carries GitHub's own
 #   note that no machine took it. A run cancelled because a newer push replaced it has no such
 #   note and is left alone;
@@ -60,12 +60,20 @@ jobs:
           run_now() {
             gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '[.status, (.run_attempt | tostring),
               (.conclusion // "none"), .path, .event, (.run_number | tostring),
+              (.head_branch // "" | if . == "" then "?" else . end),
+              (.head_repository.full_name // "" | if . == "" then "?" else . end),
               ([.head_branch, .event, .head_repository.full_name] | @json)] | join(" ")'
           }
-          read -r status attempt conclusion path event number key < <(run_now)
+          read -r status attempt conclusion path event number branch source key < <(run_now)
 
           [ "$path" = "$CHECKS_PATH" ] || skip "not a run of $CHECKS_PATH"
-          case "$event" in pull_request|push) ;; *) skip "event is $event" ;; esac
+          # A run whose branch or source repository is unknown cannot be told from a newer one.
+          [ "$branch" != "?" ] && [ "$source" != "?" ] || skip "its branch or source repository is unknown"
+          case "$event" in
+            pull_request) ;;
+            push) [ "$branch" = main ] && [ "$source" = "$REPO" ] || skip "a push to $branch of $source" ;;
+            *) skip "event is $event" ;;
+          esac
           [ "$status" = completed ] && [ "$attempt" = "$ATTEMPT" ] && [ "$conclusion" = failure ] \
             || skip "the run has moved on (now $status, attempt $attempt, $conclusion)"
           [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ] || skip "attempt $ATTEMPT of $MAX_ATTEMPTS"
