@@ -58,12 +58,78 @@ public enum DisplayFormatter {
 
     // MARK: Menu bar (Baseline §14, §14.1 v5.4; UI Spec §1.0–§1.5)
 
-    /// Pre-first-poll loading slot for a tool: `CL …` / `CX …`, grey dot (Baseline §13.3).
+    /// Pre-first-poll loading slot for a tool: `CL …` / `CX …`, grey ring (Baseline §13.3).
     /// The gauge styles draw it as a dashed outline with `…`.
     public static func loadingMenuBar(_ tool: Tool) -> ToolMenuBarDisplay {
-        ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: .grey, percentText: "…", timeSlot: nil)
-            .with(gauge: MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading,
-                                      word: "…"))
+        let display = placeholderMenuBar(tool: tool, kind: .loading, stateDot: .grey)
+        return display.with(gauge: placeholderGauge(display))
+    }
+
+    /// The idle popover card's mark: the menu bar's no-reading mark, so the two still mirror.
+    static let idleCardMark = MenuBarReadingKind.noReading.mark ?? "––"
+
+    // MARK: First-run window (UI Spec Part 3 §3a)
+
+    /// What screen 2 writes under a tool's name, beside the tool's actual menu-bar row.
+    enum OnboardingDetail: Equatable {
+        /// The row is loading: `Reading your quota…`.
+        case reading
+        /// A live percentage after a successful poll: `86% left · resets in 2h 17m`.
+        case line(String)
+        /// A placeholder (`—`, `––`), a charging row, a restored or cached reading, or a
+        /// historical Claude reading: nothing.
+        case none
+    }
+
+    static let onboardingReadingText = "Reading your quota…"
+
+    /// The detail line for screen 2. Only loading says it is reading — a failed first poll or a
+    /// poll with no percent does not keep saying so for ever — and only a live percentage after a
+    /// success says what is left; never `—— left`, `– left` or `€ left`. `isLive` is false for a
+    /// cached reading (a later poll failed, so the grey row is the last known value, not what is
+    /// left now) and for a historical Claude reading: the pill still draws the row, the line says
+    /// nothing.
+    static func onboardingDetail(menu: ToolMenuBarDisplay?, hasSucceeded: Bool, isLive: Bool,
+                                 reset: String?) -> OnboardingDetail {
+        guard let menu, menu.kind != .loading else { return .reading }
+        guard hasSucceeded, isLive, menu.kind == .value, menu.percentTone != .money
+        else { return .none }
+        return .line("\(menu.percentText) left" + (reset.map { " · " + $0 } ?? ""))
+    }
+
+    /// Screen 3's card about the colours. The healthy row is plain ink in the menu bar.
+    static let onboardingPaceCardText =
+        "Plain: on pace to reset. Amber: at this pace, not. Red: nearly out, or out."
+
+    /// A placeholder row — `CL —`, `CL ––`, `CL …` — with no time slot, ever.
+    ///
+    /// The dot: no window is a fact and draws solid in the menu bar's ink (`.neutral`); no
+    /// reading and loading draw the hollow grey ring (`.grey`). Never the healthy dot. A state
+    /// that carries amber or red (Codex on several surfaces, a spend control, a limit nearly
+    /// spent) keeps that dot over the placeholder.
+    static func placeholderMenuBar(tool: Tool, kind: MenuBarReadingKind,
+                                   stateDot: StatusDot) -> ToolMenuBarDisplay {
+        let dot: StatusDot
+        switch stateDot {
+        case .amber, .red: dot = stateDot
+        case .green, .neutral, .grey: dot = kind == .noWindow ? .neutral : .grey
+        }
+        return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot,
+                                  percentText: kind.mark ?? "––", timeSlot: nil, kind: kind)
+    }
+
+    /// The gauge for a placeholder row: its own frame and mark, no fill, no tick. A warning on
+    /// the row draws both in the tier colour (`MenuBarGauge.outlineInk`), never a calm frame.
+    static func placeholderGauge(_ d: ToolMenuBarDisplay) -> MenuBarGauge {
+        let tone: MenuBarGauge.Tone
+        switch d.dot {
+        case .amber: tone = .ahead
+        case .red:   tone = .critical
+        case .green, .neutral, .grey: tone = d.kind == .noWindow ? .calm : .stale
+        }
+        return MenuBarGauge(left: nil, timeLeft: nil, tone: tone,
+                            frame: d.kind == .noWindow ? .noWindow : .noReading,
+                            word: d.kind.mark ?? "––")
     }
 
     /// The one-tool menu-bar slot for a classified state. *(D-113 — STEP_172: the `localActive`
@@ -71,9 +137,9 @@ public enum DisplayFormatter {
     /// it reads the popover's own exhaustion decision — see `menuBarSlot`.)* Carries the same
     /// reading as numbers for the gauge styles (`menuBarGauge`).
     ///
-    /// `windowWithdrawn`: `snapshot` is a not-started window whose claim newer local activity has
-    /// withdrawn (`notStartedWithdrawn`, `QuotaSnapshot.withdrawingPrimaryWindow`). Text reads `——`
-    /// either way; the gauge draws it as unknown rather than as a window known to be missing.
+    /// `windowWithdrawn`: `snapshot` is a not-started window whose claim has been withdrawn
+    /// (`notStartedWithdrawn`, `QuotaSnapshot.withdrawingPrimaryWindow`). The row reads no
+    /// reading, `––` and the grey ring, never a window known to be missing and never `100%`.
     public static func toolMenuBar(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                    forecast: Forecast?,
                                    glyph: MoneyGlyph = .none,
@@ -83,10 +149,10 @@ public enum DisplayFormatter {
         let decision = decision ?? displayDecision(state: state, snapshot: snapshot,
                                                    forecast: forecast, now: now)
         let display = quotaMenuBar(tool: tool, state: state, snapshot: snapshot,
-                                   forecast: forecast, glyph: glyph, decision: decision, now: now)
+                                   forecast: forecast, glyph: glyph, decision: decision,
+                                   windowWithdrawn: windowWithdrawn, now: now)
         let gauge = menuBarGauge(display: display, snapshot: snapshot, decision: decision,
-                                 blocked: state.isHardBlock, stale: false,
-                                 windowUnknown: windowWithdrawn, now: now)
+                                 blocked: state.isHardBlock, stale: false, now: now)
         var charged = chargingMenuBar(display.with(gauge: gauge), tool: tool, snapshot: snapshot,
                                       now: now)
         guard charged.chargingUnderlay != nil else { return charged }
@@ -118,7 +184,7 @@ public enum DisplayFormatter {
                                           longLimits: display.longLimits,
                                           timeSlotTone: display.timeSlotTone,
                                           timeSlotReserve: display.timeSlotReserve,
-                                          percentTone: .money)
+                                          percentTone: .money, kind: display.kind)
         replaced.chargingUnderlay = .init(percentText: display.percentText,
                                           glyph: display.glyph,
                                           percentTone: display.percentTone)
@@ -129,6 +195,7 @@ public enum DisplayFormatter {
     private static func quotaMenuBar(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                      forecast: Forecast?, glyph: MoneyGlyph,
                                      decision: DisplayDecision?,
+                                     windowWithdrawn: Bool,
                                      now: Date) -> ToolMenuBarDisplay {
         // The reading's one decision — handed in by the view model, which gives the popover the
         // same value; derived here from the same inputs where no caller has one.
@@ -142,8 +209,7 @@ public enum DisplayFormatter {
         case .idle, .firstRun:
             // `.firstRun` never reaches here — an undetected tool's menu slot is set nil directly
             // (AppViewModel.applyUndetected); grouped with idle only to keep the switch exhaustive.
-            return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot,
-                                      percentText: "––", timeSlot: "est")
+            return placeholderMenuBar(tool: tool, kind: .noReading, stateDot: dot)
         case .content:
             // REV-38 / D-34 monthly menu-bar grammar: a monthly limit with no populated 5-hour
             // window carries the monthly used % with day-granularity slots (E8) — `——` would
@@ -165,7 +231,7 @@ public enum DisplayFormatter {
             // **A weekly that owns the warning holds the bar whatever the five-hour window is
             // doing** (owner ruling 2026-12-08) — a weekly block, or a red weekly. Claude's
             // ordinary overnight reading is a null five-hour window under a live weekly, so
-            // testing for a missing five-hour percent first drew `—— est`, or the monthly
+            // testing for a missing five-hour percent first drew a placeholder, or the monthly
             // layout's balance, over a weekly that is stopping the account. Only the weekly is
             // taken first: a monthly block or a red monthly keeps the monthly layout's string.
             if let block = weeklyOwnerShape(tool: tool, state: state, snapshot: snapshot,
@@ -190,14 +256,19 @@ public enum DisplayFormatter {
                                           glyph: glyph, moneySymbol: moneySymbol)
             }
             // The same test `headerVerdict` forks on: the null state, or a snapshot rendered
-            // without a percent — the D-26 withdrawal of a not-started window arrives here as
-            // the latter (REV-80 / D-101), so the bar reads `——` while the card reads `—`.
+            // without a percent. The provider saying no window is open is a fact: `CL —`. The
+            // D-26 withdrawal of a not-started window arrives here as the latter (REV-80 /
+            // D-101) and is no reading, `CL ––`: the claim was disproved, nothing replaced it.
             let util = snapshot?.primaryUsedPct
             if state == .nullWindow || (snapshot != nil && util == nil) {
-                return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot,
-                                          percentText: "——", timeSlot: "est")
+                return placeholderMenuBar(tool: tool,
+                                          kind: windowWithdrawn ? .noReading : .noWindow,
+                                          stateDot: dot)
             }
-            let percentText = util.map(Fmt.percentLeft) ?? "––"
+            guard let util else {
+                return placeholderMenuBar(tool: tool, kind: .noReading, stateDot: dot)
+            }
+            let percentText = Fmt.percentLeft(util)
             // Low-allowance shape (D-60 — STEP_88): the dot comes from the used percentage, the
             // same display-only repaint the monthly branch above performs. `stale: false` — this
             // whole branch is the live path; `staleMenuBar` owns the cached render and its greys.
@@ -236,20 +307,45 @@ public enum DisplayFormatter {
     }
 
     /// Menu-bar slot while rendering *cached* data (STEP_32 stale-keep, §9.3): last-known
-    /// percent, grey dot (stale/calm), no time slot — a cached countdown would lie — and the
-    /// empty gauge track (REV-9). An expired primary window degrades to the null `——` form.
+    /// percent, grey ring (stale/calm), no time slot — a cached countdown would lie — and the
+    /// empty gauge track (REV-9). An expired primary window with nothing else usable is no
+    /// reading, `––`: a cached reading cannot say a window is missing now.
     /// Exception (REV-33, §1.2 v5.0 note): a stale/restored **hard block** keeps its red dot,
     /// percent, and critical tier — quota cannot be un-spent, so only the time slot degrades;
     /// every other stale state greys out exactly as before.
+    ///
+    /// **A block expires with its window.** Once a window of the cached reading has passed its
+    /// reset, the row is classified again from the windows still in force, by Core's own stale
+    /// classification (`stateInForce`) — never from the retained state, which can name a block
+    /// whose window is gone. A surviving monthly balance under an expired spent primary is grey
+    /// with its percent and `↻Nd`; a weekly block that outlives the primary stays red; nothing
+    /// usable left is `––`.
     public static func staleMenuBar(tool: Tool, state: AppState = .idleFallback,
                                     snapshot: QuotaSnapshot?,
                                     now: Date = Date()) -> ToolMenuBarDisplay {
+        let state = stateInForce(tool: tool, state: state, snapshot: snapshot, now: now)
         let display = staleMenuBarText(tool: tool, state: state, snapshot: snapshot, now: now)
         let degraded = degradeExpiredWindows(snapshot, now: now)
         let decision = displayDecision(state: state, snapshot: degraded, forecast: nil, now: now)
         return display.with(gauge: menuBarGauge(display: display, snapshot: degraded,
                                                 decision: decision, blocked: state.isHardBlock,
                                                 stale: true, now: now))
+    }
+
+    /// The state of a cached reading as the windows still in force classify it: the retained
+    /// state while every window is in force, otherwise Core's stale classification of the
+    /// degraded snapshot (`StateEngine.classify(isStale: true)`), which keeps only a block whose
+    /// own reset is still ahead.
+    static func stateInForce(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
+                             now: Date) -> AppState {
+        guard let snapshot, snapshot.degradingExpiredWindows(now: now) != snapshot else {
+            return state
+        }
+        let none = Forecast(tool: tool, tier: .unknown, runwayMinutes: nil, burnRatePerMin: nil,
+                            isEstimate: true, pollCount: 0)
+        return StateEngine.classify(StateInputs(tool: tool, snapshot: snapshot, health: .healthy,
+                                                forecast: none, trigger: .poll, now: now),
+                                    isStale: true)
     }
 
     private static func staleMenuBarText(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
@@ -304,9 +400,12 @@ public enum DisplayFormatter {
             return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: dot(for: state),
                                       percentText: percent, timeSlot: nil)
         }
+        guard let percent else {
+            return placeholderMenuBar(tool: tool, kind: .noReading,
+                                      stateDot: state.isHardBlock ? dot(for: state) : .grey)
+        }
         return ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: .grey,
-                                  percentText: percent ?? "——",
-                                  timeSlot: percent == nil ? "est" : nil)
+                                  percentText: percent, timeSlot: nil)
     }
 
     /// The §1.0 display-mode matrix — everything the status item renders, as one value.
@@ -332,7 +431,7 @@ public enum DisplayFormatter {
                                                  slot: d.timeSlot, slotTone: d.timeSlotTone,
                                                  slotReserve: d.timeSlotReserve,
                                                  percentTone: d.percentTone),
-                                   gauge: d.gauge)
+                                   gauge: d.gauge, kind: d.kind)
         }
 
         func singleToolLine(_ display: ToolMenuBarDisplay?) -> [MenuBarRender.TextLine] {
@@ -501,7 +600,7 @@ public enum DisplayFormatter {
     /// block, or a red weekly that leads the ranking — the one the live and stale menu-bar paths
     /// take before they look at the five-hour window or the monthly layout at all. Claude's
     /// ordinary reading after five idle hours has no five-hour window, and a weekly that is
-    /// stopping the account, or about to, must not read `—— est` or a monthly balance then.
+    /// stopping the account, or about to, must not read a placeholder or a monthly balance then.
     static func weeklyOwnerShape(tool: Tool, state: AppState, snapshot: QuotaSnapshot?,
                                  decision: DisplayDecision,
                                  now: Date) -> (percentText: String, timeSlot: String?)? {
@@ -3423,29 +3522,16 @@ extension DisplayFormatter {
     ///   secondary weekly that owns the gauge says `wk` — with its reset once it is red or spent —
     ///   and a monthly `mo`, before its runway or reset once it has one to say. Calm rows carry none.
     /// - **Frames:** a confirmed block draws a faint empty track with a red outline; a known
-    ///   missing window a blue outline with `——`; no reading, loading or an unknown window (a
-    ///   not-started claim withdrawn, `windowUnknown`) a dashed grey outline.
+    ///   missing window a solid outline in ink with `—`; no reading (`––`) or loading (`…`) a
+    ///   dashed grey outline. Which one is the row's `kind`, never its string. A warning on a
+    ///   row with no number draws its placeholder frame and mark in the tier colour.
     /// - **Stale:** grey, at the level the stale text shows, with no time mark, because a cached
     ///   countdown would lie. A monthly keeps its calendar reset as a grey word; a confirmed
     ///   block stays red.
     static func menuBarGauge(display d: ToolMenuBarDisplay, snapshot: QuotaSnapshot?,
                              decision: DisplayDecision?, blocked: Bool, stale: Bool,
-                             windowUnknown: Bool = false, now: Date) -> MenuBarGauge {
-        switch d.percentText {
-        case "…":
-            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "…")
-        case "––":
-            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "––")
-        case "——":
-            // Live, the missing window is a known fact. Stale, it is a session that has ended;
-            // withdrawn, a not-started claim that newer local activity has disproved. Neither is
-            // known to be missing, so both draw as no reading, never the blue outline.
-            return stale || windowUnknown
-                ? MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "––")
-                : MenuBarGauge(left: nil, timeLeft: nil, tone: .calm, frame: .noWindow, word: "——")
-        default:
-            break
-        }
+                             now: Date) -> MenuBarGauge {
+        guard d.kind == .value else { return placeholderGauge(d) }
         let tone = gaugeTone(d.dot)
         let warns = tone == .ahead || tone == .critical
         let slot = d.timeSlot.map(gaugeWord)
@@ -3502,7 +3588,8 @@ extension DisplayFormatter {
 
         // The five-hour window, or a weekly-only plan's primary.
         guard let snapshot, let used = snapshot.primaryUsedPct else {
-            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading, word: "––")
+            return MenuBarGauge(left: nil, timeLeft: nil, tone: .stale, frame: .noReading,
+                                word: MenuBarReadingKind.noReading.mark)
         }
         var timeLeft: Double?
         if !stale, let reset = snapshot.primaryResetsAt {

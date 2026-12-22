@@ -13,7 +13,7 @@ while you work, and understand where your local tokens went.
 
 Works with **Claude Code, Codex, or both**.
 
-<img src="docs/images/menu-bar-warning.png" width="640" alt="A macOS menu bar with the Kvotar item beside the Wi-Fi, battery and clock: an amber dot, CL 32% with a reset in 1h05m, and a green CX 58%. Below it, Kvotar's Claude popover: 32% of the 5-hour quota left, the amber verdict 'Won't make it — slow down or you'll stop in ~38m', stops ~7:53 pm, resets 8:20 pm, runway ~38m, the quota burn of 0.84% per minute, and the weekly quota at 69% left.">
+<img src="docs/images/menu-bar-warning.png" width="640" alt="A macOS menu bar with the Kvotar item beside the Wi-Fi, battery and clock: an amber dot, CL 32% with a reset in 1h05m, and a plain CX 58%. Below it, Kvotar's Claude popover: 32% of the 5-hour quota left, the amber verdict 'Won't make it — slow down or you'll stop in ~38m', stops ~7:53 pm, resets 8:20 pm, runway ~38m, the quota burn of 0.84% per minute, and the weekly quota at 69% left.">
 
 ## Install
 
@@ -58,19 +58,19 @@ If you cannot find the menu-bar item, open Kvotar again from Applications to bri
 - **Get time to react.** Pace estimates and optional notifications help you notice when usage
   may exhaust a limit before reset, so you can decide whether to slow down or defer work.
 
-  <img src="docs/images/menu-bar-calm.png" width="640" alt="A macOS menu bar with the Kvotar item beside the Wi-Fi, battery and clock: green dots, CL 62% with a reset in 1h52m, CX 58% with a reset in 2h04m.">
+  <img src="docs/images/menu-bar-calm.png" width="640" alt="A macOS menu bar with the Kvotar item beside the Wi-Fi, battery and clock: plain dots, CL 62% with a reset in 1h52m, CX 58% with a reset in 2h04m.">
 
-  **Nothing to think about.** Both tools green, quota left and the reset clock in one glance, so you keep working without opening anything.
+  **Nothing to think about.** Both tools calm, quota left and the reset clock in one glance, so you keep working without opening anything.
 
   <img src="docs/images/menu-bar-weekly-reminder.png" width="640" alt="The same menu bar with the Kvotar item showing an amber dot and one line: CL, a warning sign, wk 30%.">
 
   **The week is the problem.** The 5-hour number can look fine while the weekly limit runs ahead of its week. A short reminder names it, so you can defer the heavy work before the week runs out.
 
-  <img src="docs/images/menu-bar-runway.png" width="640" alt="The same menu bar with a red dot: CL 4% and a runway of about 11 minutes; Codex still green at 58%.">
+  <img src="docs/images/menu-bar-runway.png" width="640" alt="The same menu bar with a red dot: CL 4% and a runway of about 11 minutes; Codex still fine at 58%.">
 
   **You will hit the wall before the reset.** At this pace Claude stops in about 11 minutes, so finish the thought rather than start the big refactor.
 
-  <img src="docs/images/menu-bar-blocked.png" width="640" alt="The same menu bar with a red dot: CL, a warning sign, wk 0% and a reset in 3 days; Codex still green at 58%.">
+  <img src="docs/images/menu-bar-blocked.png" width="640" alt="The same menu bar with a red dot: CL, a warning sign, wk 0% and a reset in 3 days; Codex still fine at 58%.">
 
   **Blocked, and when you are back.** The weekly is spent and work resumes in three days, while Codex still has room. No guessing, and no retyping a prompt into a tool that will refuse it.
 

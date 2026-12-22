@@ -1008,16 +1008,15 @@ extension ToolMenuBarDisplay {
     /// The weekly is what stopped you — held, never cycled (§2.5).
     static let claudeWeeklyBlocked = ToolMenuBarDisplay(
         prefix: "CL", dot: .red, percentText: "⚠wk 0%", timeSlot: "↻3d")
-    static let claudeIdle = ToolMenuBarDisplay(
-        prefix: "CL", dot: .grey, percentText: "––", timeSlot: "est")
-    static let claudeLoading = ToolMenuBarDisplay(
-        prefix: "CL", dot: .grey, percentText: "…", timeSlot: nil)
+    /// No reading — idle or fallback: `CL ––`, the hollow grey ring, no slot.
+    static let claudeIdle = DisplayFormatter.placeholderMenuBar(tool: .claude, kind: .noReading,
+                                                                stateDot: .grey)
+    static let claudeLoading = DisplayFormatter.loadingMenuBar(.claude)
     /// Stale-keep with a kept percent (§9.3 / STEP_32): grey dot, no time slot — a cached
     /// countdown would lie. The slotless single-tool form.
     static let claudeStaleKept = ToolMenuBarDisplay(
         prefix: "CL", dot: .grey, percentText: "57%", timeSlot: nil)
-    static let codexLoading = ToolMenuBarDisplay(
-        prefix: "CX", dot: .grey, percentText: "…", timeSlot: nil)
+    static let codexLoading = DisplayFormatter.loadingMenuBar(.codex)
     static let codexHealthy = ToolMenuBarDisplay(
         prefix: "CX", dot: .green, percentText: "58%", timeSlot: "↻2h04m")
     static let codexElevated = ToolMenuBarDisplay(
@@ -1025,9 +1024,9 @@ extension ToolMenuBarDisplay {
     /// Codex spend-control (§1.2, added 2026-07-04): standard grammar, red dot.
     static let codexSpendControl = ToolMenuBarDisplay(
         prefix: "CX", dot: .red, percentText: "16%", timeSlot: "↻2h10m")
-    /// Codex null-window: the `—— est` text form.
-    static let codexNullWindow = ToolMenuBarDisplay(
-        prefix: "CX", dot: .neutral, percentText: "——", timeSlot: "est")
+    /// Codex with no window open: `CX —`, a solid dot in the menu bar's ink, no slot.
+    static let codexNullWindow = DisplayFormatter.placeholderMenuBar(tool: .codex, kind: .noWindow,
+                                                                     stateDot: .neutral)
 }
 
 // Full renders per display mode — built through the real §1.0 matrix so fixtures cannot
@@ -1046,8 +1045,8 @@ extension MenuBarRender {
         mode: .bothStacked, claude: .claudeWeeklyBlocked, codex: .codexHealthy)
     static let stackedAtRisk = DisplayFormatter.menuBarRender(
         mode: .bothStacked, claude: .claudeAtRisk, codex: .codexHealthy)
-    /// Estimated / null-window pair — `–– est` and `—— est` (§1.0).
-    static let stackedEstNull = DisplayFormatter.menuBarRender(
+    /// The two placeholders together — `CL ––` (no reading) over `CX —` (no window open).
+    static let stackedPlaceholders = DisplayFormatter.menuBarRender(
         mode: .bothStacked, claude: .claudeIdle, codex: .codexNullWindow)
     /// D-32: one tool detected collapses stacked to the single-tool shape — one reduced-size
     /// row (D-107; the one-day D-106 stack is history).

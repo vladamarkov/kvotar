@@ -284,9 +284,7 @@ struct MenuBarLineView: View {
     var body: some View {
         HStack(spacing: 4) {
             if let dot = line.dot {
-                Circle()
-                    .fill(Theme.menuBarStatus(dot))
-                    .frame(width: dotDiameter, height: dotDiameter)
+                MenuBarDot(dot: dot, diameter: dotDiameter)
             }
             if !isReminding, let fields = line.fields {
                 columns(fields)
@@ -431,6 +429,26 @@ struct MenuBarLineView: View {
             dimmed = true
         } completion: {
             dimmed = false
+        }
+    }
+}
+
+/// A Text row's status dot. Grey — a cached or missing reading — is a 1 pt ring with an open
+/// centre, so it cannot be mistaken for a calm dot in the menu bar's ink; every other dot is
+/// filled.
+struct MenuBarDot: View {
+    let dot: StatusDot
+    let diameter: CGFloat
+
+    var body: some View {
+        if dot == .grey {
+            Circle()
+                .strokeBorder(Theme.menuBarStatus(.grey), lineWidth: 1)
+                .frame(width: diameter, height: diameter)
+        } else {
+            Circle()
+                .fill(Theme.menuBarStatus(dot))
+                .frame(width: diameter, height: diameter)
         }
     }
 }

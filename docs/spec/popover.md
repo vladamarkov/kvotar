@@ -174,7 +174,7 @@ Inside the tool view, each tab renders by its `PopoverPhase`:
 | Phase | When | Shows |
 |---|---|---|
 | `loading` | From launch until the tool's first result | `Connecting…` with a spinner, then `Fetching account data. This takes a few seconds on first launch.` (Claude) or `Starting Codex app-server. This takes a few seconds on first launch.` (Codex) |
-| `idle` | No reading at all and the state is Idle | `–– est`, then `No active session, or account data is temporarily unavailable. Local session data appears here when Claude Code is active.` (or `Codex`) |
+| `idle` | No reading at all and the state is Idle | `––` (the menu bar's no-reading mark, `DisplayFormatter.idleCardMark`, the one change this card took when the menu bar dropped `est`), then `No active session, or account data is temporarily unavailable. Local session data appears here when Claude Code is active.` (or `Codex`) |
 | `content` | Any reading exists, fresh, stale or restored | The sections below |
 | `firstRun` | The tool is not detected | The setup card. In practice this branch is not reached from a tab: an undetected tool has no tab, and the active tab moves off a tool that becomes undetected |
 
@@ -517,7 +517,7 @@ primary ink, separated by fine dividers on the warm neutral palette, with a 14 p
   The lead and the menu bar's currency slot read one decision (`DisplayFormatter.confirmsCharging`)
   on the effective reading: a spent window past its reset no longer confirms charging, and a
   historical reading (the Claude app source stopped) takes the bar's slot back at once
-  (`ToolMenuBarDisplay.chargingUnderlay`, `AppViewModel.effectiveMenu`). Past any window's reset
+  (`ToolMenuBarDisplay.chargingUnderlay`, `AppViewModel.retainedMenu`). Past any window's reset
   the whole live presentation — the bar, its glyph (the reset bypasses the hold) and spoken label,
   the popover's verdict, recommendation and credit status — is re-read from the windows still in
   force and the engine's own classifier (`AppViewModel.effectiveLive`), at the latest render's

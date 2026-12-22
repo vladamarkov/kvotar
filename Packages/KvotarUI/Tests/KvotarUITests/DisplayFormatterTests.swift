@@ -68,17 +68,19 @@ final class DisplayFormatterTests: XCTestCase {
                                              snapshot: nil, forecast: nil, now: now)
         XCTAssertEqual(m.prefix, "CX")
         XCTAssertEqual(m.percentText, "––")
-        XCTAssertEqual(m.timeSlot, "est")
+        XCTAssertNil(m.timeSlot, "no placeholder has a time slot")
         XCTAssertEqual(m.dot, .grey)
+        XCTAssertEqual(m.kind, .noReading)
     }
 
     func testMenuBarNullWindow() {
         let m = DisplayFormatter.toolMenuBar(tool: .codex, state: .nullWindow,
                                              snapshot: snapshot(tool: .codex, used: nil, secondary: nil),
                                              forecast: forecast(tool: .codex, burn: nil), now: now)
-        XCTAssertEqual(m.percentText, "——")
-        XCTAssertEqual(m.timeSlot, "est")
+        XCTAssertEqual(m.percentText, "—")
+        XCTAssertNil(m.timeSlot, "no placeholder has a time slot")
         XCTAssertEqual(m.dot, .neutral)
+        XCTAssertEqual(m.kind, .noWindow)
     }
 
     func testMenuBarHealthyShowsResetSlot() {
@@ -1539,10 +1541,10 @@ final class DisplayFormatterTests: XCTestCase {
     }
 
     /// Cross-surface invariant (Baseline §19): for one stale + `.rateLimited` + expired input the
-    /// popover reads "Reconnecting…" while the menu bar shows the grey non-asserting `——` — neither
+    /// popover reads "Reconnecting…" while the menu bar shows no reading, `––` — neither
     /// claims a session. The bar gets no distinct rate-limit glyph (§1.4 / §10 copy ban); it agrees
     /// because "Reconnecting…" only ever renders when the window is null/expired, which the bar
-    /// already degrades to `——`.
+    /// already degrades to `––`.
     func testRateLimitedFreezeCrossSurfaceAgreement() {
         let asOf = now.addingTimeInterval(-15 * 60)
         let expired = snapshot(resetsInMin: -30)
@@ -1551,7 +1553,7 @@ final class DisplayFormatterTests: XCTestCase {
             staleAsOf: asOf, freezeReason: .rateLimited(retryAfter: 600), now: now)
         let bar = DisplayFormatter.staleMenuBar(tool: .claude, snapshot: expired, now: now)
         XCTAssertEqual(popover.header?.verdict?.line1, "Reconnecting…")
-        XCTAssertEqual(bar.percentText, "——", "the bar shows no percent from an expired window")
+        XCTAssertEqual(bar.percentText, "––", "the bar shows no percent from an expired window")
         XCTAssertEqual(bar.dot, .grey, "grey non-asserting form — no distinct rate-limit glyph")
     }
 
@@ -1572,7 +1574,7 @@ final class DisplayFormatterTests: XCTestCase {
     }
 
     /// Cross-surface invariant (Baseline §19) for the sign-in-expired freeze: popover carries the
-    /// D-38 line while the menu bar stays the grey non-asserting `——` — no new bar glyph/copy.
+    /// D-38 line while the menu bar stays no reading, `––` — no new bar glyph/copy.
     func testCredentialExpiredFreezeCrossSurfaceAgreement() {
         let asOf = now.addingTimeInterval(-15 * 60)
         let expired = snapshot(resetsInMin: -30)
@@ -1582,7 +1584,7 @@ final class DisplayFormatterTests: XCTestCase {
         let bar = DisplayFormatter.staleMenuBar(tool: .claude, snapshot: expired, now: now)
         XCTAssertEqual(popover.header?.verdict?.line1,
                        "Claude sign-in expired — open Claude Code to reconnect.")
-        XCTAssertEqual(bar.percentText, "——")
+        XCTAssertEqual(bar.percentText, "––")
         XCTAssertEqual(bar.dot, .grey, "grey non-asserting form — no distinct sign-in glyph")
     }
 
@@ -1617,11 +1619,12 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertEqual(m.percentText, "62%")
         XCTAssertEqual(m.dot, .grey)
         XCTAssertNil(m.timeSlot, "a cached countdown would lie")
-        // Expired primary degrades to the null form.
+        // An expired primary with nothing else usable is no reading.
         let expired = DisplayFormatter.staleMenuBar(tool: .claude,
                                                     snapshot: snapshot(resetsInMin: -30), now: now)
-        XCTAssertEqual(expired.percentText, "——")
-        XCTAssertEqual(expired.timeSlot, "est")
+        XCTAssertEqual(expired.percentText, "––")
+        XCTAssertNil(expired.timeSlot)
+        XCTAssertEqual(expired.kind, .noReading)
     }
 
     // MARK: Stale hard block (REV-33 — STEP_39)
@@ -1691,14 +1694,14 @@ final class DisplayFormatterTests: XCTestCase {
         XCTAssertNil(m.timeSlot, "a cached countdown would still lie")
     }
 
-    /// A hard-block state whose window has already expired degrades to the null form even in
+    /// A hard-block state whose window has already expired degrades to no reading even in
     /// the menu bar — the engine would never classify it, but the formatter must not trust that.
     func testStaleMenuBarHardBlockWithExpiredWindowDegrades() {
         let expired = snapshot(used: 100, resetsInMin: -30, reached: true)
         let m = DisplayFormatter.staleMenuBar(tool: .claude, state: .overQuota,
                                               snapshot: expired, now: now)
         XCTAssertEqual(m.dot, .grey)
-        XCTAssertEqual(m.percentText, "——")
+        XCTAssertEqual(m.percentText, "––")
     }
 
     /// A past reading keeps a percent above 100 as read, with no cap. The figure is written as

@@ -31,13 +31,13 @@ struct LoadingCardView: View {
 }
 
 /// Idle / fallback card (Baseline §13.3, UI Spec §1.2) — no active session or account unreachable
-/// after timeout. Menu bar shows `–– est`.
+/// after timeout. Menu bar shows `CL ––`, and the card the same mark.
 struct IdleCardView: View {
     let tool: Tool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("–– est")
+            Text(DisplayFormatter.idleCardMark)
                 .font(.system(size: 22, weight: .semibold, design: .rounded))
                 .foregroundStyle(Theme.textTertiary)
             // REV-15 (STEP_27): also shown when credentials exist but account data stays

@@ -147,16 +147,22 @@ Colour is a mapping from the state and from a few display-only rules. It is neve
 machine: which state applies is decided in [state](state.md).
 (`DisplayFormatter.dot(for:)`; `Packages/KvotarUI/Sources/KvotarUI/Model/StatusDot.swift`)
 
-| Dot | Means | Where it comes from | Spoken as |
-|---|---|---|---|
-| Green | Calm | Healthy | "healthy" |
-| Amber | Needs attention | Elevated, limit ahead of pace, fast burn spike, usage elsewhere, multi-surface | "needs attention" |
-| Red | Critical | At risk, bad timing, over quota, spend control, limit nearly spent | "critical" |
-| Blue (`neutral`) | No active window — informative, not an error | Null window | "no active window" |
-| Grey | Unknown | Loading, idle or fallback, and stale readings (below) | "unknown" |
+| Dot | Means | Where it comes from | Spoken as | The menu bar draws |
+|---|---|---|---|---|
+| Green | Calm | Healthy | "healthy" | A filled dot in the menu bar's ink |
+| Amber | Needs attention | Elevated, limit ahead of pace, fast burn spike, usage elsewhere, multi-surface | "needs attention" | A filled amber dot |
+| Red | Critical | At risk, bad timing, over quota, spend control, limit nearly spent | "critical" | A filled red dot |
+| Blue (`neutral`) | No active window — informative, not an error | Null window | "no active window" | A filled dot in the menu bar's ink |
+| Grey | Unknown | Loading, idle or fallback, and stale readings (below) | "unknown" | A hollow grey ring |
 
-- **Neutral is not grey.** A null window is a known, calm fact. Grey is kept for "Kvotar does not
-  know right now".
+- **Colour in the menu bar is for amber and red only.** "All fine" is the plain bar: a healthy dot
+  and a no-window dot are drawn in the menu bar's ink, like `CL` / `CX`, in Text, Pace Bars and
+  Pace Rings, and the menu bar has no blue. The popover is not changed: its tab dot, hero, bar and
+  verdict keep green and blue. The semantic dot is the same on both surfaces; only the menu bar's
+  drawing of it differs (`Theme.menuBarStatus`). ([menu bar](menu-bar.md#the-per-tool-string))
+- **Neutral is not grey.** A null window is a known, calm fact: a solid dot. Grey is kept for
+  "Kvotar does not know right now": a hollow ring in the menu bar, so the two cannot be confused
+  by shade alone.
 - **A stale status dot greys out, except a block.** On a stale reading (see
   [quota readings](quota-readings.md)) the menu-bar dot and the tab dot are grey, because a colour
   would claim a current status. A [hard block](state.md) keeps its red while stale: quota cannot
@@ -180,9 +186,9 @@ machine: which state applies is decided in [state](state.md).
   `lowAllowanceDot`). On a monthly layout with a null window, the dot follows the monthly forecast
   (`monthlyForecastDot`). Neither runs while stale or over a hard block, and neither changes the
   state.
-- **Menu bar uses system colours** (`systemGreen`, `systemOrange`, `systemRed`,
-  `secondaryLabelColor`, `systemBlue`) because the bar is translucent. The popover uses its own
-  reviewed light and dark palette. Same meanings in both. (`Packages/KvotarUI/Sources/KvotarUI/Views/Theme.swift`:
+- **Menu bar uses system colours** (the label ink, `systemOrange`, `systemRed`,
+  `secondaryLabelColor`) because the bar is translucent. The popover uses its own reviewed light
+  and dark palette, with green and blue. Same meanings in both. (`Packages/KvotarUI/Sources/KvotarUI/Views/Theme.swift`:
   `menuBarStatus`, `status`)
 - **The money glyph** in the menu bar is amber when usage credits are about to be spent and red
   while they are being spent. (`Theme.money`)
@@ -206,15 +212,20 @@ one meaning.
 
 | Shown | Where | Means | Code |
 |---|---|---|---|
-| `…` | Menu bar | Loading: no reading yet | `DisplayFormatter.loadingMenuBar` |
-| `––` `est` | Menu bar | Idle or fallback: no usable account reading | `toolMenuBar` |
-| `——` `est` (menu bar), `——` (hero) | Menu bar, popover hero | No percent to show: a null window, a retracted not-started claim, or a stale reading whose window has ended ([quota readings](quota-readings.md)) | `toolMenuBar`, `staleMenuBar`, `header` |
+| `…` | Menu bar (Text and gauge word) | Loading: no reading yet | `DisplayFormatter.loadingMenuBar` |
+| `––` | Menu bar (Text and gauge word), the idle popover card | No reading: idle or fallback, a not-started reading that was withdrawn, or a stale reading whose window has ended with nothing else usable ([quota readings](quota-readings.md)) | `toolMenuBar`, `staleMenuBar`, `placeholderMenuBar`, `idleCardMark` |
+| `—` | Menu bar (Text and gauge word) | No window: the provider says no window is open, a known fact | `toolMenuBar`, `placeholderMenuBar` |
+| `——` | Popover hero | No percent to show in the hero: a null window, a withdrawn not-started claim, or a stale reading whose window has ended | `header` |
 | `—` | Popover rows, facts and verdict lines | This value is missing | `otherLimitRow`, `headerVerdict` |
 | `No active session` / `No active window` | Popover verdict (Claude / Codex) | The provider says no window is open | `headerVerdict` |
 | `Reconnecting…` | Popover verdict, grey | Kvotar cannot read the account right now | `headerVerdict` |
 | `Claude sign-in expired — open Claude Code to reconnect.` | Popover verdict, grey | The Claude sign-in has lapsed; waiting will not fix it | `headerVerdict` |
 | `Measuring…` | Popover verdict | The burn cannot be measured yet, so nothing is claimed about pace | `headerVerdict` |
 | `––`, `—`, `no data yet`, `no active window`, `no window open` | CLI human column | No percent; no reset; never read; no window; window not started | `CLIFormat.percent`, `CLIFormat.detail` |
+
+No menu-bar placeholder has a time slot, and none draws the healthy dot. The menu bar's three marks
+are one reading kind each (`MenuBarReadingKind`), so Text, the gauge styles and the spoken label
+cannot disagree about which one a row is.
 
 `Reconnecting…` is the honest name for a frozen reading. It never says why (no "rate limited", no
 "retrying"); see the copy rule below.
@@ -328,7 +339,12 @@ deriving the answer: the menu-bar runway and the popover verdict read one exhaus
 (`MenuBarExhaustionAgreementTests`), the menu-bar dot and the tab dot read one mapping
 (`LongLimitSurfaceAgreementTests.testMenuBarDotMatchesTheTabDotOnEveryFixture`), and the first-run
 window draws its menu-bar sample through the real `DisplayFormatter.menuBarRender`
-([first-run window](first-run-window.md)).
+([first-run window](first-run-window.md)). Two exceptions on the dot, both deliberate: a cached
+reading whose block has expired with its window is re-classified for the bar but not for the
+popover, so the tab dot can stay red while the bar is grey ([menu bar](menu-bar.md#known-gaps));
+and a withdrawn not-started reading is drawn as no reading on the bar, with the grey ring unless an
+amber or red warning survives the withdrawal (then that dot), whatever dot the popover's tab shows
+for it.
 
 ## Rejected alternatives
 

@@ -390,7 +390,8 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
         let afterRollover = augustFirst.addingTimeInterval(3600)
         let m = DisplayFormatter.staleMenuBar(tool: .codex, snapshot: snapshot(monthly: monthly()),
                                               now: afterRollover)
-        XCTAssertEqual(m.fullString, "CX —— est")
+        XCTAssertEqual(m.fullString, "CX ––", "no reading: the month ended unseen")
+        XCTAssertEqual(m.kind, .noReading)
         XCTAssertEqual(m.dot, .grey)
 
         let cx = DisplayFormatter.codex(state: .idleFallback, snapshot: snapshot(monthly: monthly()),
@@ -739,7 +740,8 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
         let m = DisplayFormatter.staleMenuBar(tool: .claude,
                                               snapshot: claudeSnapshot(monthly: claudeMonthly()),
                                               now: afterRollover)
-        XCTAssertEqual(m.fullString, "CL —— est")
+        XCTAssertEqual(m.fullString, "CL ––", "no reading: the month ended unseen")
+        XCTAssertEqual(m.kind, .noReading)
         XCTAssertEqual(m.dot, .grey)
 
         let cl = DisplayFormatter.claude(state: .idleFallback,
