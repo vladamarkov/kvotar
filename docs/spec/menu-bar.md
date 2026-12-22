@@ -48,7 +48,7 @@ What this page does **not** own:
 
 | Topic | Page |
 |---|---|
-| Percent left, the dot colours, the money glyph's colours, `…` / `––` / `——`, the stale grammar, countdown units, tabular digits | [Display semantics](display-semantics.md) |
+| Percent left, the dot colours, the money glyph's colours, `…` / `––` / `—`, the stale grammar, countdown units, tabular digits | [Display semantics](display-semantics.md) |
 | Which state applies, its rank, the long-limit tiers, hard blocks, the block episode | [State](state.md) |
 | Runway minutes and the pace clock behind the exhaustion decision | [Forecast](forecast.md#runway) |
 | What the money states mean, when the glyph arms, its two-poll hold, the monthly `◔~Nd` / `↻Nd` slot rule | [Credits and monthly limits](credits-and-monthly-limits.md#the-money-glyph) |
@@ -115,8 +115,8 @@ Their labels in the right-click submenu are [menu actions'](menu-actions.md#the-
   `SQLiteStoreTests.testV21RewritesRetiredMenuBarModes`,
   `MenuBarRenderTests.testRetiredRawValuesDoNotDecode`)
 - **No tool detected:** one neutral grey Kvotar mark, 14 × 14 pt, in every mode, and no text.
-  Reason: a prefix, a percent or `——` would each claim something about a tool the app has not
-  found. A detected tool with no reading yet is not this case; it draws its `…` or `–– est` row.
+  Reason: a prefix, a percent or `—` would each claim something about a tool the app has not
+  found. A detected tool with no reading yet is not this case; it draws its `…` or `––` row.
   (`MenuBarRender.Content.nothingDetected`, `MenuBarLayers.undetectedMark`; tests
   `testNothingDetectedRendersTheMarkInEveryMode`, `testDetectedToolWithNoReadingIsNotNothingDetected`)
 - **A single-tool mode whose tool is undetected** while the other is detected draws an empty item
@@ -154,7 +154,7 @@ The two gauge styles draw **the same reading as Text**, decided in one place fro
   stays in the popover. The reminder episode runs on underneath, so switching back to Text shows
   what it owes at that moment (`AppViewModel.phasedRender`).
 - **The same colour.** Calm is the menu bar's own ink; amber and red come from the verdict, never
-  from the tick. `CL` / `CX` are always shown, in ordinary ink.
+  from the tick. There is no blue. `CL` / `CX` are always shown, in ordinary ink.
 - **A word whenever the row is not calm**: the runway (`~11m`) when Text shows one, otherwise the
   reset. To save width, a reset two hours or more away is said to the nearest whole hour —
   `↻25h17m` is `↻25h`, `↻25h48m` is `↻26h` — while a shorter one keeps its minutes (`↻1h17m`,
@@ -171,12 +171,17 @@ The two gauge styles draw **the same reading as Text**, decided in one place fro
   the replacement back between polls restores the quota gauge (`ChargingUnderlay.gauge`). Credits
   armed, or a held glyph: the money glyph after the word, in its own colour. When paying stops, the
   block shows at once.
-- **No window** (a known fact): a blue outline with `——`. **No reading:** a dashed grey outline
-  with `––`; **loading** the same with `…`. **Window not started:** full, no tick. **Unknown
-  window** — a not-started claim that newer local activity has withdrawn (D-26), where Text reads
-  `——` as for no window: the dashed grey outline with `––`, never the blue one, because the window
-  is not known to be missing (`toolMenuBar(windowWithdrawn:)`). **Balance known, reset
-  unreadable:** its fill, no tick.
+- **No window** (a known fact): a solid outline in the menu bar's ink with `—`. **No reading:** a
+  dashed grey outline with `––`; **loading** the same with `…`. Which frame is the row's reading
+  kind (`MenuBarReadingKind`), the same one Text draws, never its string. **Window not started:**
+  full, no tick. **A withdrawn not-started claim** (D-26) is no reading, as in Text: the dashed
+  grey outline with `––`, because the window is not known to be missing
+  (`toolMenuBar(windowWithdrawn:)`). **Balance known, reset unreadable:** its fill, no tick.
+- **A warning on a row with no number** (Codex on several surfaces with no window, a spend control
+  with no window, no monthly and no reset, a withdrawn reading under an amber weekly): the row's
+  own placeholder frame and mark, both drawn in the tier colour, with no fill, no tick and no slot
+  — never the calm frame. The faint blocked track stays for a block with a number.
+  (`MenuBarGauge.outlineInk`, `wordInk`; tests `MenuBarInkTests`)
 - **Stale:** grey, at the level stale Text shows (the session, not the weekly), with no tick. A
   monthly keeps its calendar reset as a grey word; a session that has ended draws no fill (the
   dashed outline). A confirmed block stays red, with its name and no countdown.
@@ -185,7 +190,7 @@ The two gauge styles draw **the same reading as Text**, decided in one place fro
   Rings 18 pt with flat ends, the outer 2.5 pt wide and the inner 1.5 pt.
 - **VoiceOver** reads each tool's text-row label.
 
-(Tests `MenuBarGaugeTests`)
+(Tests `MenuBarGaugeTests`, `MenuBarInkTests`)
 
 ## The per-tool string
 
@@ -198,11 +203,26 @@ state's colour, both by [display semantics](display-semantics.md#by-surface). Th
 glyph are drawn as separate elements; the text between them is `ToolMenuBarDisplay.fullString`.
 (`DisplayFormatter.toolMenuBar`, `staleMenuBar`, `loadingMenuBar`)
 
+**The dot.** Colour in the menu bar is for amber and red only. A healthy dot is drawn in the menu
+bar's own ink, like `CL` / `CX` (5 pt stacked, 6 pt in one row); so is the no-window dot. Grey, a
+cached or missing reading, is a 1 pt hollow ring of the same size with an open centre, so it
+cannot be read as a calm dot. The popover keeps green ([display
+semantics](display-semantics.md#colours)). (`Theme.menuBarStatus`, `MenuBarDot`; tests
+`MenuBarInkTests`)
+
+**Placeholders.** Each empty state has one mark that means one thing, in every style, and no
+placeholder has a time slot. The row's reading kind (`MenuBarReadingKind`, carried on
+`ToolMenuBarDisplay.kind` and `MenuBarRender.TextLine.kind`) is decided once by the formatter;
+the Text mark, the gauge frame and the spoken label all derive from it. No placeholder draws the
+healthy dot. When the state carries amber or red (Codex on several surfaces, a spend control, a
+limit nearly spent), the row keeps that dot with its placeholder mark.
+(`DisplayFormatter.placeholderMenuBar`, `placeholderGauge`)
+
 | Shape | When | Example |
 |---|---|---|
-| Loading | Detected, first poll not back | `CL …` |
-| Idle / fallback | No usable account reading | `CL –– est` |
-| No percent | Null window, a withdrawn not-started window, a stale reading whose window ended | `CX —— est` |
+| Loading | Detected, first poll not back | `CL …`, the grey ring |
+| No reading | Idle or fallback; a not-started reading withdrawn (newer local activity, or a cached reading under a refused poll or an expired sign-in); a stale reading whose window ended with nothing else usable | `CL ––`, the grey ring |
+| No window | The provider says no window is open (a live null window) | `CX —`, the dot in ink |
 | Steady | Every other live reading | `CL 38% ↻1h52m`, `CX 71% ◔~31m` |
 | Steady weekly slot | The secondary weekly is ahead of its pace; see [The steady weekly slot](#the-steady-weekly-slot) | `CL 71% wk30%` |
 | Monthly layout | A monthly limit owns the hero ([credits](credits-and-monthly-limits.md#dots-the-menu-bar-and-the-strip)) | `CX 52% ↻17d` |
@@ -347,7 +367,8 @@ pulse, no cycle. (`DisplayFormatter.longLimitBlockShape`; tests
 ### Stale and restored readings
 
 A stale reading follows [display semantics](display-semantics.md#fresh-and-stale): the last
-percent, a grey dot, no time slot; a monthly keeps its `↻Nd`. A hard block keeps red, and a
+percent, the grey ring, no time slot; a monthly keeps its `↻Nd`. A reading whose window has ended
+with nothing else usable is no reading, `CL ––`. A hard block keeps red, and a
 long-limit block keeps its name without the countdown: `CL ⚠wk 0%`. A weekly block keeps it also
 after the five-hour window under it has ended, and beside a monthly pool. Only a confirmed block
 does: a red weekly that is not spent greys while stale like every other non-block state, so local
@@ -360,6 +381,24 @@ a spent limit cannot un-spend itself.
 (`DisplayFormatter.staleMenuBar`; tests `DisplayFormatterTests.testStaleMenuBarHardBlockKeepsRedDotAndPercent`,
 `testStaleMenuBarHardBlockWithExpiredWindowDegrades`, `DisplayFormatterMonthlyTests.testMonthlyStaleMenuBarE10`)
 
+- **A block expires with its window.** Once a window of a cached reading has passed its reset, the
+  row is classified again from the windows still in force, by Core's stale classification, never
+  from the retained state: a monthly balance that survives an expired spent primary is grey with
+  its percent and `↻Nd`; a spent weekly that outlives the primary stays red and held; nothing usable
+  left is `––`. The `↻Nd` is kept only for a surviving monthly balance. The popover is not changed
+  by this, so its tab dot can stay red while the bar is grey (see Known gaps).
+  (`DisplayFormatter.stateInForce`; tests `MenuBarInkTests`)
+- **When the row changes.** A retained row, live or cached, is derived from its retained inputs in
+  one place, `AppViewModel.renderDisplay`, compared with the installed row, installed, and only then
+  published (`retainedMenu`). A live row whose windows are all in force is the poll's own row, kept
+  as decided. A live row with a window past its reset is redrawn from the windows still in force,
+  with the poll's withdrawal kept, so a withdrawn not-started reading never comes back as `100%`. A
+  cached row is redrawn from the cached inputs, with the withdrawal re-derived from the cached poll
+  time, attribution and freeze reason. The row is right **at the next render of that tool**: a
+  poll outcome (each one hands over today's local report, which renders the tool, also with every
+  surface closed), an open, the visible tick. It can be late, never early: not at reset + 60 s, at
+  reset + 61 s. No timer is added. (tests `MenuBarInkTests`,
+  `MenuBarCachedExpiryTests` in the app tests)
 - A stale render carries no long-limit reading, so it never reminds and never ends an episode
   ([Episodes](#episodes)).
 - A stale render draws **no money glyph** (Question 1).
@@ -616,7 +655,11 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
   launch, never stored: a forced tool writes no episode row. It also works in Release builds
   (see Known gaps). The pairs are the steady weekly slot's visual cases: `pair-claude-amber-over-codex-five-hour`,
   `pair-codex-amber-under-claude`, `pair-claude-amber-over-codex-weekly-only`,
-  `pair-claude-nine-left-four-days`, `pair-claude-nine-left-three-hours`, `pair-claude-urgent-runway`.
+  `pair-claude-nine-left-four-days`, `pair-claude-nine-left-three-hours`, `pair-claude-urgent-runway`;
+  and the placeholders' cases: `pair-no-window-and-no-reading`, `pair-loading-and-healthy` (the
+  loading row and loading tab), `pair-both-no-window`, `pair-codex-red-placeholder`. Every pair name
+  forces both rows, and every pair draws as gauges in the gauge styles
+  (`WeeklySlotTests.testEveryPairForcesBothRowsAndDrawsAsGauges`).
   A forced tab saves no "since you last looked" comparison and an open records no
   `popover_opens` glance: the header is the fixture's and the retained reading the account's, so
   neither is a look. (`AppViewModel.forcedFixtures`, `noteTabDisplayed`, `glance`; tests
@@ -661,13 +704,15 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
 | Dormant `Fmt.compactReset` | No caller; three `DisplayFormatterWindowGrainTests` pin it | Decided 1: a later agreed issue deletes `Fmt.compactReset` and its three tests |
 | Menu-bar fixture works in Release builds | `AppViewModel.menuBarFixtures` reads `KVOTAR_MENU_BAR_FIXTURE` with no `#if DEBUG`, so a shipped build will draw a fake long-limit warning when the variable is set | Gate it to Debug builds, as `AppDelegate` gates `KVOTAR_NOTIFICATION_FIXTURE` |
 | Empty item for an undetected single tool | About 8 pt of clickable blank | Question 2 (decide later) |
+| Tab dot and bar after a block's window expires | The bar re-classifies a cached reading from the windows still in force, so a spent primary that expired beside a usable monthly greys; the popover's tab dot still reads the original block state before the degradation and can stay red | Maintainer's decision: extend the re-classification to the popover, or keep the popover as it is |
+| A cached row with every surface closed and no poll outcome | The row is right at the next render of that tool; with nothing rendering it, it changes at the next poll outcome | None planned: every poll outcome renders the tool |
 | Stale comments | `MenuBarDisplay.swift` (`TextLine` doc, `accessibilityLabel`), the variant-D comment in `MenuBarItemView` and `compactReset`'s doc say five seconds; `MenuBarLineView.pulse` says three cycles running past a five-second phase; `loadingMenuBar` and `staleMenuBar` mention a gauge track that no longer exists; `longLimitReading` still names a reached-monthly case that reminds in red; `MenuBarDisplayMode.label`, `MenuBarController` and `AppDelegate` describe a Settings window that does not exist yet (planned, see [product scope Decided 1](product-scope.md#decided)); `PollCoordinator.popoverOpened`, `acknowledgeReminders` and `MenuBarController` call the app window the "quota window"; `testTheReminderIsStableBetweenPolls` speaks of the reminder's compact reset | Fix with the next change to each file |
 
 ## Code and tests
 
 - `Packages/KvotarUI/Sources/KvotarUI/Model/`: `MenuBarDisplay.swift`, `MenuBarWidth.swift`,
   `MenuBarReminder.swift`, `ReminderEpisode.swift`; `DisplayFormatter.swift` (`loadingMenuBar`,
-  `toolMenuBar`, `staleMenuBar`, `menuBarRender`, `menuBarGauge`, `gaugeWord`, `longLimitMenuBarScope`, `longLimitReading`,
+  `toolMenuBar`, `staleMenuBar`, `stateInForce`, `placeholderMenuBar`, `placeholderGauge`, `menuBarRender`, `menuBarGauge`, `gaugeWord`, `longLimitMenuBarScope`, `longLimitReading`,
   `reminderString`, `longLimitBlockShape`, `weeklyOwnerShape`, `steadyWeeklySlot`, `menuBarSlot`, `Fmt.moneyGlyphSymbol`,
   `Fmt.compactReset`).
 - `Packages/KvotarUI/Sources/KvotarUI/Views/MenuBarItemView.swift`, `Views/MenuBarGaugeView.swift`, `Views/Theme.swift`
