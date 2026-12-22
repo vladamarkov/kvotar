@@ -240,15 +240,23 @@ struct HistoryPageBody: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(row.across.enumerated()), id: \.offset) { _, block in
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(block.name)
-                            .font(T.label.weight(.semibold))
-                            .foregroundStyle(T.tool(block.tool))
-                        ForEach(Array(block.lines.enumerated()), id: \.offset) { _, line in
-                            Text(line.text)
-                                .font(line.role == .value ? T.value : T.label)
-                                .foregroundStyle(line.role == .value ? T.text : T.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                    // On one line where it fits; else the lines after the count go under it,
+                    // each whole.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            blockName(block)
+                            ForEach(Array(block.lines.enumerated()), id: \.offset) { _, line in
+                                blockLine(line).fixedSize()
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                blockName(block)
+                                if let first = block.lines.first { blockLine(first) }
+                            }
+                            ForEach(Array(block.lines.dropFirst().enumerated()), id: \.offset) { _, line in
+                                blockLine(line).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -265,6 +273,18 @@ struct HistoryPageBody: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func blockName(_ block: HistoryPage.Across) -> some View {
+        Text(block.name)
+            .font(T.label.weight(.semibold))
+            .foregroundStyle(T.tool(block.tool))
+    }
+
+    private func blockLine(_ line: HistoryPage.Line) -> some View {
+        Text(line.text)
+            .font(line.role == .value ? T.value : T.label)
+            .foregroundStyle(line.role == .value ? T.text : T.secondary)
     }
 
     // MARK: Footer
