@@ -147,23 +147,37 @@ final class MenuBarGaugeTests: XCTestCase {
 
     // MARK: Reading quality
 
-    func testAKnownMissingWindowIsABlueOutline() {
-        let live = gauge(.neutral, "——", "est")
+    func testAKnownMissingWindowIsASolidInkOutline() throws {
+        let live = try XCTUnwrap(DisplayFormatter.toolMenuBar(
+            tool: .codex, state: .nullWindow, snapshot: missingWindow(.codex),
+            forecast: calmForecast, now: now).gauge)
         XCTAssertEqual(live.frame, .noWindow)
-        XCTAssertEqual(live.word, "——")
-        let stale = gauge(.grey, "——", "est", stale: true)
+        XCTAssertEqual(live.word, "—")
+        XCTAssertEqual(live.outlineInk, .ink, "no window is drawn in the menu bar's ink, not blue")
+        XCTAssertEqual(live.wordInk, .ink)
+        XCTAssertNil(live.left)
+        XCTAssertNil(live.timeLeft)
+        // A cached reading whose window has ended is no reading: nobody knows it is missing now.
+        let stale = try XCTUnwrap(DisplayFormatter.staleMenuBar(
+            tool: .claude, snapshot: reading(primaryUsed: 38, resetMinutes: -30), now: now).gauge)
         XCTAssertEqual(stale.frame, .noReading, "a stale session that ended is no reading")
         XCTAssertEqual(stale.word, "––")
+        XCTAssertEqual(stale.outlineInk, .grey)
     }
 
     func testNoReadingAndLoadingAreDashed() throws {
-        let idle = gauge(.grey, "––", "est")
+        let idle = try XCTUnwrap(DisplayFormatter.toolMenuBar(
+            tool: .codex, state: .idleFallback, snapshot: nil, forecast: nil, now: now).gauge)
         XCTAssertEqual(idle.frame, .noReading)
         XCTAssertEqual(idle.word, "––")
+        XCTAssertEqual(idle.outlineInk, .grey)
+        XCTAssertEqual(idle.wordInk, .grey)
         let loading = try XCTUnwrap(DisplayFormatter.loadingMenuBar(.codex).gauge)
         XCTAssertEqual(loading.frame, .noReading)
         XCTAssertEqual(loading.word, "…")
+        XCTAssertEqual(loading.outlineInk, .grey)
         XCTAssertNil(loading.left)
+        XCTAssertNil(loading.timeLeft)
     }
 
     func testAStaleReadingIsGreyAtTheTextsLevelWithNoTick() throws {
@@ -242,10 +256,9 @@ final class MenuBarGaugeTests: XCTestCase {
 
     /// **A withdrawn not-started claim is unknown, not a missing window.** Claude's window has
     /// not started (a full gauge, no tick); newer local activity then arrives without a new poll,
-    /// and the claim is withdrawn (D-26). Text reads `——` as it does for a window known to be
-    /// missing, but the gauge draws the dashed grey of no reading, where it drew that window's
-    /// blue outline — while Codex's genuinely missing window beside it keeps the blue outline.
-    /// Both styles.
+    /// and the claim is withdrawn (D-26). Text reads no reading, `CL ––`, and the gauge draws the
+    /// dashed grey of no reading — while Codex's genuinely missing window beside it reads `CX —`
+    /// with the solid outline in ink. Both styles.
     func testAWithdrawnNotStartedWindowIsDashedGreyBesideAGenuineMissingOne() throws {
         for style in [MenuBarStyle.paceBars, .paceRings] {
             let vm = AppViewModel()
@@ -270,17 +283,19 @@ final class MenuBarGaugeTests: XCTestCase {
                      state: classified(notStarted(.claude)),
                      localAttribution: activity(at: now.addingTimeInterval(-60)), now: now,
                      recordsPoll: false)
-            XCTAssertEqual(try row(.claude).text, "CL —— est", "\(style): Text withdraws the claim")
+            XCTAssertEqual(try row(.claude).text, "CL ––", "\(style): Text withdraws the claim")
+            XCTAssertEqual(try row(.claude).dot, .grey, "\(style): the ring, never the healthy dot")
             let withdrawn = try XCTUnwrap(try row(.claude).gauge)
             XCTAssertEqual(withdrawn.frame, .noReading, "\(style): unknown, dashed")
-            XCTAssertEqual(withdrawn.tone, .stale, "\(style): grey, not the blue")
+            XCTAssertEqual(withdrawn.tone, .stale, "\(style): grey")
             XCTAssertEqual(withdrawn.word, "––")
             XCTAssertNil(withdrawn.left)
 
-            XCTAssertEqual(try row(.codex).text, "CX —— est", "\(style): the same Text")
+            XCTAssertEqual(try row(.codex).text, "CX —", "\(style): no window open")
             let genuine = try XCTUnwrap(try row(.codex).gauge)
-            XCTAssertEqual(genuine.frame, .noWindow, "\(style): a known missing window stays blue")
-            XCTAssertEqual(genuine.word, "——")
+            XCTAssertEqual(genuine.frame, .noWindow, "\(style): a known missing window, solid")
+            XCTAssertEqual(genuine.outlineInk, .ink)
+            XCTAssertEqual(genuine.word, "—")
         }
     }
 

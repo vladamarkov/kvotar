@@ -85,18 +85,20 @@ final class MenuBarRenderTests: XCTestCase {
         ]))
     }
 
-    /// The distinction the enum exists for: a **detected** tool with no reading (`–– est`,
-    /// `—— est`) is not "nothing detected". Both used to be an empty render in some mode, and the
+    /// The distinction the enum exists for: a **detected** tool with no reading (`CL ––`,
+    /// `CX —`) is not "nothing detected". Both used to be an empty render in some mode, and the
     /// type could not tell them apart.
     func testDetectedToolWithNoReadingIsNotNothingDetected() {
-        let idle = ToolMenuBarDisplay(prefix: "CL", dot: .grey, percentText: "––", timeSlot: "est")
+        let idle = DisplayFormatter.toolMenuBar(tool: .claude, state: .idleFallback,
+                                                snapshot: nil, forecast: nil)
         let r = render(.claudeOnly, claude: idle, codex: nil)
         XCTAssertNotEqual(r.content, .nothingDetected)
         // `.immediate` is the §2.4a rule, not an accident: a missing or pending reading is one of
         // the three states that land at once, and idle is exactly that (STEP_203).
         XCTAssertEqual(r.lines, [MenuBarRender.TextLine(
-            steady: "CL –– est", dot: .grey, transition: .immediate,
-            fields: .init(prefix: "CL", percent: "––", slot: "est"))])
+            steady: "CL ––", dot: .grey, transition: .immediate,
+            fields: .init(prefix: "CL", percent: "––", slot: nil), gauge: idle.gauge,
+            kind: .noReading)])
     }
 
     /// And the converse: a single-tool mode whose tool is the undetected one still renders
@@ -130,7 +132,7 @@ final class MenuBarRenderTests: XCTestCase {
     /// already renders, entering a warning tier reserves nothing extra, and the slack is what the
     /// headline grows into. `MenuBarWidthTests` asserts the same thing through the laid-out view.
     func testTheReminderIsShorterThanEveryStringTheBarAlreadyRenders() {
-        let shipped = ["↻47h59m", "↻1h52m", "↻31d", "◔~59m", "◔~6d", "est"]
+        let shipped = ["↻47h59m", "↻1h52m", "↻31d", "◔~59m", "◔~6d"]
         for size in [9.0, 11.0] {
             let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
             func width(_ text: String) -> CGFloat {
@@ -304,6 +306,46 @@ final class MenuBarRenderTests: XCTestCase {
         XCTAssertEqual(MenuBarRender.TextLine(text: "CL ⚠mo 0% ↻9d", dot: .red)
                         .accessibilityLabel,
                        "Claude monthly limit 0% resets in 9d, critical")
+    }
+
+    /// **A placeholder is said from its kind, once** — never "unknown" from the dot as well, and
+    /// the same label in all three styles, since every style reads the line's one label. A
+    /// warning on such a row adds its word once.
+    func testAPlaceholderRowIsSaidFromItsKind() {
+        func label(_ display: ToolMenuBarDisplay, style: MenuBarStyle = .classic) -> String? {
+            DisplayFormatter.menuBarRender(mode: .bothStacked, style: style,
+                                           claude: display.prefix == "CL" ? display : nil,
+                                           codex: display.prefix == "CX" ? display : nil)
+                .lines.first?.accessibilityLabel
+        }
+        let now = LongLimitFixture.now
+        let noWindow = DisplayFormatter.toolMenuBar(
+            tool: .claude, state: .nullWindow,
+            snapshot: QuotaSnapshot(tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil,
+                                    secondaryUsedPct: 20,
+                                    secondaryResetsAt: now.addingTimeInterval(3 * 86_400),
+                                    rateLimitReached: false, source: .oauth),
+            forecast: nil, now: now)
+        let noReading = DisplayFormatter.toolMenuBar(tool: .codex, state: .idleFallback,
+                                                     snapshot: nil, forecast: nil, now: now)
+        let loading = DisplayFormatter.loadingMenuBar(.claude)
+        let warned = DisplayFormatter.toolMenuBar(
+            tool: .codex, state: .multiSurface,
+            snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                                    secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                    rateLimitReached: false, source: .appServerRPC),
+            forecast: nil, now: now)
+        for style in MenuBarStyle.allCases {
+            XCTAssertEqual(label(noWindow, style: style), "Claude, no active window", "\(style)")
+            XCTAssertEqual(label(noReading, style: style), "Codex, no reading", "\(style)")
+            XCTAssertEqual(label(loading, style: style), "Claude, loading", "\(style)")
+            XCTAssertEqual(label(warned, style: style), "Codex, no active window, needs attention",
+                           "\(style)")
+        }
+        // Value rows read as before, a healthy one included.
+        let calm = DisplayFormatter.menuBarRender(mode: .claudeOnly, claude: claudeCalm, codex: nil)
+        XCTAssertTrue(calm.lines[0].accessibilityLabel.hasSuffix("healthy"),
+                      calm.lines[0].accessibilityLabel)
     }
 
     /// The §1.6 glyph is a `$` drawn beside the text; a row that ignores its children for

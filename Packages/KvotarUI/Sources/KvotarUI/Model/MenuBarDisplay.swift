@@ -82,10 +82,22 @@ public struct MenuBarGauge: Sendable, Equatable {
         /// A faint empty track with a red outline: a limit is spent, so an empty gauge never
         /// looks calm.
         case blocked
-        /// A blue outline: Kvotar knows there is no window right now.
+        /// A solid outline in the menu bar's ink: Kvotar knows there is no window right now.
         case noWindow
         /// A dashed grey outline: no reading yet, or none Kvotar can use.
         case noReading
+    }
+
+    /// Which ink an outline or a word is drawn in. Decided here rather than in the view, so a
+    /// test can read the colour a gauge will draw without rendering it.
+    public enum Ink: Sendable, Equatable {
+        /// Nothing drawn.
+        case clear
+        /// The menu bar's own ink.
+        case ink
+        case grey
+        case amber
+        case red
     }
 
     /// 0…1, or `nil` when there is nothing to fill.
@@ -95,7 +107,7 @@ public struct MenuBarGauge: Sendable, Equatable {
     public let tone: Tone
     public let frame: Frame
     /// The word beside the gauge — `~11m`, `↻3h10m`, `↻38h`, `wk`, `wk ↻3d`, `mo ↻17d`,
-    /// `€ ↻38h`, `——`, `––`, `…` — or `nil` while the row is calm.
+    /// `€ ↻38h`, `—`, `––`, `…` — or `nil` while the row is calm.
     public let word: String?
     /// The word's colour where it differs from the fill's: red while credits pay beside an
     /// ordinary track, grey for a stale monthly's reset.
@@ -109,6 +121,41 @@ public struct MenuBarGauge: Sendable, Equatable {
         self.frame = frame
         self.word = word
         self.wordTone = wordTone ?? tone
+    }
+
+    /// The outline's ink. A placeholder frame takes its warning's colour when the row carries
+    /// one (a Codex reading with several surfaces and no window, a spend control with no
+    /// number): the frame and its mark stay, drawn amber or red, never the calm frame.
+    public var outlineInk: Ink {
+        switch frame {
+        case .plain:     return .clear
+        case .blocked:   return .red
+        case .noWindow:  return Self.warningInk(tone) ?? .ink
+        case .noReading: return Self.warningInk(tone) ?? .grey
+        }
+    }
+
+    /// The word's ink: a placeholder's mark matches its outline; otherwise `wordTone`.
+    public var wordInk: Ink {
+        switch frame {
+        case .noWindow, .noReading:
+            return outlineInk
+        case .plain, .blocked:
+            switch wordTone {
+            case .calm:     return .ink
+            case .ahead:    return .amber
+            case .critical: return .red
+            case .stale:    return .grey
+            }
+        }
+    }
+
+    private static func warningInk(_ tone: Tone) -> Ink? {
+        switch tone {
+        case .ahead:           return .amber
+        case .critical:        return .red
+        case .calm, .stale:    return nil
+        }
     }
 
     /// This gauge while usage credits pay for the spent limit: an ordinary track and tick, so it
@@ -166,10 +213,49 @@ public enum LongLimitReading: Sendable, Equatable {
     }
 }
 
+/// What a menu-bar row reads: a value, or one of three placeholders, each with one mark that
+/// means one thing in Text, Pace Bars and Pace Rings. Decided once, by the formatter; the Text
+/// mark, the gauge frame and the spoken label all derive from it rather than from the string.
+///
+/// - `value`: a percentage, a held `⚠wk` / `⚠mo` shape, a monthly balance.
+/// - `noWindow`: the provider says no window is open — a known fact. `CL —`, a solid dot in the
+///   menu bar's ink.
+/// - `noReading`: no usable reading — idle or fallback, a not-started reading that newer
+///   evidence withdrew, a cached reading whose window has ended. `CL ––`, a hollow grey ring.
+/// - `loading`: before the first poll. `CL …`, a hollow grey ring.
+///
+/// No placeholder has a time slot.
+public enum MenuBarReadingKind: Sendable, Equatable {
+    case value
+    case noWindow
+    case noReading
+    case loading
+
+    /// The mark the percentage slot shows, or `nil` for a value.
+    public var mark: String? {
+        switch self {
+        case .value:     return nil
+        case .noWindow:  return "—"
+        case .noReading: return "––"
+        case .loading:   return "…"
+        }
+    }
+
+    /// The placeholder as words, for VoiceOver. Spoken only.
+    var spoken: String? {
+        switch self {
+        case .value:     return nil
+        case .noWindow:  return "no active window"
+        case .noReading: return "no reading"
+        case .loading:   return "loading"
+        }
+    }
+}
+
 /// What the time slot is saying, so the view can give the weekly its own ink and motion
 /// without reading it back out of a string.
 ///
-/// - `plain`: the five-hour reset `↻…`, the urgent runway `◔~…`, a monthly day slot, `est`.
+/// - `plain`: the five-hour reset `↻…`, the urgent runway `◔~…`, a monthly day slot.
 /// - `weekly`: the **steady weekly slot** `wk30%` — a secondary weekly ahead of its pace, drawn in
 ///   amber in place of the five-hour countdown for as long as the warning lasts (owner ruling
 ///   2026-12-08). The five-hour countdown is still one click away in the popover.
@@ -197,9 +283,9 @@ public enum MenuBarPercentTone: Sendable, Equatable {
 /// The §1.1 string grammar (`[dot] [prefix] [percentText] [timeSlot]`) is the canonical string
 /// form reused inside every display mode (D-29-3).
 ///
-/// - Loading:         `percentText = "…"`,   `timeSlot = nil`   → `CL …`
-/// - Idle:            `percentText = "––"`,   `timeSlot = "est"` → `CL –– est`
-/// - Null-window:     `percentText = "——"`,   `timeSlot = "est"` → `CX —— est`
+/// - Loading:         `percentText = "…"`,   `timeSlot = nil`   → `CL …`    (`kind = .loading`)
+/// - No reading:      `percentText = "––"`,   `timeSlot = nil`   → `CL ––`   (`kind = .noReading`)
+/// - No window:       `percentText = "—"`,    `timeSlot = nil`   → `CX —`    (`kind = .noWindow`)
 /// - Normal:          `percentText = "62%"`,  `timeSlot = "↻1h52m"` / `"◔~24m"`
 /// - Long-limit block: `percentText = "⚠wk 0%"`, `timeSlot = "↻3d"` (REV-97 §2.5 — STEP_198)
 /// - Steady weekly:   `percentText = "82%"`,  `timeSlot = "wk30%"`, `timeSlotTone = .weekly`
@@ -211,6 +297,8 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     public let dot: StatusDot
     public let percentText: String
     public let timeSlot: String?
+    /// What the row reads: a value or one of the placeholders (`MenuBarReadingKind`).
+    public let kind: MenuBarReadingKind
     /// §1.6 money glyph — an amber/red `$` appended after the time slot (Claude only; `.none`
     /// otherwise). Rendered in its own colour by the view, not baked into `fullString`, so it
     /// reads "money trajectory" independent of the line's quota-tier colour. REV-29.
@@ -254,7 +342,7 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
                                   timeSlot: timeSlot, glyph: under.glyph,
                                   moneySymbol: moneySymbol, longLimits: longLimits,
                                   timeSlotTone: timeSlotTone, timeSlotReserve: timeSlotReserve,
-                                  percentTone: under.percentTone)
+                                  percentTone: under.percentTone, kind: kind)
             .with(gauge: under.gauge)
     }
 
@@ -284,7 +372,7 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
     /// exactly the three shapes the reading already distinguishes, so nothing new is decided
     /// here and the fade cannot disagree with the line it is fading to.
     ///
-    /// - `.unknown` — a **missing or pending reading**: loading, idle, a null window, a stale
+    /// - `.unknown` — a **missing or pending reading**: loading, no reading, no window, a stale
     ///   render. Immediate.
     /// - `.live`, non-empty, and **not one of them reminds** — a **confirmed block** or an
     ///   **urgent** five-hour state that outranks the long limit. Immediate: a fade is a
@@ -302,8 +390,9 @@ public struct ToolMenuBarDisplay: Sendable, Equatable {
                 glyph: MoneyGlyph = .none, moneySymbol: String = "$",
                 longLimits: LongLimitReading = .unknown,
                 timeSlotTone: MenuBarSlotTone = .plain, timeSlotReserve: [String] = [],
-                percentTone: MenuBarPercentTone = .plain) {
+                percentTone: MenuBarPercentTone = .plain, kind: MenuBarReadingKind = .value) {
         self.prefix = prefix
+        self.kind = kind
         self.dot = dot
         self.percentText = percentText
         self.timeSlot = timeSlot
@@ -398,6 +487,8 @@ public struct MenuBarRender: Sendable, Equatable {
         public let transition: Transition
         /// The reading as numbers, for the gauge styles. `nil` on a line built from a bare string.
         public let gauge: MenuBarGauge?
+        /// What the row reads (`MenuBarReadingKind`); the spoken label is built from it.
+        public let kind: MenuBarReadingKind
 
         /// What the view draws. An out-of-range index falls back to steady rather than trapping:
         /// the schedule and the reminder list are computed on different cycles, and a menu bar
@@ -421,8 +512,10 @@ public struct MenuBarRender: Sendable, Equatable {
         public init(steady: String, reminders: [String] = [], reminderIndex: Int? = nil,
                     dot: StatusDot? = nil, glyph: MoneyGlyph = .none,
                     moneySymbol: String = "$", transition: Transition = .animated,
-                    fields: Fields? = nil, pulseUntil: Date? = nil, gauge: MenuBarGauge? = nil) {
+                    fields: Fields? = nil, pulseUntil: Date? = nil, gauge: MenuBarGauge? = nil,
+                    kind: MenuBarReadingKind = .value) {
             self.steady = steady
+            self.kind = kind
             self.reminders = reminders
             self.reminderIndex = reminderIndex
             self.dot = dot
@@ -450,7 +543,23 @@ public struct MenuBarRender: Sendable, Equatable {
         /// arrow 3h46m" is not a reading of anything. **Spoken only** — this string reaches no
         /// visible surface and is not UI Spec copy (the `StatusDot.accessibilityStatusWord`
         /// precedent).
+        ///
+        /// A placeholder row is said from its kind, once, in every style: "Claude, no active
+        /// window", "Codex, no reading", "Claude, loading" — with its warning word after it when
+        /// the row carries one, and never a second "unknown" from the dot.
         public var accessibilityLabel: String {
+            if let placeholder = kind.spoken {
+                let prefix = fields?.prefix ?? String(steady.prefix(2))
+                var parts = [Self.spoken(prefix + " ").trimmingCharacters(in: .whitespaces),
+                             placeholder]
+                if let dot, dot == .amber || dot == .red { parts.append(dot.accessibilityStatusWord) }
+                if fields?.percentTone == .money || glyph == .charging {
+                    parts.append("extra usage charging")
+                } else if glyph == .armed {
+                    parts.append("extra usage may start")
+                }
+                return parts.joined(separator: ", ")
+            }
             var parts = [Self.spoken(text)]
             if let dot { parts.append(dot.accessibilityStatusWord) }
             if reminderIndex == nil { parts.append(contentsOf: reminders.map(Self.spoken)) }
@@ -471,7 +580,8 @@ public struct MenuBarRender: Sendable, Equatable {
                                   ("⚠wk ", "weekly limit "), ("⚠mo ", "monthly limit "),
                                   (" wk", " weekly limit "),
                                   ("◔~", "runs out in about "), ("↻", "resets in "),
-                                  ("——", "unknown"), ("––", "unknown"), ("…", "loading")] {
+                                  ("——", "no active window"), ("––", "no reading"),
+                                  ("—", "no active window"), ("…", "loading")] {
                 out = out.replacingOccurrences(of: glyph, with: word)
             }
             return out
@@ -483,14 +593,14 @@ public struct MenuBarRender: Sendable, Equatable {
         public func showingReminder(_ index: Int?) -> TextLine {
             TextLine(steady: steady, reminders: reminders, reminderIndex: index,
                      dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition,
-                     fields: fields, pulseUntil: pulseUntil, gauge: gauge)
+                     fields: fields, pulseUntil: pulseUntil, gauge: gauge, kind: kind)
         }
 
         /// This line with the steady weekly slot's onset pulse ending at `until`.
         public func pulsing(until: Date?) -> TextLine {
             TextLine(steady: steady, reminders: reminders, reminderIndex: reminderIndex,
                      dot: dot, glyph: glyph, moneySymbol: moneySymbol, transition: transition,
-                     fields: fields, pulseUntil: until, gauge: gauge)
+                     fields: fields, pulseUntil: until, gauge: gauge, kind: kind)
         }
     }
 

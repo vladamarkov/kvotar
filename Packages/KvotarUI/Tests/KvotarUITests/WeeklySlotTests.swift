@@ -540,6 +540,39 @@ final class WeeklySlotTests: XCTestCase {
         }
     }
 
+    /// The live placeholder frames classify as they say, through the classifier; the stale and
+    /// loading ones have no live rank and are checked by what they draw.
+    func testEveryLivePlaceholderFrameStatesWhatItsNumbersClassifyAs() {
+        for f in LongLimitFixture.placeholderFrames where f.staleAsOf == nil && !f.loading {
+            XCTAssertEqual(f.snapshot.rankedLongLimit(now: now)?.tier, f.expectedTier, f.name)
+            let state = StateEngine.classify(
+                StateInputs(tool: f.tool, snapshot: f.snapshot, health: .healthy,
+                            forecast: f.forecast ?? calmForecast, trigger: .poll, now: now),
+                isStale: false)
+            XCTAssertEqual(state, f.state, f.name)
+        }
+    }
+
+    /// **Every pair name forces both rows**, so a visual check of a pair never silently draws
+    /// one real row (an unknown name forces nothing); and in the gauge styles every pair is
+    /// drawn as gauges, never quietly as text.
+    func testEveryPairForcesBothRowsAndDrawsAsGauges() {
+        XCTAssertTrue(LongLimitFixture.forced("no-such-fixture").isEmpty)
+        for pair in LongLimitFixture.pairs {
+            XCTAssertEqual(Set(LongLimitFixture.forced(pair.name).keys), [.claude, .codex],
+                           pair.name)
+            for style in [MenuBarStyle.paceBars, .paceRings] {
+                let render = DisplayFormatter.menuBarRender(mode: .bothStacked, style: style,
+                                                            claude: pair.claude.menuBar,
+                                                            codex: pair.codex.menuBar)
+                XCTAssertTrue(render.drawsGauges, "\(pair.name) \(style)")
+            }
+        }
+        let loading = LongLimitFixture.claudeLoading
+        XCTAssertEqual(loading.menuBar, DisplayFormatter.loadingMenuBar(.claude))
+        XCTAssertEqual(loading.claude.phase, .loading)
+    }
+
     /// **Each pair draws the strings the visual check is for**, and the popover each row sits
     /// over agrees with it on the dot.
     func testThePairsDrawTheirCases() {
@@ -554,6 +587,10 @@ final class WeeklySlotTests: XCTestCase {
             "pair-codex-weekly-only-amber": ["CL 62% ↻1h52m", "CX 15% ↻39h00m"],
             "pair-codex-weekly-only-red": ["CL 62% ↻1h52m", "CX 9% ↻4d"],
             "pair-claude-stale-reading": ["CL 62%", "CX 7% ↻8m"],
+            "pair-no-window-and-no-reading": ["CL —", "CX ––"],
+            "pair-loading-and-healthy": ["CL …", "CX 7% ↻8m"],
+            "pair-both-no-window": ["CL —", "CX —"],
+            "pair-codex-red-placeholder": ["CL 62% ↻1h52m", "CX —"],
         ]
         XCTAssertEqual(Set(expected.keys), Set(LongLimitFixture.pairs.map(\.name)))
         for pair in LongLimitFixture.pairs {
@@ -855,6 +892,46 @@ final class WeeklySlotTests: XCTestCase {
             XCTAssertEqual(width(during, peer: counting), width(after, peer: counting),
                            "\(tool) stacked beside a peer with a countdown: the column stays")
         }
+    }
+
+    /// **A placeholder has no slot, so it never draws an empty slot column**: alone, or
+    /// stacked with the other placeholder, it is as wide as a slotless reading; beside a peer
+    /// with a countdown the column is the peer's, and the item is as wide as a slotless reading
+    /// beside that countdown.
+    func testPlaceholdersCollapseTheSlotColumn() {
+        let noWindow = DisplayFormatter.toolMenuBar(
+            tool: .claude, state: .nullWindow,
+            snapshot: reading(.claude, primaryUsed: nil, weeklyUsed: 20, weekLeft: 4 * day),
+            forecast: nil, now: now)
+        let noReading = DisplayFormatter.toolMenuBar(tool: .codex, state: .idleFallback,
+                                                     snapshot: nil, forecast: nil, now: now)
+        let loading = DisplayFormatter.loadingMenuBar(.claude)
+        XCTAssertEqual([noWindow.fullString, noReading.fullString, loading.fullString],
+                       ["CL —", "CX ––", "CL …"])
+        let slotlessClaude = ToolMenuBarDisplay(prefix: "CL", dot: .grey, percentText: "62%",
+                                                timeSlot: nil)
+        let slotlessCodex = ToolMenuBarDisplay(prefix: "CX", dot: .grey, percentText: "62%",
+                                               timeSlot: nil)
+        func single(_ m: ToolMenuBarDisplay) -> CGFloat {
+            reserved(DisplayFormatter.menuBarRender(
+                mode: m.prefix == "CL" ? .claudeOnly : .codexOnly,
+                claude: m.prefix == "CL" ? m : nil, codex: m.prefix == "CX" ? m : nil))
+        }
+        func stacked(_ claude: ToolMenuBarDisplay, _ codex: ToolMenuBarDisplay) -> CGFloat {
+            reserved(DisplayFormatter.menuBarRender(mode: .bothStacked, claude: claude,
+                                                    codex: codex))
+        }
+        for placeholder in [noWindow, loading] {
+            XCTAssertEqual(single(placeholder), single(slotlessClaude), placeholder.fullString)
+        }
+        XCTAssertEqual(single(noReading), single(slotlessCodex))
+        XCTAssertEqual(stacked(noWindow, noReading), stacked(slotlessClaude, slotlessCodex),
+                       "both placeholders: no empty column")
+        let counting = bar(reading(.codex, weeklyUsed: 10, weekLeft: 4 * day)).menu
+        XCTAssertNotNil(counting.timeSlot)
+        XCTAssertEqual(stacked(noWindow, counting), stacked(slotlessClaude, counting),
+                       "beside a countdown: the peer's column, nothing more")
+        XCTAssertGreaterThan(stacked(noWindow, counting), stacked(noWindow, noReading))
     }
 
     /// **The column returns at its reserved width when a countdown appears**, so the width
