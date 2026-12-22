@@ -15,6 +15,7 @@ final class HistoryPageThemeTests: XCTestCase {
         XCTAssertEqual(T.borderHex, 0xB8DBEF)
         XCTAssertEqual(T.borderOpacity, 0.15)
         XCTAssertEqual(T.panelCorner, 10)
+        XCTAssertEqual(T.borderPixels, 1, "one pixel, not one point")
         XCTAssertEqual(T.textHex, 0xFFF6E4)
         XCTAssertEqual(T.secondaryHex, 0xB7CEDA)
         XCTAssertEqual(T.notesHex, 0x8FA7B6)

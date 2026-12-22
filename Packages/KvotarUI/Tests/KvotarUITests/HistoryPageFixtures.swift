@@ -49,6 +49,7 @@ class HistoryPageTestCase: XCTestCase {
         for row in page.limits {
             out.append(row.label)
             out += row.cells.flatMap { $0.lines.flatMap(\.strings) }
+            out += row.cells.indices.map { page.spokenCell(row, column: $0) }
         }
         for row in page.work {
             out.append(row.label)

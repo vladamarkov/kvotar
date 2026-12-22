@@ -17,6 +17,8 @@ enum HistoryPageTheme {
     static let panelOpacity = 0.03
     static let borderHex = 0xB8DBEF
     static let borderOpacity = 0.15
+    /// The border's width in pixels, not points.
+    static let borderPixels: CGFloat = 1
     static let panelCorner: CGFloat = 10
 
     static let textHex = 0xFFF6E4

@@ -47,10 +47,10 @@ public struct HistoryPageView: View {
                 .font(T.title)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 12)
-            if viewModel.isDimmed {
+            if let progress = viewModel.progressLabel {
                 ProgressView()
                     .controlSize(.small)
-                    .accessibilityLabel(HistoryDisplay.pageLoadingText)
+                    .accessibilityLabel(progress)
             }
             Picker(selection: Binding(get: { viewModel.target }, set: { viewModel.select($0) })) {
                 ForEach(HistoryPeriod.allCases, id: \.self) { period in
@@ -73,10 +73,12 @@ public struct HistoryPageView: View {
             if page.isEmpty {
                 centred(page.emptyLine ?? page.noReportText)
                     .opacity(viewModel.isDimmed ? T.pendingOpacity : 1)
+                    .accessibilityHidden(!viewModel.contentIsAccessible)
             } else {
                 ScrollView(.vertical) {
                     HistoryPageBody(page: page, onOpenPlanCheck: onOpenPlanCheck)
                         .opacity(viewModel.isDimmed ? T.pendingOpacity : 1)
+                        .accessibilityHidden(!viewModel.contentIsAccessible)
                         .padding(.horizontal, T.pagePadding)
                         .padding(.bottom, 24)
                 }
@@ -101,6 +103,8 @@ public struct HistoryPageView: View {
 struct HistoryPageBody: View {
     let page: HistoryPage
     var onOpenPlanCheck: () -> Void = {}
+    /// The border is one pixel on every screen (docs/spec/history-v2.md, "The look").
+    @Environment(\.displayScale) private var displayScale
 
     private typealias T = HistoryPageTheme
 
@@ -181,8 +185,7 @@ struct HistoryPageBody: View {
                             HistoryPageCellView(cell: cell)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityElement(children: .combine)
-                                .accessibilityLabel(Self.spoken(row: row.label,
-                                                                tool: page.toolNames[safe: i], cell: cell))
+                                .accessibilityLabel(page.spokenCell(row, column: i))
                         }
                     }
                     .padding(.vertical, 12)
@@ -191,13 +194,10 @@ struct HistoryPageBody: View {
             .padding(.horizontal, 18)
         }
         .background(RoundedRectangle(cornerRadius: T.panelCorner).fill(T.panel))
-        .overlay(RoundedRectangle(cornerRadius: T.panelCorner).strokeBorder(T.border, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: T.panelCorner)
+            .strokeBorder(T.border, lineWidth: T.borderPixels / displayScale))
     }
 
-    /// A cell read aloud: the row, the tool, then its lines.
-    static func spoken(row: String, tool: String?, cell: HistoryPage.Cell) -> String {
-        ([row, tool].compactMap { $0 } + cell.texts).joined(separator: ", ")
-    }
 
     // MARK: Footer
 
@@ -267,12 +267,12 @@ struct HistoryPageCellView: View {
         case .ranked(let name, let value):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(name)
-                    .font(T.label)
+                    .font(T.value)
                     .foregroundStyle(T.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(value)
-                    .font(T.label)
+                    .font(T.value)
                     .foregroundStyle(T.secondary)
                     .fixedSize()
             }
@@ -285,8 +285,4 @@ struct HistoryPageCellView: View {
             .foregroundStyle(colour)
             .fixedSize(horizontal: false, vertical: true)
     }
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

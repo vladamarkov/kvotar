@@ -126,6 +126,13 @@ public struct HistoryPage: Sendable, Equatable {
     /// The empty line, when the page is empty.
     public let emptyLine: String?
 
+    /// One tool's cell of `row` as read aloud: the row, the tool, then the cell's lines.
+    public func spokenCell(_ row: Row, column: Int) -> String {
+        let tool = toolNames.indices.contains(column) ? [toolNames[column]] : []
+        let lines = row.cells.indices.contains(column) ? row.cells[column].texts : []
+        return ([row.label] + tool + lines).joined(separator: ", ")
+    }
+
     /// Every string of the page, for the copy sweep.
     public var allStrings: [String] {
         var out = [title, limitsHeading, workHeading, loadingText, noReportText, eyebrow, headline,
@@ -135,6 +142,7 @@ public struct HistoryPage: Sendable, Equatable {
         for row in limits + work {
             out.append(row.label)
             out += row.cells.flatMap { $0.lines.flatMap(\.strings) }
+            out += row.cells.indices.map { spokenCell(row, column: $0) }
         }
         return out
     }

@@ -19,6 +19,18 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
         XCTAssertEqual(cell(p, "Access closed", .codex), ["No stop recorded"])
     }
 
+    /// What VoiceOver reads for a cell is built in the model, so the copy sweep reads it too:
+    /// the row, the tool, then the cell's lines.
+    func testASpokenCellIsTheRowTheToolAndItsLines() {
+        let p = page([limits(.claude, closed: closed(4, last: "2026-12-10 14:00", seconds: 4 * 3_600 + 5 * 60)),
+                      limits(.codex, closed: closed(0))], [work(.claude), work(.codex)])
+        let row = try! XCTUnwrap(row(p, "Access closed"))
+        XCTAssertEqual(p.spokenCell(row, column: 0),
+                       "Access closed, Claude, Closed 4 times · last Dec 10, About 4h 5m unavailable in total")
+        XCTAssertEqual(p.spokenCell(row, column: 1), "Access closed, Codex, No stop recorded")
+        XCTAssertTrue(p.allStrings.contains(p.spokenCell(row, column: 1)))
+    }
+
     /// 2. Claude closed twice, one still under way.
     func testClaudeClosedTwiceOneStillUnderWay() {
         let p = page([limits(.claude, closed: closed(2, last: "2026-12-18 22:00", withoutLength: 1, stillClosed: true))],
