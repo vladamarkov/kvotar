@@ -95,17 +95,24 @@ unchanged ([History window](history.md#the-30-day-report)). (`HistoryWindowContr
 
 - **One load at a time.** An open that finds the window focusing at once is one load; a later
   focus is one more. A reload asked while a load of the same period and the same account runs is
-  answered by that load. A change to the rows, or another period, queues exactly one load after
-  the running one.
+  answered by that load. A change to the rows while a load runs owes exactly one load after it. A
+  period chosen while another loads is read after it only if it is still the one asked for and not
+  the one on screen: a choice taken back reads nothing.
+- **Closing stops the window's work.** The running load is cancelled and its result dropped, and
+  nothing owed is read while the window is closed. A load waiting on an owner pass, or between the
+  attempts of one read, stops there. The page stays for the next open, which loads `30 days`.
 - **An account change empties the page at once,** open window or not, and nothing read before it
   comes back. An open window loads again on the same period; a closed one loads nothing until its
   next open. A pass that holds local reads for a first account does the same at its start.
 - **One account per tool on one page.** The limit facts and the work facts are read in two
   transactions; the page is kept only when both name the same account for each tool and a look
-  after them still does. Otherwise it is read again, up to four times, then nothing new is shown
-  (`HistoryReportReader.pageFacts`).
+  after them still does. Each transaction must resolve its owner: one whose owner lookup failed is
+  read again like a mismatch. A source that fails after the owner was resolved keeps that owner, and
+  its cells say it was not read. Otherwise it is read again, up to four times, then nothing new is
+  shown (`HistoryReportReader.pageFacts`).
 - **Size.** It opens at 860 × 640 pt and keeps the size and place it was left at. The smallest is
-  560 × 420 pt; there every line wraps inside its cell and nothing is cut short. Under the header
+  560 × 420 pt of content, title bar not counted, also after a resize or a smaller saved frame;
+  there every line wraps inside its cell and nothing is cut short. Under the header
   the whole page scrolls as one.
 - **The Plan Check link** opens the Plan Check window in its ordinary opening. History stays open
   behind it.
@@ -122,7 +129,8 @@ unchanged ([History window](history.md#the-30-day-report)). (`HistoryWindowContr
   alike. A focus keeps the period. The choice is not saved.
 - **The switch moves at once.** While the other period is read, the page on screen stays, drawn at
   45 % opacity, with a small progress mark beside the switch; the new page and its period replace
-  it together. A period that could not be read sets the switch back to the page on screen. Going
+  it together. Meanwhile the dimmed page is hidden from VoiceOver; the switch stays readable and the
+  progress mark says `Reading local records…`. A period that could not be read sets the switch back to the page on screen. Going
   back to the period on screen before the read lands reads nothing more, and the other result is
   dropped.
 - **Changing the period reads the record again.** It never changes a fact; it only selects dates.
@@ -345,7 +353,7 @@ Rows, in order:
 | `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. On `7 days` and `30 days`, then `Busiest Wed Dec 9` |
 | `Top projects by tokens` | Three project rows, name and tokens, grouped as the popover groups them ([local usage](local-usage.md)) |
 | `Top models by tokens` | Two model rows, name and tokens |
-| `Sessions and est. value` | Small: `164 sessions · est. token value $1,460` (Codex: `threads`); `≈` before a value that includes a fallback price |
+| `Sessions and est. value` | Small: `164 sessions · est. token value $1,460` (Codex: `threads`), the count grouped by thousands (`1,164 sessions`); `≈` before a value that includes a fallback price |
 
 - **The change line needs a fair comparison.** It is shown only when the period before, of the same
   length, lies wholly inside the tool's local coverage and belongs to the same account. Otherwise
@@ -558,9 +566,12 @@ network request, a migration or a command.
   [Usage breakdown](usage-breakdown.md#by-project) is (`DailyLocalReportReader.fold`), so the
   popover and History agree on a project's tokens for the same dates. History reads them, the
   sessions and the day totals in one grouped pass over the period's requests
-  (`SQLiteStore.historyCells`); the popover's `dailyLocalRead` is unchanged. The earlier read, a
-  `dailyLocalRead` per day, is kept as the test reference, and `HistoryWorkOnePassTests` proves the
-  two give the same facts for every period, owner case and time zone.
+  (`SQLiteStore.historyCells`), then one sum of the range before; the popover's `dailyLocalRead` is
+  unchanged. The earlier read, `dailyLocalRead` once for the period and a token sum per day
+  (`readHistoryWorkByDays`), is kept as the test reference. `HistoryWorkOnePassTests` proves the
+  two give the same facts for every period, owner case and time zone, for Codex and for one-hour
+  cache writes, and counts the queries where they run: one grouped pass per period, never one per
+  day.
 - **One moment.** The owner, where the records start, the period, its days and the range before are
   read in one database transaction. A sweep that stores old requests meanwhile cannot make one day
   larger than the period.
@@ -605,7 +616,10 @@ network request, a migration or a command.
   wide, and the longest at 560 × 420, plus the switch mid-read and the first read; with
   `KVOTAR_SNAPSHOT_DIR` set it writes the pictures. `HistoryPageThemeTests` pins the look and its
   contrast; `HistoryPageViewModelTests`, `HistoryWindowControllerTests`, `HistoryPageFactsTests`
-  and the coordinator's History page tests pin the loads.
+  and the coordinator's History page tests pin the loads, closing, both ways in and the minimum
+  size. Every fixture the pictures draw is checked for facts no read gives (a full reading without
+  its hit, projects over the total). `PopoverFooterRenderTests` reads the drawn footer: the word
+  once and one chevron.
 - Done when the old modes can no longer be reached, both doors (the menu item and the popover
   footer) open the page on `30 days`, and `N more projects` on `Today` expands in place.
 
