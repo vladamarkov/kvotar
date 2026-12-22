@@ -2118,7 +2118,7 @@ final class PollCoordinator {
     /// starts or ends while it reads makes it read again; a cancelled wait reads nothing.
     private func readHistory<Value>(_ read: () async -> Value?) async -> Value? {
         while !Task.isCancelled {
-            while Tool.allCases.contains(where: holdsLocalRead) {
+            while historyReadWaits {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 if Task.isCancelled { return nil }
             }
@@ -2126,11 +2126,18 @@ final class PollCoordinator {
             let value = await loadUnderOneAccount(read)
             await afterHistoryReadForTesting?()
             if Task.isCancelled { return nil }
-            if localReadEpoch == epochs, !Tool.allCases.contains(where: holdsLocalRead) {
+            if localReadEpoch == epochs, !historyReadWaits {
                 return value
             }
         }
         return nil
+    }
+
+    /// A History read waits while an owner pass holds a tool's local read, and while an account
+    /// switch is being published: until every engine holds the incoming account, a read would
+    /// still see the outgoing one's state under the new activation.
+    private var historyReadWaits: Bool {
+        !publishing.isEmpty || Tool.allCases.contains(where: holdsLocalRead)
     }
 
     /// How often a load is repeated when an account changed under it.
@@ -2207,7 +2214,11 @@ final class PollCoordinator {
         if tool == .codex { historyRevocation?.revoke() }
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
+        // History reads wait for it too (`readHistory`).
         publishing.insert(tool)
+        // The History window drops the outgoing account's pages now, before the first suspension:
+        // a page it holds is never checked against the activation again, so it must go with it.
+        if change != .none { onAccountActivated?() }
         defer {
             publishing.remove(tool)
             if dailyRefreshAfterPublish.remove(tool) != nil {
@@ -2242,7 +2253,6 @@ final class PollCoordinator {
             viewModel.noteAccountChanged(tool: tool, email: snapshot.email,
                                          planType: snapshot.planType)
         }
-        if change != .none { onAccountActivated?() }
         // No ids, no email: the log says only that it happened.
         Logger.info("Account activated", component: .pollEngine,
                     metadata: ["tool": tool.rawValue, "change": "\(change)",
