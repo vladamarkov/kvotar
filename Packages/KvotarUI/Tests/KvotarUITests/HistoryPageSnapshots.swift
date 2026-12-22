@@ -63,6 +63,12 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
                 [work(.claude, period: .twelveMonths, activeDays: 120, recordsFrom: "2026-07-02", covered: false),
                  work(.codex, period: .twelveMonths, activeDays: 160, recordsFrom: "2026-04-29", covered: false)],
                 period: .twelveMonths)),
+            ("both-closed", page(
+                [limits(.claude, closed: closed(3, last: "2026-12-12 16:00", seconds: 2 * 3_600 + 40 * 60),
+                        windows: weeks([90, 100, 70, 100])),
+                 limits(.codex, closed: closed(2, last: "2026-12-15 10:00", seconds: 55 * 60),
+                        windows: weeks([60, 100, 80, 75]))],
+                [work(.claude), work(.codex, tokens: 3_400_000, previous: 3_500_000)])),
             ("one-tool", page([limits(.claude, closed: closed(0), windows: weeks([70, 60, 75, 81]))], [work(.claude)])),
             ("weekly-on-credits", page([limits(.claude, closed: closed(0), windows: [
                 window(end: "2026-11-26", peak: 70), window(end: "2026-12-03", hit: "2026-12-02 10:00", access: .creditsSpent),
@@ -98,7 +104,7 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
                                   change(.earlyReset, "2026-11-29", type: "weekly"), change(.earlyReset, "2026-12-06", type: "weekly"),
                                   change(.windowWidthChanged, "2026-12-12", type: "weekly", old: "604800", new: "1209600")]),
                  limits(.codex, closed: closed(9, last: "2026-12-17 09:00", withoutLength: 2),
-                        windows: weeks([100, 98, 100, 99.5], early: true) + fiveHour(90, hit: 12, partly: 4),
+                        windows: weeks([100, 98, 100, 99], early: true) + fiveHour(90, hit: 12, partly: 4),
                         changes: [change(.planChanged, "2026-11-25", old: "plus", new: "pro"),
                                   change(.earlyReset, "2026-12-02", type: "weekly"), change(.earlyReset, "2026-12-09", type: "weekly"),
                                   change(.earlyReset, "2026-12-15", type: "weekly")])],

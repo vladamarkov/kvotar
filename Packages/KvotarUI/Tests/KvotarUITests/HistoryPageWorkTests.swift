@@ -79,7 +79,7 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
     }
 
     func testTopProjectsAndModels() {
-        let p = page([], [work(projects: [("/Users/someone/work/kvotar", 900_000), ("/work/site", 200_000), (nil, 100_000),
+        let p = page([], [work(tokens: 1_300_000, projects: [("/Users/someone/work/kvotar", 900_000), ("/work/site", 200_000), (nil, 100_000),
                                           ("/work/fourth", 50_000)],
                                models: [("claude-fable-5", 1_000_000), (nil, 200_000), ("other", 10)])])
         XCTAssertEqual(cell(p, "Top projects by tokens"), ["kvotar 900k", "site 200k", "(no project) 100k"])

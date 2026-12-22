@@ -169,11 +169,13 @@ class HistoryPageTestCase: XCTestCase {
 
     /// Weekly windows ending every 7 days back from `last`, newest last, with these peaks
     /// (oldest first).
+    /// Weeks ending a week apart. A peak of 100 comes with its hit, a day before the week ended,
+    /// as the readings give it: never a full reading that was not reached.
     func weeks(_ peaks: [Double], last: String = "2026-12-17", early: Bool = false) -> [Facts.Window] {
         let lastEnd = d(last)
         return peaks.enumerated().map { i, peak in
             let end = lastEnd - Double(peaks.count - 1 - i) * 7 * day
-            return window(end: iso(end), peak: peak, early: early)
+            return window(end: iso(end), peak: peak, hit: peak >= 100 ? iso(end - day) : nil, early: early)
         }
     }
 
@@ -219,9 +221,12 @@ class HistoryPageTestCase: XCTestCase {
             work: Work.Work(
                 tokens: tokens, comparison: previous.map { .init(start: periodStart - Double(total) * day, previousTokens: $0) },
                 days: days,
-                topProjects: (projects ?? [("/work/kvotar", 900_000), ("/work/site", 200_000), (nil, 100_000)])
+                // By default, shares of the total: never more than the total.
+                topProjects: (projects ?? [("/work/kvotar", tokens * 3 / 4), ("/work/site", tokens / 6),
+                                           (nil, tokens / 12)])
                     .map { Work.Project(name: $0.0, tokens: $0.1) },
-                topModels: (models ?? [("claude-fable-5", 1_000_000), (nil, 200_000)])
+                topModels: (models ?? [(tool == .codex ? "gpt-6-codex" : "claude-fable-5", tokens * 5 / 6),
+                                       (nil, tokens / 6)])
                     .map { Work.Model(name: $0.0, tokens: $0.1) },
                 sessions: sessions, value: value, valueIsApproximate: approximate),
             recordsFrom: recordsFrom.map(d), isCovered: isCovered, isUnread: false, ownerKnown: ownerKnown)
@@ -247,12 +252,37 @@ class HistoryPageTestCase: XCTestCase {
 
     func page(_ limits: [Facts] = [], _ work: [Work] = [], period: HistoryPeriod = .thirtyDays,
               prices: String? = "2026-12-01") -> Page {
+        for problem in Self.fixtureProblems(limits, work) { XCTFail("fixture: \(problem)") }
         let built = HistoryDisplay.page(
             limits: Dictionary(uniqueKeysWithValues: limits.map { ($0.tool, $0) }),
             work: Dictionary(uniqueKeysWithValues: work.map { ($0.tool, $0) }),
             period: period, now: now, calendar: calendar, pricesCheckedOn: prices)
         self.built.append(built)
         return built
+    }
+
+    /// Facts no real read gives: a full reading without its hit, or projects or a model with more
+    /// tokens than the tool's total.
+    static func fixtureProblems(_ limits: [Facts], _ work: [Work]) -> [String] {
+        var problems: [String] = []
+        for facts in limits {
+            for w in facts.windows where w.firstHitAt == nil && w.peak >= 100 {
+                problems.append("\(facts.tool.rawValue) peak \(w.peak) without a hit")
+            }
+        }
+        for facts in work {
+            guard let w = facts.work else { continue }
+            for p in w.topProjects where p.tokens > w.tokens {
+                problems.append("\(facts.tool.rawValue) project \(p.name ?? "-") \(p.tokens) over \(w.tokens)")
+            }
+            for m in w.topModels where m.tokens > w.tokens {
+                problems.append("\(facts.tool.rawValue) model \(m.name ?? "-") \(m.tokens) over \(w.tokens)")
+            }
+            if w.topProjects.map(\.tokens).reduce(0, +) > w.tokens {
+                problems.append("\(facts.tool.rawValue) projects add up to more than \(w.tokens)")
+            }
+        }
+        return problems
     }
 
     func row(_ page: Page, _ label: String) -> Page.Row? { page.limits.first { $0.label == label } ?? page.work.first { $0.label == label } }
