@@ -168,18 +168,22 @@ class HistoryPageTestCase: XCTestCase {
     }
 
     /// `stops` / `readings`: where each record starts; by default long before every period.
+    /// `recorded`: the readings hold one; by default, wherever a reading date, a window or an
+    /// unplaced reading says so, and not where the readings were not read.
     func limits(_ tool: Tool = .claude, period: HistoryPeriod = .thirtyDays, closed: Facts.Closed? = nil,
                 windows: [Facts.Window] = [], unplaced: Facts.Unplaced? = nil,
                 changes: [HistoryReport.AccountChange] = [], stops: String? = "2025-01-01",
                 readings: String? = "2025-01-01", earlierReadings: String? = nil,
-                unread: Set<Facts.Unread> = []) -> Facts {
-        Facts(tool: tool, start: start(period), end: now, closed: closed,
+                unread: Set<Facts.Unread> = [], recorded: Bool? = nil) -> Facts {
+        let recorded = recorded ?? (unread.contains(.readings) ? nil
+            : readings != nil || earlierReadings != nil || !windows.isEmpty || unplaced != nil)
+        return Facts(tool: tool, start: start(period), end: now, closed: closed,
               windows: windows.filter { $0.actualEnd >= start(period) && $0.actualEnd < now }
                 .sorted { $0.actualEnd < $1.actualEnd },
               unplacedWeekly: unplaced, changes: changes.filter { $0.at >= start(period) },
               coverage: .init(stopsFrom: stops.map(d), ownReadingsFrom: readings.map(d),
                               earlierReadingsFrom: earlierReadings.map(d)),
-              unread: unread)
+              unread: unread, readingsRecorded: recorded)
     }
 
     /// Weekly windows ending every 7 days back from `last`, newest last, with these peaks

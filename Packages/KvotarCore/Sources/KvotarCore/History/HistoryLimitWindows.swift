@@ -94,7 +94,8 @@ extension HistoryLimitFacts {
             coverage: Coverage(stopsFrom: evidence.firstRunAt.map(date),
                                ownReadingsFrom: weekly.filter { !$0.isEarlier }.map(\.at).min().map(date),
                                earlierReadingsFrom: weekly.filter(\.isEarlier).map(\.at).min().map(date)),
-            unread: unread)
+            unread: unread,
+            readingsRecorded: evidence.readings.map { !$0.account.isEmpty || !$0.models.isEmpty })
     }
 
     // MARK: - Windows

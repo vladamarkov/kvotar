@@ -257,10 +257,15 @@ public struct HistoryLimitFacts: Sendable, Equatable {
     public let changes: [HistoryReport.AccountChange]
     public let coverage: Coverage
     public let unread: Set<Unread>
+    /// The account's limit readings, of any limit and any time, were read: true where they hold
+    /// one, false only where they hold none. Nil: not read, or not known. The coverage dates are
+    /// no proof either way: they start at a reading a week counted, and a 5-hour reading in an
+    /// open window starts none.
+    public let readingsRecorded: Bool?
 
     public init(tool: Tool, start: Date, end: Date, closed: Closed?, windows: [Window],
                 unplacedWeekly: Unplaced?, changes: [HistoryReport.AccountChange], coverage: Coverage,
-                unread: Set<Unread>) {
+                unread: Set<Unread>, readingsRecorded: Bool? = nil) {
         self.tool = tool
         self.start = start
         self.end = end
@@ -270,6 +275,7 @@ public struct HistoryLimitFacts: Sendable, Equatable {
         self.changes = changes
         self.coverage = coverage
         self.unread = unread
+        self.readingsRecorded = readingsRecorded
     }
 
     /// The windows of one limit, counted. Nil when none ended in the range.

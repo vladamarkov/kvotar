@@ -50,9 +50,10 @@ extension HistoryDisplay {
                             period: HistoryPeriod, now: Date, calendar: Calendar,
                             pricesCheckedOn: String?) -> HistoryPage {
         let start = period.start(now: now, calendar: calendar)
-        let summaries = Tool.allCases.map {
+        let everyTool = Tool.allCases.map {
             ToolSummary(tool: $0, limits: limits[$0], work: work[$0], start: start, calendar: calendar)
-        }.filter(\.hasColumn)
+        }
+        let summaries = everyTool.filter(\.hasColumn)
         let dates = PageDates(calendar: calendar, lastDay: now)
         let eyebrow = eyebrow(period: period, start: start, now: now, dates: dates)
         guard !summaries.isEmpty else {
@@ -65,7 +66,8 @@ extension HistoryDisplay {
                 limitsCaution: nil, workScope: [:], work: [], squaresNote: nil, squaresKey: nil,
                 footerNotes: [], planCheckLink: planCheckLinkLabel, emptyLine: empty)
         }
-        let lead = headline(summaries, period: period, dates: dates)
+        let lead = headline(summaries, period: period, dates: dates,
+                            noReadings: everyTool.allSatisfy(\.provesNoReadings))
         let limits = limitRows(summaries, dates: dates)
         let unavailableRow = limits.contains { $0.label == pageUnavailableLabel }
         var coverage: [Tool: [String]] = [:]
@@ -165,6 +167,13 @@ extension HistoryDisplay {
                 || limitsUnread
         }
         var hasColumn: Bool { showsLimits || work != nil || workUnread }
+        /// The limit record was read whole and holds no reading of any limit: the readings, read,
+        /// hold none, and nothing the table shows rests on the stop record. A reading today with
+        /// no window ended yet is a reading.
+        var provesNoReadings: Bool {
+            guard let limits, limits.unread.isEmpty, limits.readingsRecorded == false else { return false }
+            return !showsLimits && limits.windows.isEmpty && limits.unplacedWeekly == nil
+        }
         var closings: Int { closed?.stops ?? 0 }
         var anythingUnread: Bool { limitsUnread || workUnread }
         /// The work was read, and is one known account's or not.
@@ -262,8 +271,9 @@ extension HistoryDisplay {
 
     /// The first rule that applies: (1) a tool was unavailable; (2) a limit was reached; (3) the
     /// highest reading; (4) the active days, a dated change, or a neutral line.
-    static func headline(_ tools: [ToolSummary], period: HistoryPeriod,
-                         dates: PageDates) -> (headline: String, supporting: String?) {
+    /// `noReadings`: every tool, a column or not, proves it holds no limit reading at all.
+    static func headline(_ tools: [ToolSummary], period: HistoryPeriod, dates: PageDates,
+                         noReadings: Bool = false) -> (headline: String, supporting: String?) {
         // 1: unavailable. One tool named, the one with more closings (tie: Claude); nothing is
         // added across tools.
         let closing = tools.filter { $0.closings > 0 }
@@ -307,14 +317,9 @@ extension HistoryDisplay {
             if read.count < tools.count, tools.contains(where: \.workUnread) {
                 line = read.map(\.name).joined(separator: " and ") + ": " + line
             }
-            // Only with proof that there is no limit reading at all: every tool's limit record read
-            // and empty from its start. A reading today with no window ended yet is a reading.
-            let none = tools.allSatisfy { s in
-                guard let limits = s.limits, limits.unread.isEmpty, !s.workUnread else { return false }
-                return !s.showsLimits && limits.windows.isEmpty && limits.unplacedWeekly == nil
-                    && limits.coverage.readingsFrom == nil && limits.coverage.stopsFrom == nil
-            }
-            return (line, none ? noLimitReadingsSentence : nil)
+            // Only with proof that there is no limit reading at all, checked over both tools before
+            // any column is left out; otherwise the Limits table's neutral line says it.
+            return (line, noReadings ? noLimitReadingsSentence : nil)
         }
         // 4b: no work either: the newest dated change, else what was not read, else the neutral line.
         if let change = newestChange(tools, dates: dates) { return (change, nil) }

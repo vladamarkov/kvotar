@@ -23,10 +23,34 @@ final class HistoryPageTruthTests: HistoryPageTestCase {
 
     /// A fresh install with no limit record at all: then, and only then, the stronger sentence.
     func testAFreshInstallHasNoReadings() {
-        let p = page([limits(.claude, closed: nil, stops: nil, readings: nil)], [work(.claude)])
+        let none = { (tool: Tool) in self.limits(tool, closed: nil, stops: nil, readings: nil) }
+        let p = page([none(.claude), none(.codex)], [work(.claude)])
         XCTAssertEqual(p.supporting, "Kvotar has no limit readings for these dates.")
-        let unread = page([limits(.claude, closed: nil, stops: nil, readings: nil, unread: [.readings])], [work(.claude)])
+        let unread = page([limits(.claude, closed: nil, stops: nil, readings: nil, unread: [.readings]), none(.codex)],
+                          [work(.claude)])
         XCTAssertNotEqual(unread.supporting, "Kvotar has no limit readings for these dates.", "a failed read proves nothing")
+        let unknown = page([none(.claude)], [work(.claude)])
+        XCTAssertNil(unknown.supporting, "a tool whose record was not read at all proves nothing")
+    }
+
+    /// Review 5, finding 4: Codex has a weekly reading today, no window ended, no closing, no
+    /// change and no work, so it has no column. Its reading is still a reading.
+    func testAnotherToolsReadingWithNoColumnIsNotNoReadings() {
+        let p = page([limits(.claude, closed: nil, stops: nil, readings: nil),
+                      limits(.codex, closed: closed(0), stops: "2026-12-19 08:00", readings: "2026-12-19 08:00")],
+                     [work(.claude)])
+        XCTAssertEqual(p.tools, [.claude], "Codex has no column")
+        XCTAssertNil(p.supporting)
+        XCTAssertEqual(p.limitsEmptyLine, "No completed limit windows to show")
+    }
+
+    /// Review 5, finding 4: a 5-hour reading in an open window starts no coverage date, and a
+    /// failed run can leave no stop record; the readings still hold it, so no claim of none.
+    func testAReadingNoCoverageDateNamesIsNotNoReadings() {
+        let p = page([limits(.claude, closed: nil, stops: nil, readings: nil, recorded: true),
+                      limits(.codex, closed: nil, stops: nil, readings: nil)],
+                     [work(.claude)])
+        XCTAssertNil(p.supporting)
     }
 
     // MARK: Finding 7: a column of work alone keeps its access facts

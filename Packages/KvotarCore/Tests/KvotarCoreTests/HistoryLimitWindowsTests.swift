@@ -1519,6 +1519,18 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(earlier.coverage.ownReadingsFrom, date(first))
     }
 
+    /// Review 5, finding 4: the page may say there is no limit reading only where the readings
+    /// hold none. A 5-hour reading in a window still open starts no coverage date, and is a reading.
+    func testReadingsRecordedIsAPositiveCheck() async throws {
+        let empty = try await facts(days: 7)
+        XCTAssertEqual(empty.readingsRecorded, false)
+        try await poll(from: clock - hour, to: clock - hour + 4 * minute) { codex(five: L(5, $0 + 3 * hour), at: $0) }
+        let open = try await facts(days: 7)
+        XCTAssertNil(open.coverage.readingsFrom, "no week counted it")
+        XCTAssertTrue(open.windows.isEmpty, "its window is still open")
+        XCTAssertEqual(open.readingsRecorded, true)
+    }
+
     func testCoverageIsTheFirstReadingThatCounts() async throws {
         // The first reading holds the 5-hour limit alone; the weekly starts a day later.
         // All of it long before today, so that the cleanup folds the polls.
