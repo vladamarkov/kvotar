@@ -96,9 +96,11 @@ enum HistoryPageTheme {
     static let gridMonthRow: CGFloat = 13
     /// The hovered square's outline and the hover label beside the pointer.
     static let hoverOutline = Color.white.opacity(0.9)
-    static let hoverLabelFill = Color(red: 0.03, green: 0.04, blue: 0.07).opacity(0.96)
-    /// Nearer the page's right edge than this, the label stands left of the pointer.
-    static let hoverLabelRoom: CGFloat = 220
+    static let hoverLabelFillHex = 0x080A12
+    static let hoverLabelFillOpacity = 1.0
+    static let hoverLabelFill = color(hoverLabelFillHex).opacity(hoverLabelFillOpacity)
+    /// How far the label stands from the pointer, on each axis.
+    static let hoverLabelOffset: CGFloat = 14
 
     /// The width a strip of `days` squares needs.
     static func stripWidth(days: Int) -> CGFloat {

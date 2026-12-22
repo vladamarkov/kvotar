@@ -102,6 +102,17 @@ final class HistoryPageThemeTests: XCTestCase {
         print("History page contrast: " + report.joined(separator: "; "))
     }
 
+    /// The hover label's text on its fill as drawn, the fill composited over every ground and over
+    /// the brightest square it can stand on.
+    func testTheHoverLabelReads() {
+        var grounds = Self.grounds
+        for tool in Tool.allCases { grounds.append(("\(tool) square", Self.rgb(T.toolHex(tool)))) }
+        for (name, ground) in grounds {
+            let fill = Self.over(Self.rgb(T.hoverLabelFillHex), T.hoverLabelFillOpacity, on: ground)
+            XCTAssertGreaterThanOrEqual(Self.contrast(Self.rgb(T.textHex), fill), 4.5, "on the label over the \(name)")
+        }
+    }
+
     /// The dimmed page while another period is read is a passing state, not a reading surface;
     /// its secondary text still stays above 3 : 1 on the page.
     func testTheDimmedPageStaysLegible() {

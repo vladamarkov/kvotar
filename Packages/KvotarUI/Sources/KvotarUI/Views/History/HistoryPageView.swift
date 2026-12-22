@@ -89,6 +89,8 @@ public struct HistoryPageView: View {
                         .padding(.bottom, 24)
                         .frame(maxWidth: .infinity)
                 }
+                // Over the scroll view, not its content: the label stays inside what it shows.
+                .historyHoverLabel()
             }
         } else {
             centred(viewModel.isLoading ? HistoryDisplay.pageLoadingText : HistoryDisplay.pageNoReportText)
@@ -137,7 +139,6 @@ struct HistoryPageBody: View {
             }
             footer
         }
-        .historyHoverLabel()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

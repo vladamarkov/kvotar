@@ -4,8 +4,9 @@ import KvotarCore
 // The squares' own hover label (docs/spec/history-v2.md, "The Work table"): the day under the
 // pointer is worked out from the pointer's place alone, its square is outlined, and a small dark
 // label with the square's `tip` stands beside the pointer at once. The system tooltip is not used:
-// on the page it never showed. The label is drawn over the whole page, so no row covers it, and is
-// not an accessibility element: the spoken cell already says the row.
+// on the page it never showed. The label is drawn over the scroll view, inside what it shows, so
+// no row covers it and no edge cuts it, and is not an accessibility element: the spoken cell
+// already says the row.
 
 /// Which square a point falls on. A square owns its own place and the gap after it, so the
 /// pointer never falls between two; a blank square (outside the period) is no day.
@@ -37,6 +38,21 @@ enum HistorySquareHit {
               let d = slot(point.y, count: weeks[w].count, size: size, gap: gap),
               weeks[w][d].tip != nil else { return nil }
         return (w, d)
+    }
+}
+
+/// Where the label stands: below and right of the pointer; above it where it would cross the
+/// visible area's bottom, left of it where it would cross the right edge, both at a corner. Never
+/// outside the visible area while it fits.
+enum HistoryHoverPlacement {
+    static func origin(pointer: CGPoint, label: CGSize, visible: CGRect,
+                       offset: CGFloat = HistoryPageTheme.hoverLabelOffset) -> CGPoint {
+        var x = pointer.x + offset, y = pointer.y + offset
+        if x + label.width > visible.maxX { x = pointer.x - offset - label.width }
+        if y + label.height > visible.maxY { y = pointer.y - offset - label.height }
+        x = min(max(x, visible.minX), max(visible.minX, visible.maxX - label.width))
+        y = min(max(y, visible.minY), max(visible.minY, visible.maxY - label.height))
+        return CGPoint(x: x, y: y)
     }
 }
 
@@ -133,18 +149,23 @@ extension View {
         })
     }
 
-    /// The hover label over the whole page, beside the pointer, kept inside the page's width.
+    /// The hover label over a scroll view, beside the pointer and inside what the scroll view
+    /// shows (`HistoryHoverPlacement`), measured as drawn.
     func historyHoverLabel() -> some View {
         overlayPreferenceValue(HistoryHoverLabelKey.self) { label in
             GeometryReader { proxy in
                 if let label {
                     let base = proxy[label.origin]
-                    let x = base.x + label.pointer.x, y = base.y + label.pointer.y
-                    let flip = x > proxy.size.width - HistoryPageTheme.hoverLabelRoom
+                    let pointer = CGPoint(x: base.x + label.pointer.x, y: base.y + label.pointer.y)
+                    let visible = CGRect(origin: .zero, size: proxy.size)
+                    let place = { (d: ViewDimensions) in
+                        HistoryHoverPlacement.origin(pointer: pointer, label: CGSize(width: d.width, height: d.height),
+                                                     visible: visible)
+                    }
                     HistoryHoverLabelView(text: label.text)
                         .fixedSize()
-                        .alignmentGuide(.leading) { d in flip ? d.width + 12 - x : -(x + 14) }
-                        .alignmentGuide(.top) { _ in -(y + 14) }
+                        .alignmentGuide(.leading) { -place($0).x }
+                        .alignmentGuide(.top) { -place($0).y }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }

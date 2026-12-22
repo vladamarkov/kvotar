@@ -292,7 +292,7 @@ The first level that applies gives the headline and its supporting line.
 | 1 | A tool was unavailable in the period | `Claude was unavailable 4 times` (`once`, `twice`) | `Last on Dec 10 · about 4h 5m in total.` (the total only when every length is known), then the other tool's own count: `Codex was unavailable twice.` |
 | 2 | Nothing unavailable, and a limit was reached | `Claude reached its weekly limit twice` | The other tool's own highest-priority hit, of whatever kind (`Codex reached its 5-hour limit once.`), else `Work continued on usage credits.` or `Access stayed open.` |
 | 3 | Nothing reached, a limit window ended | `Claude’s highest weekly reading was 95%` | The runner-up the same way: `Codex’s highest weekly reading was 55%.`; left out when there is none |
-| 4 | No limit window, work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` only where both tools' limit readings, a tool with no column too, were read and hold no reading of any limit at all (`HistoryLimitFacts.readingsRecorded` false; a coverage date is no proof either way); otherwise none, and the Limits table says `No completed limit windows to show` |
+| 4 | No limit window, work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` only where both tools' limit readings, a tool with no column too, were read and hold no reading of any limit at all (`HistoryLimitFacts.readingsRecorded` false: no account, model or calendar-month reading, an open month's too; a coverage date is no proof either way); otherwise none, and the Limits table says `No completed limit windows to show` |
 | 4b | No limit window, no work | The newest dated change (`Claude’s plan changed Pro → Max on Dec 14`), else `Kvotar couldn’t read its records just now` | — |
 | 5 | Nothing at all | The empty line of today's window | — |
 
@@ -412,7 +412,10 @@ with nothing in any column leaves the table, except `Tokens`:
   and outlines that square; both go when the pointer leaves. The system tooltip is not used: on the
   page it never showed. The square under the pointer is worked out from the point alone
   (`HistorySquareHit`): each square owns its place and the gap after it, and a blank square is no
-  day. The label is drawn over the whole page, so no row covers it. The squares and the label are
+  day. The label is drawn over the scroll view, so no row covers it and no edge cuts it: it stands
+  below and right of the pointer, above it where it would cross the bottom of what the window
+  shows, left of it where it would cross the right edge (`HistoryHoverPlacement`). Its text reads
+  4.5 : 1 on its opaque fill. The squares and the label are
   hidden from VoiceOver: the spoken cell keeps the count and the busiest day (on `12 months`, the
   busiest month and week).
 - **The busiest month and week** (`12 months`, the maintainer's decision of 22 December 2026). The

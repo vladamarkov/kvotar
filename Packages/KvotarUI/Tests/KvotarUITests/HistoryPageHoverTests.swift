@@ -88,4 +88,44 @@ final class HistoryPageHoverTests: HistoryPageTestCase {
         XCTAssertNil(Hit.grid(CGPoint(x: 1, y: 7 * (size + gap) - gap), weeks: g.weeks))
         XCTAssertNil(Hit.grid(CGPoint(x: CGFloat(g.weeks.count) * (size + gap) - gap, y: 1), weeks: g.weeks))
     }
+
+    // MARK: Where the label stands (review 6, finding 1)
+
+    private let visible = CGRect(x: 0, y: 0, width: 800, height: 600)
+    private let label = CGSize(width: 150, height: 24)
+    private func place(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+        HistoryHoverPlacement.origin(pointer: CGPoint(x: x, y: y), label: label, visible: visible, offset: 14)
+    }
+
+    func testTheLabelStandsBelowRightOfThePointer() {
+        XCTAssertEqual(place(100, 100), CGPoint(x: 114, y: 114))
+    }
+
+    func testNearTheBottomTheLabelStandsAbove() {
+        XCTAssertEqual(place(100, 590), CGPoint(x: 114, y: 590 - 14 - 24))
+        XCTAssertEqual(place(100, 562), CGPoint(x: 114, y: 576), "it just fits below")
+        XCTAssertEqual(place(100, 563), CGPoint(x: 114, y: 525), "one point more and it goes above")
+    }
+
+    func testNearTheRightEdgeTheLabelStandsLeft() {
+        XCTAssertEqual(place(790, 100), CGPoint(x: 790 - 14 - 150, y: 114))
+        XCTAssertEqual(place(636, 100), CGPoint(x: 650, y: 114), "it just fits right")
+    }
+
+    func testInTheCornerTheLabelStandsAboveLeft() {
+        XCTAssertEqual(place(795, 595), CGPoint(x: 795 - 14 - 150, y: 595 - 14 - 24))
+    }
+
+    /// Every point of the visible area puts the whole label inside it.
+    func testTheLabelIsNeverCut() {
+        for x in stride(from: CGFloat(0), through: 800, by: 25) {
+            for y in stride(from: CGFloat(0), through: 600, by: 25) {
+                let o = place(x, y)
+                XCTAssertTrue(visible.contains(CGRect(origin: o, size: label)), "\(x), \(y) → \(o)")
+            }
+        }
+        let scrolled = CGRect(x: 0, y: 0, width: 300, height: 40)
+        let o = HistoryHoverPlacement.origin(pointer: CGPoint(x: 290, y: 30), label: label, visible: scrolled)
+        XCTAssertTrue(scrolled.contains(CGRect(origin: o, size: label)), "a short window: \(o)")
+    }
 }

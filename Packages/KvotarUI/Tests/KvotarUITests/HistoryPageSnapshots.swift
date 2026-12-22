@@ -258,6 +258,14 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
             pngs.encode(rep, name: "\(name)-hover")
             window.contentView = nil
         }
+        // Review 6, finding 1: a square in the last row the opening window shows. The label
+        // stands above the pointer, inside what the scroll view shows.
+        let year = try XCTUnwrap(all["12-months-full-year"])
+        let low = HistoryHoverSeed(tool: .codex, point: CGPoint(x: 30 * gridStep + 4, y: 4))
+        let view = HistoryPageView(viewModel: HistoryPageViewModel(page: year)).environment(\.historyHoverSeed, low)
+        let (window, rep) = try host(view, Self.opening)
+        pngs.encode(rep, name: "12-months-full-year-hover-860x640")
+        window.contentView = nil
         try pngs.check(writingTo: outDir)
     }
 
