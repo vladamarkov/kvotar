@@ -12,8 +12,9 @@ the line of their change.
 - The Plan Check window opens taller, unless you resized it yourself.
 - Compare plans keeps its header still while you drag, gives its verdict in one line with the rest
   under Details, and draws your recorded use on a fixed scale with the selected allowance as a moving
-  track with a marked end. Codex windows that end on the same day are told apart, and the Codex
-  plans next to yours are named under the slider.
+  track with a marked end that never hides use past it. Each limit has one name across the sheet,
+  numbered where a model has two of the same. Codex windows that end on the same day are told apart,
+  and the Codex plans next to yours are named under the slider.
 - After you answer how often limits changed or delayed your work, Plan Check repeats it in the
   same words (`You said limits changed or delayed your work a few times.`).
 
