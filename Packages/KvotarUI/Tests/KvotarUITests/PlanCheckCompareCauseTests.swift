@@ -41,6 +41,36 @@ final class PlanCheckCompareCauseTests: XCTestCase {
         XCTAssertFalse(s.details.contains(s.lead ?? ""))
     }
 
+    /// Review 2 gap: two facts compete. Light weeks on Max, this week at 95%, Pro selected: the
+    /// open warning (direct evidence) leads, ahead of the credit-only Fable caveat Core lists
+    /// first, which stays in Details.
+    func testTheOpenWarningBeatsTheCreditOnlyCaveat() throws {
+        let f = try PlanCheckCompareTests.max(weekly: { $0 >= 59 * F.day ? 95 : 10 }, five: 5, fable: { _ in 10 })
+        let s = sheet(f, .plan("claude-pro"))
+        XCTAssertEqual(s.summaryTitle, "Your weekly use would fit.")
+        XCTAssertEqual(s.lead, "This week your weekly limit already reached 95%.")
+        XCTAssertTrue(s.details.contains("On Pro, Fable is paid with credits, so what it would cost isn’t known."), "\(s.details)")
+        XCTAssertTrue(s.details.contains("Your busiest week, the week to Mar 15, would use about 50% of the weekly allowance."), "\(s.details)")
+    }
+
+    /// Review 2 gap: a Codex sheet of windows, one recorded window with no reading. The gap line
+    /// counts the rows shown, as windows: a short denominator.
+    func testACodexGapCountsTheWindowsShown() throws {
+        let d = F.day, h = F.hour
+        let at = { (t: TimeInterval) in Int(F.base.timeIntervalSince1970 + t) }
+        let recorded = LimitWeeks.WindowSource(start: at(25 * d), scheduledEnd: at(32 * d), end: nil, width: 604_800, recorded: true)
+        let f = try windows([(18 * d, 25 * d, 25 * d, 20), (32 * d, 39 * d, 36 * d, 60), (36 * d, 43 * d, 41 * d, 40),
+                             (41 * d, 48 * d, 41 * d + 8 * h, 50), (41 * d + 8 * h, 48 * d + 8 * h, nil, 20)],
+                            to: 47 * d, sources: [recorded])
+        for target in [nil, PlanComparison.Target.custom(percent: 150)] {
+            let s = sheet(f, target)
+            let weekly = try XCTUnwrap(s.limits.first { $0.name == "Weekly" })
+            XCTAssertEqual(weekly.rows.count, 5)
+            XCTAssertEqual(weekly.rows.filter { $0.notes == ["No reading"] }.count, 1)
+            XCTAssertEqual(s.lead, "1 of the 5 windows has no reading.", "\(String(describing: target))")
+        }
+    }
+
     /// Finding 2: a proven saved reset and a window cut short on the same limit are counted
     /// apart; neither is credited to the other. The rows say the same.
     func testASavedResetAndAWindowResetEarlyAreCountedApart() throws {
@@ -221,6 +251,7 @@ final class PlanCheckCompareCauseTests: XCTestCase {
 
     private func windows(_ list: [Window], to: TimeInterval,
                  models: ((TimeInterval, TimeInterval) -> [(String, F.L)])? = nil,
+                 sources: [LimitWeeks.WindowSource] = [],
                  extra: (F.Recorder) -> Void = { _ in }) throws -> F.Fixture {
         let (d, h) = (F.day, F.hour)
         let table = try PlanCheckTestTable.load()
@@ -236,7 +267,7 @@ final class PlanCheckCompareCauseTests: XCTestCase {
             }
         }
         extra(r)
-        let result = r.evaluate(asOf: to, table: table)
+        let result = r.evaluate(asOf: to, table: table, windows: sources)
         return .init(name: "windows", result: result, context: .init(email: nil, table: table, now: F.base + to))
     }
 

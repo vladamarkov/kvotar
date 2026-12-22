@@ -649,8 +649,9 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertNil(sheet(changing, nil).largerEnd)
     }
 
-    /// M4, review 1 G4: on one Pro 100 account, open in the window, switching the payer to the
-    /// company and back keeps both neighbours' names and drops, then restores, their prices.
+    /// M4, review 1 G4, review 2: on one Pro 100 account, open in the window, clicking the payer
+    /// to the company and back keeps both neighbours' names and drops, then restores, their
+    /// prices, in the click's own frame and after the save and read.
     @MainActor
     func testAPayerSwitchKeepsTheNamesAndDropsThePrices() async throws {
         typealias F = PlanCheckFixtures
@@ -675,15 +676,23 @@ final class PlanCheckCompareTests: XCTestCase {
         vm.open(.comparison)
         func ends() -> [String?] { [vm.compareSheet?.smallerEnd, vm.compareSheet?.largerEnd] }
         XCTAssertEqual(ends(), ["Smaller: Plus · $20/mo", "Larger: Pro 200 · $200/mo"])
-        await vm.setPayer(.company)
-        XCTAssertEqual(ends(), ["Smaller: Plus", "Larger: Pro 200"], "at once, before the read")
+        vm.clickPayer(.company)
+        // No await between the click and these: the same frame, before the save or a read.
+        XCTAssertEqual(vm.compareSheet?.smallerEnd, "Smaller: Plus", "at once")
+        XCTAssertEqual(vm.compareSheet?.largerEnd, "Larger: Pro 200", "at once")
+        XCTAssertNil(saved.payer, "not saved yet")
+        for _ in 0..<1_000 where saved.payer != .company { await Task.yield() }
         await vm.idle(.codex)
         XCTAssertEqual(saved.payer, .company)
         XCTAssertEqual(vm.sheet, .comparison, "Compare plans stays open")
         XCTAssertEqual(ends(), ["Smaller: Plus", "Larger: Pro 200"], "after the read")
         XCTAssertEqual(vm.compareSheet?.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Plus or Pro 200 include, so they have no place on the scale.")
-        await vm.setPayer(.developer)
+        vm.clickPayer(.developer)
+        XCTAssertEqual(vm.compareSheet?.smallerEnd, "Smaller: Plus · $20/mo", "at once")
+        XCTAssertEqual(vm.compareSheet?.largerEnd, "Larger: Pro 200 · $200/mo", "at once")
+        for _ in 0..<1_000 where saved.payer != .developer { await Task.yield() }
         await vm.idle(.codex)
+        XCTAssertEqual(saved.payer, .developer)
         XCTAssertEqual(ends(), ["Smaller: Plus · $20/mo", "Larger: Pro 200 · $200/mo"])
     }
 
