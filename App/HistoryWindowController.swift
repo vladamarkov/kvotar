@@ -73,14 +73,35 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// Rows the page reads were written. A burst is gathered into one: an open window then reads
     /// its pages again, keeping the reader's place and what it shows until each lands. A closed
     /// one holds nothing and reads at its next open.
+    ///
+    /// The write is counted at once, so a read that starts after it is known to include it; the
+    /// worker is let go on it when the burst's time is up. A read that began after the write has
+    /// used it, and is not repeated for it.
     func recordsChanged() {
-        guard viewModel.isOpen, pendingChange == nil else { return }
+        guard viewModel.isOpen else { return }
+        viewModel.noteRecordsChanged()
+        guard pendingChange == nil else { return }
         pendingChange = Task { [weak self, coalesce] in
             try? await Task.sleep(for: coalesce)
             guard let self, !Task.isCancelled else { return }
             self.pendingChange = nil
-            self.viewModel.recordsChanged()
+            self.viewModel.releaseChanges()
         }
+    }
+
+    /// What the coordinator tells the window, wired in one place for the app and its tests.
+    func listen(to coordinator: PollCoordinator) {
+        coordinator.onAccountActivated = { [weak self] in self?.accountChanged() }
+        // The imported weeks are read by the Plan check at once: an open History shows them too.
+        coordinator.onPastReadingsImported = { [weak self] _ in self?.recordsChanged() }
+        // Every committed write the page reads (a poll, local ingestion, Codex's stop evidence, a
+        // backfill, owners assigned) makes its held pages stale: one notice each, from the
+        // coordinator. A turn of the clock may start a new local day.
+        coordinator.onHistoryRecordsChanged = { [weak self] in self?.recordsChanged() }
+        coordinator.onHistoryDayMayHaveChanged = { [weak self] in self?.dayMayHaveChanged() }
+        // A pass that starts holding local reads takes the window's content away, as an account
+        // change does; the load that follows waits for the pass.
+        coordinator.onOwnerPassHoldStarted = { [weak self] in self?.accountChanged() }
     }
 
     /// The local day may have turned (a wake, midnight, a clock or zone change).

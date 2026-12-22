@@ -679,6 +679,21 @@ final class PollCoordinatorCodexHistoryTests: XCTestCase {
         XCTAssertTrue(shown, "the next reading shows the saved week")
     }
 
+    /// Review 4 of the History window, finding 2: stop evidence that a report commits between
+    /// polls tells the History window, with no poll after it.
+    func testAReportCommittedBetweenPollsTellsTheHistoryWindow() async throws {
+        try await recordPreviousWeek()
+        await coordinator.pollOnceForTesting(tool: .codex)
+        var changed = 0
+        coordinator.onHistoryRecordsChanged = { changed += 1 }
+        network.script(.answer(200, [:], historyBody()))
+        _ = await coordinator.codexHistoryStepForTesting()
+        let saved = try await savedWeeks()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(changed, 1, "the committed evidence, once")
+        coordinator.onHistoryRecordsChanged = nil
+    }
+
     // MARK: Fix round 1
 
     /// Through the accepting write: a linked sign-in gets no request and no reservation; a

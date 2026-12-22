@@ -9,14 +9,21 @@ import KvotarCore
 ///   first, then `30 days`, `7 days` and `12 months` behind it, each until it is held and fresh.
 /// - **The period is picked just before reading.** `load` is handed `pick`, which it calls once
 ///   whatever it waits for first (an owner pass holding the store) has cleared. Only then is the
-///   period chosen: a change to the rows before that is read anyway, a change after it leaves
-///   that page stale, owing it one more read.
+///   period chosen, and the page is stamped with the changes and the local day it was read at:
+///   a change before the pick is in what it reads and is used up, one after it leaves that page
+///   stale, owing it one more read.
+/// - **Changes are counted at once, read when released.** `noteRecordsChanged` counts a write
+///   the moment it is committed; `recordsChanged` lets the worker read for every change counted
+///   so far. The window gathers a burst of writes between the two, so a burst is one read.
+/// - **Oldest first.** Behind a page not held yet, stale pages are read by the age of what they
+///   hold, the one asked for first among equals: a stream of changes cannot keep the other two
+///   from being read.
 /// - **A held page swaps in at once,** without dimming. One not held yet dims the page on screen,
 ///   with the progress mark, until it lands. A period asked for that could not be read sets the
-///   switch back; a page that could not be read is not tried again until the rows change, the
-///   window is focused or it is asked for.
-/// - **Stale together.** New rows (`recordsChanged`) and a new local day make every held page
-///   stale; they stay on screen and are read again quietly, the one asked for first.
+///   switch back; a page that could not be read keeps what it held, stale, and is not tried
+///   again until the rows change again, the day turns, the window is focused or it is asked for.
+/// - **Stale together.** New rows and a new local day make every held page stale; they stay on
+///   screen and are read again quietly. A page already read on the new day is not stale again.
 /// - **An account change** empties the screen and all three pages at once. **Closing** drops them
 ///   and the running read; nothing is kept on disk. A dropped read is cancelled and kept until it
 ///   has ended: the next read waits for it, so two never read at once. A late result never wins.
@@ -47,8 +54,10 @@ public final class HistoryPageViewModel: ObservableObject {
 
     /// The pages held, by period, while the window is open.
     public private(set) var held: [HistoryPeriod: HistoryPage] = [:]
-    /// Held pages to read again.
-    public private(set) var stale: Set<HistoryPeriod> = []
+    /// Held pages to read again: read before a change that has been released, or on another day.
+    public var stale: Set<HistoryPeriod> {
+        Set(held.keys.filter { isStale($0) })
+    }
 
     /// The order pages are read in behind the one asked for.
     static let behind: [HistoryPeriod] = [.thirtyDays, .sevenDays, .twelveMonths]
@@ -68,14 +77,22 @@ public final class HistoryPageViewModel: ObservableObject {
     private var attempting: HistoryPeriod?
     /// `pick` was called for the running read.
     private var picked = false
-    /// What `pick` chose: the read has begun.
-    private var reading: HistoryPeriod?
-    /// The rows changed after the read began: its page lands stale.
-    private var changedWhileReading = false
-    /// Pages whose read gave nothing.
-    private var failed: Set<HistoryPeriod> = []
-    /// The local day each held page was read on.
-    private var readOn: [HistoryPeriod: Date] = [:]
+    /// What `pick` chose, and the stamp of the read: the read has begun.
+    private var reading: (period: HistoryPeriod, stamp: Stamp)?
+
+    /// The changes counted and the local day, at the moment a read was picked.
+    private struct Stamp: Equatable {
+        let change: Int
+        let day: Date
+    }
+    /// Writes counted since the window was made: every committed write adds one, at once.
+    private var changes = 0
+    /// The changes the worker may read for: the window releases a gathered burst at once.
+    private var released = 0
+    /// The stamp of each held page's read.
+    private var stamps: [HistoryPeriod: Stamp] = [:]
+    /// The stamp of a read that gave nothing: not tried again while the stamp would be the same.
+    private var failed: [HistoryPeriod: Stamp] = [:]
 
     public init(load: @escaping Load,
                 today: @escaping () -> Date = { Calendar.current.startOfDay(for: Date()) }) {
@@ -96,8 +113,8 @@ public final class HistoryPageViewModel: ObservableObject {
         isOpen = true
         target = .opening
         if let ready = held[.opening] { page = ready }
-        failed = []
-        checkDay()
+        failed = [:]
+        released = changes
         run()
     }
 
@@ -105,8 +122,8 @@ public final class HistoryPageViewModel: ObservableObject {
     /// read is tried again.
     public func focus() {
         guard isOpen else { return }
-        failed = []
-        checkDay()
+        failed = [:]
+        released = changes
         run()
     }
 
@@ -116,23 +133,34 @@ public final class HistoryPageViewModel: ObservableObject {
         guard period != target else { return }
         target = period
         if let ready = held[period] { page = ready }
-        failed.remove(period)
+        failed[period] = nil
         run()
     }
 
-    /// The rows changed (new local work, a new reading, owners assigned): every held page is
-    /// read again, the one asked for first, and stays on screen meanwhile.
-    public func recordsChanged() {
+    /// A write the page reads was committed (new local work, a new reading, owners assigned):
+    /// counted now, read when `recordsChanged` releases it. A read picked after this includes it.
+    public func noteRecordsChanged() {
         guard isOpen else { return }
-        markAllStale()
+        changes += 1
+    }
+
+    /// Every change counted so far is released: each held page read before one is read again,
+    /// oldest first, and stays on screen meanwhile. A page read since the last one is not.
+    public func releaseChanges() {
+        guard isOpen else { return }
+        released = changes
         run()
     }
 
-    /// The local day may have turned (wake, midnight, a clock or zone change): if it has, every
-    /// held page is stale.
+    /// A write, counted and released at once.
+    public func recordsChanged() {
+        noteRecordsChanged()
+        releaseChanges()
+    }
+
+    /// The local day may have turned (wake, midnight, a clock or zone change): a page read on
+    /// another day is stale. A page already read on this day is not.
     public func checkDay() {
-        let day = today()
-        if readOn.values.contains(where: { $0 != day }) { markAllStale() }
         run()
     }
 
@@ -155,23 +183,38 @@ public final class HistoryPageViewModel: ObservableObject {
 
     // MARK: The worker
 
-    /// The page wanted now: the one asked for, then the rest in order, each while not held or
-    /// stale, and not failed.
+    /// The page wanted now: the one asked for while not held, then the others not held, then the
+    /// stale ones, the oldest stamp first and the one asked for first among equals. A page whose
+    /// read just gave nothing waits for a new stamp, a focus or being asked for.
     private var wanted: HistoryPeriod? {
-        ([target] + Self.behind).first { (held[$0] == nil || stale.contains($0)) && !failed.contains($0) }
+        let order = [target] + Self.behind.filter { $0 != target }
+        let open = order.filter { !waitsAfterFailing($0) }
+        if let missing = open.first(where: { held[$0] == nil }) { return missing }
+        let stale = open.filter { isStale($0) }
+        return stale.min { a, b in
+            let (sa, sb) = (stamps[a]!, stamps[b]!)
+            if sa.day != sb.day { return sa.day < sb.day }
+            if sa.change != sb.change { return sa.change < sb.change }
+            return order.firstIndex(of: a)! < order.firstIndex(of: b)!
+        }
     }
 
-    private func markAllStale() {
-        stale = Set(held.keys)
-        if reading != nil { changedWhileReading = true }
-        failed = []
+    /// The page's last read gave nothing, and no change released since and no new day.
+    private func waitsAfterFailing(_ period: HistoryPeriod) -> Bool {
+        guard let stamp = failed[period] else { return false }
+        return stamp.change >= released && stamp.day == today()
+    }
+
+    /// Held, and read before a released change or on another local day.
+    private func isStale(_ period: HistoryPeriod) -> Bool {
+        guard let stamp = stamps[period] else { return false }
+        return stamp.change < released || stamp.day != today()
     }
 
     private func dropPages() {
         held = [:]
-        stale = []
-        failed = []
-        readOn = [:]
+        stamps = [:]
+        failed = [:]
     }
 
     private func stop() {
@@ -189,7 +232,6 @@ public final class HistoryPageViewModel: ObservableObject {
         attempting = nil
         picked = false
         reading = nil
-        changedWhileReading = false
     }
 
     private func run() {
@@ -220,10 +262,7 @@ public final class HistoryPageViewModel: ObservableObject {
         guard generation == self.generation, isOpen, !Task.isCancelled else { return nil }
         picked = true
         guard let period = wanted else { return nil }
-        reading = period
-        stale.remove(period)
-        changedWhileReading = false
-        readOn[period] = today()
+        reading = (period, Stamp(change: changes, day: today()))
         return period
     }
 
@@ -232,16 +271,16 @@ public final class HistoryPageViewModel: ObservableObject {
         guard generation == self.generation else { return }
         defer { clearRead() }
         // Nothing picked: nothing was wanted by the time the read could start.
-        guard let period = reading ?? (picked ? nil : attempting) else { return }
-        if let result, result.period == period {
+        guard let period = reading?.period ?? (picked ? nil : attempting) else { return }
+        if let result, result.period == period, let stamp = reading?.stamp {
             held[period] = result
-            failed.remove(period)
-            if changedWhileReading { stale.insert(period) }
+            stamps[period] = stamp
+            failed[period] = nil
             if period == target { page = result }
         } else {
-            // Nothing read: not tried again until the rows change, a focus or it is asked for.
-            failed.insert(period)
-            if held[period] == nil { readOn[period] = nil }
+            // Nothing read: what the page held stays, with its own stamp, so it is still stale.
+            // Not tried again until the stamp would differ, a focus or it is asked for.
+            failed[period] = reading?.stamp ?? Stamp(change: changes, day: today())
             if period == target, let shown, shown != target { target = shown }
         }
     }

@@ -126,6 +126,9 @@ public actor AttributionEngine {
     /// carries meaningful deltas, and its "seen buckets" sets are cumulative). `tokenEvents` has a
     /// single consumer by construction, so the notice is a hook rather than a second stream.
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
+    /// Push notice that a flush was committed to the store, whoever it belongs to and whatever it
+    /// changed in memory: readers of the stored rows (the History window) hold pages it makes old.
+    private var onStored: (@Sendable (Tool) -> Void)?
     /// The account each tool is on (decision record 0006); absent before the tool's account is proven.
     private var liveAccounts: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account.
@@ -153,6 +156,12 @@ public actor AttributionEngine {
     /// and the newest event timestamp in each flush; nothing in Core reads it.
     public func setActivityObserver(_ observer: @escaping @Sendable (Tool, Date) -> Void) {
         onActivity = observer
+    }
+
+    /// Registers the notice that a flush's rows were committed. Called once by the composition
+    /// root; nothing in Core reads it.
+    public func setStoredObserver(_ observer: @escaping @Sendable (Tool) -> Void) {
+        onStored = observer
     }
 
     /// Loads pricing, starts both watchers, and begins draining their event streams. Idempotent.
@@ -260,6 +269,7 @@ public actor AttributionEngine {
         guard !events.isEmpty else { return }
         do {
             try await store.writeTokenEvents(events)
+            onStored?(tool)
         } catch {
             Logger.error("Attribution persist failed", component: .attributionEngine,
                          metadata: ["tool": tool.rawValue, "error": "\(error)",

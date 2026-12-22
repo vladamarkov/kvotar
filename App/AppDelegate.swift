@@ -629,23 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The page's Plan Check link opens the Plan check in its ordinary opening; History stays
         // open behind it.
         historyWindow.onOpenPlanCheck = { [weak self] in self?.planCheckWindow?.show() }
-        coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
-        coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
-            historyWindow?.recordsChanged()
-        }
-        // The imported weeks are read by the Plan check at once: an open History shows them too.
-        coordinator.onPastReadingsImported = { [weak historyWindow] _ in
-            historyWindow?.recordsChanged()
-        }
-        // Every committed write the page reads (a poll, local ingestion, a backfill) makes its
-        // held pages stale; a turn of the clock may start a new local day.
-        coordinator.onHistoryRecordsChanged = { [weak historyWindow] in historyWindow?.recordsChanged() }
-        coordinator.onHistoryDayMayHaveChanged = { [weak historyWindow] in historyWindow?.dayMayHaveChanged() }
-        // A pass that starts holding local reads takes the window's content away, as an account
-        // change does; the load that follows waits for the pass.
-        coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
-            historyWindow?.accountChanged()
-        }
+        historyWindow.listen(to: coordinator)
         // Both ways in open the ordinary page, on `30 days`: the status-item menu item, and the
         // popover's footer `History ›`, which first closes the active quota surface (STEP_204).
         historyWindow.connect(menuItem: &menuBarController.onOpenHistory, popover: viewModel,

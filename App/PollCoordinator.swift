@@ -647,9 +647,7 @@ final class PollCoordinator {
                 // timer. The `deltaSignals` subscription below cannot serve — it carries only
                 // *meaningful* deltas (§13.1), and an ordinary turn is not one. Registered before
                 // `start()` so the first flush of the launch is already observed.
-                await attribution.setActivityObserver { tool, at in
-                    Task { @MainActor in self?.handleLocalActivity(tool: tool, at: at) }
-                }
+                await self?.observeLocalWrites(attribution)
                 await attribution.start()
                 // STEP_95: the sweep must start only after both watchers seeded their
                 // end-of-file offsets — everything before those seeds is the sweep's job,
@@ -1351,7 +1349,11 @@ final class PollCoordinator {
         let acceptance = try? await store.acceptHistory(
             ticket: ticket, outcome: fetch.outcome, readAt: answeredAt, deadline: due,
             rateLimitedSetting: holdSetting, stillValid: fetch.stillValid)
-        if acceptance?.evidenceChanged == true { historyNumber[.codex, default: 0] += 1 }
+        if acceptance?.evidenceChanged == true {
+            historyNumber[.codex, default: 0] += 1
+            // Committed stop evidence, between polls as often as not: the History page reads it.
+            onHistoryRecordsChanged?()
+        }
         historyChanging.remove(.codex)
         if historyAcceptance?.revocation === ticket.revocation { historyAcceptance = nil }
         let accepted = acceptance?.accepted == true
@@ -3500,6 +3502,24 @@ final class PollCoordinator {
         sessionOwnersAssigned.insert(tool)
         await attribution?.setSessionOwnersAssigned(tool: tool)
         await offMachine.setSessionOwnersAssigned(tool: tool)
+    }
+
+    /// Registers the attribution engine's notices: every flush for the turn-boundary alignment,
+    /// every committed flush for the History window, whatever it changed in memory.
+    private func observeLocalWrites(_ attribution: AttributionEngine) async {
+        await attribution.setActivityObserver { [weak self] tool, at in
+            Task { @MainActor in self?.handleLocalActivity(tool: tool, at: at) }
+        }
+        await attribution.setStoredObserver { [weak self] _ in
+            Task { @MainActor in self?.onHistoryRecordsChanged?() }
+        }
+    }
+
+    /// The local watchers alone, as `start` runs them, with nothing polled. Tests only.
+    func startLocalWatchersForTesting() async {
+        guard let attribution else { return }
+        await observeLocalWrites(attribution)
+        await attribution.start()
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {

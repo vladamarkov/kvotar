@@ -268,7 +268,7 @@ final class HistoryPageViewModelTests: XCTestCase {
     }
 
     /// Rows that change while a page reads leave that page stale: exactly one more read of it,
-    /// however many changes came.
+    /// however many changes came. It waits behind the two pages read before it: oldest first.
     func testAChangeDuringAReadOwesExactlyOneMore() async {
         await opened()
         model.recordsChanged()
@@ -279,7 +279,7 @@ final class HistoryPageViewModelTests: XCTestCase {
         model.focus()
         for _ in 0..<4 { await answerRead() }
         await settle()
-        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .thirtyDays, .sevenDays, .twelveMonths])
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .twelveMonths, .thirtyDays])
         XCTAssertEqual(loader.unanswered, 0)
         XCTAssertFalse(model.isLoading)
     }
@@ -334,6 +334,112 @@ final class HistoryPageViewModelTests: XCTestCase {
         await settle()
         XCTAssertEqual(loader.periods.count, 7)
         for _ in 0..<3 { await answerRead() }
+    }
+
+    /// Review 4, finding 4: a refresh that gives nothing leaves what the page held, and it stays
+    /// stale. It is not tried again by itself; a focus tries it, and then it is fresh.
+    func testAFailedRefreshKeepsYesterdaysPageStale() async {
+        await opened()
+        day = day.addingTimeInterval(86_400)
+        model.checkDay()
+        await loader.answer(nil)    // 30 days, shown
+        await answerRead()          // 7 days
+        await answerRead()          // 12 months
+        await settle()
+        XCTAssertEqual(model.page, page(.thirtyDays), "yesterday's page stays on screen")
+        XCTAssertEqual(model.stale, [.thirtyDays], "and is still owed a read")
+        XCTAssertEqual(loader.periods.count, 6, "no spin")
+        XCTAssertFalse(model.isLoading)
+        model.focus()
+        await answerRead(account: 1)
+        await settle()
+        XCTAssertEqual(Array(loader.periods.dropFirst(6)), [.thirtyDays])
+        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
+        XCTAssertEqual(model.stale, [])
+    }
+
+    /// Review 4, finding 4: rows that change while a read fails are not lost: that page is read
+    /// once more for them.
+    func testAChangeDuringAFailedReadIsReadAfterIt() async {
+        await opened()
+        model.recordsChanged()
+        await settle()
+        model.recordsChanged()      // during 30 days' read
+        await loader.answer(nil)
+        await answerRead()          // 30 days again, first among equals
+        await answerRead()          // 7 days
+        await answerRead()          // 12 months
+        await settle()
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .thirtyDays, .sevenDays, .twelveMonths])
+        XCTAssertEqual(model.stale, [])
+        XCTAssertEqual(loader.unanswered, 0)
+    }
+
+    /// A first read across midnight is stamped with the day it was picked on: stale at once.
+    func testAReadAcrossMidnightIsStale() async {
+        model.open()
+        await settle()
+        day = day.addingTimeInterval(86_400)
+        await answerRead()          // 30 days, picked yesterday
+        await answerRead()          // 7 days, picked today
+        await answerRead()          // 12 months
+        await answerRead()          // 30 days again
+        await settle()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths, .thirtyDays])
+        XCTAssertEqual(model.stale, [])
+    }
+
+    /// Review 4, known gaps: a day check while some pages still hold yesterday does not make a
+    /// page already read today stale again.
+    func testADayCheckLeavesAPageReadTodayAlone() async {
+        await opened()
+        day = day.addingTimeInterval(86_400)
+        model.checkDay()            // midnight
+        await answerRead()          // 30 days, read today
+        model.checkDay()            // a wake, 7 and 12 still hold yesterday
+        model.focus()
+        await answerRead()
+        await answerRead()
+        await settle()
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .twelveMonths])
+        XCTAssertEqual(loader.unanswered, 0)
+    }
+
+    /// Review 4, known gaps: changes that keep coming, each released before the last read is
+    /// done, do not keep the page asked for read again and again: the other two take their turn.
+    func testAStormOfChangesStarvesNoPage() async {
+        await opened()
+        model.select(.twelveMonths)
+        for _ in 0..<6 {
+            model.recordsChanged()
+            await answerRead()
+        }
+        await settle()
+        XCTAssertEqual(Array(loader.periods.dropFirst(3).prefix(6)),
+                       [.twelveMonths, .thirtyDays, .sevenDays, .twelveMonths, .thirtyDays, .sevenDays])
+        while loader.unanswered > 0 { await answerRead() }
+    }
+
+    /// Review 4, finding 3: a change counted before a read is picked is in that read. Released
+    /// afterwards, it asks for nothing more; a change after the pick owes exactly one read.
+    func testAChangeCountedBeforeThePickIsUsedUpByIt() async {
+        model.open()
+        await settle()
+        model.noteRecordsChanged()  // after 30 days was picked
+        await answerRead()          // 30 days
+        await settle()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays], "7 days picked after the change")
+        model.releaseChanges()      // the burst's time is up
+        await answerRead()          // 7 days
+        await answerRead()          // 12 months, not held yet
+        await answerRead()          // 30 days, owed for the change after its pick
+        await settle()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths, .thirtyDays])
+        XCTAssertEqual(loader.periods.filter { $0 == .thirtyDays }.count, 2, "one follow-up, for the change after its pick")
+        XCTAssertEqual(loader.periods.filter { $0 == .sevenDays }.count, 1, "picked after the change: used it up")
+        XCTAssertEqual(loader.periods.filter { $0 == .twelveMonths }.count, 1)
+        XCTAssertEqual(model.stale, [])
+        XCTAssertEqual(loader.unanswered, 0)
     }
 
     func testAClosedWindowReadsNothing() async {
