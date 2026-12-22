@@ -137,6 +137,7 @@ struct HistoryPageBody: View {
             }
             footer
         }
+        .historyHoverLabel()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -253,7 +254,7 @@ struct HistoryPageBody: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(page.spokenBlock(row, block))
                     if let grid = block.grid, squaresFit {
-                        HistoryYearGridView(grid: grid, colour: T.tool(block.tool))
+                        HistoryYearGridView(grid: grid, colour: T.tool(block.tool), tool: block.tool)
                             .accessibilityHidden(true)
                     }
                 }
@@ -306,8 +307,8 @@ struct HistoryPageBody: View {
     }
 }
 
-/// One day's square: blank, outlined, or filled at its level; its date and tokens on hover, as a
-/// native tooltip.
+/// One day's square: blank, outlined, or filled at its level. Its date and tokens show on hover
+/// in the page's own label (`HistorySquaresHover`).
 struct HistoryDaySquareView: View {
     let square: HistoryPage.DaySquare
     let colour: Color
@@ -328,7 +329,6 @@ struct HistoryDaySquareView: View {
             }
         }
         .frame(width: size, height: size)
-        .help(square.tip ?? "")
     }
 }
 
@@ -337,6 +337,7 @@ struct HistoryDaySquareView: View {
 struct HistoryYearGridView: View {
     let grid: HistoryPage.DayGrid
     let colour: Color
+    var tool: Tool = .claude
 
     private typealias T = HistoryPageTheme
 
@@ -365,13 +366,16 @@ struct HistoryYearGridView: View {
                             .offset(y: CGFloat(day.index) * step)
                     }
                 }
-                ForEach(Array(grid.weeks.enumerated()), id: \.offset) { _, week in
-                    VStack(spacing: T.gridGap) {
-                        ForEach(Array(week.enumerated()), id: \.offset) { _, square in
-                            HistoryDaySquareView(square: square, colour: colour, size: T.gridSquare)
+                HStack(alignment: .top, spacing: T.gridGap) {
+                    ForEach(Array(grid.weeks.enumerated()), id: \.offset) { _, week in
+                        VStack(spacing: T.gridGap) {
+                            ForEach(Array(week.enumerated()), id: \.offset) { _, square in
+                                HistoryDaySquareView(square: square, colour: colour, size: T.gridSquare)
+                            }
                         }
                     }
                 }
+                .gridHover(grid.weeks, tool: tool)
             }
         }
         .fixedSize()
@@ -416,6 +420,7 @@ struct HistoryPageCellView: View {
                             HistoryDaySquareView(square: square, colour: T.tool(tool), size: T.stripSquare)
                         }
                     }
+                    .stripHover(cell.squares, tool: tool)
                     .padding(.vertical, 3)
                     .accessibilityHidden(true)
                 }

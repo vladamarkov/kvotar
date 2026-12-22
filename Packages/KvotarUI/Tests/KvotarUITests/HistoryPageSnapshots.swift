@@ -242,6 +242,25 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
         try pngs.check(writingTo: outDir)
     }
 
+    /// A pointer over a square: the square outlined and the page's own label beside the pointer,
+    /// on a strip and on the year grid.
+    func testAHoveredSquareDraws() throws {
+        let pngs = PlanCheckSnapshots.PNGs()
+        let all = Dictionary(uniqueKeysWithValues: cases())
+        let step = HistoryPageTheme.stripSquare + HistoryPageTheme.stripGap
+        let gridStep = HistoryPageTheme.gridSquare + HistoryPageTheme.gridGap
+        for (name, seed) in [("30-days-both", HistoryHoverSeed(tool: .claude, point: CGPoint(x: 16 * step + 4, y: 4))),
+                             ("12-months-full-year", HistoryHoverSeed(tool: .codex,
+                                                                      point: CGPoint(x: 40 * gridStep + 4, y: 3 * gridStep + 4)))] {
+            let page = try XCTUnwrap(all[name])
+            let view = HistoryPageView(viewModel: HistoryPageViewModel(page: page)).environment(\.historyHoverSeed, seed)
+            let (window, rep) = try host(view, CGSize(width: 860, height: max(640, fullHeight(page, width: 860))))
+            pngs.encode(rep, name: "\(name)-hover")
+            window.contentView = nil
+        }
+        try pngs.check(writingTo: outDir)
+    }
+
     /// The popover's footer as drawn: the word from the formatter and the view's one chevron,
     /// `History ›`, light and dark.
     func testThePopoverFooterDraws() throws {

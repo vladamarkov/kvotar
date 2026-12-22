@@ -407,9 +407,13 @@ with nothing in any column leaves the table, except `Tokens`:
   columns starting on Sunday; a `Less ▢▢▢▢▢ More` key under the last grid. No squares for a column
   whose work was not read or that has none. Where they cannot fit their column (the 30-day row and
   the year grid at the 560-pt minimum) the words stand alone.
-- **Hover.** A square shows a native tooltip, `Wed Dec 16 · 182.4M`, or `Wed Dec 16 · no work` for an
-  outlined day, in all three periods. The squares are hidden from VoiceOver: the spoken cell keeps
-  the count and the busiest day.
+- **Hover.** Pointing at a square shows, at once and beside the pointer, the page's own small dark
+  label, `Wed Dec 16 · 182.4M`, or `Wed Dec 16 · no work` for an outlined day, in all three periods,
+  and outlines that square; both go when the pointer leaves. The system tooltip is not used: on the
+  page it never showed. The square under the pointer is worked out from the point alone
+  (`HistorySquareHit`): each square owns its place and the gap after it, and a blank square is no
+  day. The label is drawn over the whole page, so no row covers it. The squares and the label are
+  hidden from VoiceOver: the spoken cell keeps the count and the busiest day.
 - **The change line needs a fair comparison.** It is shown only when the period before, of the same
   length, lies wholly inside the tool's local coverage and belongs to the same account. Otherwise
   it is left out. It is never shown where either period is partly covered. The period before has as
@@ -514,7 +518,7 @@ Dark on every Mac. The window keeps its title bar; everything under it uses thes
 | Contrast (measured) | WCAG ratio on the page, on a panel, and under the glow at its brightest: text 18.4 / 17.5 / 15.2; secondary 12.1 / 11.5 / 10.0; notes 7.9 / 7.5 / 6.5; eyebrow 12.3 / 11.7 / 10.2; Claude 8.6 / 8.2 / 7.1; Codex 9.5 / 9.0 / 7.8. Every pair passes 4.5 : 1 (`HistoryPageThemeTests`) |
 
 Nothing on the page carries meaning by colour alone: a square's brightness repeats what the count,
-the busiest day and its tooltip say. The squares are the only picture.
+the busiest day and its hover label say. The squares are the only picture.
 
 ## What goes away
 
@@ -648,7 +652,7 @@ network request, a migration or a command.
   name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
   whose work the line under each tool's Work heading speaks of (`Current account · this Mac`). Tests: `HistoryPage*Tests`, which also sweep every string of
   every page they build. The size check spares, by role and place, only the Work table's token and
-  value figures, the values of its ranked lines and the squares' tooltips, chosen by where each
+  value figures, the values of its ranked lines and the squares' hover labels, chosen by where each
   stands and never by its text; it checks every other string, the Work table's labels, names and
   detail lines included, and a string outside the Work table that reads like one of its figures. The sweep also refuses the words
   the look round took off the page: `Access closed`, `stop`, `ran out`, `partly seen`, `fallback`,
