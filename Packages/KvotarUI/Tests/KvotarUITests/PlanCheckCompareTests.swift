@@ -567,6 +567,10 @@ final class PlanCheckCompareTests: XCTestCase {
         let row = try XCTUnwrap(try rows(s, "Weekly").first)
         XCTAssertEqual(try XCTUnwrap(row.fill), 40 / s.maximum, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(row.track), 100 / s.maximum, accuracy: 1e-9)
+        // M3: 5% on the wide rail is 5 ÷ the rail's maximum, however short.
+        let five = sheet(f, .custom(percent: 5))
+        XCTAssertEqual(try XCTUnwrap(try rows(five, "Weekly").first?.track), 5 / s.maximum, accuracy: 1e-9)
+        XCTAssertTrue(try XCTUnwrap(try rows(five, "Weekly").first?.over))
         let top = sheet(f, .custom(percent: s.maximum))
         XCTAssertEqual(try XCTUnwrap(try rows(top, "Weekly").first?.track), 1, accuracy: 1e-9, "the track's end at the slider's")
     }
