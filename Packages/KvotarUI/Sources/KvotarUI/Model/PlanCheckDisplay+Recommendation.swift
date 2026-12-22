@@ -164,9 +164,13 @@ extension PlanCheckDisplay.Parts {
         // plan's price (ruling 29 e as amended): that price is in Compare plans.
         if rec.heading == .keepForNow, let spent = spendingSentence(rec) { notes.append(spent) }
         // Why Keep wins, last (ruling 29 b): only under Keep … for now.
-        if rec.heading == .keepForNow, case .gotThrough(let list) = rec.note {
+        if rec.heading == .keepForNow, let list = rec.gotThrough {
             notes.append(PlanCheckDisplay.gotThroughLine(list))
         }
+        // Under a Keep heading, why the smaller plan isn't suggested (decision rule 3) is a reason
+        // line after the facts and the answer, said once; it names no larger plan (ruling 28 d).
+        let downgradeReason = kind == .change ? nil : PlanCheckDisplay.failedDowngradeReason(self)
+        if let downgradeReason, !notes.contains(downgradeReason) { notes.append(downgradeReason) }
         let list = factList(rec, said: said)
         let facts = list.lines
         // Nothing says no limit was in the way beside a hit, a window cut short or this week's
@@ -175,7 +179,8 @@ extension PlanCheckDisplay.Parts {
         // Which plan it may be is said in the tab only, never on the card.
         // The card keeps the cell's own note before the answer's line, which the tab says.
         let answerLine = result.answer.flatMap(PlanCheckDisplay.answerLine)
-        let ownNotes = notes.filter { $0 != noteSentence(.caution(.planUnclear)) }
+        // The card's one sentence is unchanged by the failed-downgrade reason: the tab says it.
+        let ownNotes = notes.filter { $0 != noteSentence(.caution(.planUnclear)) && $0 != downgradeReason }
         let cardNotes = ownNotes.filter { $0 != answerLine }.isEmpty ? ownNotes : ownNotes.filter { $0 != answerLine }
         let reason: String
         if urgent {
@@ -366,7 +371,7 @@ extension PlanCheckDisplay.Parts {
 
     func noteSentence(_ note: PlanCheckResult.Recommendation.Note) -> String? {
         switch note {
-        case .none, .adjustedWork, .gotThrough: return nil
+        case .none, .adjustedWork: return nil
         case .saidNoHoldUp: return "You said limits didn’t hold up your work."
         case .noLimitInTheWay: return "Your readings show no limit in the way."
         case .ifItRegularlyDelays:

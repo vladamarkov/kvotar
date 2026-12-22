@@ -65,10 +65,6 @@ extension PlanCheckResult {
             case adjustedWork
             /// A larger plan is called for and none is known, nor credits.
             case largestPlan
-            /// Keep … for now on a limit that keeps running out, answered Once or A few times with
-            /// no work held back: why Keep wins. The follow-up's answers that got the developer
-            /// through, in the list's order; empty where none was chosen.
-            case gotThrough([WorkAdjustment])
             case caution(Caution)
         }
 
@@ -124,6 +120,11 @@ extension PlanCheckResult {
         /// Consider upgrading beside the larger plan's price difference. Never a claim that the
         /// larger plan would have covered it.
         public var spending: Spending? = nil
+        /// Why Keep … for now wins (Q1): the final heading is Keep … for now on a limit that keeps
+        /// running out, answered Once or A few times, with no work held back, whatever note or
+        /// caution the cell gives. The follow-up's answers that got the developer through, in the
+        /// list's order; empty where none was chosen. Nil everywhere else.
+        public var gotThrough: [WorkAdjustment]? = nil
         /// The follow-up said work was postponed or AI use cut back.
         public let heldBack: [WorkAdjustment]
         /// The follow-up said credits were bought, no spending is recorded, and a larger plan is
@@ -218,8 +219,7 @@ struct Recommending {
                 return wantsMore()
             case .once?, .aFewTimes?:
                 if credits != nil { return change(.buyCredits) }
-                // Why Keep wins: nothing was held back, so the developer got through.
-                return make(.keepForNow, heldBack.isEmpty ? .gotThrough(gotThrough) : .none)
+                return make(.keepForNow)
             case .often?:
                 return wantsMore()
             case .notSure?, nil:
@@ -235,6 +235,12 @@ struct Recommending {
         var r = R(heading: heading, evidence: evidence, note: note, upgrade: upgrade, downgrade: downgrade,
                   credits: heading == .buyCredits ? credits : nil, heldBack: heldBack,
                   compareCreditCost: compareCreditCost, hits: hits)
+        // Why Keep wins, from the final heading, the evidence, the answer and the follow-up alone,
+        // so a caution that turned a change into Keep … for now keeps it too.
+        if heading == .keepForNow, evidence == .keepsRunningOut, heldBack.isEmpty,
+           result.answer == .once || result.answer == .aFewTimes {
+            r.gotThrough = gotThrough
+        }
         // Spending measured while the larger plan wins stays said (ruling 29 e).
         if heading == .keepForNow || heading == .upgrade, evidence == .keepsRunningOut,
            result.payer.value != .company {

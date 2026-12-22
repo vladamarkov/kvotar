@@ -215,6 +215,36 @@ final class PlanCheckRecommendationTests: XCTestCase {
         XCTAssertEqual(try fixture("credits-spend", .once).panel.recommendation.heading, "Consider buying extra credits")
     }
 
+    /// Review 1, finding 5: a caution that turns Consider buying extra credits into Keep … for now
+    /// (the provider didn't identify the account) keeps the why-Keep sentence, with the caution
+    /// and the spending; the identified account stays Consider buying extra credits without it.
+    func testACautionThatMakesKeepForNowKeepsWhyKeep() throws {
+        for (list, line) in [([WorkAdjustment](), Self.noLostWork),
+                             ([.waitedForReset], "You got through by waiting for a reset.")] {
+            let f = try fixture("credits-spend", .once, more: list.isEmpty ? [] : [.adjustments(list)])
+            let hidden = PlanCheckFixtures.Fixture(
+                name: f.name, result: f.result,
+                context: .init(email: f.context.email, identified: false, table: f.context.table, now: f.context.now),
+                prepared: f.prepared)
+            let rec = hidden.result.recommendation(table: hidden.context.table, identified: false)
+            XCTAssertEqual(rec.heading, .keepForNow, "\(list)")
+            XCTAssertEqual(rec.note, .caution(.notIdentified), "\(list)")
+            XCTAssertEqual(rec.gotThrough, list, "\(list)")
+            let panel = hidden.panel
+            XCTAssertEqual(panel.recommendation.heading, "Keep Pro for now", "\(list)")
+            let lines = panel.reasonLines(showFinding: true)
+            XCTAssertEqual(lines.last, line, "\(list): \(lines)")
+            XCTAssertEqual(lines.filter { $0 == line }.count, 1)
+            XCTAssertTrue(lines.contains("Claude didn’t say whose readings these are."), "the caution stays: \(lines)")
+            XCTAssertTrue(lines.contains { $0.hasPrefix("You spent $") && $0.contains("on credits") }, "the spending stays: \(lines)")
+            // Identified: Consider buying extra credits, no why-Keep (M2).
+            let identified = f.result.recommendation(table: f.context.table, identified: true)
+            XCTAssertEqual(identified.heading, .buyCredits)
+            XCTAssertNil(identified.gotThrough)
+            XCTAssertFalse(f.panel.reasonLines(showFinding: true).contains(line))
+        }
+    }
+
     func testKeepsRunningOutOften() throws {
         try check("max", .often, .upgrade, "Consider upgrading")
         // Read 93 days after the ratio's page: too old to use, so the plan and price alone.

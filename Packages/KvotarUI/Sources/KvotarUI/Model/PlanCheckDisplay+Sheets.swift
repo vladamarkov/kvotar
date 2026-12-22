@@ -128,27 +128,40 @@ extension PlanCheckDisplay {
             guard let target = smaller.0.rowID else { return nil }
             let fit = p.result.downgradeFit(to: target, in: p.context.table)
             let spare = PlanCheckRules.requiredSparePercent
-            switch fit {
             // Decision rule 3: a check that fails keeps the plan, with the smaller one left in
             // Compare plans and no price difference here.
-            case .unknown:
-                return make("Keep \(current) for now.", "Kvotar can’t verify how much usage \(name) includes.")
-            case .notRead(let limit):
-                return make("Keep \(current) for now.", Self.downgradeNotRead(limit))
-            case .notWatched(let limit):
-                return make("Keep \(current) for now.", Self.downgradeNotWatched(limit))
+            if let reason = failedDowngradeReason(p) { return make("Keep \(current) for now.", reason) }
+            switch fit {
+            case .unknown, .notRead, .notWatched, .insufficientMargin:
+                return nil
             case .additionalLimits:
                 return make("Check the cost of your models on \(name) before switching.",
                             "The subscription costs less. Kvotar can’t tell whether extra charges would outweigh the difference.")
-            case .insufficientMargin:
-                return make("Keep \(current) for now.",
-                            "Your readings don’t establish \(spare)% spare capacity on every limit of \(name).")
             case .enoughRoom:
                 return make("Consider \(name) if it includes the features you use.",
                             "Estimated room left on both weekly and 5-hour limits was at least \(spare)%.")
             }
         default:
             return nil
+        }
+    }
+
+    /// Why the next smaller plan isn't suggested where there is room to spare and its check fails
+    /// (decision rule 3): no ratio, a limit not read or not watched, or too little margin. Nil
+    /// where the check passes, adds charges, or there is no smaller plan.
+    static func failedDowngradeReason(_ p: Parts) -> String? {
+        guard case .roomToSpare = p.result.conclusion, case .compare(let comparison) = p.result.action,
+              let smaller = comparison.options.lazy.compactMap({ option -> PlanCheckResult.PlanChoice? in
+                  if case .smaller(let choice, _) = option { return choice }
+                  return nil
+              }).first, let target = smaller.rowID, let name = p.rowName(target) else { return nil }
+        switch p.result.downgradeFit(to: target, in: p.context.table) {
+        case .unknown: return "Kvotar can’t verify how much usage \(name) includes."
+        case .notRead(let limit): return downgradeNotRead(limit)
+        case .notWatched(let limit): return downgradeNotWatched(limit)
+        case .insufficientMargin:
+            return "Your readings don’t establish \(PlanCheckRules.requiredSparePercent)% spare capacity on every limit of \(name)."
+        case .additionalLimits, .enoughRoom: return nil
         }
     }
 
