@@ -13,6 +13,12 @@ import KvotarCore
 /// deferred), but their formatting is handled for completeness.
 public enum DisplayFormatter {
 
+    // MARK: The popover's footer
+
+    /// The footer link to the History window: the word alone. The view draws its one chevron
+    /// after it, so the footer reads `History ›` (docs/spec/popover.md, "Links to History").
+    public static let historyLinkLabel = "History"
+
     // MARK: Assessment time (owner ruling 2026-12-08)
 
     /// The instant the long limits and the five-hour window are **assessed** at, when it is not

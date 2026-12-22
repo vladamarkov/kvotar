@@ -49,7 +49,7 @@ What neighbours own:
 | The window-changed fact in History; the work-per-1% series | [Capacity learning](capacity-learning.md) |
 | Menu-bar reminders and their acknowledgement | [menu bar](menu-bar.md) |
 | What the popover shows and its recommendation copy | [popover](popover.md) |
-| History's Hard blocks | [History window](history.md) |
+| What History shows of stops (from the stop record, not from notifications) | [History window](history.md) |
 
 **The hidden menu-bar item notice is not one of these notifications.** It is posted directly,
 outside the engine, groups, arbitration and caps; all of it is on
@@ -477,18 +477,18 @@ Inside the engine:
   `testOverQuotaDisabledDropsOverQuota`)
 - **Window changed has no group** and cannot be switched off.
 - **Thresholds, caps, cooldowns and priorities do not change** with the groups.
-- **History reads only the old rows of this page.** Its Hard blocks come from the stop record,
-  which no switch touches ([History window](history.md#hard-blocks-read-the-stop-record)), and from
-  the `over_quota` rows in `notification_events` with no `beside_runs` mark
-  (`SQLiteStore.limitHits`). Spend control rows are not read.
+- **History reads none of this page's rows.** Its `Unavailable` row comes from the stop record,
+  which no switch touches ([History window](history.md#one-record-many-dates)). An `over_quota`
+  row with no `beside_runs` mark is not shown either, even where retention has removed the runs
+  of the same time (`HistoryStopRecordTests.testANotificationRowIsNoBlock`). Until the one-page
+  History window, the old Hard blocks mode read those unmarked rows; History reads none now.
 - **Every row this build writes carries `beside_runs` = 1** (`writeNotificationEvent`). The mark
   says the same block is also in the record of runs
-  ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)). History shows an
-  `over_quota` row only when the mark is empty: rows from before the update, and from an older
-  build used later. A banner from a build with runs, also one
-  sent at launch from a stored reading, never adds a row there, and such a row is never evidence
-  for the plan check. An older build used after the update writes unmarked rows, sends no Spend
-  control block and none while its notifications are off.
+  ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)); no surface reads
+  it now. The rows themselves are still read here: caps, cooldowns and dismissals count them
+  (`SQLiteStore+Notifications.swift`). A notification row is never evidence for the plan check.
+  An older build used after the update writes unmarked rows, sends no Spend control block and
+  none while its notifications are off.
 
 ## Permission
 
@@ -697,7 +697,7 @@ An unknown value does nothing. (`App/NotificationFixture.swift`; `AppDelegate`, 
 | Duplicate thresholds | `NotificationEngine.fastBurnDeltaPct` (20) and `offMachineDeltaPct` (2) copy `StateEngine`'s constants of the same meaning | Point the engine at the `StateEngine` constants with its next change |
 | Multi-surface's 120 s delta | Often finds only one sample at the 120 s cadence | On [forecast](forecast.md#known-gaps) |
 | Notification clock, unknown reset, copy-rule sweep | System clock style, `a few min` for an unknown reset, most bodies not swept | On [display semantics](display-semantics.md#known-gaps) |
-| Stale comments | `NotificationTypes`: `NotificationDecision.windowStart` says "the 5-hour window", `deltaPct` "the 2-minute window", `NotificationSignal` "input to `handlePoll`", `isLowAllowanceShape` "Over quota as the only kind"; `UserNotificationPresenter` says "nine" events; `includeProjectName` and `AppDelegate` say a toggle UI is coming in a later numbered step; `LongLimitAssessment.Tier.aheadOfPace` says "it never notifies"; `SQLiteStore.limitHits` says one row per window (it is one per episode); the `NotificationEngine` type comment and the `StateEvaluation` comment in `AppState.swift` say launching into a warning never notifies (true only without a saved reading); `NotificationDecision.primaryWindowSeconds` says `nil` on Claude | Fix with the next change to each file |
+| Stale comments | `NotificationTypes`: `NotificationDecision.windowStart` says "the 5-hour window", `deltaPct` "the 2-minute window", `NotificationSignal` "input to `handlePoll`", `isLowAllowanceShape` "Over quota as the only kind"; `UserNotificationPresenter` says "nine" events; `includeProjectName` and `AppDelegate` say a toggle UI is coming in a later numbered step; `LongLimitAssessment.Tier.aheadOfPace` says "it never notifies"; the `NotificationEngine` type comment and the `StateEvaluation` comment in `AppState.swift` say launching into a warning never notifies (true only without a saved reading); `NotificationDecision.primaryWindowSeconds` says `nil` on Claude | Fix with the next change to each file |
 
 ## Code and tests
 

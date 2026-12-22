@@ -23,33 +23,16 @@ final class ClaudeAccountChangedCopyTests: XCTestCase {
                        "Claude account changed")
     }
 
-    func testHistoryRowAndPopoverFactNameClaude() {
+    func testPopoverFactNamesClaude() {
         let change = switched(email: "name@example.com", plan: "team")
-        let parts = HistoryDisplay.changeParts(.single(change), tool: .claude)
-        XCTAssertEqual(parts.lead, "Claude account changed")
-        XCTAssertEqual(parts.value, "name@example.com · Team")
         XCTAssertEqual(DeltaLine.windowFactTokens([change], tool: .claude),
                        ["Claude account changed · name@example.com · Team"])
-        let hover = HistoryDisplay.changeHoverLine(.single(change), tool: .claude, named: false)
-        XCTAssertEqual(hover, "Claude account changed")
-    }
-
-    /// The Claude app's own step keeps its words.
-    func testClaudeAppReboundIsUnchanged() {
-        let rebound = HistoryReport.AccountChange(
-            at: Date(timeIntervalSince1970: 1_796_385_600), kind: .accountRebound,
-            windowType: nil, oldValue: nil, newValue: nil)
-        let parts = HistoryDisplay.changeParts(.single(rebound), tool: .claude)
-        XCTAssertEqual(parts.lead, "Claude account changed")
-        XCTAssertEqual(parts.value, "Connected again to the Claude app")
     }
 
     func testNoPollingWordInAnyForm() {
         var copy = [DeltaLine.accountChangedLine(tool: .claude, email: "name@example.com",
                                                  planType: "team")]
-        let parts = HistoryDisplay.changeParts(.single(switched(email: nil, plan: "pro")),
-                                               tool: .claude)
-        copy += [parts.lead, parts.value]
+        copy += DeltaLine.windowFactTokens([switched(email: nil, plan: "pro")], tool: .claude)
         for text in copy {
             for word in UserCopyRules.pollingWords {
                 XCTAssertFalse(text.lowercased().contains(word.lowercased()), "\(word) in \(text)")

@@ -72,28 +72,29 @@ extension SQLiteStore {
     /// the tool's rows with no account when the live account carries the adoption mark, or when
     /// the tool has no live account yet (so History is not empty on the day of the update).
     public func historyOwner(tool: Tool) throws -> HistoryOwner {
-        try withPool { pool in
-            try pool.read { db in
-                guard try Self.tracksAccounts(db),
-                      let live = try String.fetchOne(
-                        db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
-                        arguments: [tool.rawValue]) else {
-                    return HistoryOwner(live: nil, includesRowsWithNoAccount: true)
-                }
-                let adopted = try Int.fetchOne(db, sql: """
-                    SELECT adopted_history_before FROM known_accounts
-                    WHERE tool = ? AND account_key = ?
-                    """, arguments: [tool.rawValue, live])
-                let first = try Self.firstIdentifiedAccount(db, tool: tool)
-                let assigned = try String.fetchOne(
-                    db, sql: "SELECT value FROM settings WHERE key = ?",
-                    arguments: [Self.sessionOwnerPassKey(tool: tool)]) != nil
-                return HistoryOwner(live: AccountKey(rawValue: live),
-                                    includesRowsWithNoAccount: adopted != nil,
-                                    liveIsFirstAccount: first?.rawValue == live,
-                                    sessionOwnersAssigned: assigned)
-            }
+        try withPool { pool in try pool.read { db in try Self.historyOwner(db, tool: tool) } }
+    }
+
+    /// The same, inside a transaction the caller holds.
+    static func historyOwner(_ db: Database, tool: Tool) throws -> HistoryOwner {
+        guard try tracksAccounts(db),
+              let live = try String.fetchOne(
+                db, sql: "SELECT account_key FROM accounts WHERE tool = ?",
+                arguments: [tool.rawValue]) else {
+            return HistoryOwner(live: nil, includesRowsWithNoAccount: true)
         }
+        let adopted = try Int.fetchOne(db, sql: """
+            SELECT adopted_history_before FROM known_accounts
+            WHERE tool = ? AND account_key = ?
+            """, arguments: [tool.rawValue, live])
+        let first = try firstIdentifiedAccount(db, tool: tool)
+        let assigned = try String.fetchOne(
+            db, sql: "SELECT value FROM settings WHERE key = ?",
+            arguments: [sessionOwnerPassKey(tool: tool)]) != nil
+        return HistoryOwner(live: AccountKey(rawValue: live),
+                            includesRowsWithNoAccount: adopted != nil,
+                            liveIsFirstAccount: first?.rawValue == live,
+                            sessionOwnersAssigned: assigned)
     }
 
     /// An owner condition appended to a reader's `WHERE`, with its bound values: the

@@ -162,7 +162,6 @@ public struct PopoverView: View {
             }
             ClaudePopoverContent(state: vm.claudeState, deltaLine: vm.deltaLines[.claude],
                                  onDismissDeltaLine: { vm.dismissDeltaLine(.claude) },
-                                 onOpenProjects: { vm.openProjectHistory(.claude) },
                                  onSelectPeriod: { vm.selectPeriod($0, tool: .claude) },
                                  onSelectView: { vm.selectView($0) },
                                  projectsExpanded: vm.projectsExpanded(.claude),
@@ -172,7 +171,6 @@ public struct PopoverView: View {
         case .codex:
             CodexPopoverContent(state: vm.codexState, deltaLine: vm.deltaLines[.codex],
                                 onDismissDeltaLine: { vm.dismissDeltaLine(.codex) },
-                                onOpenProjects: { vm.openProjectHistory(.codex) },
                                  onSelectPeriod: { vm.selectPeriod($0, tool: .codex) },
                                  onSelectView: { vm.selectView($0) },
                                 projectsExpanded: vm.projectsExpanded(.codex),
@@ -198,7 +196,7 @@ struct PopoverFooterView: View {
                 vm.openHistory()
             } label: {
                 HStack {
-                    Text("History · last 30 days")
+                    Text(DisplayFormatter.historyLinkLabel)
                         .font(.caption2)
                     Spacer()
                     Image(systemName: "chevron.right")

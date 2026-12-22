@@ -141,34 +141,49 @@ public struct MonthlyRecord: Sendable, Equatable {
         let spent: Bool
         let units: ReadingRun.MonthlyUnitsEnd?
         let isFirst: Bool
+        /// The percent as read.
+        var percent: Double? = nil
     }
 
-    public static func read(runs: [ReadingRun], record: PlanOnRecord, tool: Tool, asOf: Date,
-                            shared: Bool) -> MonthlyRecord {
-        let now = Int(asOf.timeIntervalSince1970)
-        let counted = runs.filter { $0.firstAt <= now && record.counts($0.firstAt) }
+    /// The monthly readings of `runs`, both ends of each. No plan is asked here: a caller that
+    /// reads one plan passes that plan's runs.
+    static func readings(of runs: [ReadingRun]) -> [Reading] {
         var readings: [Reading] = []
-        for run in counted {
+        for run in runs {
             guard let limit = run.limits.first(where: { $0.slot == "monthly" && !$0.isModel })
             else { continue }
             let firstUnits = run.monthlyUnitsFirst.flatMap { $0.at == run.firstAt ? $0 : nil }
             let lastUnits = run.monthlyUnitsLast.flatMap { $0.at == run.lastAt ? $0 : nil }
             readings.append(Reading(at: run.firstAt, used: run.monthlyUsedFirst, cap: run.monthlyCap,
                                     reset: limit.first.reset, spent: limit.spent,
-                                    units: firstUnits, isFirst: true))
+                                    units: firstUnits, isFirst: true, percent: limit.first.percent))
             if run.lastAt != run.firstAt {
                 readings.append(Reading(at: run.lastAt, used: run.monthlyUsedLast,
                                         cap: run.monthlyCap, reset: limit.last.reset,
-                                        spent: limit.spent, units: lastUnits, isFirst: false))
+                                        spent: limit.spent, units: lastUnits, isFirst: false,
+                                        percent: limit.last.percent))
             }
         }
+        return readings
+    }
 
-        // Months, by the reset read with them.
+    /// The readings of each month, by the reset read with them, rounded to the minute.
+    static func byMonth(_ readings: [Reading]) -> [Int: [Reading]] {
         var byReset: [Int: [Reading]] = [:]
         for reading in readings {
             guard let reset = reading.reset else { continue }
             byReset[roundedToMinute(reset), default: []].append(reading)
         }
+        return byReset
+    }
+
+    public static func read(runs: [ReadingRun], record: PlanOnRecord, tool: Tool, asOf: Date,
+                            shared: Bool) -> MonthlyRecord {
+        let now = Int(asOf.timeIntervalSince1970)
+        let counted = runs.filter { $0.firstAt <= now && record.counts($0.firstAt) }
+        let readings = Self.readings(of: counted)
+        // Months, by the reset read with them.
+        let byReset = byMonth(readings)
         let months = byReset.keys.sorted().map { reset in
             Month(reset: reset, start: addingMonths(-1, to: reset),
                   reachedAt: byReset[reset]?.first { $0.spent }?.at,

@@ -4,7 +4,7 @@ import AppKit
 import KvotarCore
 @testable import KvotarUI
 
-/// STEP_178 visual evidence harness, extended through STEP_184's readability matrix. Modelled on `HistoryExperienceSnapshots`. Renders
+/// STEP_178 visual evidence harness, extended through STEP_184's readability matrix. Modelled on the History window's snapshot harness. Renders
 /// `PopoverView` at its native 340 pt through an offscreen `NSHostingView` so the REV-94
 /// state matrix can be looked at without driving the real popover — which cannot be opened by
 /// script (no window until the user clicks the status item, and UI scripting is blocked by

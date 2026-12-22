@@ -67,8 +67,8 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
   or past 100 % used the bar is empty and the number reads `0%`; the state colour (red) carries
   "over". There is no overflow stripe. (`DisplayFormatter.header`: `progress`)
 - **A used figure appears only where the string itself says *used*** — the bridge line, pace
-  statements, anatomy threshold rows, the History chart and one notification average. The table
-  lists every case.
+  statements, anatomy threshold rows, the History page's readings and one notification average.
+  The table lists every case.
 
 Why: "how much is left?" is the question the menu bar exists to answer without arithmetic. A number
 falling toward zero reads as a fuel gauge. OpenAI's own menu already reads remaining, so a used
@@ -94,9 +94,8 @@ one hover away. (D-97)
 | Notifications | Left | `13% left · runs out in ~11 min at this pace.` | `App/UserNotificationPresenter.swift`: `coreBody`, `nearlySpentBody`, `aheadOfPaceBody` |
 | Weekly ahead-of-pace notification average | Used per day, named | `this week has averaged 15% a day` | `aheadOfPaceBody` |
 | "Since you last looked" line | Movement, named | `13% burned`, `2% returned` | `DeltaLine.deltaToken` |
-| History quota chart, window rows, and the Weekly recap's weekly lines | Used; 100 % at the top on the chart | `Ended at 87% used`, `43% used`, `reached the limit` | `HistoryDisplay+Quota.swift`; `HistoryDisplay+Recap.swift`: `recapLimit` |
 | Plan check heading, evidence, week bars and request readings | Used; a record of consumption, every value labelled | `95% was used`, `100% used`, `the weekly limit read 100%` | `PlanCheckDisplay` |
-| History critical observations | Left | `At risk · 3:34 pm` → `8% left` | `HistoryDisplay.observationRow` |
+| History page: limits and headline | Used; a record of consumption, every value labelled in words, no chart | `Highest reading 81%`, `Highest other reading 81%`, `Last window at 100% ended Dec 10`, `Claude’s highest weekly reading was 95%` | `HistoryDisplay+Page*.swift` |
 | CLI `status`, human column | Left, bare number | `CL  Healthy       42%  resets in 1h52m · 12s ago` | `Packages/KvotarCLI/Sources/KvotarCLI/Status.swift` |
 | CLI `status --json` | Used, as `utilization_pct` | — | same; a machine contract, unchanged |
 
@@ -104,10 +103,15 @@ The test to apply to a new percentage: **is it a gauge or an event?** A level th
 "how much do I have" reads left. A rate, a change, a share, a pace comparison or a record of
 consumption keeps its own word and says which it is.
 
-**The History exception.** The quota chart shows consumption ending at a limit, so its axis and
-copy read `% used` and every value is labelled. No chart mixes the two, and History never prints an
-unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExperience.swift`) The
-Plan check's week bars follow the same exception: recorded use, labelled `% used`.
+**The History exception.** History and the Plan check are records of consumption, so their
+percentages are use, and every one is labelled; neither prints an unlabelled percentage. The Plan
+check's week bars read `% used`. The History page ([History window](history.md#the-limits-table))
+has no quota chart. Each percentage is named in the words around it: a highest reading (`Highest
+reading 81%`, `Claude’s highest weekly reading was 95%`), or the dated end of a 5-hour window that
+reached its limit (`Last window at 100% ended Dec 10`), which is no highest reading but the record
+of one window at its limit. Its only picture is the Work table's day squares, which show tokens per
+day and no percentage ([History window](history.md#the-work-table)). A reading from 99.5 % up to
+100 % reads `99%` there: only a reading at 100 % has `reached` the limit.
 
 Tests: `ExplanationRegistryTests.testBridgeLineReadsLeftThenUsed`,
 `UserNotificationPresenterTests.testNoBodyContainsPercentUsed` and the `…SaysLeft` /
@@ -190,8 +194,10 @@ machine: which state applies is decided in [state](state.md).
   while they are being spent. (`Theme.money`)
 - **Provider accents are not status colours.** Claude blue and Codex teal mark which tool a bar or
   tag belongs to (History, first-run window). Green, amber and red mean calm, attention and critical
-  everywhere. (`Theme.accent`;
-  `Packages/KvotarUI/Sources/KvotarUI/Views/History/HistoryTheme.swift`)
+  everywhere. (`Theme.accent`) The History page uses
+  their dark values for the tool names and its day squares, fixed: the page is dark on every Mac
+  (`HistoryPageTheme`; [History window](history.md#the-look)). A square's brightness is never the
+  only carrier of its meaning: the count, the busiest day and its hover label say it in words.
 - **The plan badge is neutral.** It names the plan and asserts nothing about health, credits or
   freshness. (`Theme.badge`)
 - **Contrast** of each tinted fill against its own hue is pinned by `ThemeContrastTests`.
@@ -216,7 +222,6 @@ one meaning.
 | `Claude sign-in expired — open Claude Code to reconnect.` | Popover verdict, grey | The Claude sign-in has lapsed; waiting will not fix it | `headerVerdict` |
 | `Measuring…` | Popover verdict | The burn cannot be measured yet, so nothing is claimed about pace | `headerVerdict` |
 | `––`, `—`, `no data yet`, `no active window`, `no window open` | CLI human column | No percent; no reset; never read; no window; window not started | `CLIFormat.percent`, `CLIFormat.detail` |
-| `Unknown` | History stat | A fact that was not recorded (no timed block) | `HistoryDisplay+Experience.swift` |
 
 No menu-bar placeholder has a time slot, and none draws the healthy dot. The menu bar's three marks
 are one reading kind each (`MenuBarReadingKind`), so Text, the gauge styles and the spoken label
@@ -370,7 +375,7 @@ for it.
 | Bridge line rounds twice | `[left]` and `[used]` are rounded separately, so 57.5 % used reads `43% left · 58% used`. Visible only on fractional inputs | Derive one from the other when utilization is at most 100 |
 | Spoken menu bar has no orientation | VoiceOver hears `Claude 42%`, not "42% left" | Add "left" to the spoken form |
 | CLI drifts from `Fmt` | `CLIFormat.dayScale` switches to days at 24 h (app: 48 h) and rounds to nearest; a long primary window counts down in hours (`167h59m`); ages gain a `d` unit | Port the 48-hour day band and the round-up rule to `CLIFormat` |
-| Copy rule only partly enforced | The shared list is read by the registry tests and by notification tests over the weekly notices and the hidden-item notice only. Most notification bodies (`coreBody` events, spend control), History (its own inline list in `HistoryExperienceChartTests`), popover verdicts, rows, source tags, the menu bar and the CLI are not swept | Sweep every `NotificationEventType` body with the list, point History's sweep at it, and add one sweep over `DisplayFormatter` outputs |
+| Copy rule only partly enforced | The shared list is read by the registry tests and by notification tests over the weekly notices and the hidden-item notice only. Most notification bodies (`coreBody` events, spend control), popover verdicts, rows, source tags, the menu bar and the CLI are not swept | Sweep every `NotificationEventType` body with the list, and add one sweep over `DisplayFormatter` outputs |
 | Stale code comments | `UserCopyRules` says History reads the list; `Fmt.relativeAge` and `sourceTag` say the stamp turns amber at 2 minutes; `ExplanationRegistry` says the bridge line is the only place a used figure appears | Fix with the next change to each file |
 | Dead builders | `DisplayFormatter.quotaRows`, `quotaRowLabel` and `windowAccountingRows` have no production caller; tests still pin `quotaRows` | Delete them and their tests with the next change to `DisplayFormatter` |
 | Older design records disagree | They describe a percentage on the tab, a menu-bar gauge, an overflow stripe past 100 %, green for idle and loading, and an amber stamp at 2 minutes | Code wins; nothing to change in code |

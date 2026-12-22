@@ -74,6 +74,29 @@ public enum PlanChangeStability {
         }
     }
 
+    /// Whether `word` was one of two names trading places at `at`, so which plan was held then is
+    /// not known: from the first transition of an unstable pair to `dampingWindow` after its last,
+    /// as flips inside that window are not recorded. `transitions` is the interval `settled` reads.
+    static func isUncertain(_ word: String, at: Date, among transitions: [PlanTransition]) -> Bool {
+        let own = transitions.filter { $0.from == word || $0.to == word }
+        return Dictionary(grouping: own) { pairKey($0.from, $0.to) }.contains { key, flips in
+            key != nil && isUnstable(flips, at: at)
+        }
+    }
+
+    /// Whether a move from one name to the other at `at` was only these two trading places: the
+    /// same test, for one pair.
+    static func isUncertain(from: String, to: String, at: Date, among transitions: [PlanTransition]) -> Bool {
+        let key = pairKey(from, to)
+        return isUnstable(transitions.filter { pairKey($0.from, $0.to) == key }, at: at)
+    }
+
+    private static func isUnstable(_ flips: [PlanTransition], at: Date) -> Bool {
+        guard flips.count >= unstablePairTransitions,
+              let first = flips.map(\.at).min(), let last = flips.map(\.at).max() else { return false }
+        return at >= first && at < last.addingTimeInterval(dampingWindow)
+    }
+
     /// The transitions worth drawing, in the order given. Every row of an unstable pair drops —
     /// including the first and the last, because "the account was one of these two names for a
     /// while" is one indistinct state, not a sequence of changes.

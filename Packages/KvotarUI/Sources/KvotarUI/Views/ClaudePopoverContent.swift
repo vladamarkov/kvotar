@@ -13,8 +13,6 @@ struct ClaudePopoverContent: View {
     /// The "Since you last looked" line for this tab (§2.8 row 0 — STEP_112); nil = absent.
     var deltaLine: String? = nil
     var onDismissDeltaLine: () -> Void = {}
-    /// Opens History at this provider's own local day, on the project breakdown.
-    var onOpenProjects: () -> Void = {}
     /// The reader picked another Usage breakdown period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
     /// The reader picked a view on the `By product | By project` switch.
@@ -79,7 +77,6 @@ struct ClaudePopoverContent: View {
                 // Other limits are drawn inside the overview since item 14.
                 if let local = state.localActivity {
                     LocalActivitySectionView(section: local, projectsExpanded: projectsExpanded,
-                                             onOpenProjects: onOpenProjects,
                                              onExpandProjects: onExpandProjects,
                                              onSelectPeriod: onSelectPeriod,
                                              onSelectView: onSelectView)

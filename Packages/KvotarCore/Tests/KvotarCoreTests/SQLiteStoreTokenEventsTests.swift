@@ -1074,9 +1074,6 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         XCTAssertEqual(hourlyProjects.map(\.project), ["/work/a"])
         let sessions = try await store.sessionTotals(tool: .codex, since: since, owner: ownerA)
         XCTAssertEqual(sessions.map(\.sessionId), ["rollout-a"])
-        let hours = try await store.sessionActivityHours(tool: .codex, since: since,
-                                                         until: until, owner: ownerA)
-        XCTAssertEqual(hours.map(\.sessionId), ["rollout-a"])
         let hourlyModels = try await store.hourlyTokenTotalsByModel(tool: .codex, since: since,
                                                                     until: until, owner: ownerA)
         XCTAssertEqual(hourlyModels.reduce(0) { $0 + $1.totals.inputTokens }, 100)
@@ -1133,9 +1130,6 @@ final class SQLiteStoreTokenEventsTests: XCTestCase {
         XCTAssertEqual(Set(projects.map(\.project)), ["/work/a", "/work/u"])
         let sessions = try await store.sessionTotals(tool: .codex, since: since, owner: firstOwner)
         XCTAssertEqual(Set(sessions.map(\.sessionId)), ["rollout-a", "rollout-u"])
-        let hours = try await store.sessionActivityHours(tool: .codex, since: since,
-                                                         until: until, owner: firstOwner)
-        XCTAssertEqual(Set(hours.map(\.sessionId)), ["rollout-a", "rollout-u"])
         let hourlyModels = try await store.hourlyTokenTotalsByModel(tool: .codex, since: since,
                                                                     until: until, owner: firstOwner)
         XCTAssertEqual(hourlyModels.reduce(0) { $0 + $1.totals.inputTokens }, 107)

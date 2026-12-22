@@ -776,7 +776,7 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         try await legacyTodaysSession("s-1", account: userA, tokens: 30)
         try await legacyTodaysSession("s-2", account: nil, tokens: 7)
         await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
-        _ = await coordinator.historyReport()   // the window's first load, before the pass
+        _ = await coordinator.historyPage(period: .thirtyDays)   // the window's first load, before the pass
         let before = await freshDayTokens()
         XCTAssertNotNil(before, "a day report is on screen before the pass")
         var holdStarted = 0
@@ -801,7 +801,7 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
                 startedUnder: self.coordinator.activation[.claude], epoch: 0)
             XCTAssertNotEqual(self.shownTokens, 999, "a read from before the pass is dropped")
             let history = Task { [coordinator = self.coordinator!] in
-                _ = await coordinator.historyReport()
+                _ = await coordinator.historyPage(period: .thirtyDays)
                 historyDone.value = true
             }
             try? await Task.sleep(nanoseconds: 400_000_000)
@@ -832,9 +832,39 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertTrue(shown, "after the pass: every session of the day")
     }
 
-    /// A pass that starts and ends while a History report is read makes it read again; a
-    /// History load cancelled while it waits for a pass returns nothing and reads nothing.
-    func testHistoryReadsAgainAcrossAPassAndStopsWhenCancelled() async throws {
+    // MARK: The History page
+
+    /// The Claude token figure of a page, as printed.
+    private func claudeTokens(_ page: HistoryPage?) -> String? {
+        guard let page, let column = page.tools.firstIndex(of: .claude),
+              let row = page.work.first(where: { $0.label == "Tokens" }) else { return nil }
+        return row.cells[column].lines.first?.text
+    }
+
+    /// The page reads the live account's work only, and moves to the other account's after a
+    /// switch; its dates are the coordinator's one `now`, for the period asked.
+    func testTheHistoryPageIsTheLiveAccountsOnTheCoordinatorsClock() async throws {
+        try await todaysSession("s-a", account: accountA, tokens: 30)
+        try await todaysSession("s-b", account: accountB, tokens: 7_000)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        let now = Date()
+        coordinator.clock = { now }
+        let a = await coordinator.historyPage(period: .sevenDays)
+        XCTAssertEqual(a?.period, .sevenDays)
+        XCTAssertEqual(claudeTokens(a), "30", "A's work only")
+        let expected = HistoryDisplay.page(limits: [:], work: [:], period: .sevenDays, now: now,
+                                           calendar: .current, pricesCheckedOn: nil)
+        XCTAssertEqual(a?.eyebrow, expected.eyebrow, "the period ends at the coordinator's now")
+
+        await poll(reading(accountB, used: 12, plan: "max", email: "b@example.com"))
+        let b = await coordinator.historyPage(period: .thirtyDays)
+        XCTAssertEqual(b?.period, .thirtyDays)
+        XCTAssertEqual(claudeTokens(b), "7k", "B's work only, never A's beside it")
+    }
+
+    /// The page waits for an owner pass: a pass that starts and ends during a read makes it read
+    /// again, and a load cancelled while held returns nothing, reading nothing.
+    func testTheHistoryPageReadsAgainAcrossAPassAndStopsWhenCancelled() async throws {
         try await legacyTodaysSession("s-1", account: userA, tokens: 30)
         await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
         var reads = 0
@@ -842,17 +872,19 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
             reads += 1
             if reads == 1 { await self.coordinator.runSessionOwnerPass(tool: .claude) }
         }
-        let report = await coordinator.historyReport()
-        XCTAssertNotNil(report)
+        let page = await coordinator.historyPage(period: .thirtyDays)
+        XCTAssertNotNil(page)
         XCTAssertEqual(reads, 2, "the read across the pass is not published")
         coordinator.afterHistoryReadForTesting = nil
 
         try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
-        var cancelled: HistoryReport??
+        var cancelled: HistoryPage??
         var readWhileHeld = 0
+        var heldAtStart = false
         coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            heldAtStart = self.coordinator.holdsLocalRead(.claude)
             self.coordinator.afterHistoryReadForTesting = { readWhileHeld += 1 }
-            let load = Task { [coordinator = self.coordinator!] in await coordinator.historyReport() }
+            let load = Task { [coordinator = self.coordinator!] in await coordinator.historyPage(period: .twelveMonths) }
             try? await Task.sleep(nanoseconds: 300_000_000)
             load.cancel()
             cancelled = await load.value
@@ -860,8 +892,184 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         await coordinator.runSessionOwnerPass(tool: .claude)
         coordinator.whileOwnerPassRunsForTesting = nil
         coordinator.afterHistoryReadForTesting = nil
+        XCTAssertTrue(heldAtStart)
         XCTAssertEqual(cancelled, .some(nil), "a cancelled wait returns nothing")
         XCTAssertEqual(readWhileHeld, 0, "and reads nothing")
+    }
+
+    /// The window picks its period only once the owner pass has cleared, just before the read,
+    /// and once: a read repeated across a pass reads the same period. A pick of nothing reads
+    /// nothing.
+    func testTheHistoryPagePicksItsPeriodWhenTheReadCanStart() async throws {
+        try await legacyTodaysSession("s-1", account: userA, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var picks: [Bool] = []
+        var page: HistoryPage?
+        var loadTask: Task<HistoryPage?, Never>?
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            let load = Task { [coordinator = self.coordinator!] in
+                await coordinator.historyPage(pick: {
+                    picks.append(coordinator.holdsLocalRead(.claude))
+                    return .sevenDays
+                })
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(picks, [], "nothing is picked while the pass holds the store")
+            loadTask = load
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        page = await loadTask?.value
+        XCTAssertEqual(picks, [false], "picked once, after the pass")
+        XCTAssertEqual(page?.period, .sevenDays)
+
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var reads = 0
+        picks = []
+        coordinator.afterHistoryReadForTesting = { [unowned self] in
+            reads += 1
+            if reads == 1 { await self.coordinator.runSessionOwnerPass(tool: .claude) }
+        }
+        page = await coordinator.historyPage(pick: { picks.append(false); return .twelveMonths })
+        coordinator.afterHistoryReadForTesting = nil
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(picks.count, 1, "the read across the pass is repeated, not picked again")
+        XCTAssertEqual(page?.period, .twelveMonths)
+
+        reads = 0
+        coordinator.afterHistoryReadForTesting = { reads += 1 }
+        let nothing = await coordinator.historyPage(pick: { nil })
+        coordinator.afterHistoryReadForTesting = nil
+        XCTAssertNil(nothing)
+    }
+
+    private func waitFor(seconds: Double, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return condition()
+    }
+
+    /// The History window as the app wires it, on this coordinator, never put on screen.
+    private func historyWindow(coalesce: Duration = .milliseconds(1_500),
+                               picked: @escaping (HistoryPeriod) -> Void = { _ in }) -> HistoryWindowController {
+        let window = HistoryWindowController(load: { [coordinator] pick in
+            await coordinator!.historyPage(pick: {
+                let period = pick()
+                if let period { picked(period) }
+                return period
+            })
+        }, coalesce: coalesce, present: { _ in })
+        window.listen(to: coordinator)
+        return window
+    }
+
+    /// Review 4 of the History window, finding 2: an ordinary turn, in a session already seen,
+    /// with no new surface, helper or burn tier, is written by the watcher and an open History
+    /// window reads it, with no poll after it.
+    func testAnOrdinaryTurnReachesAnOpenHistoryWithNoPoll() async throws {
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        let folder = directory.appendingPathComponent("sessions/proj")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("turns.jsonl")
+        let head = #"{"type":"user","sessionId":"turns","message":{"role":"user"}}"# + "\n"
+            + #"{"type":"session-owner","accountUuid":"\#(userA)","organizationUuid":"\#(organization)","sessionId":"turns"}"# + "\n"
+        try Data(head.utf8).write(to: file)
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        await coordinator.startLocalWatchersForTesting()
+        func append(_ id: String, tokens: Int) throws {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let line = #"{"type":"assistant","sessionId":"turns","requestId":"r-\#(id)","timestamp":"\#(formatter.string(from: Date()))","cwd":"/synthetic/proj","isSidechain":false,"message":{"id":"\#(id)","model":"claude-sonnet-4-6","usage":{"input_tokens":\#(tokens),"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"# + "\n"
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(line.utf8))
+            try handle.close()
+        }
+        var picks: [HistoryPeriod] = []
+        let window = historyWindow(coalesce: .milliseconds(200)) { picks.append($0) }
+        defer { window.windowForTesting?.close() }
+        window.show()
+        var settled = await waitFor(seconds: 10) { window.viewModel.held.count == 3 && !window.viewModel.isLoading }
+        XCTAssertTrue(settled)
+        // The session's first turn: its new surface may also count as a meaningful delta.
+        try append("m1", tokens: 1_000)
+        settled = await waitFor(seconds: 10) { picks.count >= 6 && !window.viewModel.isLoading }
+        XCTAssertTrue(settled, "the first turn was read: \(picks)")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let before = window.viewModel.page
+        let picksBefore = picks.count
+        // An ordinary turn in the same session.
+        try append("m2", tokens: 2_000)
+        settled = await waitFor(seconds: 10) { picks.count >= picksBefore + 3 && !window.viewModel.isLoading }
+        XCTAssertTrue(settled, "the ordinary turn reached the window: \(picks)")
+        XCTAssertNotEqual(window.viewModel.page, before, "the page shows it")
+    }
+
+    /// Review 4 of the History window, finding 3: the window opens while an owner pass holds the
+    /// store, and the year is chosen. The pass ends; its owners are a change counted before the
+    /// worker picks, so the controller's timer, when it fires, asks for nothing more. One read
+    /// per period, the year first.
+    func testAnOwnerPassEndingWhileTheWindowWaitsCostsOneReadPerPeriod() async throws {
+        try await legacyTodaysSession("s-1", account: userA, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var picks: [HistoryPeriod] = []
+        let window = historyWindow { picks.append($0) }
+        defer { window.windowForTesting?.close() }
+        coordinator.whileOwnerPassRunsForTesting = { _ in
+            window.show()
+            window.viewModel.select(.twelveMonths)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(picks, [], "nothing is picked while the pass holds the store")
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        // The timer (1.5 s) fires after the reads began; give it time and the reads after it.
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        let settled = await waitFor(seconds: 10) { !window.viewModel.isLoading }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(picks, [.twelveMonths, .thirtyDays, .sevenDays], "one read per period")
+        XCTAssertEqual(window.viewModel.stale, [])
+
+        // A later write, released by the timer, reads each page once more.
+        picks = []
+        window.recordsChanged()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        _ = await waitFor(seconds: 10) { !window.viewModel.isLoading }
+        XCTAssertEqual(picks.count, 3, "a released change reads each page once: \(picks)")
+    }
+
+    /// A committed write tells the History window its pages are stale; a turn of the clock that
+    /// the day may have changed. Reads that write nothing say neither.
+    func testWritesAndTurnsOfTheClockReachTheHistoryWindow() async throws {
+        var changed = 0, days = 0
+        coordinator.onHistoryRecordsChanged = { changed += 1 }
+        coordinator.onHistoryDayMayHaveChanged = { days += 1 }
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        XCTAssertGreaterThanOrEqual(changed, 1, "a poll")
+        XCTAssertEqual(days, 0)
+        changed = 0
+        for reason in ["jsonl", "backfill", "backfill-repairs", "session-owners"] {
+            coordinator.refreshDailyReport(.claude, reason: reason)
+        }
+        XCTAssertEqual(changed, 4)
+        for reason in ["midnight", "calendar", "wake", "day"] {
+            coordinator.refreshDailyReport(.claude, reason: reason)
+        }
+        XCTAssertEqual(days, 4)
+        changed = 0
+        days = 0
+        for reason in ["open", "launch", "account", "coalesced"] {
+            coordinator.refreshDailyReport(.claude, reason: reason)
+        }
+        XCTAssertEqual(changed, 0)
+        XCTAssertEqual(days, 0)
+        coordinator.onHistoryRecordsChanged = nil
+        coordinator.onHistoryDayMayHaveChanged = nil
     }
 
     /// A monthly reading of the first account taken with the meter.
