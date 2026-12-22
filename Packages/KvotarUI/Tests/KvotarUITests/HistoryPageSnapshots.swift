@@ -244,6 +244,49 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
         try pngs.check(writingTo: outDir)
     }
 
+    /// A warm switch: with the three pages held, picking a period swaps its page in with no read,
+    /// and the window lays it out and draws it at once. Timed from the click to the drawn page,
+    /// median of five rounds over the three periods, printed for the speed record.
+    func testAWarmSwitchDrawsAtOnce() throws {
+        let all = Dictionary(uniqueKeysWithValues: cases().map { ($0.0, $0.1) })
+        let pages: [HistoryPeriod: HistoryPage] = [.sevenDays: all["7-days-both"]!, .thirtyDays: all["30-days-both"]!,
+                                                   .twelveMonths: all["12-months-full-year"]!]
+        var reads = 0
+        let model = HistoryPageViewModel(load: { pick in
+            guard let period = await pick() else { return nil }
+            reads += 1
+            return pages[period]
+        })
+        model.open()
+        let deadline = Date().addingTimeInterval(5)
+        while model.held.count < 3, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(model.held.count, 3)
+        let (window, _) = try host(HistoryPageView(viewModel: model), Self.opening)
+        defer { window.contentView = nil }
+        let view = try XCTUnwrap(window.contentView)
+        var times: [Double] = []
+        for _ in 0..<5 {
+            for period in [HistoryPeriod.twelveMonths, .sevenDays, .thirtyDays] {
+                let start = DispatchTime.now().uptimeNanoseconds
+                model.select(period)
+                XCTAssertEqual(model.page?.period, period)
+                XCTAssertFalse(model.isDimmed)
+                RunLoop.main.run(mode: .default, before: Date())
+                window.layoutIfNeeded()
+                let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                times.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9)
+            }
+        }
+        XCTAssertEqual(reads, 3, "a warm switch reads nothing")
+        let byPeriod = stride(from: 0, to: 3, by: 1).map { i in
+            stride(from: i, to: times.count, by: 3).map { times[$0] }.sorted()[2]
+        }
+        print(String(format: "History warm switch (median of 5, to the drawn page): 12 months %.3f s, 7 days %.3f s, 30 days %.3f s",
+                     byPeriod[0], byPeriod[1], byPeriod[2]))
+        XCTAssertLessThan(byPeriod.max() ?? 1, 0.5)
+    }
+
     /// The switch moved and the page on screen is the old period's: dimmed, with the progress
     /// mark; and the first read, before any page.
     func testLoadingStatesDraw() throws {
