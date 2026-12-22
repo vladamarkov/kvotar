@@ -346,6 +346,9 @@ extension SQLiteStore {
         return owners
     }
 
+    /// Tests only: called each time the cutoffs are worked out.
+    nonisolated(unsafe) static var pastLimitCutoffsHookForTesting: ((Tool) -> Void)?
+
     /// Exact records: the account's first sighting, its first polled reading, weekly reading and
     /// run. The earliest wins. An account's hourly summary counts, by its hour's start, only when
     /// its hour is earlier than the hour of every exact record of that account: a summary of the
@@ -358,6 +361,7 @@ extension SQLiteStore {
     /// poll, else from its start. That legacy cutoff is the adopter's as well as its own, and the
     /// tool's cutoff is the earliest of every account's and the legacy one.
     static func pastLimitCutoffs(_ db: Database, tool: Tool) throws -> PastLimitCutoffs {
+        pastLimitCutoffsHookForTesting?(tool)
         let name = tool.rawValue
         var exact: [String: Int] = [:]
         var hourly: [String: Int] = [:]

@@ -91,6 +91,15 @@ extension SQLiteStore {
                         return nil
                     }
                 }
+                // The import cutoff, worked out once for the readings and the plan words: each
+                // part that needs it fails on its own if it cannot be read.
+                var cutoffs: Result<PastLimitCutoffs, Error>?
+                func cutoff() throws -> PastLimitCutoffs {
+                    if let cutoffs { return try cutoffs.get() }
+                    let result = Result { try Self.pastLimitCutoffs(db, tool: tool) }
+                    cutoffs = result
+                    return try result.get()
+                }
                 var evidence = HistoryEvidence()
                 evidence.firstRunAt = try owner.live.flatMap {
                     try Self.firstRunAt(db, tool: tool, account: $0.rawValue)
@@ -105,11 +114,12 @@ extension SQLiteStore {
                     return try Self.codexWindowSources(db, account: live, before: clock)
                 }
                 evidence.readings = part(.readings) {
-                    try Self.historyReadings(db, tool: tool, owner: owner, since: since, clock: clock)
+                    try Self.historyReadings(db, tool: tool, owner: owner, since: since, clock: clock,
+                                             cutoffs: cutoff)
                 }
                 evidence.changes = part(.changes) {
                     try Self.historyChanges(db, tool: tool, owner: owner, since: changesSince,
-                                            clock: clock)
+                                            clock: clock, cutoffs: cutoff)
                 }
                 return evidence
             }
@@ -119,7 +129,8 @@ extension SQLiteStore {
     // MARK: - Readings
 
     private static func historyReadings(_ db: Database, tool: Tool, owner: HistoryOwner, since: Int,
-                                        clock: Int) throws -> HistoryEvidence.Readings {
+                                        clock: Int, cutoffs: () throws -> PastLimitCutoffs)
+        throws -> HistoryEvidence.Readings {
         typealias Reading = HistoryEvidence.Reading
         let filter = owner.filter
         var out = HistoryEvidence.Readings()
@@ -138,7 +149,7 @@ extension SQLiteStore {
         // The readings a tool kept from before the account's first own record, all of them: the
         // plan check's 91 days and its choice of widths are its own.
         if let live = owner.live {
-            let cutoff = min(try pastLimitCutoffs(db, tool: tool).cutoff(for: live) ?? clock, clock)
+            let cutoff = min(try cutoffs().cutoff(for: live) ?? clock, clock)
             let rows = try Row.fetchCursor(db, sql: """
                 SELECT read_at, limit_key, limit_name, slot, used_pct, resets_at, window_seconds
                 FROM past_limit_readings
@@ -245,7 +256,8 @@ extension SQLiteStore {
     // MARK: - Changes and plan names
 
     private static func historyChanges(_ db: Database, tool: Tool, owner: HistoryOwner, since: Int,
-                                       clock: Int) throws -> HistoryEvidence.Changes {
+                                       clock: Int, cutoffs: () throws -> PastLimitCutoffs)
+        throws -> HistoryEvidence.Changes {
         typealias Kind = HistoryReport.AccountChange.Kind
         let filter = owner.filter
         let shared = [Kind.accountSwitched.rawValue, Kind.accountRebound.rawValue]
@@ -269,7 +281,7 @@ extension SQLiteStore {
             }
         }
         if let live = owner.live {
-            let cutoff = min(try pastLimitCutoffs(db, tool: tool).cutoff(for: live) ?? clock, clock)
+            let cutoff = min(try cutoffs().cutoff(for: live) ?? clock, clock)
             for row in try Row.fetchAll(db, sql: """
                 SELECT DISTINCT read_at, plan_type FROM past_limit_readings
                 WHERE tool = ? AND account_key = ? AND read_at < ? AND plan_type IS NOT NULL

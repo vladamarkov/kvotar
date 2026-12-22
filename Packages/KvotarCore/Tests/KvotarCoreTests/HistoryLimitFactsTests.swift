@@ -297,6 +297,30 @@ final class HistoryLimitFactsTests: XCTestCase {
         XCTAssertEqual(seven.closed?.stops, 0)
         XCTAssertEqual(seven.coverage.stopsFrom, now.addingTimeInterval(-10 * minute))
     }
+
+    /// The import cutoff is worked out once per read of one tool's evidence: the readings and
+    /// the plan words both need it, and it groups whole tables.
+    func testTheImportCutoffIsWorkedOutOncePerRead() async throws {
+        try await timeline()
+        let counted = ToolCallCounter()
+        SQLiteStore.pastLimitCutoffsHookForTesting = { counted.add($0) }
+        defer { SQLiteStore.pastLimitCutoffsHookForTesting = nil }
+        for days in [7.0, 30, 365] {
+            counted.reset()
+            let found = try await facts(days: days)
+            XCTAssertNotNil(found.weekly, "\(days) days: the evidence was read")
+            XCTAssertEqual(counted.count(.claude), 1, "\(days) days")
+        }
+    }
+}
+
+/// Counts calls from a store hook.
+private final class ToolCallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [Tool: Int] = [:]
+    func add(_ tool: Tool) { lock.lock(); counts[tool, default: 0] += 1; lock.unlock() }
+    func reset() { lock.lock(); counts = [:]; lock.unlock() }
+    func count(_ tool: Tool) -> Int { lock.lock(); defer { lock.unlock() }; return counts[tool] ?? 0 }
 }
 
 extension SQLiteStore {
