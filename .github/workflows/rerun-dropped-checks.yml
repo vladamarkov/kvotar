@@ -1,0 +1,92 @@
+# Reruns the checks workflow when GitHub dropped it without running anything.
+#
+# The checks job needs a GitHub macOS machine. When none is free for 15 minutes, GitHub cancels
+# the job with no step run and marks the run failed, so a pull request shows a red required check
+# although no test ran (about one run in seven in December 2026). This workflow reruns such a run,
+# and only such a run:
+#
+# - every job of the attempt was cancelled with no machine and no step, and carries GitHub's own
+#   note that no machine took it. A run cancelled because a newer push replaced it has no such
+#   note and is left alone;
+# - the run is still the newest checks run of its branch and event. Rerunning an older one would
+#   cancel the newer run, which shares its concurrency group;
+# - at most MAX_ATTEMPTS attempts in all, so a long shortage ends in a red check, not a loop.
+#
+# A run that failed a step, or passed, is never rerun. This workflow runs on a Linux machine, from
+# the default branch, and checks out nothing: it runs no code from a pull request and reads only
+# numbers from the event.
+name: rerun dropped checks
+
+on:
+  workflow_run:
+    workflows: [checks]
+    types: [completed]
+
+permissions:
+  actions: write   # to rerun the run
+  checks: read     # to read the note on the cancelled job
+
+jobs:
+  rerun:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+      MAX_ATTEMPTS: 10
+      DROPPED_NOTE: The job was not acquired by Runner
+    steps:
+      - name: Rerun if no machine took the job
+        run: |
+          set -euo pipefail
+          say() { echo "$*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
+
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            say "Run $RUN_ID: attempt $ATTEMPT of $MAX_ATTEMPTS. Not rerun."
+            exit 0
+          fi
+
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | [.id, .conclusion, (if (.runner_name // "") == "" then "none" else "taken" end),
+                   (.steps | length)] | @tsv')
+          if [ -z "$jobs" ]; then
+            say "Run $RUN_ID attempt $ATTEMPT: no jobs listed. Not rerun."
+            exit 0
+          fi
+          # No field is empty: read would merge two tabs and shift the fields.
+          while IFS=$'\t' read -r id conclusion runner steps; do
+            if [ "$conclusion" != cancelled ] || [ "$runner" != none ] || [ "$steps" != 0 ]; then
+              say "Run $RUN_ID attempt $ATTEMPT: job $id ran or was not cancelled ($conclusion). Not rerun."
+              exit 0
+            fi
+            if ! gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' \
+                | grep -qF "$DROPPED_NOTE"; then
+              say "Run $RUN_ID attempt $ATTEMPT: job $id was cancelled, but not for want of a machine. Not rerun."
+              exit 0
+            fi
+          done <<< "$jobs"
+
+          # The newest run of this workflow for the same branch, event and source repository must be
+          # this one. The list is read whole and filtered here: GitHub's own branch and event
+          # filters leave out a run that is still queued, which is the run this must see.
+          newest=$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
+            --jq '[.head_branch, .event, .head_repository.full_name] | @json' | {
+              read -r key
+              gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" -F per_page=100 \
+                --jq "[.workflow_runs[] | select([.head_branch, .event, .head_repository.full_name] == $key) | .id] | max"
+            })
+          if [ "$newest" != "$RUN_ID" ]; then
+            say "Run $RUN_ID attempt $ATTEMPT: a newer run ($newest) exists. Not rerun."
+            exit 0
+          fi
+
+          if [ "${DRY_RUN:-}" = 1 ]; then
+            say "Run $RUN_ID attempt $ATTEMPT: no machine took it. Would rerun (dry run)."
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --repo "$REPO"
+          say "Run $RUN_ID attempt $ATTEMPT: no machine took it. Rerun started."
