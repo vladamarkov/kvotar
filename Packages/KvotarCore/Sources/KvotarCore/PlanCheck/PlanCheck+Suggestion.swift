@@ -95,7 +95,6 @@ extension PlanCheckResult {
     /// Advice set aside. A request stays reachable as a plain link; a comparison leaves nothing.
     public enum Hidden: Sendable, Equatable {
         case never
-        case notNow
     }
 }
 
@@ -331,10 +330,8 @@ extension PlanCheck {
                          largerRowID: larger.row.id)
         }
 
-        /// `Not now` sets the action aside, under every answer, Never included, until Undo;
-        /// otherwise `Never` removes it, except under rule 11.
-        func hidden(notNow: Bool) -> PlanCheckResult.Hidden? {
-            if notNow { return .notNow }
+        /// `Never` removes the action, except under rule 11.
+        func hidden() -> PlanCheckResult.Hidden? {
             return answer == .never && !isRoom ? .never : nil
         }
 

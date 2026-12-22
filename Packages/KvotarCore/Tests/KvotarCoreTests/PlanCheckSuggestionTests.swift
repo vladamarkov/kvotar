@@ -520,8 +520,8 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         XCTAssertNil(found.hidden)
     }
 
-    /// `Never` and `Not now` hide advice, and a request stays in the result.
-    func testNeverAndNotNowKeepTheRequest() async throws {
+    /// `Never` hides advice; a request stays in the result, and nothing else hides it.
+    func testNeverKeepsTheRequest() async throws {
         try await weeklyTwice(codexKey, plan: "plus")
         var found = try await check(answer: .never)
         XCTAssertEqual(found.hidden, .never)
@@ -530,10 +530,7 @@ final class PlanCheckSuggestionTests: PlanCheckRuleTestCase {
         let seat = account("hidden-seat")
         try await weeklyTwice(seat, plan: "team")
         found = try await check(seat)
-        let notNow = PlanCheckState.NotNow(conclusion: found.conclusion.key,
-                                           stopRunID: found.lineKey.stopRunID, at: time(end) - 60)
-        found = try await check(seat, state: .init(notNow: notNow))
-        XCTAssertEqual(found.hidden, .notNow)
+        XCTAssertNil(found.hidden)
         guard case .request = found.action else { return XCTFail("\(found.action)") }
     }
 

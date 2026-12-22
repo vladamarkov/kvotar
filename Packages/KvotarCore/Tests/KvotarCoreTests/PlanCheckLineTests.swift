@@ -68,8 +68,9 @@ final class PlanCheckLineTests: PlanCheckRuleTestCase {
     }
 
     /// Every account has its line once the 24 hours are up (ruling 29 c), a Keep too: a company
-    /// seat with room, `Never`, `Once`, a request. Only `Not now` takes it away.
-    func testEveryAccountHasALineButNotNow() async throws {
+    /// seat with room, `Never`, `Once`, a request. Nothing takes it away, a `notNow` stored before
+    /// "Hide this suggestion" was removed included.
+    func testEveryAccountHasALine() async throws {
         let room = account("room")
         try await history(to: end, plan: "team", account: room)
         var found = try await check(room)
@@ -92,11 +93,13 @@ final class PlanCheckLineTests: PlanCheckRuleTestCase {
         found = try await check(seat)
         guard case .request = found.action else { return XCTFail("\(found.action)") }
         XCTAssertTrue(PlanCheckLine.visible(found, now: date(end)), "a request")
-        let notNow = PlanCheckState.NotNow(conclusion: found.conclusion.key,
-                                           stopRunID: found.lineKey.stopRunID, at: time(end) - 60)
-        found = try await check(seat, state: .init(notNow: notNow))
-        XCTAssertEqual(found.hidden, .notNow)
-        XCTAssertFalse(PlanCheckLine.visible(found, now: date(end)), "Not now")
+        let old = try PlanCheckState.decoded("""
+            {"notNow":{"at":\(time(end) - 60),"conclusion":"\(found.conclusion.key)",\
+            "ended":false,"stopRunID":\(found.lineKey.stopRunID ?? 0)}}
+            """)
+        found = try await check(seat, state: old)
+        XCTAssertNil(found.hidden)
+        XCTAssertTrue(PlanCheckLine.visible(found, now: date(end)), "an old Not now hides nothing")
     }
 
     /// Room to spare where the developer pays has a comparison, and so a line; `Never` agrees with
@@ -130,20 +133,20 @@ final class PlanCheckLineTests: PlanCheckRuleTestCase {
     }
 
     /// Run ids give the order of recording: two stops in one second, or a clock set back between
-    /// them, can't confuse it. Another conclusion, and back, with no stop, leaves it closed.
+    /// them, can't confuse it. Reading again with no new stop leaves it closed.
     func testOnlyARunIDOrTheClockEndsIt() {
         let at = 1_000_000
         let state = PlanCheckState(lineClosed: .init(stopRunID: 10, at: at))
-        XCTAssertTrue(state.endingSetAsides(asOf: at, conclusion: "rule_4", lineKey: .init(stopRunID: 11))
+        XCTAssertTrue(state.endingLineClosed(asOf: at, lineKey: .init(stopRunID: 11))
             .lineClosed!.ended, "a later stop in the same second")
-        XCTAssertFalse(state.endingSetAsides(asOf: at, conclusion: "rule_4", lineKey: .init(stopRunID: 10))
+        XCTAssertFalse(state.endingLineClosed(asOf: at, lineKey: .init(stopRunID: 10))
             .lineClosed!.ended, "the same stop")
-        XCTAssertFalse(state.endingSetAsides(asOf: at, conclusion: "rule_4", lineKey: .init(stopRunID: 9))
+        XCTAssertFalse(state.endingLineClosed(asOf: at, lineKey: .init(stopRunID: 9))
             .lineClosed!.ended, "an earlier run, read later")
         var next = state
-        for key in ["rule_4", "rule_5", "rule_4"] {
-            next = next.endingSetAsides(asOf: at + 3_600, conclusion: key, lineKey: .init(stopRunID: 10))
+        for _ in 0..<3 {
+            next = next.endingLineClosed(asOf: at + 3_600, lineKey: .init(stopRunID: 10))
         }
-        XCTAssertFalse(next.lineClosed!.ended, "4 → 5 → 4 with no stop stays closed")
+        XCTAssertFalse(next.lineClosed!.ended, "with no new stop it stays closed")
     }
 }

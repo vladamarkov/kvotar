@@ -52,15 +52,15 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
         } catch {}
     }
 
-    /// What ended is stored, so `Not now` on rule 3 does not come back with rule 3.
+    /// What ended is stored, so a close mark ended by the clock does not come back.
     func testTheReaderStoresWhatEnded() async throws {
         try await history(to: end)
-        let notNow = PlanCheckState(notNow: .init(conclusion: "rule_3", stopRunID: nil, at: time(end) - 60))
-        try await store.writePlanCheckState(notNow, tool: .codex, account: codexKey)
+        let closed = PlanCheckState(lineClosed: .init(stopRunID: nil, at: time(end - 8 * day)))
+        try await store.writePlanCheckState(closed, tool: .codex, account: codexKey)
         let found = try await read(asOf: end)
         XCTAssertEqual(found.conclusion, .roomToSpare(.toSpare))
         let stored = try await store.readPlanCheckState(tool: .codex, account: codexKey)
-        XCTAssertEqual(stored.notNow?.ended, true)
+        XCTAssertEqual(stored.lineClosed?.ended, true)
         // Unchanged: no second write, and no write asked for.
         var quiet = reader
         let asked = Counter()
@@ -92,7 +92,7 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
         held = []
         let started = PlanCheckState(
             answer: .init(.never, at: time(end) - 60),
-            notNow: .init(conclusion: "rule_3", stopRunID: nil, at: time(end) - 60))
+            lineClosed: .init(stopRunID: nil, at: time(end - 8 * day)))
         let price = PlanCheckState.EnteredPrice(amount: "18", currency: "USD", rows: ["codex-plus"],
                                                 at: time(end) - 30)
         var edited = started
@@ -116,7 +116,7 @@ final class PlanCheckReaderTests: PlanCheckRuleTestCase {
             } else {
                 XCTAssertEqual(stored.enteredPrice, price, "the new price is kept")
                 XCTAssertEqual(stored.answer?.value, .never)
-                XCTAssertEqual(stored.notNow?.ended, true, "what ended is still stored")
+                XCTAssertEqual(stored.lineClosed?.ended, true, "what ended is still stored")
             }
         }
     }

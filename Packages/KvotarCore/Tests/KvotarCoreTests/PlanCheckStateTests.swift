@@ -3,59 +3,62 @@ import GRDB
 @testable import KvotarCore
 
 /// What the developer said, and how each part ends (docs/spec/stops-and-plan-check.md, "The
-/// question about work", "Not now"; docs/spec/storage.md, the sensitive-key rule).
+/// question about work"; docs/spec/storage.md, the sensitive-key rule).
 final class PlanCheckStateTests: PlanCheckRuleTestCase {
 
     let key = PlanCheckResult.LineKey.init(stopRunID:)
 
     // MARK: Ending
 
-    /// `Not now` on rule 3 ends when rule 4 takes its place, and stays ended when rule 3 returns.
-    func testThreeToFourToThree() {
-        var state = PlanCheckState(notNow: .init(conclusion: "rule_3", stopRunID: 5, at: 0))
-        state = state.endingSetAsides(asOf: 60, conclusion: "rule_3", lineKey: key(5))
-        XCTAssertNotNil(state.heldNotNow)
-        state = state.endingSetAsides(asOf: 120, conclusion: "rule_4", lineKey: key(5))
-        XCTAssertNil(state.heldNotNow)
-        state = state.endingSetAsides(asOf: 180, conclusion: "rule_3", lineKey: key(5))
-        XCTAssertNil(state.heldNotNow)
-        XCTAssertEqual(state.notNow?.ended, true, "kept, marked ended")
-    }
-
-    /// A stop recorded after the one `Not now` knew ends it, the same day; the close mark too.
+    /// A stop recorded after the one the close mark knew ends it, the same day; with no stop
+    /// known, the first stop ends it.
     func testANewStopTheSameDay() {
-        let state = PlanCheckState(notNow: .init(conclusion: "rule_4", stopRunID: 5, at: 0),
-                                   lineClosed: .init(stopRunID: 5, at: 0))
-        var next = state.endingSetAsides(asOf: 3_600, conclusion: "rule_4", lineKey: key(5))
+        let state = PlanCheckState(lineClosed: .init(stopRunID: 5, at: 0))
+        var next = state.endingLineClosed(asOf: 3_600, lineKey: key(5))
         XCTAssertEqual(next, state)
-        next = state.endingSetAsides(asOf: 3_600, conclusion: "rule_4", lineKey: key(7))
-        XCTAssertNil(next.heldNotNow)
+        next = state.endingLineClosed(asOf: 3_600, lineKey: key(7))
         XCTAssertEqual(next.lineClosed?.ended, true)
-        // Set aside with no stop known: the first stop ends it.
-        let none = PlanCheckState(notNow: .init(conclusion: "rule_7", stopRunID: nil, at: 0))
-        XCTAssertNil(none.endingSetAsides(asOf: 60, conclusion: "rule_7", lineKey: key(1)).heldNotNow)
-        XCTAssertNotNil(none.endingSetAsides(asOf: 60, conclusion: "rule_7", lineKey: key(nil)).heldNotNow)
+        let none = PlanCheckState(lineClosed: .init(stopRunID: nil, at: 0))
+        XCTAssertEqual(none.endingLineClosed(asOf: 60, lineKey: key(1)).lineClosed?.ended, true)
+        XCTAssertEqual(none.endingLineClosed(asOf: 60, lineKey: key(nil)).lineClosed?.ended, false)
     }
 
-    /// 30 days by the clock alone end an answer and `Not now`; 7 days end the close mark.
+    /// 30 days by the clock alone end an answer; 7 days end the close mark.
     func testThirtyDaysByTheClockAlone() async throws {
         try await history(to: end)
         let record = try await check().plan
         let at = 1_000
         let state = PlanCheckState(answer: .init(.often, at: at),
-                                   notNow: .init(conclusion: "rule_7", stopRunID: nil, at: at),
                                    lineClosed: .init(stopRunID: nil, at: at))
         let month = 30 * 86_400
         var next = state.endingAnswer(asOf: at + month - 1, record: record)
-            .endingSetAsides(asOf: at + month - 1, conclusion: "rule_7", lineKey: key(nil))
+            .endingLineClosed(asOf: at + month - 1, lineKey: key(nil))
         XCTAssertEqual(next.heldAnswer, .often)
-        XCTAssertNotNil(next.heldNotNow)
         XCTAssertEqual(next.lineClosed?.ended, true, "7 days")
         next = state.endingAnswer(asOf: at + month, record: record)
-            .endingSetAsides(asOf: at + month, conclusion: "rule_7", lineKey: key(nil))
+            .endingLineClosed(asOf: at + month, lineKey: key(nil))
         XCTAssertNil(next.heldAnswer)
-        XCTAssertNil(next.heldNotNow)
         XCTAssertEqual(state.nextEnding(), at + 7 * 86_400)
+    }
+
+    // MARK: A value saved before "Hide this suggestion" was removed
+
+    /// The same state with an active `notNow`, an ended one, or none decodes to one value with
+    /// the same deadline: the old key is ignored and schedules nothing.
+    func testAnOldNotNowKeyIsIgnored() throws {
+        let rest = #""answer":{"at":1000,"ended":false,"value":"a_few_times"},"#
+            + #""lineClosed":{"at":2000,"ended":false,"stopRunID":4},"#
+            + #""payer":{"at":1000,"ended":false,"value":"company"}"#
+        let absent = try PlanCheckState.decoded("{\(rest)}")
+        let active = try PlanCheckState.decoded(
+            #"{"notNow":{"at":1500,"conclusion":"rule_3","ended":false,"stopRunID":4},"# + rest + "}")
+        let ended = try PlanCheckState.decoded(
+            #"{"notNow":{"at":10,"conclusion":"rule_4","ended":true},"# + rest + "}")
+        XCTAssertEqual(active, absent)
+        XCTAssertEqual(ended, absent)
+        XCTAssertEqual(active.nextEnding(), 2000 + 7 * 86_400)
+        XCTAssertEqual(ended.nextEnding(), absent.nextEnding())
+        XCTAssertFalse(try active.encoded().contains("notNow"))
     }
 
     /// A settled plan change after the answer ends it; one before it does not.
@@ -120,7 +123,7 @@ final class PlanCheckStateTests: PlanCheckRuleTestCase {
         }
     }
 
-    /// Write, change, clear, expiry and dismissal through the real writer: each is kept as an
+    /// Write, change, clear, expiry and a close mark through the real writer: each is kept as an
     /// event with both values NULL, and the state reads back as written.
     func testTheSettingRoundTrip() async throws {
         let account = codexKey
@@ -139,7 +142,7 @@ final class PlanCheckStateTests: PlanCheckRuleTestCase {
         expired.answer?.ended = true
         try await store.writePlanCheckState(expired, tool: .codex, account: account)
         var dismissed = expired
-        dismissed.notNow = .init(conclusion: "rule_3", stopRunID: 9, at: 300)
+        dismissed.lineClosed = .init(stopRunID: 9, at: 300)
         try await store.writePlanCheckState(dismissed, tool: .codex, account: account)
         read = try await store.readPlanCheckState(tool: .codex, account: account)
         XCTAssertEqual(read, dismissed)
