@@ -196,6 +196,47 @@ final class PlanCheckQuestionBoxTests: XCTestCase {
         }
     }
 
+    actor Saved {
+        var choices: [PlanCheckChoice] = []
+        func add(_ c: PlanCheckChoice) { choices.append(c) }
+        var count: Int { choices.count }
+    }
+
+    /// The full window opens with nothing focused: Space on open saves nothing, under each
+    /// heading kind, Keep and Keep … for now included (restored from the Hide link's test, item 58).
+    func testSpaceOnOpeningSavesNothing() async throws {
+        for picture in ["rec-keep", "rec-keep-for-now", "rec-upgrade", "rec-downgrade", "rec-credits", "rec-ask-limit"] {
+            let shown = try XCTUnwrap(PlanCheckPreviews.state(picture, table: try PlanCheckTestTable.load()),
+                                      picture).viewModel
+            let panel = try XCTUnwrap(shown.panel, picture)
+            let tool = shown.selected
+            let saved = Saved()
+            let vm = PlanCheckViewModel(tools: [tool], selected: tool, load: { _, _ in .panel(panel) },
+                                        save: { _, _, choice in await saved.add(choice) }, copy: { _ in true },
+                                        clock: .fixed(PlanCheckFixtures.base + PlanCheckFixtures.end))
+            vm.accountChanged(tool, to: AccountKey(rawValue: "\(tool.rawValue):synthetic-focus"))
+            await vm.idle(tool)
+            try TestEvents.opening()
+            let hosting = NSHostingView(rootView: PlanCheckView(viewModel: vm, presentsSheets: false)
+                .frame(width: 640, height: 900))
+            hosting.frame = NSRect(x: 0, y: 0, width: 640, height: 900)
+            let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = hosting
+            defer { window.orderOut(nil); window.contentView = nil }
+            window.orderFrontRegardless()
+            window.makeKey()
+            TestEvents.wait(0.4)
+            try TestEvents.space(window)
+            for _ in 0..<50 { await Task.yield() }
+            await vm.idle(tool)
+            let afterSpace = await saved.choices
+            XCTAssertEqual(afterSpace, [], "\(picture): Space on open saves nothing")
+            XCTAssertNil(vm.sheet, "\(picture): Space on open opens nothing")
+            XCTAssertEqual(vm.panel, panel, "\(picture): unchanged")
+        }
+    }
+
     /// The payer changes on the same record: the same Keep heading keeps one Compare plans, and
     /// the admin link comes and goes with the company payer alone.
     func testAPayerChangeUnderKeep() throws {

@@ -588,6 +588,42 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
         return WorkAdjustment.allCases.filter(chosen.contains)
     }
 
+    /// Every answer and payer, in either click order, on a Keep and a Consider record: the tab
+    /// reads back what the saved choices give, the popover row matches that panel's line, and
+    /// the two orders end on the same panel (restored without Hide, item 58).
+    func testEveryAnswerAndPayerReadsBackInEitherOrder() async throws {
+        let table = try PlanCheckTestTable.load()
+        var checked = 0
+        for name in ["room-to-spare", "five-hour-you-pay"] {
+            let records = Records(name, table: table)
+            for answer in WorkAnswer.allCases {
+                for payer in [PlanTable.Payer.developer, .company] {
+                    var ends: [PlanCheckPanel] = []
+                    for answerFirst in [true, false] {
+                        let label = "\(name) \(answer) \(payer) \(answerFirst ? "answer first" : "payer first")"
+                        let slow = Slow(records: records)
+                        let vm = await window(slow)
+                        if answerFirst { await vm.answer(answer); await vm.setPayer(payer) }
+                        else { await vm.setPayer(payer); await vm.answer(answer) }
+                        await vm.idle(.codex)
+                        let read = slow.panel()
+                        XCTAssertEqual(slow.fixture().result.answer, answer, "\(label): saved \(slow.saved)")
+                        XCTAssertEqual(slow.fixture().result.payer.value, payer, "\(label): saved \(slow.saved)")
+                        XCTAssertEqual(vm.panel, read, "\(label): read back")
+                        XCTAssertEqual(vm.panel?.advice, read.advice, label)
+                        XCTAssertEqual(vm.panel?.recommendation, read.recommendation, label)
+                        XCTAssertEqual(vm.lines[.codex]?.text, read.line?.text, "\(label): the popover row")
+                        ends.append(read)
+                        checked += 1
+                    }
+                    XCTAssertEqual(ends.first?.recommendation, ends.last?.recommendation, "\(name) \(answer) \(payer): either order")
+                    XCTAssertEqual(ends.first?.line?.text, ends.last?.line?.text, "\(name) \(answer) \(payer): either order")
+                }
+            }
+        }
+        XCTAssertEqual(checked, 2 * WorkAnswer.allCases.count * 2 * 2)
+    }
+
     /// A heavy record: Claude Pro read every 20 minutes for 93 days, usage credits on at a flat
     /// $10, the weekly limit at 100 % for the last hour of each of the latest `runOuts` weeks.
     private func heavy(runOuts: Int, table: PlanTable) -> Slow {

@@ -615,8 +615,8 @@ final class PlanCheckCompareTests: XCTestCase {
         return .init(name: "codex", result: result, context: .init(email: nil, table: table, now: F.base + end))
     }
 
-    /// A9, R8, M4: the neighbouring plans are plain labels under the slider's ends only on a
-    /// settled, single plan row; a company payer keeps the names and drops both prices.
+    /// A9, R8: the neighbouring plans are plain labels under the slider's ends only on a
+    /// settled, single plan row (the payer switch: testAPayerSwitchKeepsTheNamesAndDropsThePrices).
     func testCodexNeighboursOnlyOnASettledPlan() throws {
         let pro100 = sheet(try codex(plan: "prolite"), nil)
         XCTAssertEqual(pro100.smallerEnd, "Smaller: Plus · $20/mo")
@@ -627,9 +627,6 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertNil(free.smallerEnd)
         XCTAssertEqual(free.largerEnd, "Larger: Go · $8/mo")
         XCTAssertEqual(free.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Go includes, so it has no place on the scale.")
-        let company = sheet(try codex(plan: "prolite", state: .init(payer: .init(.company, at: 0))), nil)
-        XCTAssertEqual(company.smallerEnd, "Smaller: Plus")
-        XCTAssertEqual(company.largerEnd, "Larger: Pro 200")
         // The Business seat: smaller unknown, the larger only on a confirmed seat.
         let business = sheet(try codex(plan: "team"), nil)
         XCTAssertNil(business.smallerEnd)
@@ -650,6 +647,44 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertTrue(changing.result.plan.pending != nil || changing.result.plan.contested != nil, "\(changing.result.plan)")
         XCTAssertNil(sheet(changing, nil).smallerEnd)
         XCTAssertNil(sheet(changing, nil).largerEnd)
+    }
+
+    /// M4, review 1 G4: on one Pro 100 account, open in the window, switching the payer to the
+    /// company and back keeps both neighbours' names and drops, then restores, their prices.
+    @MainActor
+    func testAPayerSwitchKeepsTheNamesAndDropsThePrices() async throws {
+        typealias F = PlanCheckFixtures
+        let developer = try codex(plan: "prolite")
+        let company = try codex(plan: "prolite", state: .init(payer: .init(.company, at: 0)))
+        @MainActor final class Saved { var payer: PlanTable.Payer? }
+        let saved = Saved()
+        let panels: [PlanTable.Payer: PlanCheckPanel] = [.developer: developer.panel, .company: company.panel]
+        let vm = PlanCheckViewModel(
+            tools: [.codex], selected: .codex,
+            load: { _, _ in
+                let payer = await saved.payer ?? .developer
+                return .panels(panels[payer]!, byPayer: panels.filter { $0.key != payer })
+            },
+            save: { _, _, choice in
+                if case .payer(let p) = choice { await MainActor.run { saved.payer = p } }
+            },
+            copy: { _ in true }, clock: .fixed(developer.context.now))
+        vm.accountChanged(.codex, to: F.codexKey)
+        await vm.idle(.codex)
+        vm.select(.codex)
+        vm.open(.comparison)
+        func ends() -> [String?] { [vm.compareSheet?.smallerEnd, vm.compareSheet?.largerEnd] }
+        XCTAssertEqual(ends(), ["Smaller: Plus · $20/mo", "Larger: Pro 200 · $200/mo"])
+        await vm.setPayer(.company)
+        XCTAssertEqual(ends(), ["Smaller: Plus", "Larger: Pro 200"], "at once, before the read")
+        await vm.idle(.codex)
+        XCTAssertEqual(saved.payer, .company)
+        XCTAssertEqual(vm.sheet, .comparison, "Compare plans stays open")
+        XCTAssertEqual(ends(), ["Smaller: Plus", "Larger: Pro 200"], "after the read")
+        XCTAssertEqual(vm.compareSheet?.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Plus or Pro 200 include, so they have no place on the scale.")
+        await vm.setPayer(.developer)
+        await vm.idle(.codex)
+        XCTAssertEqual(ends(), ["Smaller: Plus · $20/mo", "Larger: Pro 200 · $200/mo"])
     }
 
     /// R8: rows whose windows end on one day are told apart by their ranges, with the time where
