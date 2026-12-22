@@ -43,7 +43,8 @@ What this page does **not** own:
 | Where user-facing strings are built, and the copy rule | [Display semantics](display-semantics.md#where-strings-are-built) |
 | The `unpriced_models` table's place among the tables, and what "permanent" means | [Storage](storage.md#tables-by-purpose) |
 | How the plan string is decoded for each tool | [Claude account](claude-account.md#the-plan-string), [Codex account](codex-account.md#plan-types) |
-| The History window's layout, recap and `≈` mark | [History window](history.md) |
+| The History window's old modes, their recap and `≈` mark | [History window](history.md) |
+| The History page's `Est. token value` row and its footer date | [History v2](history-v2.md#the-work-table) |
 | The popover's sections and their order | [popover](popover.md) |
 | The hover-card text | [explanations](explanations.md) |
 | The price-table line and the unknown-model list in a diagnostics bundle | [Diagnostics](diagnostics.md#save-diagnostics) |
@@ -85,7 +86,7 @@ Top level (`PricingTable`):
 
 | Key | Meaning |
 |---|---|
-| `version` | The table's own version string. Shown in the History footer (`prices v…`) and in a diagnostics bundle, so a figure can be traced to the table that produced it. Nothing compares versions |
+| `version` | The table's own version string. Shown in the old History modes' footer (`prices v…`) and in a diagnostics bundle, so a figure can be traced to the table that produced it. Nothing compares versions |
 | `updated` | The date every rate was last checked against the providers' pages, `yyyy-MM-dd`, read as UTC |
 | `models` | Exact model string → one row |
 | `fallback` | `claude` and `codex` → one row each, used when a model has no usable row |
@@ -176,7 +177,9 @@ row for Claude and `gpt-5.4` for Codex; no test pins this). Reason: a miss shoul
 miss, not produce a more plausible wrong number (see *Rejected alternatives*).
 
 `EstimatedValueEngine.isPricedAtFallback` answers the same question without side effects, for the
-History window's `≈` mark. Two edge cases differ: with no table loaded it answers false, and for a
+old History modes' `≈` mark. The History page shows no `≈` and no fallback note: its value row
+says `at API rates · not a bill`, and its footer gives the table's `updated` date once
+([History v2](history-v2.md#the-work-table)). Two edge cases differ: with no table loaded it answers false, and for a
 tool with no fallback row it answers true although the value is $0 (`HistoryReportReaderTests.testDayModelValuesMarkFallbackPricing`).
 
 ## Unpriced models
@@ -265,7 +268,7 @@ OpenAI's cache-write prices.
 | 7-day | Rolling: the last 604,800 seconds to now | Popover value rows, `7-day` | `EstimatedValueEngine.estimatedValue(for:)` `.weekly` |
 | 30-day | Rolling: the last 2,592,000 seconds to now | Popover value rows, `30-day`; Codex credits section (raw plan `enterprise`, full form) | `.thirtyDay` |
 | Today (engine) | Local midnight (`Calendar.current`) to now | Codex credits section (raw plan `enterprise`, full form), `Est. token value · today` | `.today` |
-| Per day, per model | Each local day of the History period | History window | `HistoryReportReader` |
+| Per day, per model | Each local day of the History period | History window: the page's `Est. token value` row, the period's total per tool, shown only with a valid table and priced work | `HistoryReportReader` |
 | One session | One session's events, per event model | History window | `EstimatedValueEngine.value(for:tool:)` over session totals |
 | Local rate | The trailing 8 minutes, in $/min | Not shown; the monthly split's idle test ([credits and monthly limits](credits-and-monthly-limits.md)) | `AttributionEngine.localValuePerMin` |
 | This quota window | Window start (or its fallback: the latest session start, else now − 5 h) to now | Not shown; to be removed (Decided 1) | `LocalAttribution.windowValue` |
