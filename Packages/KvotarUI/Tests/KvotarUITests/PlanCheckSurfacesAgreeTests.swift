@@ -132,7 +132,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
     }
 
     private func history(_ store: SQLiteStore, tool: Tool, now: Date) async throws
-        -> (from: Date, report: HistoryReport.ToolReport, facts: HistoryLimitFacts, closed: HistoryLimitFacts.Closed?) {
+        -> (from: Date, facts: HistoryLimitFacts, closed: HistoryLimitFacts.Closed?) {
         let table = PricingTable(
             version: "1.0.0", updated: "2026-06-08", models: [:],
             fallback: Dictionary(uniqueKeysWithValues: Tool.allCases.map {
@@ -144,12 +144,12 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         try JSONEncoder().encode(table).write(to: bundle.appendingPathComponent("pricing.json"))
         let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: bundle)))
         let reader = HistoryReportReader(store: store, valueEngine: engine)
-        let report = await reader.report(now: now, calendar: calendar)
+        // History's 30 days, and the page's closings of them.
+        let from = now.addingTimeInterval(-TimeInterval(HistoryReport.periodDays) * day)
         let facts = await reader.limitFacts(from: now.addingTimeInterval(-365 * day), until: now)
-        // The closings of the report's own dates.
-        let same = await reader.limitFacts(from: report.periodStart, until: now)
-        return (report.periodStart, try XCTUnwrap(report.tools.first { $0.tool == tool }),
-                try XCTUnwrap(facts.first { $0.tool == tool }), same.first { $0.tool == tool }?.closed)
+        // The closings of the same dates.
+        let same = await reader.limitFacts(from: from, until: now)
+        return (from, try XCTUnwrap(facts.first { $0.tool == tool }), same.first { $0.tool == tool }?.closed)
     }
 
     /// A store with the account's readings, through the real writer.
@@ -240,32 +240,38 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
             let badge = DisplayFormatter.planDisplayName(account.word, tool: r.tool)
             let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, identified: true,
                                                                       planBadge: badge, table: table, now: now))
-            let (from, report, facts, closed) = try await history(store, tool: r.tool, now: now)
+            let (from, facts, closed) = try await history(store, tool: r.tool, now: now)
 
-            // Blocks: the same list, the same rows.
-            XCTAssertEqual(result.evidence.blocks.map(\.firedAt), report.limitBlocks.map(\.firedAt), name)
+            // Blocks: every one inside History's 30 days, and the panel's rows are theirs.
+            let blocks = result.evidence.blocks
+            XCTAssertTrue(blocks.allSatisfy { $0.firedAt >= from }, name)
             XCTAssertEqual(panel.why.allStops.isEmpty ? panel.why.stops : panel.why.allStops,
-                           report.limitBlocks.sorted { $0.firedAt > $1.firedAt }.map(HistoryDisplay.blockRow), name)
+                           blocks.sorted { $0.firedAt > $1.firedAt }.map(HistoryDisplay.blockRow), name)
 
-            // Weekly hits: the first reading at 100 % of each window, where History's period
-            // and the Plan check's weeks both reach.
+            // Weekly hits: the first reading at 100 % of each finished window, where History's
+            // period and the Plan check's weeks both reach. The page lists finished windows only;
+            // the one still running is the popover's.
             let weekly = try XCTUnwrap(result.evidence.weeks.limits.first { $0.id.isAccount && $0.id.isWeekly }, name)
-            let planHits = weekly.runOuts.map { Date(timeIntervalSince1970: TimeInterval($0)) }.filter { $0 >= from }
-            let historyHits = report.weeklyLimits.filter { $0.limit == .overall }
-                .compactMap(\.outcome.hitLimitAt).filter { $0 >= from }.sorted()
+            let finished = weekly.weeks.map { (start: Date(timeIntervalSince1970: TimeInterval($0.week.start)),
+                                               end: Date(timeIntervalSince1970: TimeInterval($0.week.end))) }
+                .filter { $0.end <= now }
+            let planHits = weekly.runOuts.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                .filter { hit in hit >= from && finished.contains { hit >= $0.start && hit < $0.end } }
+            let historyWeeks = facts.windows.filter { $0.limit == .accountWeekly }
+            let historyHits = historyWeeks.compactMap(\.firstHitAt).filter { $0 >= from }.sorted()
             XCTAssertEqual(planHits, historyHits, name)
 
-            // Each week the chart and the conclusion mark as run out holds a hit History has.
+            // Each finished week the chart and the conclusion mark as run out holds a hit History has.
             for week in weekly.weeks where week.mark == .ranOut {
                 let start = Date(timeIntervalSince1970: TimeInterval(week.week.start))
                 let stop = Date(timeIntervalSince1970: TimeInterval(week.week.end))
-                guard stop > from else { continue }
+                guard stop > from, stop <= now else { continue }
                 XCTAssertTrue(historyHits.contains { $0 >= start && $0 < stop }, "\(name): week to \(stop)")
             }
 
-            // The limit facts of a date range: the same closings, and the same weeks, window by
-            // window.
-            let closings = report.limitBlocks.filter { $0.isRecorded && !$0.closings.isEmpty }
+            // The page's limit facts of the same dates: the same closings, and the same weeks,
+            // window by window.
+            let closings = blocks.filter { !$0.closings.isEmpty }
             XCTAssertEqual(closed?.stops, closings.count, name)
             XCTAssertEqual(closed?.lastAt, closings.flatMap(\.closings).map(\.startAt).max(), name)
             XCTAssertEqual(closed?.withoutLength, closings.filter { $0.closedSeconds == nil }.count, name)
@@ -305,10 +311,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
             XCTAssertEqual(panel.line?.text, account.line, name)
             XCTAssertEqual(message, account.message, name)
             // Dates: every date the request prints is a day History has a block or a hit on.
-            compared.blocks += report.limitBlocks.count
+            compared.blocks += blocks.count
             compared.hits += historyHits.count
             if panel.request != nil { compared.requests += 1 }
-            let days = Set((report.limitBlocks.map(\.firedAt) + historyHits).map(Fmt.monthDay))
+            let days = Set((blocks.map(\.firedAt) + historyHits).map(Fmt.monthDay))
             // A week's line dates each event after its `Week to …:`; every such date counts.
             for reading in panel.request?.facts.readings ?? [] {
                 let events = reading.hasPrefix("Week to ")
@@ -379,7 +385,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         XCTAssertEqual(accepted.saved, 1)
 
         let result = try await evaluate(store, r, now: now, table: table)
-        let (_, _, facts, _) = try await history(store, tool: .codex, now: now)
+        let (_, facts, _) = try await history(store, tool: .codex, now: now)
         XCTAssertGreaterThan(assertSameWeeks(result, facts, now: now, "every source"), 8)
         let account = facts.windows.filter { $0.limit == .accountWeekly }
         XCTAssertEqual(account.map(\.actualEnd), [22, 29, 40, 47, 50, 61].map { time($0 * day) })

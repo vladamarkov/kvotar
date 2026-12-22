@@ -18,8 +18,6 @@ CodexAdapter	CodexAdapterTests.LiveDiagnostics/testLiveLocalAttribution	needs KV
 CodexAdapter	CodexAdapterTests.LiveDiagnostics/testLiveWhamDirect	needs KVOTAR_LIVE=1 (live account)
 KvotarUI	KvotarUITests.ExplanationLiveDiagnostics/testLiveExplanationLayer	needs KVOTAR_LIVE=1 (live database)
 KvotarUI	KvotarUITests.ExplanationRegistryTests/testFixtureMatchesTheUISpec	private UI Spec absent (public repository only)
-KvotarUI	KvotarUITests.HistoryExperienceLiveDiagnostics/testLiveExperiencePayloads	needs KVOTAR_LIVE=1 (live database)
-KvotarUI	KvotarUITests.HistoryExperienceSnapshots/testWriteSnapshots	needs KVOTAR_SNAPSHOT_DIR (writes evidence images)
 KvotarUI	KvotarUITests.LiveLongLimitDiagnostics/testLiveClaudeWeeklyAheadOfPace	needs KVOTAR_LIVE_DIAGNOSTICS
 KvotarUI	KvotarUITests.LiveLongLimitDiagnostics/testLiveClaudeWeeklyRow	needs KVOTAR_LIVE_DIAGNOSTICS
 KvotarUI	KvotarUITests.MenuBarSnapshots/testWriteMenuBarPhaseSnapshots	needs KVOTAR_SNAPSHOT_DIR (writes evidence images)

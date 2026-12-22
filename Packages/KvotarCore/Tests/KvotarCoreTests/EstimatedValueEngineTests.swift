@@ -477,6 +477,43 @@ final class EstimatedValueEngineTests: XCTestCase {
                        "the pre-midnight event must not count toward today")
     }
 
+    /// Whether a model is priced at the fallback, as the History page's work facts ask it: its
+    /// own row is not, an unknown model and a missing one are, a row of another provider is, and
+    /// with no table nothing is.
+    func testIsPricedAtFallbackFollowsTheExactMatchRule() async throws {
+        let table = PricingTable(
+            version: "1.0.0", updated: "2026-06-08",
+            models: [
+                "claude-sonnet-4-6": ModelPricing(inputPerMtok: 3.00, outputPerMtok: 15.00),
+                "gpt-6": ModelPricing(provider: "codex", inputPerMtok: 2.00, outputPerMtok: 8.00),
+            ],
+            fallback: ["claude": ModelPricing(inputPerMtok: 3.00, outputPerMtok: 15.00)]
+        )
+        let bundleDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("pricing-fixture-bundle-\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundleDir) }
+        try JSONEncoder().encode(table).write(to: bundleDir.appendingPathComponent("pricing.json"))
+        let dbPath = tempDBPath()
+        defer { removeDB(at: dbPath) }
+        let store = try SQLiteStore(path: dbPath)
+
+        let unloaded = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: bundleDir)))
+        let beforeLoad = await unloaded.isPricedAtFallback(model: "claude-new-model", tool: .claude)
+        XCTAssertFalse(beforeLoad, "no table prices nothing, so nothing is approximate")
+
+        let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: bundleDir)))
+        await engine.loadPricingTable()
+        let own = await engine.isPricedAtFallback(model: "claude-sonnet-4-6", tool: .claude)
+        let unknown = await engine.isPricedAtFallback(model: "claude-new-model", tool: .claude)
+        let missing = await engine.isPricedAtFallback(model: nil, tool: .claude)
+        let otherProvider = await engine.isPricedAtFallback(model: "gpt-6", tool: .claude)
+        XCTAssertFalse(own)
+        XCTAssertTrue(unknown)
+        XCTAssertTrue(missing)
+        XCTAssertTrue(otherProvider)
+    }
+
     private func fullRateEvent(sessionId: String, dedupKey: String, recordedAt: Date) -> TokenEvent {
         TokenEvent(
             tool: .claude, sessionId: sessionId, model: "claude-sonnet-4-6",

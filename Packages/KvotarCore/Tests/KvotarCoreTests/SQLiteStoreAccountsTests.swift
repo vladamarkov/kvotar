@@ -662,18 +662,6 @@ final class SQLiteStoreAccountsTests: XCTestCase {
 
             for (key, pct) in [(Optional(personal), 20.0), (Optional(business), 30.0), (nil, 10.0)] {
                 let owner: AccountKey?? = .some(key)
-                let secondary = try await store.quotaSeriesSecondaryRange(
-                    tool: tool, since: since, until: until, owner: owner)
-                XCTAssertEqual(secondary.map(\.usedPct), [pct])
-                let models = try await store.modelLimitSeriesRange(
-                    tool: tool, since: since, until: until, owner: owner)
-                XCTAssertEqual(models.map(\.usedPct), [pct])
-                let critical = try await store.criticalStateEntries(
-                    tool: tool, since: since, until: until, owner: owner)
-                XCTAssertEqual(critical.map(\.utilizationPct), [pct])
-                let hits = try await store.limitHits(tool: tool, since: since, until: until,
-                                                     owner: owner)
-                XCTAssertEqual(hits.count, 1)
                 let runs = try await store.stopRecordRuns(tool: tool, since: since, owner: owner)
                 XCTAssertEqual(runs.map { $0.map(\.accountKey) }, key.map { [[$0.rawValue]] } ?? [])
                 let firstRun = try await store.firstRunAt(tool: tool, owner: owner)
@@ -692,8 +680,6 @@ final class SQLiteStoreAccountsTests: XCTestCase {
             XCTAssertEqual(allRuns.count, 2, "left out, every account's runs, one list each")
             let watchingAll = try await store.watchingSince(tool: tool)
             XCTAssertEqual(watchingAll, self.base)
-            let all = try await store.modelLimitSeriesRange(tool: tool, since: since, until: until)
-            XCTAssertEqual(all.count, 3, "left out, every row is read")
         }
     }
     // MARK: The update carries the notification state once
@@ -885,10 +871,8 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         XCTAssertEqual(old.map(\.usedAmount), [9_000], "and the rows from before stay apart")
     }
 
-    /// Claude's weekly scoped limits (one per model) are stored under the reading's account and
-    /// read back per account: the exact read for one account, and History's read, where the
-    /// first account also shows the rows from before accounts were tracked and a later one
-    /// shows only its own.
+    /// Claude's weekly scoped limits (one per model) are stored under the reading's account: a
+    /// reading with none stores none, and each account's readings carry its own key.
     func testClaudeScopedWeeklyLimitsAreTheAccountsOwn() async throws {
         let a = claudeKey("user-synthetic-0001"), b = claudeKey("user-synthetic-0002")
         let week = base.addingTimeInterval(5 * 86_400)
@@ -902,23 +886,18 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         }
         try await reading(nil, opus: 5, at: 0)
         try await reading(a, opus: 20, at: 60)
-        let since = base.addingTimeInterval(-1), until = base.addingTimeInterval(3_600)
-
-        var history = try await store.historyOwner(tool: .claude)
-        XCTAssertEqual(history.live, a)
-        var shown = try await store.modelLimitSeriesRange(tool: .claude, since: since,
-                                                          until: until, history: history)
-        XCTAssertEqual(shown.map(\.usedPct), [5, 20], "the first account shows the older rows")
-        XCTAssertEqual(shown.map(\.windowSeconds), [7 * 86_400, 7 * 86_400])
-
         try await reading(b, opus: 70, at: 120)
-        history = try await store.historyOwner(tool: .claude)
-        XCTAssertEqual(history.live, b)
-        shown = try await store.modelLimitSeriesRange(tool: .claude, since: since, until: until,
-                                                      history: history)
-        XCTAssertEqual(shown.map(\.usedPct), [70], "a later account shows only its own")
-        let exactA = try await store.modelLimitSeriesRange(tool: .claude, since: since,
-                                                           until: until, owner: .some(a))
-        XCTAssertEqual(exactA.map(\.usedPct), [20])
+        let rows = try await store.withPool { pool in
+            try pool.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT used_pct, account_key, window_seconds FROM model_limit_series
+                    WHERE tool = 'claude' ORDER BY polled_at
+                    """).map { ($0["used_pct"] as Double, $0["account_key"] as String?,
+                                $0["window_seconds"] as Int?) }
+            }
+        }
+        XCTAssertEqual(rows.map(\.0), [5, 20, 70])
+        XCTAssertEqual(rows.map(\.1), [nil, a.rawValue, b.rawValue])
+        XCTAssertEqual(rows.map(\.2), [7 * 86_400, 7 * 86_400, 7 * 86_400])
     }
 }

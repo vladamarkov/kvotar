@@ -20,24 +20,20 @@ final class UsageBreakdownOverflowTests: XCTestCase {
                                                           tokens: "1k", isMostRecent: false,
                                                           models: [])]
 
-    /// `Today` opens in place like every other period (docs/spec/history-v2.md, "What goes
-    /// away"): the click expands and opens no History.
+    /// `Today` opens in place like every other period (docs/spec/history.md, "What went
+    /// away"): the click expands, and the link has no way to open History.
     func testTodayOpensInPlaceAndOpensNothing() {
         let today = section(.today, overflow: .expands(label: "1 more project", hidden: hidden))
-        var opened = 0, expanded = 0
-        LocalActivitySectionView.overflowTapped(section: today, expand: { expanded += 1 },
-                                                openHistory: { opened += 1 })
-        XCTAssertEqual(opened, 0)
+        var expanded = 0
+        LocalActivitySectionView.overflowTapped(section: today, expand: { expanded += 1 })
         XCTAssertEqual(expanded, 1)
         XCTAssertTrue(today.visibleRows(projectsExpanded: true).contains(.project(hidden[0])))
     }
 
     func testAnotherPeriodOpensInPlaceAndOpensNothing() {
         let week = section(.thisWeek, overflow: .expands(label: "1 more project", hidden: hidden))
-        var opened = 0, expanded = 0
-        LocalActivitySectionView.overflowTapped(section: week, expand: { expanded += 1 },
-                                                openHistory: { opened += 1 })
-        XCTAssertEqual(opened, 0)
+        var expanded = 0
+        LocalActivitySectionView.overflowTapped(section: week, expand: { expanded += 1 })
         XCTAssertEqual(expanded, 1)
         let open = week.visibleRows(projectsExpanded: true)
         XCTAssertTrue(open.contains(.project(hidden[0])))
@@ -66,7 +62,7 @@ final class UsageBreakdownOverflowTests: XCTestCase {
     func testTodayExpandsInPlaceForBothTools() throws {
         let vm = AppViewModel()
         var historyOpened = 0
-        vm.onOpenHistory = { _ in historyOpened += 1 }
+        vm.onOpenHistory = { historyOpened += 1 }
         for tool in Tool.allCases {
             let reading = QuotaSnapshot(tool: tool, primaryUsedPct: 38,
                                         primaryResetsAt: now.addingTimeInterval(2 * 3600),
@@ -97,8 +93,7 @@ final class UsageBreakdownOverflowTests: XCTestCase {
             XCTAssertEqual(names(try rows()), ["p1", "p2", "p3", "p4", "p5"], "\(tool)")
             XCTAssertTrue(try rows().contains(.overflow("2 more projects")), "\(tool)")
             let shown = try section()
-            LocalActivitySectionView.overflowTapped(section: shown, expand: { vm.expandProjects(tool: tool) },
-                                                    openHistory: { vm.openProjectHistory(tool) })
+            LocalActivitySectionView.overflowTapped(section: shown, expand: { vm.expandProjects(tool: tool) })
             XCTAssertEqual(names(try rows()), ["p1", "p2", "p3", "p4", "p5", "p6", "p7"], "\(tool): once each")
             XCTAssertFalse(try rows().contains(.overflow("2 more projects")), "\(tool): the link goes")
         }

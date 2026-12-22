@@ -387,7 +387,7 @@ final class PlanCheckLineViewTests: XCTestCase {
             vm.codexState = CodexDisplayState(dot: .grey, phase: .idle)
             var history = 0
             var plan: [Tool?] = []
-            vm.onOpenHistory = { _ in history += 1 }
+            vm.onOpenHistory = { history += 1 }
             vm.onOpenPlanCheck = { plan.append($0) }
             let hosting = NSHostingView(rootView: PopoverFooterView().environmentObject(vm)
                 .frame(width: PopoverView.width))
@@ -517,7 +517,7 @@ final class PlanCheckLineViewTests: XCTestCase {
         var plan: [Tool?] = []
         var history = 0
         vm.onOpenPlanCheck = { plan.append($0) }
-        vm.onOpenHistory = { _ in history += 1 }
+        vm.onOpenHistory = { history += 1 }
         let hosting = NSHostingView(rootView: PopoverView().environmentObject(vm))
         hosting.frame = NSRect(x: -20_000, y: -20_000, width: PopoverView.width, height: 300)
         let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)

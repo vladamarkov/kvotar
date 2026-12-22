@@ -801,8 +801,8 @@ final class DisplayFormatterTests: XCTestCase {
         let switched = HistoryReport.AccountChange(
             at: now, kind: .accountSwitched, windowType: nil, oldValue: nil, newValue: nil,
             email: "name@example.com", planType: "team")
-        XCTAssertEqual(HistoryDisplay.changeParts(.single(switched), tool: .codex).value,
-                       "name@example.com · Business")
+        XCTAssertEqual(DeltaLine.windowFactTokens([switched], tool: .codex),
+                       ["Codex account changed · name@example.com · Business"])
         XCTAssertTrue(DisplayFormatter.isOrganizationPlan("team", tool: .codex))
         XCTAssertTrue(DisplayFormatter.isOrganizationPlan("team", tool: .claude))
     }

@@ -158,27 +158,4 @@ final class SQLiteStoreModelLimitSeriesTests: XCTestCase {
 
     // MARK: The first reader (STEP_227)
 
-    func testRangeReadRoundTripsEveryField() async throws {
-        let spark = AdditionalRateLimit(
-            id: "codex_bengalfox", name: "GPT-5.3-Codex-Spark", usedPercent: 4,
-            resetsAt: base.addingTimeInterval(9_000), primaryWindowSeconds: 18_000,
-            secondary: .init(usedPercent: 12, resetsAt: base.addingTimeInterval(300_000),
-                             windowSeconds: 604_800))
-        try await store.writePoll(snapshot: snapshot(tool: .codex, limits: [spark]), now: base)
-        try await store.writePoll(snapshot: snapshot(tool: .claude, limits: [fable]), now: base)
-
-        let rows = try await store.modelLimitSeriesRange(
-            tool: .codex, since: base, until: base.addingTimeInterval(1))
-        XCTAssertEqual(rows, [
-            .init(polledAt: base, limitKey: "codex_bengalfox", limitName: "GPT-5.3-Codex-Spark",
-                  windowSlot: "primary", usedPct: 4, resetsAt: base.addingTimeInterval(9_000),
-                  windowSeconds: 18_000),
-            .init(polledAt: base, limitKey: "codex_bengalfox", limitName: "GPT-5.3-Codex-Spark",
-                  windowSlot: "secondary", usedPct: 12, resetsAt: base.addingTimeInterval(300_000),
-                  windowSeconds: 604_800),
-        ])
-        let none = try await store.modelLimitSeriesRange(
-            tool: .codex, since: base.addingTimeInterval(1), until: base.addingTimeInterval(60))
-        XCTAssertEqual(none, [], "half-open: a row at `since` is in, after it nothing")
-    }
 }

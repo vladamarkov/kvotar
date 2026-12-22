@@ -24,7 +24,7 @@ class HistoryPageTestCase: XCTestCase {
 
     // MARK: The copy sweep
 
-    /// What no string of the page may say (docs/spec/history-v2.md, "Step C"): `lost`, `locked
+    /// What no string of the page may say (docs/spec/history.md, "Step C — the display model"): `lost`, `locked
     /// out`, `favourite`, a polling word; and a size of an allowance: a dollar, an amount of credits
     /// or tokens, or a figure other than a percentage, a count, a date or a length.
     static func copyProblems(_ page: Page) -> [String] {
@@ -79,12 +79,13 @@ class HistoryPageTestCase: XCTestCase {
         return out
     }
 
-    /// The words this page never says: `lost`, `locked out`, `favourite`, a polling word, and the
-    /// look round's (docs/spec/history-v2.md, "Words"): `Access closed`, `stop`, `ran out`,
-    /// `partly seen`, `fallback`, `peaked`, and the `≈` sign.
+    /// The words this page never says: `lost`, `locked out`, `favourite`, a polling word, the
+    /// look round's (docs/spec/history.md, "Decided" 18 and 19): `Access closed`, `stop`, `ran out`,
+    /// `partly seen`, `fallback`, `peaked`, and the `≈` sign; and the estimate's retired names,
+    /// `cost` and `Est. API value` (docs/spec/estimated-value.md).
     static func bannedWord(in text: String) -> String? {
         for word in ["lost", "locked out", "favourite", "favorite", "access closed", "stops?", "ran out",
-                     "partly seen", "fallback", "peaked"]
+                     "partly seen", "fallback", "peaked", "costs?", "est\\. api value"]
         where text.range(of: "\\b\(word)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
             return word
         }
