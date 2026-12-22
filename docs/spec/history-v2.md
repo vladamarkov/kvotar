@@ -95,12 +95,16 @@ unchanged ([History window](history.md#the-30-day-report)). (`HistoryWindowContr
 
 - **One load at a time.** An open that finds the window focusing at once is one load; a later
   focus is one more. A reload asked while a load of the same period and the same account runs is
-  answered by that load. A change to the rows while a load runs owes exactly one load after it. A
-  period chosen while another loads is read after it only if it is still the one asked for and not
-  the one on screen: a choice taken back reads nothing.
+  answered by that load. A change to the rows while a load reads owes exactly one load after it; a
+  load still waiting to read reads the change anyway. A period chosen while another loads is read
+  after it only if it is still the one asked for and not the one on screen: a choice taken back
+  reads nothing.
 - **Closing stops the window's work.** The running load is cancelled and its result dropped, and
-  nothing owed is read while the window is closed. A load waiting on an owner pass, or between the
-  attempts of one read, stops there. The page stays for the next open, which loads `30 days`.
+  nothing owed is read while the window is closed. A cancelled load stops at its next step: before
+  each tool's limits read, each work read and the pricing, between attempts, and while it waits on
+  an owner pass. The page stays for the next open, which loads `30 days`. A load dropped by a close
+  or an account change is kept until it has ended, and the next load waits for it: two never read
+  at once.
 - **An account change empties the page at once,** open window or not, and nothing read before it
   comes back. An open window loads again on the same period; a closed one loads nothing until its
   next open. A pass that holds local reads for a first account does the same at its start.
@@ -108,7 +112,8 @@ unchanged ([History window](history.md#the-30-day-report)). (`HistoryWindowContr
   transactions; the page is kept only when both name the same account for each tool and a look
   after them still does. Each transaction must resolve its owner: one whose owner lookup failed is
   read again like a mismatch. A source that fails after the owner was resolved keeps that owner, and
-  its cells say it was not read. Otherwise it is read again, up to four times, then nothing new is
+  its cells say it was not read; the stop record's start among them, which leaves the stops unread
+  and the rest shown. Otherwise it is read again, up to four times, then nothing new is
   shown (`HistoryReportReader.pageFacts`).
 - **Size.** It opens at 860 × 640 pt and keeps the size and place it was left at. The smallest is
   560 × 420 pt of content, title bar not counted, also after a resize or a smaller saved frame;
@@ -568,10 +573,12 @@ network request, a migration or a command.
   sessions and the day totals in one grouped pass over the period's requests
   (`SQLiteStore.historyCells`), then one sum of the range before; the popover's `dailyLocalRead` is
   unchanged. The earlier read, `dailyLocalRead` once for the period and a token sum per day
-  (`readHistoryWorkByDays`), is kept as the test reference. `HistoryWorkOnePassTests` proves the
-  two give the same facts for every period, owner case and time zone, for Codex and for one-hour
-  cache writes, and counts the queries where they run: one grouped pass per period, never one per
-  day.
+  (`readHistoryWorkByDays`), is kept as the test reference. `HistoryWorkOnePassTests` compares
+  the two for Claude across every period, four owner cases and two time zones, down to the priced
+  facts. For Codex, and for Claude with one-hour cache writes, it compares the read itself (rows,
+  sessions, dates and sums) across the three periods and two zones with no account known, not the
+  priced facts. It also counts the queries where they run: one grouped pass per period, never one
+  per day.
 - **One moment.** The owner, where the records start, the period, its days and the range before are
   read in one database transaction. A sweep that stores old requests meanwhile cannot make one day
   larger than the period.
