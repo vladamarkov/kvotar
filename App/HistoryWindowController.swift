@@ -12,29 +12,40 @@ import KvotarUI
 /// brings it to the front. Flipping to `.regular` would grow a dock icon and an app menu on the
 /// first report, which changes the app's character for something that needs neither.
 ///
-/// The report is recomputed on every open and on every focus (`didBecomeKey`), so a first-launch
+/// The page is read again on every open and on every focus (`didBecomeKey`), so a first-launch
 /// window fills in as the STEP_95 backfill sweep lands rows behind it — nothing waits on the sweep.
+/// It shows the History page (docs/spec/history-v2.md, "The page"), dark on every Mac.
 @MainActor
 final class HistoryWindowController: NSObject, NSWindowDelegate {
-    private let viewModel: HistoryViewModel
+    let viewModel: HistoryPageViewModel
     private var window: NSWindow?
+    /// The page's Plan Check link.
+    var onOpenPlanCheck: () -> Void = {}
 
-    init(load: @escaping () async -> HistoryReport?) {
-        self.viewModel = HistoryViewModel(load: load)
+    /// Puts the window in front. Tests record instead, so no window reaches the screen.
+    private let present: (NSWindow) -> Void
+
+    init(load: @escaping (HistoryPeriod) async -> HistoryPage?,
+         present: @escaping (NSWindow) -> Void = { window in
+             NSApp.activate(ignoringOtherApps: true)
+             window.makeKeyAndOrderFront(nil)
+         }) {
+        self.viewModel = HistoryPageViewModel(load: load)
+        self.present = present
         super.init()
     }
 
+    var windowForTesting: NSWindow? { window }
+
+    /// Opens the page on `30 days`. `destination` is kept for callers that still pass one and is
+    /// ignored: every open is the ordinary one (docs/spec/history-v2.md, "The period").
     func show(destination: HistoryDestination? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window
-        // Every ordinary open starts on Summary · All with the model's own day selection
-        // (REV-84 §2). Deliberately not in `windowDidBecomeKey`: re-focusing an open window is a
-        // reload, not an open, and must keep the reader's place — which is also what keeps an
-        // explicit destination (STEP_178) from being discarded on the next focus.
-        viewModel.prepareForOpen(destination: destination)
+        // Not in `windowDidBecomeKey`: a focus is a reload, not an open, and keeps the period.
+        viewModel.prepareForOpen()
         viewModel.reload()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        present(window)
     }
 
     /// The rows changed for the same account (past sessions got their owners): an open window
@@ -52,12 +63,18 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let hosting = NSHostingController(rootView: HistoryView(viewModel: viewModel))
+        let hosting = NSHostingController(rootView: HistoryPageView(viewModel: viewModel, onOpenPlanCheck: { [weak self] in
+            self?.onOpenPlanCheck()
+        }))
+        // The window's size follows the frame below, never the page's content.
+        hosting.sizingOptions = []
         let window = NSWindow(contentViewController: hosting)
-        window.title = "History"
+        window.title = HistoryDisplay.pageTitle
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        // Wide enough for the STEP_115 two-column block layout to appear on first open; the
-        // 560-pt minimum below still lays out in one column.
+        // The page is dark on every Mac; the title bar and the switch follow it.
+        window.appearance = NSAppearance(named: .darkAqua)
+        // Two tool columns side by side on first open; at the 560-pt minimum every line wraps
+        // inside its cell.
         window.setContentSize(NSSize(width: 860, height: 640))
         window.minSize = NSSize(width: 560, height: 420)
         // The window is a long-lived singleton: closing hides it, and the next `show()` brings the

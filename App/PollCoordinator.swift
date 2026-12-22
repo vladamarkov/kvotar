@@ -2069,22 +2069,40 @@ final class PollCoordinator {
     /// The History window's payload (STEP_109), through the attribution engine so it prices with
     /// the same table the popover does. `nil` when there is no store — the window then says so.
     func historyReport() async -> HistoryReport? {
-        // A tool whose owner pass runs for its first account would show a partial local side:
-        // the load waits for the pass, under the window's own loading state. A pass that starts
-        // or ends while the report is read makes it read again; a cancelled wait reads nothing.
+        await readHistory { [attribution] in await attribution?.historyReport() }
+    }
+
+    /// The History page for `period` (docs/spec/history-v2.md, "The page"), ending now: both
+    /// tools' facts read for one account each, with one `now` and the current calendar, under the
+    /// same owner-pass wait and account checks as `historyReport`. `nil` with no store, or when no
+    /// attempt could read one account per tool; the window then keeps what it shows.
+    func historyPage(period: HistoryPeriod) async -> HistoryPage? {
+        await readHistory { [attribution, clock] () async -> HistoryPage? in
+            guard let attribution else { return nil }
+            let now = clock()
+            let calendar = Calendar.current
+            guard let facts = await attribution.historyPageFacts(
+                from: period.start(now: now, calendar: calendar), until: now, calendar: calendar) else { return nil }
+            return HistoryDisplay.page(limits: facts.limits, work: facts.work, period: period, now: now,
+                                       calendar: calendar, pricesCheckedOn: facts.pricesCheckedOn)
+        }
+    }
+
+    /// One History read. A tool whose owner pass runs for its first account would show a partial
+    /// local side: the read waits for the pass, under the window's own loading state. A pass that
+    /// starts or ends while it reads makes it read again; a cancelled wait reads nothing.
+    private func readHistory<Value>(_ read: () async -> Value?) async -> Value? {
         while !Task.isCancelled {
             while Tool.allCases.contains(where: holdsLocalRead) {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 if Task.isCancelled { return nil }
             }
             let epochs = localReadEpoch
-            let report = await loadUnderOneAccount { [attribution] in
-                await attribution?.historyReport()
-            }
+            let value = await loadUnderOneAccount(read)
             await afterHistoryReadForTesting?()
             if Task.isCancelled { return nil }
             if localReadEpoch == epochs, !Tool.allCases.contains(where: holdsLocalRead) {
-                return report
+                return value
             }
         }
         return nil

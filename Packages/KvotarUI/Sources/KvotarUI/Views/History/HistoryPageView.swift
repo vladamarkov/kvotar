@@ -7,7 +7,7 @@ import KvotarCore
 public struct HistoryPageView: View {
 
     @ObservedObject var viewModel: HistoryPageViewModel
-    var onOpenPlanCheck: () -> Void
+    public let onOpenPlanCheck: () -> Void
 
     public init(viewModel: HistoryPageViewModel, onOpenPlanCheck: @escaping () -> Void = {}) {
         self.viewModel = viewModel

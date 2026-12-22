@@ -620,12 +620,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // History window (STEP_109): the menu item and the popover footer link share one
-        // controller; the report is read through the coordinator's attribution engine so it
-        // prices with the popover's table. Opening from the popover closes the popover first.
-        let historyWindow = HistoryWindowController(load: { [weak coordinator] in
-            await coordinator?.historyReport()
+        // controller; the page is read through the coordinator's attribution engine so it prices
+        // with the popover's table. Opening from the popover closes the popover first.
+        let historyWindow = HistoryWindowController(load: { [weak coordinator] period in
+            await coordinator?.historyPage(period: period)
         })
         self.historyWindow = historyWindow
+        // The page's Plan Check link opens the Plan check in its ordinary opening; History stays
+        // open behind it.
+        historyWindow.onOpenPlanCheck = { [weak self] in self?.planCheckWindow?.show() }
         coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
             historyWindow?.refreshIfOpen()
@@ -639,17 +642,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
             historyWindow?.accountChanged()
         }
-        // The status-item menu item keeps the ordinary opening — Summary · All.
+        // Both ways in open the ordinary page, on `30 days`: the status-item menu item, and the
+        // popover's footer `History ›`.
         menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }
-        // The popover's footer passes nil (ordinary opening); `N more projects ›` passes a
-        // destination naming its provider and the local day it was describing (STEP_178).
         // STEP_204: the footer closes the active **quota surface**, popover or window — a
         // transient popover, or a window, left behind a new key window is a stale sheet the user
         // must dismiss separately. History keeps its own controller and is not routed by the
-        // presenter (REV-99 §2.3a).
-        viewModel.onOpenHistory = { [weak surfacePresenter, weak historyWindow] destination in
+        // presenter (REV-99 §2.3a). No destination is passed on.
+        viewModel.onOpenHistory = { [weak surfacePresenter, weak historyWindow] _ in
             surfacePresenter?.closeActiveSurface()
-            historyWindow?.show(destination: destination)
+            historyWindow?.show()
         }
         setUpPlanCheck(coordinator: coordinator)
         // Wake-from-sleep → force an immediate re-poll. A suspended `Task.sleep` otherwise leaves

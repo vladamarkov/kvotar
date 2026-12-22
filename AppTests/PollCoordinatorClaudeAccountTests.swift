@@ -864,6 +864,71 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(readWhileHeld, 0, "and reads nothing")
     }
 
+    // MARK: The History page
+
+    /// The Claude token figure of a page, as printed.
+    private func claudeTokens(_ page: HistoryPage?) -> String? {
+        guard let page, let column = page.tools.firstIndex(of: .claude),
+              let row = page.work.first(where: { $0.label == "Tokens" }) else { return nil }
+        return row.cells[column].lines.first?.text
+    }
+
+    /// The page reads the live account's work only, and moves to the other account's after a
+    /// switch; its dates are the coordinator's one `now`, for the period asked.
+    func testTheHistoryPageIsTheLiveAccountsOnTheCoordinatorsClock() async throws {
+        try await todaysSession("s-a", account: accountA, tokens: 30)
+        try await todaysSession("s-b", account: accountB, tokens: 7_000)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        let now = Date()
+        coordinator.clock = { now }
+        let a = await coordinator.historyPage(period: .sevenDays)
+        XCTAssertEqual(a?.period, .sevenDays)
+        XCTAssertEqual(claudeTokens(a), "30", "A's work only")
+        let expected = HistoryDisplay.page(limits: [:], work: [:], period: .sevenDays, now: now,
+                                           calendar: .current, pricesCheckedOn: nil)
+        XCTAssertEqual(a?.eyebrow, expected.eyebrow, "the period ends at the coordinator's now")
+
+        await poll(reading(accountB, used: 12, plan: "max", email: "b@example.com"))
+        let b = await coordinator.historyPage(period: .thirtyDays)
+        XCTAssertEqual(b?.period, .thirtyDays)
+        XCTAssertEqual(claudeTokens(b), "7k", "B's work only, never A's beside it")
+    }
+
+    /// The page waits for an owner pass like the report: a pass that starts and ends during a
+    /// read makes it read again, and a load cancelled while held returns nothing, reading nothing.
+    func testTheHistoryPageReadsAgainAcrossAPassAndStopsWhenCancelled() async throws {
+        try await legacyTodaysSession("s-1", account: userA, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        var reads = 0
+        coordinator.afterHistoryReadForTesting = { [unowned self] in
+            reads += 1
+            if reads == 1 { await self.coordinator.runSessionOwnerPass(tool: .claude) }
+        }
+        let page = await coordinator.historyPage(period: .thirtyDays)
+        XCTAssertNotNil(page)
+        XCTAssertEqual(reads, 2, "the read across the pass is not published")
+        coordinator.afterHistoryReadForTesting = nil
+
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var cancelled: HistoryPage??
+        var readWhileHeld = 0
+        var heldAtStart = false
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            heldAtStart = self.coordinator.holdsLocalRead(.claude)
+            self.coordinator.afterHistoryReadForTesting = { readWhileHeld += 1 }
+            let load = Task { [coordinator = self.coordinator!] in await coordinator.historyPage(period: .twelveMonths) }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            load.cancel()
+            cancelled = await load.value
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        coordinator.afterHistoryReadForTesting = nil
+        XCTAssertTrue(heldAtStart)
+        XCTAssertEqual(cancelled, .some(nil), "a cancelled wait returns nothing")
+        XCTAssertEqual(readWhileHeld, 0, "and reads nothing")
+    }
+
     /// A monthly reading of the first account taken with the meter.
     private func monthlyReading(used: Double) -> QuotaSnapshot {
         QuotaSnapshot(
