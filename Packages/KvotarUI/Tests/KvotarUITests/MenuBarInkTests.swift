@@ -445,6 +445,24 @@ final class MenuBarInkTests: XCTestCase {
         assertNoReading(vm, "restored null")
     }
 
+    // MARK: A1′ — an unexpired live row is the poll's own row
+
+    /// A render later than the poll, with every window still in force, keeps the row the poll
+    /// decided: it is not formatted again at the later time.
+    func testAnUnexpiredLiveRowIsKeptAsPolled() {
+        let vm = AppViewModel()
+        vm.forcedFixtures = [:]
+        let polledAt = now
+        vm.clock = { polledAt }
+        let s = claude(primaryUsed: 38, primaryReset: now.addingTimeInterval(3600))
+        vm.apply(tool: .claude, snapshot: s, forecast: calmForecast, state: classified(s),
+                 now: polledAt)
+        let polled = vm.toolMenuBar(.claude)
+        XCTAssertEqual(polled?.fullString, "CL 62% ↻1h00m")
+        vm.refreshFreshness(now: polledAt.addingTimeInterval(4 * 60))
+        XCTAssertEqual(vm.toolMenuBar(.claude), polled, "the same row, not one formatted 4 min on")
+    }
+
     // MARK: B9 — a cached row is rebuilt when its window expires
 
     func testACachedRowIsRebuiltAtItsWindowsExpiryAndPublished() {
