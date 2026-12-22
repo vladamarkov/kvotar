@@ -394,10 +394,17 @@ a spent limit cannot un-spend itself.
   as decided. A live row with a window past its reset is redrawn from the windows still in force,
   with the poll's withdrawal kept, so a withdrawn not-started reading never comes back as `100%`. A
   cached row is redrawn from the cached inputs, with the withdrawal re-derived from the cached poll
-  time, attribution and freeze reason. The row is right **at the next render of that tool**: a
+  time, attribution and freeze reason. **Live and cached expiry differ on purpose.** A live window
+  that passes its own reset before the next poll is a null window, decided once in Core
+  ([quota readings](quota-readings.md)), so with nothing else in force the row is the solid
+  `CL —`, "no active window", as the popover reads the same state; a cached window that ends is
+  no reading, `CL ––`. A live redraw keeps the poll's own surface evidence (the surfaces with a
+  token event inside the idle gap at the render's time), so an unrelated window's expiry does not
+  drop Codex's amber warning about several surfaces. The row is right **at the next render of that tool**: a
   poll outcome (each one hands over today's local report, which renders the tool, also with every
   surface closed), an open, the visible tick. It can be late, never early: not at reset + 60 s, at
-  reset + 61 s. No timer is added. (tests `MenuBarInkTests`,
+  reset + 61 s. A poll outcome's handover can itself be delayed, which makes the change later,
+  never earlier. No timer is added. (tests `MenuBarInkTests`,
   `MenuBarCachedExpiryTests` in the app tests)
 - A stale render carries no long-limit reading, so it never reminds and never ends an episode
   ([Episodes](#episodes)).
@@ -705,6 +712,7 @@ seven-day cap is [credits'](credits-and-monthly-limits.md#dots-the-menu-bar-and-
 | Menu-bar fixture works in Release builds | `AppViewModel.menuBarFixtures` reads `KVOTAR_MENU_BAR_FIXTURE` with no `#if DEBUG`, so a shipped build will draw a fake long-limit warning when the variable is set | Gate it to Debug builds, as `AppDelegate` gates `KVOTAR_NOTIFICATION_FIXTURE` |
 | Empty item for an undetected single tool | About 8 pt of clickable blank | Question 2 (decide later) |
 | Tab dot and bar after a block's window expires | The bar re-classifies a cached reading from the windows still in force, so a spent primary that expired beside a usable monthly greys; the popover's tab dot still reads the original block state before the degradation and can stay red | Maintainer's decision: extend the re-classification to the popover, or keep the popover as it is |
+| Popover drops a Codex surface warning after an unrelated expiry | The popover's live re-derivation past a window's reset still classifies with no surface count, so its tab and verdict can lose the amber *several surfaces* warning the bar keeps | Pass the same surface count to the popover's re-derivation, in a change that may touch the popover |
 | A cached row with every surface closed and no poll outcome | The row is right at the next render of that tool; with nothing rendering it, it changes at the next poll outcome | None planned: every poll outcome renders the tool |
 | Stale comments | `MenuBarDisplay.swift` (`TextLine` doc, `accessibilityLabel`), the variant-D comment in `MenuBarItemView` and `compactReset`'s doc say five seconds; `MenuBarLineView.pulse` says three cycles running past a five-second phase; `loadingMenuBar` and `staleMenuBar` mention a gauge track that no longer exists; `longLimitReading` still names a reached-monthly case that reminds in red; `MenuBarDisplayMode.label`, `MenuBarController` and `AppDelegate` describe a Settings window that does not exist yet (planned, see [product scope Decided 1](product-scope.md#decided)); `PollCoordinator.popoverOpened`, `acknowledgeReminders` and `MenuBarController` call the app window the "quota window"; `testTheReminderIsStableBetweenPolls` speaks of the reminder's compact reset | Fix with the next change to each file |
 

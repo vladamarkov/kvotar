@@ -69,6 +69,35 @@ final class MenuBarInkTests: XCTestCase {
                      source: "group_based_spend_controls")
     }
 
+    /// The engine's verdict on `snapshot`, live or stale, with `surfaces` active Codex buckets.
+    private func classified(_ snapshot: QuotaSnapshot, stale: Bool, surfaces: Int = 0) -> AppState {
+        StateEngine.classify(
+            StateInputs(tool: snapshot.tool, snapshot: snapshot, health: .healthy,
+                        forecast: calmForecast, trigger: .poll, now: now,
+                        activeSurfaceBucketCount: surfaces),
+            isStale: stale)
+    }
+
+    /// The row's spoken label as the bar builds it in `style`.
+    private func label(_ m: ToolMenuBarDisplay, style: MenuBarStyle) -> String? {
+        DisplayFormatter.menuBarRender(mode: .bothStacked, style: style,
+                                       claude: m.prefix == "CL" ? m : nil,
+                                       codex: m.prefix == "CX" ? m : nil)
+            .lines.first?.accessibilityLabel
+    }
+
+    /// Local activity with the named surfaces' newest token events at `at`.
+    private func surfaces(_ labels: [String], at date: Date) -> LocalAttribution {
+        LocalAttribution(project: "/p", model: nil, surfaceBucket: nil, subagentCount: 0,
+                         cacheHitRatio: nil,
+                         estValue: EstimatedValueEngine.WindowValue(weekly: 0, thirtyDay: 0),
+                         surfaceShares: labels.map {
+                             SurfaceShare(label: $0, fraction: 1 / Double(labels.count),
+                                          lastEventAt: date)
+                         },
+                         tokensPerMinute: nil, lastActivityAt: date)
+    }
+
     private func activity(at date: Date) -> LocalAttribution {
         LocalAttribution(project: "/p", model: nil, surfaceBucket: nil, subagentCount: 0,
                          cacheHitRatio: nil,
@@ -314,23 +343,48 @@ final class MenuBarInkTests: XCTestCase {
         XCTAssertEqual(gauge.wordInk, ink, file: file, line: line)
     }
 
-    func testALiveSpendControlWithNoNumberKeepsItsMarkInRed() throws {
+    /// The spend-control flag with no primary, no monthly and no reset, classified by Core
+    /// live and stale: live it is red `CX —`; stale the engine has nothing anchoring the block
+    /// and falls back, so the row is the grey `CX ––` with no warning.
+    func testASpendControlWithNoNumberIsRedLiveAndGreyStale() throws {
         let s = codex(spendControl: true)
-        let (state, m) = live(s)
-        XCTAssertEqual(state, .spendControl)
+        let liveState = classified(s, stale: false)
+        XCTAssertEqual(liveState, .spendControl)
+        let m = DisplayFormatter.toolMenuBar(tool: .codex, state: liveState, snapshot: s,
+                                             forecast: calmForecast, now: now)
         try assertPlaceholder(m, "CX —", kind: .noWindow, dot: .red, frame: .noWindow, ink: .red)
-        // Its stale fallback: no reading, still red, still its own frame.
-        let stale = DisplayFormatter.staleMenuBar(tool: .codex, state: .spendControl, snapshot: s,
+        let staleState = classified(s, stale: true)
+        XCTAssertEqual(staleState, .idleFallback)
+        let stale = DisplayFormatter.staleMenuBar(tool: .codex, state: staleState, snapshot: s,
                                                   now: now)
-        try assertPlaceholder(stale, "CX ––", kind: .noReading, dot: .red, frame: .noReading,
-                              ink: .red)
+        try assertPlaceholder(stale, "CX ––", kind: .noReading, dot: .grey, frame: .noReading,
+                              ink: .grey)
+        for style in MenuBarStyle.allCases {
+            XCTAssertEqual(label(m, style: style), "Codex, no active window, critical", "\(style)")
+            XCTAssertEqual(label(stale, style: style), "Codex, no reading", "\(style)")
+        }
     }
 
+    /// Codex with no window and two surfaces working, classified by Core: amber, its own mark.
+    /// One surface is the control: no warning, the calm no-window row.
     func testAnAmberCodexOnSeveralSurfacesWithNoWindowKeepsItsMarkInAmber() throws {
-        let m = DisplayFormatter.toolMenuBar(tool: .codex, state: .multiSurface,
-                                             snapshot: codex(), forecast: nil, now: now)
+        let s = codex()
+        let state = classified(s, stale: false, surfaces: 2)
+        XCTAssertEqual(state, .multiSurface)
+        let m = DisplayFormatter.toolMenuBar(tool: .codex, state: state, snapshot: s,
+                                             forecast: calmForecast, now: now)
         try assertPlaceholder(m, "CX —", kind: .noWindow, dot: .amber, frame: .noWindow,
                               ink: .amber)
+        let one = DisplayFormatter.toolMenuBar(tool: .codex,
+                                               state: classified(s, stale: false, surfaces: 1),
+                                               snapshot: s, forecast: calmForecast, now: now)
+        try assertPlaceholder(one, "CX —", kind: .noWindow, dot: .neutral, frame: .noWindow,
+                              ink: .ink)
+        for style in MenuBarStyle.allCases {
+            XCTAssertEqual(label(m, style: style), "Codex, no active window, needs attention",
+                           "\(style)")
+            XCTAssertEqual(label(one, style: style), "Codex, no active window", "\(style)")
+        }
     }
 
     func testAWithdrawnClaudePrimaryUnderAnAmberWeeklyKeepsTheAmber() throws {
@@ -343,6 +397,10 @@ final class MenuBarInkTests: XCTestCase {
                                              now: now)
         try assertPlaceholder(m, "CL ––", kind: .noReading, dot: .amber, frame: .noReading,
                               ink: .amber)
+        for style in MenuBarStyle.allCases {
+            XCTAssertEqual(label(m, style: style), "Claude, no reading, needs attention",
+                           "\(style)")
+        }
     }
 
     func testARealHeldWeeklyBlockKeepsTheBlockedFrame() throws {
@@ -463,6 +521,70 @@ final class MenuBarInkTests: XCTestCase {
         XCTAssertEqual(vm.toolMenuBar(.claude), polled, "the same row, not one formatted 4 min on")
     }
 
+    // MARK: A live window past its own reset is a null window
+
+    /// A live primary that passes its own reset, under a calm weekly, before the next poll: an
+    /// expired window is a null window, decided once in Core, so the bar draws the solid
+    /// `CL —` the popover reads from the same state. (A cached reading whose window ends is
+    /// no reading instead: `testACachedRowIsRebuiltAtItsWindowsExpiryAndPublished`.)
+    func testALiveWindowPastItsOwnResetIsNoActiveWindow() throws {
+        let reset = now.addingTimeInterval(10)
+        let vm = AppViewModel()
+        vm.forcedFixtures = [:]
+        vm.clock = { [now] in now }
+        let s = claude(primaryUsed: 38, primaryReset: reset)
+        vm.apply(tool: .claude, snapshot: s, forecast: calmForecast, state: classified(s),
+                 now: now)
+        XCTAssertEqual(row(vm)?.text, "CL 62% ↻0m")
+        vm.refreshFreshness(now: reset.addingTimeInterval(60))
+        XCTAssertEqual(row(vm)?.text, "CL 62% ↻0m", "not at reset + 60 s")
+        vm.refreshFreshness(now: reset.addingTimeInterval(61))
+        let r = try XCTUnwrap(row(vm))
+        XCTAssertEqual(r.text, "CL —")
+        XCTAssertEqual(r.kind, .noWindow)
+        XCTAssertEqual(r.dot, .neutral)
+        XCTAssertNil(r.fields?.slot)
+        XCTAssertEqual(r.accessibilityLabel, "Claude, no active window")
+    }
+
+    // MARK: A live Codex warning survives an unrelated expiry
+
+    /// Codex with no primary or monthly, two surfaces working just now, and a calm weekly that
+    /// resets in ten seconds: amber `CX —`. 71 s later the weekly has expired, both surfaces
+    /// are still inside the idle gap, and the rebuilt row keeps the amber, its gauge ink and
+    /// its spoken warning. One surface is the control.
+    func testAnUnrelatedExpiryKeepsALiveMultiSurfaceWarning() throws {
+        let weeklyReset = now.addingTimeInterval(10)
+        let s = QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                              secondaryUsedPct: 20, secondaryResetsAt: weeklyReset,
+                              rateLimitReached: false, source: .appServerRPC, planType: "plus")
+        for count in [2, 1] {
+            let vm = AppViewModel()
+            vm.forcedFixtures = [:]
+            vm.clock = { [now] in now }
+            let labels = ["Desktop", "CLI"].prefix(count).map { $0 }
+            let state = classified(s, stale: false, surfaces: count)
+            XCTAssertEqual(state, count == 2 ? .multiSurface : .nullWindow)
+            vm.apply(tool: .codex, snapshot: s, forecast: calmForecast, state: state,
+                     localAttribution: surfaces(labels, at: now), now: now)
+            let expectedDot: StatusDot = count == 2 ? .amber : .neutral
+            let expectedInk: MenuBarGauge.Ink = count == 2 ? .amber : .ink
+            let expectedLabel = count == 2
+                ? "Codex, no active window, needs attention" : "Codex, no active window"
+            for phase in ["before", "after"] {
+                if phase == "after" {
+                    vm.refreshFreshness(now: weeklyReset.addingTimeInterval(61))
+                }
+                let m = try XCTUnwrap(vm.toolMenuBar(.codex))
+                try assertPlaceholder(m, "CX —", kind: .noWindow, dot: expectedDot,
+                                      frame: .noWindow, ink: expectedInk)
+                for style in MenuBarStyle.allCases {
+                    XCTAssertEqual(label(m, style: style), expectedLabel, "\(count) \(phase) \(style)")
+                }
+            }
+        }
+    }
+
     // MARK: B9 — a cached row is rebuilt when its window expires
 
     func testACachedRowIsRebuiltAtItsWindowsExpiryAndPublished() {
@@ -507,25 +629,26 @@ final class MenuBarInkTests: XCTestCase {
     func testOnboardingDetailFollowsTheRowsKind() {
         typealias D = DisplayFormatter
         XCTAssertEqual(D.onboardingDetail(menu: D.loadingMenuBar(.claude), hasSucceeded: false,
+                                          isLive: false, reset: nil), .reading)
+        XCTAssertEqual(D.onboardingDetail(menu: nil, hasSucceeded: false, isLive: false,
                                           reset: nil), .reading)
-        XCTAssertEqual(D.onboardingDetail(menu: nil, hasSucceeded: false, reset: nil), .reading)
         let value = live(claude(primaryUsed: 38, primaryReset: now.addingTimeInterval(3600))).menu
         XCTAssertEqual(D.onboardingDetail(menu: value, hasSucceeded: true,
-                                          reset: "resets in 1h 0m"),
+                                          isLive: true, reset: "resets in 1h 0m"),
                        .line("62% left · resets in 1h 0m"))
-        XCTAssertEqual(D.onboardingDetail(menu: value, hasSucceeded: true, reset: nil),
+        XCTAssertEqual(D.onboardingDetail(menu: value, hasSucceeded: true, isLive: true, reset: nil),
                        .line("62% left"))
         // A placeholder after a success: no line, never `— left`, not reading for ever.
         let noWindow = live(claude(primaryUsed: nil, primaryReset: nil)).menu
-        XCTAssertEqual(D.onboardingDetail(menu: noWindow, hasSucceeded: true, reset: nil), .none)
+        XCTAssertEqual(D.onboardingDetail(menu: noWindow, hasSucceeded: true, isLive: true, reset: nil), .none)
         let idle = D.toolMenuBar(tool: .claude, state: .idleFallback, snapshot: nil,
                                  forecast: nil, now: now)
-        XCTAssertEqual(D.onboardingDetail(menu: idle, hasSucceeded: true, reset: nil), .none)
+        XCTAssertEqual(D.onboardingDetail(menu: idle, hasSucceeded: true, isLive: true, reset: nil), .none)
         // Charging: never `€ left`.
         var charging = ToolMenuBarDisplay(prefix: "CL", dot: .red, percentText: "€",
                                           timeSlot: "↻38h00m", percentTone: .money)
         charging.chargingUnderlay = .init(percentText: "0%", glyph: .none, percentTone: .plain)
-        XCTAssertEqual(D.onboardingDetail(menu: charging, hasSucceeded: true, reset: nil), .none)
+        XCTAssertEqual(D.onboardingDetail(menu: charging, hasSucceeded: true, isLive: true, reset: nil), .none)
     }
 
     /// The pill draws the tool's actual row whatever the first poll did: a failed first poll's
@@ -536,8 +659,7 @@ final class MenuBarInkTests: XCTestCase {
         failed.applyUnavailable(tool: .claude, now: now)
         XCTAssertFalse(failed.hasSucceeded(.claude))
         XCTAssertEqual(failed.toolMenuBar(.claude)?.fullString, "CL ––")
-        XCTAssertEqual(DisplayFormatter.onboardingDetail(menu: failed.toolMenuBar(.claude),
-                                                         hasSucceeded: false, reset: nil), .none)
+        XCTAssertEqual(failed.onboardingDetail(.claude, reset: nil), .none)
 
         let restored = AppViewModel()
         restored.forcedFixtures = [:]
@@ -549,16 +671,54 @@ final class MenuBarInkTests: XCTestCase {
         XCTAssertFalse(restored.hasSucceeded(.claude))
         XCTAssertEqual(restored.toolMenuBar(.claude)?.fullString, "CL 0%")
         XCTAssertEqual(restored.toolMenuBar(.claude)?.dot, .red)
-        XCTAssertEqual(DisplayFormatter.onboardingDetail(menu: restored.toolMenuBar(.claude),
-                                                         hasSucceeded: false, reset: nil), .none)
+        XCTAssertEqual(restored.onboardingDetail(.claude, reset: nil), .none)
 
         // Before anything: the loading row, and "Reading your quota…".
         let fresh = AppViewModel()
         XCTAssertEqual(fresh.toolMenuBar(.codex)?.fullString, "CX …")
-        XCTAssertEqual(DisplayFormatter.onboardingDetail(menu: fresh.toolMenuBar(.codex),
-                                                         hasSucceeded: false, reset: nil),
-                       .reading)
+        XCTAssertEqual(fresh.onboardingDetail(.codex, reset: nil), .reading)
         XCTAssertEqual(DisplayFormatter.onboardingReadingText, "Reading your quota…")
+    }
+
+    /// A success, then a failed poll that freezes the last value, then a recovery: the pill
+    /// keeps the actual row throughout, and only a live reading says what is left. Through the
+    /// view model's `onboardingDetail`, the call the first-run row makes.
+    func testOnboardingSaysWhatIsLeftOnlyForALiveReading() {
+        let vm = AppViewModel()
+        vm.forcedFixtures = [:]
+        vm.clock = { [now] in now }
+        let s = codex(primaryUsed: 38, primaryReset: now.addingTimeInterval(3600))
+        vm.apply(tool: .codex, snapshot: s, forecast: calmForecast, state: classified(s),
+                 now: now)
+        XCTAssertEqual(vm.onboardingDetail(.codex, reset: nil), .line("62% left"))
+        // The next poll fails 11 minutes later: the cached value, grey, and no line.
+        let later = now.addingTimeInterval(11 * 60)
+        vm.applyCached(tool: .codex, state: .healthy, snapshot: s, asOf: now,
+                       freezeReason: .unknown, now: later)
+        XCTAssertTrue(vm.hasSucceeded(.codex), "the success flag stays")
+        XCTAssertEqual(vm.toolMenuBar(.codex)?.fullString, "CX 62%")
+        XCTAssertEqual(vm.toolMenuBar(.codex)?.dot, .grey)
+        XCTAssertEqual(vm.onboardingDetail(.codex, reset: nil), .none)
+        // Recovery: live again, the line comes back.
+        let fresh = codex(primaryUsed: 10, primaryReset: later.addingTimeInterval(4 * 3600))
+        vm.apply(tool: .codex, snapshot: fresh, forecast: calmForecast,
+                 state: classified(fresh, at: later), now: later)
+        XCTAssertEqual(vm.onboardingDetail(.codex, reset: nil), .line("90% left"))
+    }
+
+    /// A historical Claude reading (the source stopped) keeps its row but says nothing.
+    func testOnboardingSaysNothingForAHistoricalClaudeReading() {
+        let vm = AppViewModel()
+        vm.forcedFixtures = [:]
+        vm.clock = { [now] in now }
+        let s = claude(primaryUsed: 38, primaryReset: now.addingTimeInterval(3600))
+        vm.apply(tool: .claude, snapshot: s, forecast: calmForecast, state: classified(s),
+                 now: now)
+        XCTAssertEqual(vm.onboardingDetail(.claude, reset: nil), .line("62% left"))
+        vm.applyClaudeAppConnection(.init(state: .accountChanged, gate: true, appPresent: true,
+                                          codeAbsent: true, usingApp: true))
+        XCTAssertEqual(vm.toolMenuBar(.claude)?.percentText, "62%")
+        XCTAssertEqual(vm.onboardingDetail(.claude, reset: nil), .none)
     }
 
     // MARK: A7 — the idle card mirrors the bar

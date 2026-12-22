@@ -106,8 +106,9 @@ names.
   - the row is loading → *Reading your quota…*;
   - a live percentage after a successful poll → the live line (`86% left · resets in 2h 17m`,
     built from the menu-bar percentage and the header's reset line);
-  - a placeholder (`—`, `––`), a charging row, or a restored reading before the first success →
-    no detail line. Never `— left`, `–– left` or `€ left`, and never *Reading your quota…* for ever
+  - a placeholder (`—`, `––`), a charging row, a restored reading before the first success, a
+    cached reading after a later poll failed, or a historical Claude reading → no detail line: the
+    grey value is the last known one, not what is left now (`AppViewModel.onboardingDetail`). Never `— left`, `–– left` or `€ left`, and never *Reading your quota…* for ever
     after a poll that came back with no percentage or failed.
 
   On the right, the tool's actual menu-bar row as a pill, whatever its first poll did: the loading

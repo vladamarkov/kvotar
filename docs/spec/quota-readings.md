@@ -209,7 +209,9 @@ The retraction clears only the primary's percent, reset and block flag; width, w
 model data stay. It is display-only: the state engine never sees it. How the unknown form looks is
 [display-semantics.md](display-semantics.md)'s. Reason: during a run of refused polls the app once
 said "no active session" for half an hour while local work was visibly running.
-On the menu bar the retracted reading is no reading, `CL ––` with the grey ring, and it stays
+On the menu bar the retracted reading is no reading, `CL ––`, with the grey ring unless an amber or
+red warning survives the retraction (an amber weekly, say): then the row keeps that dot with its
+`––`, and the label says the warning (`Claude, no reading, needs attention`). It stays
 retracted when the bar is rebuilt between polls because another limit's window ended: every rebuild
 of a retained row goes through the same withdrawal step, with the poll's own retraction kept for a
 live reading and the cached poll time, attribution and freeze reason for a cached one

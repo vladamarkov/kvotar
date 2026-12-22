@@ -337,8 +337,9 @@ window draws its menu-bar sample through the real `DisplayFormatter.menuBarRende
 ([first-run window](first-run-window.md)). Two exceptions on the dot, both deliberate: a cached
 reading whose block has expired with its window is re-classified for the bar but not for the
 popover, so the tab dot can stay red while the bar is grey ([menu bar](menu-bar.md#known-gaps));
-and a withdrawn not-started reading is drawn as no reading on the bar (the grey ring), whatever
-dot the popover's tab shows for it.
+and a withdrawn not-started reading is drawn as no reading on the bar, with the grey ring unless an
+amber or red warning survives the withdrawal (then that dot), whatever dot the popover's tab shows
+for it.
 
 ## Rejected alternatives
 

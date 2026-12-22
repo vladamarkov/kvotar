@@ -218,9 +218,8 @@ struct OnboardingToolRow: View {
     private var detail: DisplayFormatter.OnboardingDetail {
         // The reset moved from the D-58 caption to its own detail line under the verdict
         // (STEP_178); the line already reads `resets in 2h 17m`, so no substring hunt is needed.
-        DisplayFormatter.onboardingDetail(
-            menu: menu, hasSucceeded: vm.hasSucceeded(tool),
-            reset: header?.heroDetails.first(where: { $0.text.hasPrefix("resets in") })?.text)
+        vm.onboardingDetail(
+            tool, reset: header?.heroDetails.first(where: { $0.text.hasPrefix("resets in") })?.text)
     }
 
     var body: some View {

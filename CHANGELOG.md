@@ -7,9 +7,11 @@ the line of their change.
 
 - The menu bar keeps colour for amber and red: a healthy tool's dot is drawn in the menu bar's own
   ink, a cached or missing reading is a hollow grey ring, and there is no blue. Each empty row has
-  one mark in every style: `—` no window open, `––` no reading, `…` loading, and `est` is gone. A
-  cached row also changes to `––` once its window has ended, and a reading Kvotar took back stays
-  taken back when the bar is redrawn.
+  one mark in every style: `—` no window open, `––` no reading, `…` loading, and `est` is gone; an
+  amber or red warning keeps its colour on these marks. A cached row also changes to `––` once its
+  window has ended, unless a balance or a block outlives that window (a monthly balance keeps its
+  percentage, a spent weekly stays red), and a reading Kvotar took back stays taken back when the
+  bar is redrawn.
 
 ## [0.3.0 beta.18 (27)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.18) — 2026-12-22
 

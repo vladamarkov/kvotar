@@ -92,15 +92,21 @@ final class MenuBarCachedExpiryTests: XCTestCase {
                       accountKey: account)
     }
 
-    /// A failed poll, then the day report its outcome hands over.
-    private func failAndHandOver(at now: Date) async {
+    /// A failed poll, then the day report its outcome hands over. Every poll makes exactly
+    /// its own one fetch: nothing else in the redraw reaches the provider.
+    private func failAndHandOver(at now: Date, file: StaticString = #filePath,
+                                 line: UInt = #line) async {
         clock.now = now
         let before = reportsApplied
+        let fetchesBefore = await codex.fetches
         await codex.enqueue(error: URLError(.notConnectedToInternet))
         let succeeded = await coordinator.pollOnceForTesting(tool: .codex)
-        XCTAssertFalse(succeeded)
+        XCTAssertFalse(succeeded, file: file, line: line)
         let handed = await until { self.reportsApplied > before }
-        XCTAssertTrue(handed, "the poll outcome handed over today's report")
+        XCTAssertTrue(handed, "the poll outcome handed over today's report", file: file, line: line)
+        let fetchesAfter = await codex.fetches
+        XCTAssertEqual(fetchesAfter, fetchesBefore + 1, "only the poll's own fetch",
+                       file: file, line: line)
     }
 
     private func until(_ condition: @escaping () -> Bool) async -> Bool {
@@ -120,8 +126,11 @@ final class MenuBarCachedExpiryTests: XCTestCase {
         let reset = base.addingTimeInterval(12 * 60)
         clock.now = base
         await codex.enqueue(reading(used: 38, reset: reset, at: base))
+        let fetchesAtStart = await codex.fetches
         let first = await coordinator.pollOnceForTesting(tool: .codex)
         XCTAssertTrue(first)
+        let fetchesAfterFirst = await codex.fetches
+        XCTAssertEqual(fetchesAfterFirst, fetchesAtStart + 1)
         XCTAssertEqual(row?.text, "CX 62% ↻12m")
 
         // Past the TTL: the failed poll redraws from the cached reading, grey, no slot.
@@ -135,10 +144,7 @@ final class MenuBarCachedExpiryTests: XCTestCase {
         XCTAssertEqual(row?.text, "CX 62%", "not early")
 
         // One second later the window has ended: the published row is no reading.
-        let fetchesBefore = await codex.fetches
         await failAndHandOver(at: reset.addingTimeInterval(61))
-        let fetchesAfter = await codex.fetches
-        XCTAssertEqual(fetchesAfter, fetchesBefore + 1, "only the poll's own fetch")
         let ended = try XCTUnwrap(row)
         XCTAssertEqual(ended.text, "CX ––")
         XCTAssertEqual(ended.kind, .noReading)
@@ -153,6 +159,7 @@ final class MenuBarCachedExpiryTests: XCTestCase {
         XCTAssertNil(gauge.timeLeft)
         for style in [MenuBarStyle.paceRings, .classic] {
             viewModel.setMenuBarStyle(style)
+            XCTAssertEqual(viewModel.menuBarRender.drawsGauges, style != .classic, "\(style)")
             XCTAssertEqual(row?.text, "CX ––", "\(style)")
             XCTAssertEqual(row?.gauge, gauge, "\(style)")
             XCTAssertEqual(row?.accessibilityLabel, "Codex, no reading", "\(style)")
@@ -163,8 +170,11 @@ final class MenuBarCachedExpiryTests: XCTestCase {
         clock.now = later
         await codex.enqueue(reading(used: 10, reset: later.addingTimeInterval(4 * 3600),
                                     at: later))
+        let fetchesBeforeRecovery = await codex.fetches
         let recovered = await coordinator.pollOnceForTesting(tool: .codex)
         XCTAssertTrue(recovered)
+        let fetchesAfterRecovery = await codex.fetches
+        XCTAssertEqual(fetchesAfterRecovery, fetchesBeforeRecovery + 1)
         XCTAssertEqual(row?.text, "CX 90% ↻4h00m")
         XCTAssertEqual(row?.kind, .value)
     }

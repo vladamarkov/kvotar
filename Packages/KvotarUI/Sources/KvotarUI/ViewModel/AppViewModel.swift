@@ -711,6 +711,20 @@ public final class AppViewModel: ObservableObject {
     /// between "drop to idle" (never succeeded) and "freeze last-known state" (§9.3) on a failure.
     public func hasSucceeded(_ tool: Tool) -> Bool { lastSuccessfulPollAt[tool] != nil }
 
+    /// Whether `tool` draws a live reading: the last apply was a successful poll, not a cached
+    /// or restored one, and for Claude the reading is not historical (the source stopped).
+    func drawsLiveReading(_ tool: Tool) -> Bool {
+        guard case .live = lastRender[tool] else { return false }
+        return !(tool == .claude && claudeAppConnection?.isHistorical == true)
+    }
+
+    /// Screen 2's detail line for `tool`, from the inputs the first-run window reads: the
+    /// installed row, the success flag and whether the reading is live.
+    func onboardingDetail(_ tool: Tool, reset: String?) -> DisplayFormatter.OnboardingDetail {
+        DisplayFormatter.onboardingDetail(menu: toolMenuBar(tool), hasSucceeded: hasSucceeded(tool),
+                                          isLive: drawsLiveReading(tool), reset: reset)
+    }
+
     /// The per-tool menu-bar slot as the status item would render it — nil when the tool is
     /// undetected. Read by the first-run window (UI Spec Part 3 §3a, STEP_143) so screens 2 and 3
     /// show the *same* string as the live item, never a re-derivation.
@@ -737,13 +751,18 @@ public final class AppViewModel: ObservableObject {
         switch lastRender[tool] {
         case nil:
             return toolMenuBar(tool)
-        case let .live(snapshot, forecast, _, _, _, _, _, _, _, _, _, _):
+        case let .live(snapshot, forecast, _, attribution, _, _, _, _, _, _, _, _):
             guard let polled = polledMenu[tool] else { return toolMenuBar(tool) }
             if tool == .claude, claudeAppConnection?.isHistorical == true {
                 return polled.withoutChargingReplacement()
             }
+            // The poll's own surface evidence, counted as the poll counts it (the surfaces with
+            // a token event inside the idle gap): an unrelated window's expiry must not drop a
+            // Codex warning about several surfaces that are still working.
+            let surfaces = SurfaceWorkSplit(attribution?.surfaceShares ?? [])
+                .activeSurfaces(now: now).count
             guard let effective = effectiveLive(tool, snapshot: snapshot, forecast: forecast,
-                                                now: now)
+                                                activeSurfaces: surfaces, now: now)
             else { return polled }
             let withdrawn = polledWithdrawn[tool] ?? false
             let shown = withdrawn
@@ -778,13 +797,17 @@ public final class AppViewModel: ObservableObject {
     /// the one Core degradation the engine classifies from — and the state the engine's own
     /// classifier gives those windows. `nil` while every window is still in force, so an
     /// ordinary render keeps the poll's state and decision untouched.
+    ///
+    /// `activeSurfaces` is passed by the menu-bar row only; the popover's re-derivation is
+    /// unchanged and still classifies with none (see the menu-bar spec's Known gaps).
     private func effectiveLive(_ tool: Tool, snapshot: QuotaSnapshot, forecast: Forecast,
+                               activeSurfaces: Int = 0,
                                now: Date) -> (snapshot: QuotaSnapshot, state: AppState)? {
         let effective = snapshot.degradingExpiredWindows(now: now)
         guard effective != snapshot else { return nil }
         let state = StateEngine.classify(
             StateInputs(tool: tool, snapshot: effective, health: .healthy, forecast: forecast,
-                        trigger: .poll, now: now),
+                        trigger: .poll, now: now, activeSurfaceBucketCount: activeSurfaces),
             isStale: false)
         return (effective, state)
     }

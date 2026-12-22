@@ -70,7 +70,8 @@ public enum DisplayFormatter {
         case reading
         /// A live percentage after a successful poll: `86% left · resets in 2h 17m`.
         case line(String)
-        /// A placeholder (`—`, `––`), a charging row or a restored reading: nothing.
+        /// A placeholder (`—`, `––`), a charging row, a restored or cached reading, or a
+        /// historical Claude reading: nothing.
         case none
     }
 
@@ -78,11 +79,15 @@ public enum DisplayFormatter {
 
     /// The detail line for screen 2. Only loading says it is reading — a failed first poll or a
     /// poll with no percent does not keep saying so for ever — and only a live percentage after a
-    /// success says what is left; never `—— left`, `– left` or `€ left`.
-    static func onboardingDetail(menu: ToolMenuBarDisplay?, hasSucceeded: Bool,
+    /// success says what is left; never `—— left`, `– left` or `€ left`. `isLive` is false for a
+    /// cached reading (a later poll failed, so the grey row is the last known value, not what is
+    /// left now) and for a historical Claude reading: the pill still draws the row, the line says
+    /// nothing.
+    static func onboardingDetail(menu: ToolMenuBarDisplay?, hasSucceeded: Bool, isLive: Bool,
                                  reset: String?) -> OnboardingDetail {
         guard let menu, menu.kind != .loading else { return .reading }
-        guard hasSucceeded, menu.kind == .value, menu.percentTone != .money else { return .none }
+        guard hasSucceeded, isLive, menu.kind == .value, menu.percentTone != .money
+        else { return .none }
         return .line("\(menu.percentText) left" + (reset.map { " · " + $0 } ?? ""))
     }
 
