@@ -59,23 +59,22 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
     func testNoChangeLineWithoutAFairComparison() {
         let unknownOwner = page([], [work(ownerKnown: false)])
         XCTAssertEqual(cell(unknownOwner, "Tokens"), ["1.2M"])
-        XCTAssertEqual(unknownOwner.footerNotes.first,
-                       "Work is everything on this Mac for Claude: its account is not identified.")
+        XCTAssertEqual(unknownOwner.workScope[.claude], "All work on this Mac · account not identified")
         let notCovered = page([], [work(recordsFrom: "2026-11-01")])
         XCTAssertEqual(cell(notCovered, "Tokens"), ["1.2M"])
-        XCTAssertEqual(notCovered.footerNotes.first, "Work is your current account’s on this Mac.")
+        XCTAssertEqual(notCovered.workScope[.claude], "Current account · this Mac")
     }
 
+    /// The busiest day on every period, 12 months too.
     func testActiveDays() {
         XCTAssertEqual(cell(page([], [work(busiest: "2026-12-09")]), "Active days"), ["24 of 30 days", "Busiest Wed Dec 9"])
         XCTAssertEqual(cell(page([], [work(period: .sevenDays, activeDays: 1, busiest: "2026-12-18")], period: .sevenDays),
                             "Active days"), ["1 of 7 days", "Busiest Fri Dec 18"])
-        XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 81, recordsFrom: "2026-09-20")],
-                                 period: .twelveMonths), "Active days"), ["81 days"])
-        XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 1, recordsFrom: "2026-09-20")],
-                                 period: .twelveMonths), "Active days"), ["1 day"])
-        XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 200)], period: .twelveMonths), "Active days"),
-                       ["200 of 365 days"], "no busiest day on 12 months")
+        XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 81, busiest: "2026-12-09",
+                                           recordsFrom: "2026-09-20")], period: .twelveMonths), "Active days"),
+                       ["81 days", "Busiest Wed Dec 9"])
+        XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 1, recordsFrom: "2026-09-20", on: ["2026-12-01"])],
+                                 period: .twelveMonths), "Active days"), ["1 day", "Busiest Tue Dec 1"])
     }
 
     func testTopProjectsAndModels() {
@@ -89,21 +88,34 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
         XCTAssertEqual(cell(p, "Top models by tokens"), ["fable-5 1.0M", "Unknown model 200k"])
     }
 
-    func testSessionsAndValue() {
-        XCTAssertEqual(cell(page([], [work()]), "Sessions and est. value"), ["164 sessions · est. token value $1,460"])
-        XCTAssertEqual(cell(page([], [work(.codex, sessions: 1, value: 12.34)]), "Sessions and est. value", .codex),
-                       ["1 thread · est. token value $12"])
-        XCTAssertEqual(cell(page([], [work(.codex, sessions: 3, value: 4.2)]), "Sessions and est. value", .codex),
-                       ["3 threads · est. token value $4.20"])
-        XCTAssertEqual(cell(page([], [work(sessions: 1, approximate: true)]), "Sessions and est. value"),
-                       ["1 session · est. token value ≈ $1,460"])
-        let unpriced = page([], [work(approximate: true)], prices: nil)
-        XCTAssertEqual(cell(unpriced, "Sessions and est. value"), ["164 sessions"])
-        XCTAssertEqual(cell(page([], [work(sessions: 1_164, value: 12_480)]), "Sessions and est. value"),
-                       ["1,164 sessions · est. token value $12,480"], "a count over a thousand is grouped")
-        XCTAssertEqual(cell(page([], [work(.codex, sessions: 25_000)], prices: nil), "Sessions and est. value", .codex),
-                       ["25,000 threads"])
-        XCTAssertEqual(unpriced.footerNotes, ["Work is your current account’s on this Mac."])
+    /// The value has its own row, second, in the large figure type, and never an `≈`.
+    func testTheValueRow() {
+        let p = page([], [work(), work(.codex, value: 12.34, approximate: true)])
+        XCTAssertEqual(p.work.map(\.label), ["Tokens", "Est. token value", "Active days", "Top projects by tokens",
+                                              "Top models by tokens", "Sessions"])
+        XCTAssertEqual(cell(p, "Est. token value"), ["$1,460", "at API rates · not a bill"])
+        XCTAssertEqual(cell(p, "Est. token value", .codex), ["$12", "at API rates · not a bill"])
+        XCTAssertEqual(row(p, "Est. token value")?.cells[0].lines.map(\.role), [.figure, .small])
+        XCTAssertEqual(cell(page([], [work(.codex, value: 4.2)]), "Est. token value", .codex), ["$4.20", "at API rates · not a bill"])
+        XCTAssertFalse(p.allStrings.contains { $0.contains("≈") || $0.lowercased().contains("fallback") })
+    }
+
+    /// No row and no price date without a price table, or with no value to show.
+    func testNoValueRowWithoutPrices() {
+        let unpriced = page([], [work()], prices: nil)
+        XCTAssertNil(row(unpriced, "Est. token value"))
+        XCTAssertEqual(unpriced.footerNotes, [])
+        let noValue = page([], [work(value: 0)])
+        XCTAssertNil(row(noValue, "Est. token value"))
+        XCTAssertEqual(noValue.footerNotes, [])
+    }
+
+    func testSessions() {
+        XCTAssertEqual(cell(page([], [work()]), "Sessions"), ["164 sessions"])
+        XCTAssertEqual(cell(page([], [work(.codex, sessions: 1)]), "Sessions", .codex), ["1 thread"])
+        XCTAssertEqual(cell(page([], [work(sessions: 1_164)]), "Sessions"), ["1,164 sessions"], "grouped")
+        XCTAssertEqual(cell(page([], [work(.codex, sessions: 25_000)], prices: nil), "Sessions", .codex), ["25,000 threads"])
+        XCTAssertEqual(row(page([], [work()]), "Sessions")?.cells[0].lines.map(\.role), [.small])
     }
 
     /// A tool with limit facts and no local work keeps its column; work that could not be read is
@@ -112,35 +124,44 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
         let p = page([limits(.codex, closed: closed(2, last: "2026-12-10", seconds: 60))], [work(.claude), noWork(.codex)])
         XCTAssertEqual(p.tools, [.claude, .codex])
         XCTAssertEqual(cell(p, "Tokens", .codex), ["No local work"])
-        for label in ["Active days", "Top projects by tokens", "Top models by tokens", "Sessions and est. value"] {
+        for label in ["Est. token value", "Active days", "Top projects by tokens", "Top models by tokens", "Sessions"] {
             XCTAssertEqual(cell(p, label, .codex), [], label)
         }
-        let unread = page([limits(.codex, closed: closed(0))], [unreadWork(.codex)])
+        XCTAssertNil(p.workScope[.codex])
+        let unread = page([limits(.codex, closed: closed(1, last: "2026-12-10", seconds: 60))], [unreadWork(.codex)])
         XCTAssertEqual(cell(unread, "Tokens", .codex), ["Kvotar couldn’t read its records just now"])
         XCTAssertEqual(unread.work.map(\.label), ["Tokens", "Active days", "Top projects by tokens",
-                                                  "Top models by tokens", "Sessions and est. value"])
+                                                  "Top models by tokens", "Sessions"])
+        XCTAssertEqual(unread.workScope, [:], "an unread tool claims no scope")
     }
 
-    // MARK: Footer
+    // MARK: Scope and footer
 
+    /// Whose work each column shows: only for a tool whose work was read and has work.
+    func testTheScopeLine() {
+        let p = page([], [work(.claude), work(.codex, ownerKnown: false)])
+        XCTAssertEqual(p.workScope, [.claude: "Current account · this Mac",
+                                     .codex: "All work on this Mac · account not identified"])
+        XCTAssertEqual(page([limits(.codex, closed: closed(1, last: "2026-12-10", seconds: 60))],
+                            [work(.claude, ownerKnown: false), noWork(.codex)]).workScope,
+                       [.claude: "All work on this Mac · account not identified"])
+    }
+
+    /// The footer keeps the price date, once, and the link.
     func testFooterNotes() {
         let both = page([], [work(.claude, approximate: true), work(.codex)])
-        XCTAssertEqual(both.footerNotes, [
-            "Work is your current accounts’ on this Mac.",
-            "Est. token value is this work at API rates checked Dec 1. Not a bill, and not what you paid.",
-            "≈ includes models priced at a fallback rate."])
+        XCTAssertEqual(both.footerNotes, ["Est. token value uses API rates checked Dec 1."])
         XCTAssertEqual(both.planCheckLink, "Is your plan right? Plan Check ›")
-        XCTAssertEqual(page([], [work(.codex)]).footerNotes, [
-            "Work is your current account’s on this Mac.",
-            "Est. token value is this work at API rates checked Dec 1. Not a bill, and not what you paid."])
+        XCTAssertEqual(page([limits(.claude, closed: closed(1, last: "2026-12-10", seconds: 60))], [noWork(.claude)]).footerNotes,
+                       [], "no work, no value")
     }
 
-    /// A stamp that is no date is no price table: no value, no value note.
+    /// A stamp that is no date is no price table: no value row, no date.
     func testAStampThatIsNoDateIsNoPriceTable() {
         for stamp in ["2026-02-30", "2026-13-01", "2026-12", "checked", "2026-extra-12-01", "2026-12-01-"] {
             let p = page([], [work()], prices: stamp)
-            XCTAssertEqual(cell(p, "Sessions and est. value"), ["164 sessions"], stamp)
-            XCTAssertEqual(p.footerNotes, ["Work is your current account’s on this Mac."], stamp)
+            XCTAssertNil(row(p, "Est. token value"), stamp)
+            XCTAssertEqual(p.footerNotes, [], stamp)
         }
     }
 
@@ -148,33 +169,6 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
     func testThePriceDateIsTheTablesOwn() {
         calendar.timeZone = TimeZone(identifier: "Pacific/Honolulu")!
         now = d("2026-12-19 15:00")
-        XCTAssertEqual(page([], [work()], prices: "2026-12-01").footerNotes[1],
-                       "Est. token value is this work at API rates checked Dec 1. Not a bill, and not what you paid.")
-    }
-
-    /// Whose work: one note for every tool whose work was read and holds work.
-    func testWhoseWork() {
-        XCTAssertEqual(page([], [work(.claude), work(.codex, ownerKnown: false)]).footerNotes.first,
-                       "Claude’s work is your current account’s. Work is everything on this Mac for Codex: its account is not identified.")
-        XCTAssertEqual(page([], [work(.claude, ownerKnown: false), work(.codex, ownerKnown: false)]).footerNotes.first,
-                       "Work is everything on this Mac for Claude and Codex: their accounts are not identified.")
-        XCTAssertEqual(page([], [work(.claude, ownerKnown: false), unreadWork(.codex)]).footerNotes.first,
-                       "Work is everything on this Mac for Claude: its account is not identified.", "unknown + unread")
-        let codexIdle = Work(tool: .codex, start: start(), end: now, daysInRange: 30, work: nil, recordsFrom: nil,
-                             isCovered: true, isUnread: false, ownerKnown: false)
-        XCTAssertEqual(page([limits(.codex, closed: closed(0))], [work(.claude), codexIdle]).footerNotes.first,
-                       "Work is your current account’s on this Mac.", "unknown + no work")
-        XCTAssertEqual(page([limits(.claude, closed: closed(0)), limits(.codex, closed: closed(0))],
-                            [noWork(.claude), unreadWork(.codex)]).footerNotes, [], "no work on either")
-        XCTAssertEqual(page([limits(.codex, closed: closed(0))], [work(.claude, ownerKnown: false), noWork(.codex)])
-                        .footerNotes.first,
-                       "Work is everything on this Mac for Claude: its account is not identified.",
-                       "unidentified work beside a tool read with none")
-        let idle = page([limits(.claude, closed: closed(0)), limits(.codex, closed: closed(0))],
-                        [noWork(.claude), noWork(.codex)])
-        XCTAssertEqual(idle.tools, [.claude, .codex])
-        XCTAssertEqual(idle.footerNotes, [], "two tools read, neither with work")
-        XCTAssertEqual(cell(idle, "Tokens", .claude), ["No local work"])
-        XCTAssertEqual(cell(idle, "Tokens", .codex), ["No local work"])
+        XCTAssertEqual(page([], [work()], prices: "2026-12-01").footerNotes, ["Est. token value uses API rates checked Dec 1."])
     }
 }

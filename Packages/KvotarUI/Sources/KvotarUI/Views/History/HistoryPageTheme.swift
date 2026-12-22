@@ -49,12 +49,15 @@ enum HistoryPageTheme {
 
     // MARK: Type
 
-    static let titleSize: CGFloat = 20
-    static let headlineSize: CGFloat = 31
-    static let valueSize: CGFloat = 15
-    static let figureSize: CGFloat = 20
-    /// Labels and notes.
-    static let labelSize: CGFloat = 13
+    static let titleSize: CGFloat = 17
+    static let headlineSize: CGFloat = 22
+    /// The large figures: tokens and est. token value.
+    static let figureSize: CGFloat = 19
+    static let valueSize: CGFloat = 13
+    /// Labels, detail and small lines, notes and the supporting line.
+    static let labelSize: CGFloat = 12
+    /// The year grids' month and weekday names and the key.
+    static let gridLabelSize: CGFloat = 10
 
     /// The window's title, in the system font.
     static let title = Font.system(size: titleSize, weight: .semibold)
@@ -63,17 +66,81 @@ enum HistoryPageTheme {
     static let figure = Font.system(size: figureSize, weight: .semibold, design: .monospaced)
     static let label = Font.system(size: labelSize, design: .monospaced)
     static let eyebrowFont = Font.system(size: labelSize, weight: .medium, design: .monospaced)
+    static let gridLabel = Font.system(size: gridLabelSize, design: .monospaced)
     /// Supporting line and footer notes: the system font, so long sentences stay readable.
     static let note = Font.system(size: labelSize)
-    static let supporting = Font.system(size: valueSize)
+    static let supporting = Font.system(size: labelSize)
 
     /// The page content while another period is read (docs/spec/history-v2.md, "The period").
     static let pendingOpacity = 0.45
 
+    // MARK: Squares
+
+    /// The four filled levels' opacities of the tool's colour. The lowest keeps 3 : 1 against the
+    /// panel, also under the glow at its brightest (`HistoryPageThemeTests`).
+    static let levelOpacities: [Double] = [0.6, 0.73, 0.86, 1]
+    /// An outlined day: white at 18 %.
+    static let outlineOpacity = 0.18
+    static let outline = Color.white.opacity(outlineOpacity)
+    static func fill(_ level: Int, _ colour: Color) -> Color {
+        colour.opacity(levelOpacities[max(0, min(levelOpacities.count - 1, level - 1))])
+    }
+
+    /// `7 days` and `30 days`: one row per tool column.
+    static let stripSquare: CGFloat = 8
+    static let stripGap: CGFloat = 2
+    /// `12 months`: about 9 pt, so a year is readable.
+    static let gridSquare: CGFloat = 9
+    static let gridGap: CGFloat = 2
+    static let gridWeekdayColumn: CGFloat = 26
+    static let gridMonthRow: CGFloat = 13
+
+    /// The width a strip of `days` squares needs.
+    static func stripWidth(days: Int) -> CGFloat {
+        CGFloat(days) * stripSquare + CGFloat(max(days - 1, 0)) * stripGap
+    }
+    /// The width a year grid of `weeks` columns needs, its weekday names included.
+    static func gridWidth(weeks: Int) -> CGFloat {
+        gridWeekdayColumn + gridGap + CGFloat(weeks) * gridSquare + CGFloat(max(weeks - 1, 0)) * gridGap
+    }
+
     // MARK: Layout
 
-    static let labelColumnWidth: CGFloat = 130
+    /// The page's content is no wider than this, centred, header included.
+    static let contentMaxWidth: CGFloat = 960
+    static let labelColumnWidth: CGFloat = 128
+    static let columnSpacing: CGFloat = 14
+    static let panelPadding: CGFloat = 16
     static let pagePadding: CGFloat = 28
+
+    /// The width of one tool column, and of both together, in a panel of `panelWidth` with
+    /// `tools` columns.
+    static func toolColumnWidth(panelWidth: CGFloat, tools: Int) -> CGFloat {
+        let n = CGFloat(max(tools, 1))
+        let inner = panelWidth - 2 * panelPadding - labelColumnWidth - n * columnSpacing
+        return max(0, inner / n)
+    }
+    static func acrossWidth(panelWidth: CGFloat, tools: Int) -> CGFloat {
+        let n = CGFloat(max(tools, 1))
+        return toolColumnWidth(panelWidth: panelWidth, tools: tools) * n + (n - 1) * columnSpacing
+    }
+
+    /// Whether the page's squares fit at `panelWidth`: every strip in its column on `7 days` and
+    /// `30 days`, every year grid across the columns on `12 months`. Where they do not, the text
+    /// stands alone and the note about brightness is left out.
+    static func squaresFit(_ page: HistoryPage, panelWidth: CGFloat) -> Bool {
+        let column = toolColumnWidth(panelWidth: panelWidth, tools: page.tools.count)
+        let across = acrossWidth(panelWidth: panelWidth, tools: page.tools.count)
+        for row in page.work {
+            for cell in row.cells where !cell.squares.isEmpty && row.across.isEmpty {
+                if stripWidth(days: cell.squares.count) > column { return false }
+            }
+            for block in row.across {
+                if let grid = block.grid, gridWidth(weeks: grid.weeks.count) > across { return false }
+            }
+        }
+        return true
+    }
 
     static func color(_ hex: Int) -> Color {
         Color(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,

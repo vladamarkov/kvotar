@@ -3,7 +3,8 @@ import KvotarCore
 
 /// The History page (docs/spec/history-v2.md, "The page"): it prints a `HistoryPage` and computes
 /// nothing. Header, lead, the Limits panel, the Work panel, the footer; each line styled by its
-/// role alone. Long lines wrap inside their cell and never truncate.
+/// role alone. Long lines wrap inside their cell and never truncate. The content is no wider than
+/// 960 pt, centred, header included.
 public struct HistoryPageView: View {
 
     @ObservedObject var viewModel: HistoryPageViewModel
@@ -17,14 +18,18 @@ public struct HistoryPageView: View {
     private typealias T = HistoryPageTheme
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal, T.pagePadding)
-                .padding(.top, 18)
-                .padding(.bottom, 14)
-            content
+        GeometryReader { geometry in
+            let width = max(0, min(geometry.size.width, T.contentMaxWidth) - 2 * T.pagePadding)
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .frame(width: width)
+                    .padding(.top, 16)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                content(width: width)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(background)
         .foregroundStyle(T.text)
         .environment(\.colorScheme, .dark)
@@ -68,19 +73,21 @@ public struct HistoryPageView: View {
     // MARK: Content
 
     @ViewBuilder
-    private var content: some View {
+    private func content(width: CGFloat) -> some View {
         if let page = viewModel.page {
             if page.isEmpty {
                 centred(page.emptyLine ?? page.noReportText)
                     .opacity(viewModel.isDimmed ? T.pendingOpacity : 1)
                     .accessibilityHidden(!viewModel.contentIsAccessible)
             } else {
+                // The scroll bar stays at the window's edge; the page is centred inside.
                 ScrollView(.vertical) {
-                    HistoryPageBody(page: page, onOpenPlanCheck: onOpenPlanCheck)
+                    HistoryPageBody(page: page, width: width, onOpenPlanCheck: onOpenPlanCheck)
                         .opacity(viewModel.isDimmed ? T.pendingOpacity : 1)
                         .accessibilityHidden(!viewModel.contentIsAccessible)
-                        .padding(.horizontal, T.pagePadding)
+                        .frame(width: width)
                         .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity)
                 }
             }
         } else {
@@ -99,20 +106,35 @@ public struct HistoryPageView: View {
 }
 
 /// Everything under the header: lead, both panels and the footer. Separate from the view model
-/// so the pictures can draw it at any height.
+/// so the pictures can draw it at any width.
 struct HistoryPageBody: View {
     let page: HistoryPage
+    /// The width the page is laid out at: the panels' width.
+    let width: CGFloat
     var onOpenPlanCheck: () -> Void = {}
     /// The border is one pixel on every screen (docs/spec/history-v2.md, "The look").
     @Environment(\.displayScale) private var displayScale
 
     private typealias T = HistoryPageTheme
 
+    /// The squares fit their columns at this width; else the text stands alone.
+    private var squaresFit: Bool { T.squaresFit(page, panelWidth: width) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 16) {
             lead
-            panel(heading: page.limitsHeading, rows: page.limits, coverage: true)
-            panel(heading: page.workHeading, rows: page.work, coverage: false)
+            panel(heading: page.limitsHeading, under: { page.coverage[$0] ?? [] }, rows: page.limits,
+                  closing: [page.limitsEmptyLine, page.limitsCaution].compactMap { $0 })
+            VStack(alignment: .leading, spacing: 8) {
+                panel(heading: page.workHeading, under: { page.workScope[$0].map { [$0] } ?? [] },
+                      rows: page.work, closing: [])
+                if let note = page.squaresNote, squaresFit {
+                    Text(note)
+                        .font(T.label)
+                        .foregroundStyle(T.notes)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             footer
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,7 +143,7 @@ struct HistoryPageBody: View {
     // MARK: Lead
 
     private var lead: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(page.eyebrow)
                 .font(T.eyebrowFont)
                 .foregroundStyle(T.eyebrow)
@@ -147,64 +169,109 @@ struct HistoryPageBody: View {
 
     // MARK: Panels
 
-    private func panel(heading: String, rows: [HistoryPage.Row], coverage: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 0) {
+    private func panel(heading: String, under: @escaping (Tool) -> [String], rows: [HistoryPage.Row],
+                       closing: [String]) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: T.columnSpacing, verticalSpacing: 0) {
+            GridRow {
+                Text(heading)
+                    .font(T.label.weight(.semibold))
+                    .foregroundStyle(T.secondary)
+                    .frame(width: T.labelColumnWidth, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(page.tools.enumerated()), id: \.offset) { i, tool in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(page.toolNames[i])
+                            .font(T.label.weight(.semibold))
+                            .foregroundStyle(T.tool(tool))
+                        ForEach(Array(under(tool).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(T.label)
+                                .foregroundStyle(T.notes)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.vertical, 10)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Divider().overlay(T.border).gridCellUnsizedAxes(.horizontal)
                 GridRow {
-                    Text(heading)
-                        .font(T.label.weight(.semibold))
+                    Text(row.label)
+                        .font(T.label)
                         .foregroundStyle(T.secondary)
                         .frame(width: T.labelColumnWidth, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(Array(page.tools.enumerated()), id: \.offset) { i, tool in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(page.toolNames[i])
-                                .font(T.label.weight(.semibold))
-                                .foregroundStyle(T.tool(tool))
-                            if coverage, let line = page.coverage[tool] {
-                                Text(line)
-                                    .font(T.label)
-                                    .foregroundStyle(T.notes)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-                .padding(.vertical, 12)
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    Divider().overlay(T.border).gridCellUnsizedAxes(.horizontal)
-                    GridRow {
-                        Text(row.label)
-                            .font(T.label)
-                            .foregroundStyle(T.secondary)
-                            .frame(width: T.labelColumnWidth, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if row.across.isEmpty {
                         ForEach(Array(row.cells.enumerated()), id: \.offset) { i, cell in
-                            HistoryPageCellView(cell: cell)
+                            HistoryPageCellView(cell: cell, tool: page.tools[i], squares: squaresFit)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityElement(children: .combine)
                                 .accessibilityLabel(page.spokenCell(row, column: i))
                         }
+                    } else {
+                        across(row)
+                            .gridCellColumns(max(page.tools.count, 1))
                     }
-                    .padding(.vertical, 12)
                 }
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 18)
+            ForEach(Array(closing.enumerated()), id: \.offset) { _, line in
+                Divider().overlay(T.border).gridCellUnsizedAxes(.horizontal)
+                Text(line)
+                    .font(T.label)
+                    .foregroundStyle(T.notes)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                    .gridCellColumns(page.tools.count + 1)
+            }
         }
+        .padding(.horizontal, T.panelPadding)
         .background(RoundedRectangle(cornerRadius: T.panelCorner).fill(T.panel))
         .overlay(RoundedRectangle(cornerRadius: T.panelCorner)
             .strokeBorder(T.border, lineWidth: T.borderPixels / displayScale))
     }
 
+    /// `12 months`' Active days: one block per tool across the tool columns, then the key.
+    private func across(_ row: HistoryPage.Row) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(row.across.enumerated()), id: \.offset) { i, block in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(block.name)
+                            .font(T.label.weight(.semibold))
+                            .foregroundStyle(T.tool(block.tool))
+                        ForEach(Array(block.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.text)
+                                .font(line.role == .value ? T.value : T.label)
+                                .foregroundStyle(line.role == .value ? T.text : T.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(page.spokenCell(row, column: i))
+                    if let grid = block.grid, squaresFit {
+                        HistoryYearGridView(grid: grid, colour: T.tool(block.tool))
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            if let key = page.squaresKey, squaresFit {
+                HistorySquaresKeyView(key: key)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     // MARK: Footer
 
     private var footer: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 24) {
-                notes.frame(minWidth: 340, idealWidth: 420, maxWidth: 560, alignment: .leading)
+                notes.frame(minWidth: 300, idealWidth: 420, maxWidth: 560, alignment: .leading)
                 Spacer(minLength: 0)
                 link
             }
@@ -239,16 +306,119 @@ struct HistoryPageBody: View {
     }
 }
 
-/// One tool's cell: its lines, each set by its role.
+/// One day's square: blank, outlined, or filled at its level; its date and tokens on hover, as a
+/// native tooltip.
+struct HistoryDaySquareView: View {
+    let square: HistoryPage.DaySquare
+    let colour: Color
+    let size: CGFloat
+
+    private typealias T = HistoryPageTheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 2)
+        Group {
+            switch square.fill {
+            case .blank:
+                Color.clear
+            case .outlined:
+                shape.strokeBorder(T.outline, lineWidth: 1)
+            case .filled(let level):
+                shape.fill(T.fill(level, colour))
+            }
+        }
+        .frame(width: size, height: size)
+        .help(square.tip ?? "")
+    }
+}
+
+/// `12 months`: a year of squares, weeks as columns starting on Sunday, with month names over the
+/// columns and `Mon` `Wed` `Fri` beside the rows.
+struct HistoryYearGridView: View {
+    let grid: HistoryPage.DayGrid
+    let colour: Color
+
+    private typealias T = HistoryPageTheme
+
+    var body: some View {
+        let step = T.gridSquare + T.gridGap
+        VStack(alignment: .leading, spacing: T.gridGap) {
+            ZStack(alignment: .topLeading) {
+                Color.clear.frame(width: T.gridWidth(weeks: grid.weeks.count), height: T.gridMonthRow)
+                ForEach(Array(grid.months.enumerated()), id: \.offset) { _, month in
+                    Text(month.text)
+                        .font(T.gridLabel)
+                        .foregroundStyle(T.notes)
+                        .fixedSize()
+                        .offset(x: T.gridWeekdayColumn + T.gridGap + CGFloat(month.index) * step)
+                }
+            }
+            HStack(alignment: .top, spacing: T.gridGap) {
+                ZStack(alignment: .topLeading) {
+                    Color.clear.frame(width: T.gridWeekdayColumn, height: 7 * step - T.gridGap)
+                    ForEach(Array(grid.weekdays.enumerated()), id: \.offset) { _, day in
+                        Text(day.text)
+                            .font(T.gridLabel)
+                            .foregroundStyle(T.notes)
+                            .fixedSize()
+                            .frame(height: T.gridSquare)
+                            .offset(y: CGFloat(day.index) * step)
+                    }
+                }
+                ForEach(Array(grid.weeks.enumerated()), id: \.offset) { _, week in
+                    VStack(spacing: T.gridGap) {
+                        ForEach(Array(week.enumerated()), id: \.offset) { _, square in
+                            HistoryDaySquareView(square: square, colour: colour, size: T.gridSquare)
+                        }
+                    }
+                }
+            }
+        }
+        .fixedSize()
+    }
+}
+
+/// `Less`, an outlined square and the four levels, `More`.
+struct HistorySquaresKeyView: View {
+    let key: HistoryPage.SquaresKey
+
+    private typealias T = HistoryPageTheme
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(key.less).font(T.gridLabel).foregroundStyle(T.notes)
+            HistoryDaySquareView(square: .init(.outlined, tip: nil), colour: T.secondary, size: T.gridSquare)
+            ForEach(1...4, id: \.self) { level in
+                HistoryDaySquareView(square: .init(.filled(level: level), tip: nil), colour: T.secondary,
+                                     size: T.gridSquare)
+            }
+            Text(key.more).font(T.gridLabel).foregroundStyle(T.notes)
+        }
+    }
+}
+
+/// One tool's cell: its lines, each set by its role, and its squares after the first line.
 struct HistoryPageCellView: View {
     let cell: HistoryPage.Cell
+    var tool: Tool = .claude
+    /// The squares fit the column.
+    var squares = true
 
     private typealias T = HistoryPageTheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(cell.lines.enumerated()), id: \.offset) { _, line in
+            ForEach(Array(cell.lines.enumerated()), id: \.offset) { i, line in
                 lineView(line)
+                if i == 0, squares, !cell.squares.isEmpty {
+                    HStack(spacing: T.stripGap) {
+                        ForEach(Array(cell.squares.enumerated()), id: \.offset) { _, square in
+                            HistoryDaySquareView(square: square, colour: T.tool(tool), size: T.stripSquare)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                    .accessibilityHidden(true)
+                }
             }
         }
     }

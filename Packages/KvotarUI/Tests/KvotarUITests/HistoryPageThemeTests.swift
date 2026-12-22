@@ -25,11 +25,32 @@ final class HistoryPageThemeTests: XCTestCase {
     }
 
     func testTheSizesAreTheSpecs() {
-        XCTAssertEqual(T.headlineSize, 31)
-        XCTAssertEqual(T.valueSize, 15)
-        XCTAssertEqual(T.figureSize, 20)
-        XCTAssertEqual(T.labelSize, 13)
+        XCTAssertEqual(T.titleSize, 17)
+        XCTAssertEqual(T.headlineSize, 22)
+        XCTAssertEqual(T.figureSize, 19)
+        XCTAssertEqual(T.valueSize, 13)
+        XCTAssertEqual(T.labelSize, 12)
         XCTAssertEqual(T.pendingOpacity, 0.45)
+        XCTAssertEqual(T.contentMaxWidth, 960)
+    }
+
+    /// The lowest filled square keeps 3 : 1 against the panel, composited as drawn, also where the
+    /// glow is strongest; each level is brighter than the one below.
+    func testTheSquaresStandOutFromThePanel() {
+        let page = Self.rgb(T.pageHex)
+        let panels = [("panel", Self.over((1, 1, 1), T.panelOpacity, on: page)),
+                      ("panel under the glow", Self.over((1, 1, 1), T.panelOpacity,
+                                                         on: Self.over(Self.rgb(T.glowHex), T.glowOpacity, on: page)))]
+        XCTAssertEqual(T.levelOpacities.count, 4)
+        XCTAssertEqual(T.levelOpacities, T.levelOpacities.sorted())
+        for tool in Tool.allCases {
+            for (name, panel) in panels {
+                let lowest = Self.over(Self.rgb(T.toolHex(tool)), T.levelOpacities[0], on: panel)
+                XCTAssertGreaterThanOrEqual(Self.contrast(lowest, panel), 3, "\(tool) on the \(name)")
+            }
+        }
+        let key = Self.over(Self.rgb(T.secondaryHex), T.levelOpacities[0], on: panels[1].1)
+        XCTAssertGreaterThanOrEqual(Self.contrast(key, panels[1].1), 3, "the key's lowest square")
     }
 
     // MARK: Contrast
@@ -63,8 +84,8 @@ final class HistoryPageThemeTests: XCTestCase {
                 ("glow", over(rgb(T.glowHex), T.glowOpacity, on: page))]
     }
 
-    /// Every text colour by the smallest size it is set in: ≥ 4.5 : 1 for 13–15 pt, ≥ 3 : 1 for the
-    /// 31 pt headline and the 20 pt figure, which are in the text colour.
+    /// Every text colour by the smallest size it is set in: ≥ 4.5 : 1 for 12–13 pt, ≥ 3 : 1 for the
+    /// 22 pt headline and the 19 pt figure, which are in the text colour.
     func testEveryTextColourReadsOnEveryGround() {
         let texts: [(String, Int, Double)] = [
             ("text", T.textHex, 4.5), ("secondary", T.secondaryHex, 4.5), ("notes", T.notesHex, 4.5),

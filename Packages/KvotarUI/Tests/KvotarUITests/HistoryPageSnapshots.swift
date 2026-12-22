@@ -126,7 +126,7 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
 
     /// The page's height at `width` with nothing cut: the header plus the body's own height.
     private func fullHeight(_ page: HistoryPage, width: CGFloat) -> CGFloat {
-        let body = NSHostingView(rootView: HistoryPageBody(page: page)
+        let body = NSHostingView(rootView: HistoryPageBody(page: page, width: width - 2 * HistoryPageTheme.pagePadding)
             .frame(width: width - 2 * HistoryPageTheme.pagePadding))
         return body.fittingSize.height + 90
     }

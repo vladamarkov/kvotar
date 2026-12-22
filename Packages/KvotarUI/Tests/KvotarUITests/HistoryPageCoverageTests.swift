@@ -7,57 +7,43 @@ import KvotarCore
 /// each tool's name, the `Partial history` mark, the eyebrow and the dates in the page's own zone.
 final class HistoryPageCoverageTests: HistoryPageTestCase {
 
-    // MARK: The coverage line
+    // MARK: The coverage lines
 
-    private func line(_ stops: String?, _ readings: String?, weeks count: Int = 12, unread: Set<Facts.Unread> = [],
-                      period: HistoryPeriod = .twelveMonths) -> String? {
-        let p = page([limits(period: period, closed: stops == nil ? nil : closed(0), windows: weeks(Array(repeating: 30, count: count)),
-                             stops: stops, readings: readings, unread: unread)], [], period: period)
-        return p.coverage[.claude]
+    private func lines(_ stops: String?, _ readings: String?, earlier: String? = nil, unread: Set<Facts.Unread> = [],
+                       period: HistoryPeriod = .twelveMonths) -> [String] {
+        let p = page([limits(period: period, closed: stops == nil ? nil : closed(0), windows: weeks([30, 40]),
+                             stops: stops, readings: readings, earlierReadings: earlier, unread: unread)], [], period: period)
+        return p.coverage[.claude] ?? []
     }
 
-    func testTheWholePeriodCoveredGivesTheCount() {
-        XCTAssertEqual(line("2025-01-01", "2025-01-01", weeks: 4, period: .thirtyDays), "4 finished weeks")
-        XCTAssertEqual(line("2025-01-01", "2025-01-01", weeks: 1, period: .thirtyDays), "1 finished week")
-        XCTAssertEqual(line("2025-01-01", "2025-01-01", weeks: 0, period: .thirtyDays), nil)
-        XCTAssertEqual(line("2025-03-01", "2025-06-01", weeks: 4, period: .thirtyDays), "4 finished weeks",
-                       "two days, both before the start")
-        XCTAssertEqual(line("2026-11-20", "2026-11-20", weeks: 4, period: .thirtyDays), "4 finished weeks",
-                       "on the first day of the period")
+    /// Records that start at or before the period's first instant cover it: no line.
+    func testTheWholePeriodCoveredSaysNothing() {
+        XCTAssertEqual(lines("2025-01-01", "2025-01-01"), [])
+        XCTAssertEqual(lines("2025-12-20", "2025-12-20"), [], "midnight of the first day")
     }
 
-    func testRecordsThatStartInsideThePeriod() {
-        XCTAssertEqual(line("2026-09-20", "2026-08-02"), "Weekly readings since Aug 2 · stops since Sep 20")
-        XCTAssertEqual(line("2026-09-20", "2025-01-01"), "Weekly readings since Jan 1, 2025 · stops since Sep 20",
-                       "a date before the period is named too, with its year")
-        XCTAssertEqual(line("2025-01-01", "2026-08-02"), "Weekly readings since Aug 2 · stops since Jan 1, 2025")
-        XCTAssertEqual(line("2026-09-20 08:00", "2026-09-20 17:00"), "Since Sep 20 · 12 finished weeks")
-        XCTAssertEqual(line("2026-09-20", "2026-09-20", weeks: 0), "Since Sep 20")
-        XCTAssertEqual(line(nil, "2026-08-02"), "Weekly readings since Aug 2 · 12 finished weeks")
-        XCTAssertEqual(line(nil, "2025-08-02"), "12 finished weeks")
-        XCTAssertEqual(line("2026-09-20", nil, weeks: 0), "Stops since Sep 20")
-        XCTAssertEqual(line(nil, nil, weeks: 3), nil)
+    /// Each record named on its own when it starts inside the period, both on the same date too.
+    func testEachRecordThatStartsInsideThePeriod() {
+        XCTAssertEqual(lines("2025-01-01", "2026-09-13"), ["Weekly readings since Sep 13"])
+        XCTAssertEqual(lines("2026-12-16", "2025-01-01"), ["Access records since Dec 16"])
+        XCTAssertEqual(lines("2026-09-13", "2026-09-13"), ["Weekly readings since Sep 13", "Access records since Sep 13"])
+        XCTAssertEqual(lines("2025-12-20 12:00", "2025-01-01"), ["Access records since Dec 20, 2025"],
+                       "noon on the first day starts inside it, and keeps its year")
     }
 
-    /// Two starts on different days, one of them before the period: both named, in both directions.
-    func testOneStartBeforeThePeriodAndOneInsideIt() {
-        XCTAssertEqual(line("2026-12-01", "2026-11-15", weeks: 4, period: .thirtyDays),
-                       "Weekly readings since Nov 15 · stops since Dec 1")
-        XCTAssertEqual(line("2026-11-15", "2026-12-01", weeks: 4, period: .thirtyDays),
-                       "Weekly readings since Dec 1 · stops since Nov 15")
-        XCTAssertEqual(line("2026-12-01", "2025-11-15", weeks: 4, period: .thirtyDays),
-                       "Weekly readings since Nov 15, 2025 · stops since Dec 1")
-        XCTAssertEqual(line("2026-11-15", "2026-11-10", weeks: 4, period: .thirtyDays), "4 finished weeks",
-                       "both before the period")
+    /// Weekly readings start at the earliest of Kvotar's own and the earlier ones.
+    func testEarlierReadingsCount() {
+        XCTAssertEqual(lines("2025-01-01", "2026-09-13", earlier: "2026-08-02"), ["Weekly readings since Aug 2"])
     }
 
-    /// A date that was not read is not shown, and neither is a count of weeks not read.
-    func testUnreadPartsGiveNoDate() {
-        XCTAssertEqual(line("2026-09-20", "2025-01-01", unread: [.stops]), "12 finished weeks")
-        XCTAssertEqual(line("2025-01-01", "2026-08-02", weeks: 0, unread: [.readings]), nil)
-        let p = page([limits(.codex, period: .twelveMonths, closed: closed(0), stops: "2026-09-20", readings: "2026-08-02",
-                             unread: [.weekEnds])], [], period: .twelveMonths)
-        XCTAssertEqual(p.coverage[.codex], "Stops since Sep 20")
+    /// A source that could not be read gives no date; none at all, no line.
+    func testUnreadAndMissingSourcesGiveNoDate() {
+        XCTAssertEqual(lines("2026-12-16", "2026-09-13", unread: [.stops]), ["Weekly readings since Sep 13"])
+        XCTAssertEqual(lines("2026-12-16", "2026-09-13", unread: [.readings]), ["Access records since Dec 16"])
+        XCTAssertEqual(lines(nil, nil), [])
+        let codex = page([limits(.codex, closed: closed(0), windows: weeks([40]), stops: "2026-12-16", readings: "2026-12-01",
+                                 unread: [.weekEnds])], [])
+        XCTAssertEqual(codex.coverage[.codex], ["Access records since Dec 16"], "no week ends read: no weekly date")
     }
 
     func testNoLimitFactsNoLine() {
@@ -146,7 +132,7 @@ final class HistoryPageCoverageTests: HistoryPageTestCase {
         XCTAssertEqual(calendar.component(.hour, from: start), 0)
         XCTAssertEqual(page([], [work()]).eyebrow, "Last 30 days · Oct 12 – Nov 10, 2026")
         let closing = page([limits(.claude, closed: closed(1, last: "2026-10-26 00:30", seconds: 600))], [])
-        XCTAssertEqual(closing.supporting, "Last on Oct 26. About 10m unavailable in total.")
+        XCTAssertEqual(closing.supporting, "Last on Oct 26 · about 10m in total.")
     }
 
     /// Every date is in the page's calendar zone, never the machine's.
@@ -158,9 +144,9 @@ final class HistoryPageCoverageTests: HistoryPageTestCase {
                                  windows: weeks([40], last: "2026-12-17 23:00"))],
                          [work(.claude, busiest: "2026-12-09")])
             XCTAssertEqual(p.eyebrow, "Last 30 days · Nov 20 – Dec 19, 2026", zone)
-            XCTAssertEqual(p.supporting, "Last on Dec 10. About 10m unavailable in total.", zone)
-            XCTAssertEqual(cell(p, "Access closed"), ["Closed once · Dec 10", "About 10m unavailable in total"], zone)
-            XCTAssertEqual(cell(p, "Weekly limit"), ["Not reached", "Week ending Dec 17: 40%"], zone)
+            XCTAssertEqual(p.supporting, "Last on Dec 10 · about 10m in total.", zone)
+            XCTAssertEqual(cell(p, "Unavailable"), ["Once · Dec 10", "About 10m in total"], zone)
+            XCTAssertEqual(cell(p, "Weekly limit"), ["Highest reading 40%", "Week ending Dec 17"], zone)
             XCTAssertEqual(cell(p, "Active days").last, "Busiest Wed Dec 9", zone)
         }
     }

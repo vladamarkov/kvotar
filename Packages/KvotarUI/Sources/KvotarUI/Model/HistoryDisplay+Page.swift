@@ -22,20 +22,17 @@ extension HistoryDisplay {
     public static let unreadSentence = "Kvotar couldn’t read its records just now"
     public static let planCheckLinkLabel = "Is your plan right? Plan Check ›"
 
-    static let pageAccessClosedLabel = "Access closed"
     static let pageWeeklyLimitLabel = "Weekly limit"
     static let pageMonthlyLimitLabel = "Monthly limit"
     static let pageFiveHourLimitLabel = "5-hour limit"
     static let pageChangesLabel = "Changes"
     static let pageTokensLabel = "Tokens"
+    static let pageValueLabel = "Est. token value"
     static let pageActiveDaysLabel = "Active days"
     static let pageTopProjectsLabel = "Top projects by tokens"
     static let pageTopModelsLabel = "Top models by tokens"
-    static let pageSessionsLabel = "Sessions and est. value"
+    static let pageSessionsLabel = "Sessions"
 
-    static let noLimitReadings = "No limit readings for these dates"
-    static let noStopRecords = "No stop records for these dates"
-    static let noStopRecorded = "No stop recorded"
     static let noLocalWork = "No local work"
     static let noLimitReadingsSentence = "Kvotar has no limit readings for these dates."
 
@@ -64,20 +61,29 @@ extension HistoryDisplay {
                 title: pageTitle, periodLabels: HistoryPeriod.allCases.map(\.label), period: period,
                 limitsHeading: limitsHeading, workHeading: workHeading, loadingText: pageLoadingText,
                 noReportText: pageNoReportText, eyebrow: eyebrow, headline: empty, supporting: nil,
-                partialMark: nil, tools: [], toolNames: [], coverage: [:], limits: [], work: [],
+                partialMark: nil, tools: [], toolNames: [], coverage: [:], limits: [], limitsEmptyLine: nil,
+                limitsCaution: nil, workScope: [:], work: [], squaresNote: nil, squaresKey: nil,
                 footerNotes: [], planCheckLink: planCheckLinkLabel, emptyLine: empty)
         }
         let lead = headline(summaries, period: period, dates: dates)
-        var coverage: [Tool: String] = [:]
-        for s in summaries { coverage[s.tool] = coverageLine(s, dates: dates) }
+        var coverage: [Tool: [String]] = [:]
+        for s in summaries {
+            let lines = coverageLines(s, dates: dates)
+            if !lines.isEmpty { coverage[s.tool] = lines }
+        }
+        let limits = limitRows(summaries, dates: dates)
+        let work = workRows(summaries, period: period, dates: dates, pricesCheckedOn: pricesCheckedOn)
+        let squares = work.contains { row in row.cells.contains { !$0.squares.isEmpty } || row.across.contains { $0.grid != nil } }
         return HistoryPage(
             title: pageTitle, periodLabels: HistoryPeriod.allCases.map(\.label), period: period,
             limitsHeading: limitsHeading, workHeading: workHeading, loadingText: pageLoadingText,
             noReportText: pageNoReportText, eyebrow: eyebrow, headline: lead.headline,
             supporting: lead.supporting, partialMark: partialMark(summaries, dates: dates),
             tools: summaries.map(\.tool), toolNames: summaries.map(\.name), coverage: coverage,
-            limits: limitRows(summaries, dates: dates),
-            work: workRows(summaries, period: period, dates: dates, pricesCheckedOn: pricesCheckedOn),
+            limits: limits, limitsEmptyLine: limitsEmptyLine(summaries, rows: limits),
+            limitsCaution: limitsCaution(summaries), workScope: workScope(summaries), work: work,
+            squaresNote: squares ? squaresNoteLine : nil,
+            squaresKey: squares && period == .twelveMonths ? squaresKeyWords : nil,
             footerNotes: footerNotes(summaries, pricesCheckedOn: pricesCheckedOn),
             planCheckLink: planCheckLinkLabel, emptyLine: nil)
     }
@@ -142,22 +148,58 @@ extension HistoryDisplay {
         var name: String { tool.tabLabel }
         var possessive: String { "\(name)’s" }
 
-        /// Limit facts with anything in them, or a part not read.
-        var hasLimits: Bool { !(limits?.isEmpty ?? true) }
-        var hasColumn: Bool { hasLimits || work != nil || workUnread }
-        /// The stop record was read and reaches the period.
-        var watched: Bool { closed != nil }
+        /// The changes the page shows: plan changes and account changes. A reconnect is no change
+        /// of account; early resets and window changes are Plan Check's.
+        var shownChanges: [HistoryReport.AccountChange] {
+            guard !changesUnread else { return [] }
+            return (limits?.changes ?? []).filter { $0.kind == .planChanged || $0.kind == .accountSwitched }
+        }
+        /// A part of the limit record could not be read.
+        var limitsUnread: Bool { !(limits?.unread.isEmpty ?? true) }
+        /// Something the Limits table shows, or a part not read. A zero count of closings or a
+        /// change the page leaves out shows nothing.
+        var showsLimits: Bool {
+            weekly != nil || !models.isEmpty || monthWindow != nil || monthPool != nil || fiveHour != nil
+                || (!weeksUnread && limits?.unplacedWeekly != nil) || closings > 0 || !shownChanges.isEmpty
+                || limitsUnread
+        }
+        var hasColumn: Bool { showsLimits || work != nil || workUnread }
         var closings: Int { closed?.stops ?? 0 }
-        var anythingUnread: Bool { !(limits?.unread.isEmpty ?? true) || workUnread }
+        var anythingUnread: Bool { limitsUnread || workUnread }
         /// The work was read, and is one known account's or not.
         var workRead: Bool { workFacts != nil && !workUnread }
         var covered: Bool? { workRead ? workFacts?.isCovered : nil }
 
+        /// One limit's windows in the period, where they were read.
+        func record(_ limit: HistoryLimitFacts.Limit) -> LimitRecord? {
+            switch limit {
+            case .accountWeekly, .model: if weeksUnread { return nil }
+            case .fiveHour, .monthWindow: if readingsUnread { return nil }
+            case .monthPool: if stopsUnread { return nil }
+            }
+            return LimitRecord(limits?.windows.filter { $0.limit == limit } ?? [])
+        }
+        var weeklyRecord: LimitRecord? { record(.accountWeekly) }
         /// The monthly shape the row shows: the provider window when one ended in the period,
         /// else the calendar month.
-        var monthly: (windows: Windows, isPool: Bool)? {
-            if let monthWindow { return (monthWindow, false) }
-            return monthPool.map { ($0, true) }
+        var shownMonthly: (record: LimitRecord, kind: LimitKind)? {
+            if let window = record(.monthWindow) { return (window, .monthWindow) }
+            return record(.monthPool).map { ($0, .monthPool) }
+        }
+        /// The model rows' records, by key.
+        var modelRecords: [(model: HistoryLimitFacts.ModelLimit, record: LimitRecord)] {
+            models.compactMap { m in
+                LimitRecord(limits?.windows.filter {
+                    if case .model(let key, _) = $0.limit { return key == m.key }
+                    return false
+                } ?? []).map { (m, $0) }
+            }
+        }
+        /// A window a row counts was last read well before its end.
+        var anyShownEndingUnknown: Bool {
+            var shown = [weeklyRecord, shownMonthly?.record, record(.fiveHour)].compactMap { $0 }
+            shown += modelRecords.map(\.record)
+            return shown.contains(where: \.anyEndingUnknown)
         }
 
         /// The model whose limit was reached most often: by count, then by name, unnamed last.
@@ -167,7 +209,7 @@ extension HistoryDisplay {
                     return a.windows.reached.count > b.windows.reached.count
                 }
                 switch (a.name, b.name) {
-                case let (x?, y?): return x < y
+                case let (x?, y?): return x == y ? a.key < b.key : x < y
                 case (_?, nil): return true
                 case (nil, _?): return false
                 case (nil, nil): return a.key < b.key
@@ -204,42 +246,40 @@ extension HistoryDisplay {
 
     // MARK: - Headline
 
+    /// The first rule that applies: (1) a tool was unavailable; (2) a limit was reached; (3) the
+    /// highest reading; (4) the active days, a dated change, or a neutral line.
     static func headline(_ tools: [ToolSummary], period: HistoryPeriod,
                          dates: PageDates) -> (headline: String, supporting: String?) {
-        // 1 and 2: access closed.
+        // 1: unavailable. One tool named, the one with more closings (tie: Claude); nothing is
+        // added across tools.
         let closing = tools.filter { $0.closings > 0 }
-        if closing.count == 1, let s = closing.first, let closed = s.closed {
+        if let most = closing.map(\.closings).max(), let named = closing.first(where: { $0.closings == most }),
+           let c = named.closed {
             var parts: [String] = []
-            if let last = closed.lastAt { parts.append("Last on \(dates.monthDay(last)).") }
-            if let seconds = closed.closedSeconds { parts.append("\(length(seconds)) unavailable in total.") }
-            for other in tools where other.tool != s.tool {
-                // Only where the other tool's stops were read, and watched for the whole period.
-                guard let c = other.closed, c.stops == 0, let from = other.limits?.coverage.stopsFrom,
-                      from <= other.start else { continue }
-                parts.append("\(other.name): no stop recorded.")
+            var last: [String] = []
+            if let at = c.lastAt { last.append("Last on \(dates.monthDayInPeriodYear(at))") }
+            if let seconds = c.closedSeconds { last.append("\(lowered(length(seconds))) in total") }
+            if !last.isEmpty { parts.append(capitalised(last.joined(separator: " · ")) + ".") }
+            for other in closing where other.tool != named.tool {
+                parts.append("\(other.name) was unavailable \(times(other.closings)).")
             }
-            return ("\(s.name) access closed \(times(closed.stops))", sentence(parts))
+            return ("\(named.name) was unavailable \(times(c.stops))", sentence(parts))
         }
-        if closing.count > 1 {
-            let total = closing.map(\.closings).reduce(0, +)
-            var parts = [closing.map { "\($0.name) \(times($0.closings))" }.joined(separator: ", ") + "."]
-            if let last = closing.compactMap(\.closed?.lastAt).max() {
-                parts.append("Last on \(dates.monthDay(last)).")
-            }
-            return ("Access closed \(times(total))", sentence(parts))
-        }
-        // 3: a limit reached, the longest kind first.
+        // 2: a limit reached, the longest kind first.
         if let kind = LimitKind.allCases.first(where: { k in tools.contains { !$0.reached(k).isEmpty } }) {
             return reachedHeadline(kind, tools)
         }
-        let newest = newestWeekLine(tools, dates: dates)
-        // 4: stops watched, nothing reached.
-        let watched = tools.filter(\.watched)
-        if !watched.isEmpty {
-            if watched.count == tools.count { return (noStopRecorded, newest) }
-            return (watched.map { "\($0.name): no stop recorded" }.joined(separator: ", "), newest)
+        // 3: the highest reading of any window a row shows.
+        if let ranked = highestReadings(tools), let top = ranked.first {
+            let headline = "\(top.tool.possessive) highest \(top.limitWords) reading was \(reading(top.peak))"
+                + (top.undatedAt.map { " on \(dates.monthDayInPeriodYear($0))" } ?? "")
+            let runnerUp = ranked.dropFirst().first.map { r in
+                "\(r.tool.possessive) highest \(r.limitWords) reading was \(reading(r.peak))"
+                    + (r.undatedAt.map { " on \(dates.monthDayInPeriodYear($0))" } ?? "") + "."
+            }
+            return (headline, runnerUp)
         }
-        // 5a: the work, over the tools whose work was read.
+        // 4a: the work, over the tools whose work was read.
         let read = tools.filter(\.workRead)
         if read.contains(where: { $0.work != nil }) {
             var days = Set<Date>()
@@ -253,65 +293,50 @@ extension HistoryDisplay {
             if read.count < tools.count, tools.contains(where: \.workUnread) {
                 line = read.map(\.name).joined(separator: " and ") + ": " + line
             }
-            let quiet = tools.allSatisfy { !$0.hasLimits } && !tools.contains(where: \.anythingUnread)
-            return (line, quiet ? noLimitReadingsSentence : newest)
+            let quiet = tools.allSatisfy { !$0.showsLimits } && !tools.contains(where: \.anythingUnread)
+            return (line, quiet ? noLimitReadingsSentence : nil)
         }
-        // 5b: no work either.
+        // 4b: no work either: the newest dated change, else what was not read, else the neutral line.
+        if let change = newestChange(tools, dates: dates) { return (change, nil) }
         if tools.contains(where: \.anythingUnread) { return (unreadSentence, nil) }
-        return (noStopRecords, newest)
+        return (noLimitWindowsToShow, nil)
     }
 
-    /// Rule 3: one tool named, the one with more hits of the kind (tie: Claude). The other tool's
-    /// own count of the same kind follows; then what the stop record says of the named tool's
-    /// hits.
+    /// Rule 2: one tool named, the one with more hits of the kind (tie: Claude). The supporting
+    /// line is the other tool's own hits of the kind where it has any, else what the stop record
+    /// says of the named tool's hits.
     private static func reachedHeadline(_ kind: LimitKind,
                                         _ tools: [ToolSummary]) -> (headline: String, supporting: String?) {
         let ranked = tools.filter { !$0.reached(kind).isEmpty }
             .sorted { $0.reached(kind).count > $1.reached(kind).count }
         let lead = ranked[0]
-        let hits = lead.counted(kind)
-        let headline: String
+        func said(_ s: ToolSummary) -> String {
+            let hits = s.counted(kind)
+            return "\(s.name) reached \(limitPhrase(kind, s)) \(times(hits.count))"
+        }
+        if let other = ranked.dropFirst().first { return (said(lead), said(other) + ".") }
+        return (said(lead), access(lead, lead.counted(kind))?.plain)
+    }
+
+    /// `its weekly limit`, `its Fable weekly limit`, `one of its model limits`.
+    private static func limitPhrase(_ kind: LimitKind, _ s: ToolSummary) -> String {
         switch kind {
-        case .weekly: headline = "\(lead.possessive) weekly limit was reached \(times(hits.count))"
-        case .monthWindow: headline = "\(lead.possessive) monthly limit was reached \(times(hits.count))"
-        case .monthPool: headline = "\(lead.possessive) calendar-month limit was reached \(times(hits.count))"
-        case .fiveHour: headline = "\(lead.possessive) 5-hour limit was reached \(times(hits.count))"
-        case .model:
-            if let name = lead.topReachedModel?.name {
-                headline = "\(lead.possessive) \(name) weekly limit was reached \(times(hits.count))"
-            } else {
-                headline = "One of \(lead.possessive) model limits was reached \(times(hits.count))"
-            }
+        case .weekly: return "its weekly limit"
+        case .monthWindow: return "its monthly limit"
+        case .monthPool: return "its calendar-month limit"
+        case .fiveHour: return "its 5-hour limit"
+        case .model: return s.topReachedModel?.name.map { "its \($0) weekly limit" } ?? "one of its model limits"
         }
-        var parts: [String] = []
-        let other = ranked.dropFirst().first
-        if let other {
-            let count = times(other.counted(kind).count)
-            if kind == .model {
-                parts.append(other.topReachedModel?.name.map { "\(other.possessive) \($0) weekly limit \(count)." }
-                             ?? "One of \(other.possessive) model limits \(count).")
-            } else {
-                parts.append("\(other.possessive) \(count).")
-            }
-        }
-        if let said = access(lead, hits) {
-            // The plain sentence only where it holds for every hit mentioned.
-            let holdsForOther = other.map { o in access(o, o.counted(kind)).map { $0.rank >= said.rank } ?? false } ?? true
-            parts.append(holdsForOther ? said.plain : said.named(lead.possessive))
-        }
-        return (headline, sentence(parts))
     }
 
     /// What the stop record says of every one of these hits, where it says the same of all.
     struct AccessWords {
-        /// 2: work went on with usage credits; 1: access stayed open.
+        /// 2: work continued on usage credits; 1: access stayed open.
         let rank: Int
-        var plain: String { rank == 2 ? "Work went on with usage credits." : "Access stayed open." }
-        func named(_ possessive: String) -> String {
-            rank == 2 ? "\(possessive) work went on with usage credits." : "\(possessive) access stayed open."
-        }
+        var plain: String { rank == 2 ? "Work continued on usage credits." : "Access stayed open." }
     }
 
+    /// Spending only where it was proven for every hit; credits merely available prove no work.
     static func access(_ s: ToolSummary, _ hits: [HistoryLimitFacts.Reached]) -> AccessWords? {
         guard !s.stopsUnread, !hits.isEmpty else { return nil }
         if hits.allSatisfy({ $0.access == .creditsSpent }) { return AccessWords(rank: 2) }
@@ -321,21 +346,73 @@ extension HistoryDisplay {
         return nil
     }
 
-    /// `Claude’s weekly limit ended at 81% on Dec 17, Codex’s at 55%.`: each tool's newest
-    /// finished week that was read and not reached. Nil when there is none.
-    static func newestWeekLine(_ tools: [ToolSummary], dates: PageDates) -> String? {
-        let weeks = tools.compactMap { s -> (ToolSummary, HistoryLimitFacts.Latest)? in
-            guard let latest = s.weekly?.latest, !latest.reached else { return nil }
-            return (s, latest)
+    /// One tool's highest reading among the windows its rows show.
+    struct HighReading {
+        let tool: ToolSummary
+        let peak: Double
+        /// The window's actual end; an earlier reading's own date.
+        let at: Date
+        /// The limit's priority: weekly, provider month, calendar month, model, 5-hour.
+        let priority: Int
+        let modelKey: String
+        /// `weekly`, `monthly`, `calendar-month`, `Fable weekly`, `model weekly`, `5-hour`.
+        let limitWords: String
+        /// An earlier reading that names no reset: dated, and no week.
+        let undatedAt: Date?
+    }
+
+    /// Each tool's highest reading, ranked: the higher first, then the later, then the limit's
+    /// priority, Claude first. Raw readings are compared; words come after. Nil when no row shows
+    /// a reading.
+    static func highestReadings(_ tools: [ToolSummary]) -> [HighReading]? {
+        func better(_ a: HighReading, _ b: HighReading) -> Bool {
+            if a.peak != b.peak { return a.peak > b.peak }
+            if a.at != b.at { return a.at > b.at }
+            if a.priority != b.priority { return a.priority < b.priority }
+            if a.tool.tool != b.tool.tool { return a.tool.tool == .claude }
+            return a.modelKey < b.modelKey
         }
-        guard let first = weeks.first else { return nil }
-        var line = "\(first.0.possessive) weekly limit ended at \(reading(first.1.highWaterPct)) on "
-            + dates.monthDay(first.1.endedAt)
-        for (s, latest) in weeks.dropFirst() {
-            line += ", \(s.possessive) at \(reading(latest.highWaterPct))"
-            if !dates.sameDay(latest.endedAt, first.1.endedAt) { line += " on \(dates.monthDay(latest.endedAt))" }
+        var winners: [HighReading] = []
+        for s in tools {
+            var candidates: [HighReading] = []
+            func add(_ record: LimitRecord?, priority: Int, key: String = "", words: String) {
+                for w in record?.windows ?? [] {
+                    candidates.append(HighReading(tool: s, peak: w.peak, at: w.actualEnd, priority: priority,
+                                                  modelKey: key, limitWords: words, undatedAt: nil))
+                }
+            }
+            add(s.weeklyRecord, priority: 0, words: "weekly")
+            if let monthly = s.shownMonthly {
+                add(monthly.record, priority: monthly.kind == .monthWindow ? 1 : 2,
+                    words: monthly.kind == .monthWindow ? "monthly" : "calendar-month")
+            }
+            for (model, record) in s.modelRecords {
+                add(record, priority: 3, key: model.key, words: model.name.map { "\($0) weekly" } ?? "model weekly")
+            }
+            add(s.record(.fiveHour), priority: 4, words: "5-hour")
+            if !s.weeksUnread, let earlier = s.limits?.unplacedWeekly {
+                candidates.append(HighReading(tool: s, peak: earlier.highestPct, at: earlier.highestAt, priority: 0,
+                                              modelKey: "", limitWords: "weekly", undatedAt: earlier.highestAt))
+            }
+            if let top = candidates.sorted(by: better).first { winners.append(top) }
         }
-        return line + "."
+        let ranked = winners.sorted(by: better)
+        return ranked.isEmpty ? nil : ranked
+    }
+
+    /// `Claude’s plan changed Pro → Max on Dec 18`: the newest plan or account change of any tool.
+    static func newestChange(_ tools: [ToolSummary], dates: PageDates) -> String? {
+        let all = tools.flatMap { s in s.shownChanges.map { (s, $0) } }
+        guard let (s, change) = all.max(by: { $0.1.at < $1.1.at }) else { return nil }
+        let day = dates.monthDayInPeriodYear(change.at)
+        if change.kind == .accountSwitched { return "\(s.possessive) account changed on \(day)" }
+        let names = PlanNames(changes: [change], counted: [], tool: s.tool)
+        return "\(s.possessive) plan changed \(names.name(change.oldValue)) → \(names.name(change.newValue)) on \(day)"
+    }
+
+    /// `about 4h 5m` mid-sentence; `Under 1m` stays as it is.
+    static func lowered(_ length: String) -> String {
+        length.hasPrefix("About") ? "about" + length.dropFirst(5) : length
     }
 
     // MARK: - Partial history
@@ -361,31 +438,25 @@ extension HistoryDisplay {
 
     // MARK: - Footer
 
+    /// The price table's date, once, where the value row is shown.
     static func footerNotes(_ tools: [ToolSummary], pricesCheckedOn: String?) -> [String] {
-        let worked = tools.filter { $0.workRead && $0.work != nil }
-        guard !worked.isEmpty else { return [] }
-        var notes: [String] = []
-        let unknown = worked.filter { !($0.workFacts?.ownerKnown ?? false) }
-        if unknown.isEmpty {
-            notes.append(worked.count == 1 ? "Work is your current account’s on this Mac."
-                                           : "Work is your current accounts’ on this Mac.")
-        } else {
-            let names = unknown.map(\.name).joined(separator: " and ")
-            var note = unknown.count == 1
-                ? "Work is everything on this Mac for \(names): its account is not identified."
-                : "Work is everything on this Mac for \(names): their accounts are not identified."
-            if let known = worked.first(where: { $0.workFacts?.ownerKnown == true }) {
-                note = "\(known.possessive) work is your current account’s. " + note
-            }
-            notes.append(note)
+        guard let checked = pricesCheckedOn.flatMap(PageDates.stampDay), valueShown(tools) else { return [] }
+        return ["Est. token value uses API rates checked \(checked)."]
+    }
+
+    /// Some shown tool's work was read and carries a value.
+    static func valueShown(_ tools: [ToolSummary]) -> Bool {
+        tools.contains { $0.workRead && ($0.work?.value ?? 0) > 0 }
+    }
+
+    /// Whose work each tool's column shows, for a tool whose work was read and has work.
+    static func workScope(_ tools: [ToolSummary]) -> [Tool: String] {
+        var out: [Tool: String] = [:]
+        for s in tools where s.workRead && s.work != nil {
+            out[s.tool] = s.workFacts?.ownerKnown == true ? "Current account · this Mac"
+                                                          : "All work on this Mac · account not identified"
         }
-        if let checked = pricesCheckedOn.flatMap(PageDates.stampDay) {
-            notes.append("Est. token value is this work at API rates checked \(checked). Not a bill, and not what you paid.")
-            if worked.contains(where: { $0.work?.valueIsApproximate == true }) {
-                notes.append("≈ includes models priced at a fallback rate.")
-            }
-        }
-        return notes
+        return out
     }
 
     // MARK: - Words
@@ -449,6 +520,8 @@ extension HistoryDisplay {
             else { return monthDay(date) }
             return monthDayYear(date)
         }
+        /// `Dec`.
+        func monthShort(_ date: Date) -> String { format("MMM", date) }
         /// `Wed Dec 9`.
         func weekdayMonthDay(_ date: Date) -> String { format("EEE MMM d", date) }
         func day(_ date: Date) -> Date { calendar.startOfDay(for: date) }

@@ -75,24 +75,115 @@ public struct HistoryPage: Sendable, Equatable {
         }
     }
 
+    /// One local day of the Active days squares (docs/spec/history-v2.md, "Active days").
+    public struct DaySquare: Sendable, Equatable {
+        public enum Fill: Sendable, Equatable {
+            /// No square drawn: outside the period, or a day before the tool's records start with
+            /// no work. Its place is kept.
+            case blank
+            /// A day the records cover with no work: an empty outline.
+            case outlined
+            /// A day with work, 1 to 4 against the tool's busiest day of the period.
+            case filled(level: Int)
+        }
+
+        public let fill: Fill
+        /// What hovering it says: `Wed Dec 16 · 182.4M`, `Wed Dec 16 · no work`. Nil when blank.
+        public let tip: String?
+
+        public init(_ fill: Fill, tip: String?) {
+            self.fill = fill
+            self.tip = tip
+        }
+
+        public static let blank = DaySquare(.blank, tip: nil)
+    }
+
+    /// `12 months`: one tool's year of squares, weeks as columns starting on Sunday, labelled like a
+    /// contribution calendar.
+    public struct DayGrid: Sendable, Equatable {
+        /// A label over a column (a month) or beside a row (a weekday).
+        public struct Label: Sendable, Equatable {
+            public let index: Int
+            public let text: String
+
+            public init(_ index: Int, _ text: String) {
+                self.index = index
+                self.text = text
+            }
+        }
+
+        /// Oldest first; each week holds seven squares, Sunday first. Days outside the period are
+        /// blank.
+        public let weeks: [[DaySquare]]
+        /// `Jan` over the first column whose Sunday is among the month's first seven days.
+        public let months: [Label]
+        /// `Mon`, `Wed`, `Fri` beside their rows.
+        public let weekdays: [Label]
+
+        public init(weeks: [[DaySquare]], months: [Label], weekdays: [Label]) {
+            self.weeks = weeks
+            self.months = months
+            self.weekdays = weekdays
+        }
+    }
+
     /// One tool's cell; empty where the tool has nothing for the row.
     public struct Cell: Sendable, Equatable {
         public let lines: [Line]
+        /// The Active days squares on `7 days` and `30 days`, oldest first, drawn after the first
+        /// line. Decoration: never read aloud.
+        public let squares: [DaySquare]
 
-        public init(_ lines: [Line]) { self.lines = lines }
+        public init(_ lines: [Line], squares: [DaySquare] = []) {
+            self.lines = lines
+            self.squares = squares
+        }
 
         public static let empty = Cell([])
         public var texts: [String] { lines.map(\.text) }
+    }
+
+    /// `12 months`' Active days: one tool's block across both tool columns.
+    public struct Across: Sendable, Equatable {
+        public let tool: Tool
+        public let name: String
+        /// The count, then the busiest day.
+        public let lines: [Line]
+        /// Nil: no squares (work not read, or none).
+        public let grid: DayGrid?
+
+        public init(tool: Tool, name: String, lines: [Line], grid: DayGrid?) {
+            self.tool = tool
+            self.name = name
+            self.lines = lines
+            self.grid = grid
+        }
     }
 
     /// A row: its label and one cell per column, in `tools` order.
     public struct Row: Sendable, Equatable {
         public let label: String
         public let cells: [Cell]
+        /// When not empty, drawn in place of the cells, across both tool columns; the cells keep
+        /// the same lines for reading aloud.
+        public let across: [Across]
 
-        public init(label: String, cells: [Cell]) {
+        public init(label: String, cells: [Cell], across: [Across] = []) {
             self.label = label
             self.cells = cells
+            self.across = across
+        }
+    }
+
+    /// The key under the year grids: `Less`, five squares, `More`.
+    public struct SquaresKey: Sendable, Equatable {
+        public let less: String
+        public let more: String
+
+        public init(less: String, more: String) {
+            self.less = less
+            self.more = more
         }
     }
 
@@ -114,10 +205,20 @@ public struct HistoryPage: Sendable, Equatable {
     /// The columns, Claude then Codex, and their names.
     public let tools: [Tool]
     public let toolNames: [String]
-    /// The line under each tool's name in the Limits table; absent: no line.
-    public let coverage: [Tool: String]
+    /// The lines under each tool's name in the Limits table; absent: none.
+    public let coverage: [Tool: [String]]
     public let limits: [Row]
+    /// In place of the Limits rows when no shown tool has a limit fact to show.
+    public let limitsEmptyLine: String?
+    /// One line under the Limits table, when a counted window's ending was not seen.
+    public let limitsCaution: String?
+    /// The line under each tool's name in the Work table: whose work it is.
+    public let workScope: [Tool: String]
     public let work: [Row]
+    /// One line under the Work table, when squares are drawn.
+    public let squaresNote: String?
+    /// The key under the year grids, on `12 months`.
+    public let squaresKey: SquaresKey?
     public let footerNotes: [String]
     public let planCheckLink: String
 
@@ -137,18 +238,37 @@ public struct HistoryPage: Sendable, Equatable {
     public var allStrings: [String] {
         var out = [title, limitsHeading, workHeading, loadingText, noReportText, eyebrow, headline,
                    planCheckLink]
-        out += periodLabels + toolNames + footerNotes + coverage.values.sorted()
-        out += [supporting, partialMark, emptyLine].compactMap { $0 }
+        out += periodLabels + toolNames + footerNotes + coverage.values.flatMap { $0 }.sorted()
+        out += workScope.values.sorted()
+        out += [supporting, partialMark, emptyLine, limitsEmptyLine, limitsCaution, squaresNote,
+                squaresKey?.less, squaresKey?.more].compactMap { $0 }
         for row in limits + work {
             out.append(row.label)
             out += row.cells.flatMap { $0.lines.flatMap(\.strings) }
             out += row.cells.indices.map { spokenCell(row, column: $0) }
+            for block in row.across {
+                out.append(block.name)
+                out += block.lines.flatMap(\.strings)
+                out += (block.grid?.months ?? []).map(\.text) + (block.grid?.weekdays ?? []).map(\.text)
+            }
         }
+        out += squareTips
         return out
+    }
+
+    /// What every square of the page says when hovered.
+    public var squareTips: [String] {
+        var tips: [String] = []
+        for row in work {
+            tips += row.cells.flatMap(\.squares).compactMap(\.tip)
+            tips += row.across.flatMap { $0.grid?.weeks.flatMap { $0 } ?? [] }.compactMap(\.tip)
+        }
+        return tips
     }
 
     /// The strings of the Limits table's cells and the coverage lines: where no size may appear.
     public var limitStrings: [String] {
-        coverage.values.sorted() + limits.flatMap { $0.cells.flatMap { $0.lines.flatMap(\.strings) } }
+        coverage.values.flatMap { $0 }.sorted() + [limitsEmptyLine, limitsCaution].compactMap { $0 }
+            + limits.flatMap { $0.cells.flatMap { $0.lines.flatMap(\.strings) } }
     }
 }

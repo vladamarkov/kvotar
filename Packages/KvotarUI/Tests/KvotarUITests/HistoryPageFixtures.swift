@@ -39,41 +39,47 @@ class HistoryPageTestCase: XCTestCase {
     }
 
     /// Every string of the page but the Work table's own figures, chosen by role and place: a
-    /// `figure` line, the value of a `ranked` line, and the est.-value part of the sessions line.
-    /// Everything else, the Work table's labels, names and detail lines included, is checked.
+    /// `figure` line (tokens, est. token value), the value of a `ranked` line, and what a square
+    /// says on hover. Everything else, the Work table's labels, names and detail lines included,
+    /// is checked.
     static func sizeChecked(_ page: Page) -> [String] {
-        var out = [page.title, page.limitsHeading, page.workHeading, page.loadingText, page.noReportText,
-                   page.eyebrow, page.headline, page.planCheckLink]
-        out += page.periodLabels + page.toolNames + page.footerNotes + page.coverage.values.sorted()
-        out += [page.supporting, page.partialMark, page.emptyLine].compactMap { $0 }
-        for row in page.limits {
-            out.append(row.label)
-            out += row.cells.flatMap { $0.lines.flatMap(\.strings) }
-            out += row.cells.indices.map { page.spokenCell(row, column: $0) }
-        }
+        let tips = Set(page.squareTips)
+        var out: [String] = []
+        for text in page.allStrings where !tips.contains(text) { out.append(text) }
+        var figures: Set<String> = []
         for row in page.work {
-            out.append(row.label)
-            for line in row.cells.flatMap(\.lines) {
+            for line in row.cells.flatMap(\.lines) + row.across.flatMap(\.lines) {
                 switch line.role {
-                case .figure:
-                    continue
-                case .ranked(let name, _):
-                    out.append(name)
-                default:
-                    guard row.label == HistoryDisplay.pageSessionsLabel else { out.append(line.text); continue }
-                    let parts = line.text.components(separatedBy: " · ")
-                    out += parts.filter { !$0.hasPrefix("est. token value") }
+                case .figure: figures.insert(line.text)
+                case .ranked(let name, let value):
+                    figures.insert(line.text)
+                    figures.insert(value)
+                    _ = name
+                default: continue
                 }
             }
         }
-        return out
+        // A spoken cell of the Work table reads its figures too: checked without them.
+        let spoken = Set(page.work.flatMap { row in row.cells.indices.map { page.spokenCell(row, column: $0) } })
+        return out.filter { !figures.contains($0) && !spoken.contains($0) }
+            + page.work.flatMap { row in row.cells.flatMap { cell in
+                cell.lines.compactMap { line -> String? in
+                    if case .ranked(let name, _) = line.role { return name }
+                    return nil
+                }
+            } }
     }
 
+    /// The words this page never says: `lost`, `locked out`, `favourite`, a polling word, and the
+    /// look round's (docs/spec/history-v2.md, "Words"): `Access closed`, `stop`, `ran out`,
+    /// `partly seen`, `fallback`, `peaked`, and the `≈` sign.
     static func bannedWord(in text: String) -> String? {
-        for word in ["lost", "locked out", "favourite", "favorite"]
+        for word in ["lost", "locked out", "favourite", "favorite", "access closed", "stops?", "ran out",
+                     "partly seen", "fallback", "peaked"]
         where text.range(of: "\\b\(word)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
             return word
         }
+        if text.contains("≈") { return "≈" }
         return UserCopyRules.pollingWord(in: text)
     }
 

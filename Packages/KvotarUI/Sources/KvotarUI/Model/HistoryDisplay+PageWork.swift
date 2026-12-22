@@ -5,9 +5,13 @@ import KvotarCore
 // across the two tools.
 extension HistoryDisplay {
 
+    static let squaresNoteLine = "Brighter squares mean more tokens for that tool."
+    static let squaresKeyWords = HistoryPage.SquaresKey(less: "Less", more: "More")
+    static let valueSmallLine = "at API rates · not a bill"
+
     static func workRows(_ tools: [ToolSummary], period: HistoryPeriod, dates: PageDates,
                          pricesCheckedOn: String?) -> [HistoryPage.Row] {
-        let priced = pricesCheckedOn.flatMap(PageDates.stampDay) != nil
+        let priced = pricesCheckedOn.flatMap(PageDates.stampDay) != nil && valueShown(tools)
         func row(_ label: String, _ cell: (HistoryWorkFacts.Work, ToolSummary) -> Cell) -> HistoryPage.Row {
             HistoryPage.Row(label: label, cells: tools.map { s in s.work.map { cell($0, s) } ?? .empty })
         }
@@ -17,9 +21,24 @@ extension HistoryDisplay {
             }
             return tokensCell(work, period: period)
         })
-        return [
-            tokens,
-            row(pageActiveDaysLabel) { work, s in activeDaysCell(work, s, period: period, dates: dates) },
+        var rows = [tokens]
+        if priced {
+            rows.append(row(pageValueLabel) { work, _ in
+                Cell([Line(recapDollars(work.value), .figure), Line(valueSmallLine, .small)])
+            })
+        }
+        let days = row(pageActiveDaysLabel) { work, s in activeDaysCell(work, s, period: period, dates: dates) }
+        if period == .twelveMonths {
+            rows.append(HistoryPage.Row(label: days.label, cells: days.cells, across: tools.indices.map { i in
+                let s = tools[i]
+                return HistoryPage.Across(tool: s.tool, name: s.name,
+                                          lines: days.cells[i].lines,
+                                          grid: s.work.flatMap { yearGrid($0, s, dates: dates) })
+            }))
+        } else {
+            rows.append(days)
+        }
+        rows += [
             row(pageTopProjectsLabel) { work, _ in
                 Cell(work.topProjects.prefix(3).map {
                     Line.ranked($0.name.map(DisplayFormatter.projectName) ?? noProjectLabel, Fmt.tokens($0.tokens))
@@ -31,8 +50,9 @@ extension HistoryDisplay {
                                 Fmt.tokens($0.tokens))
                 })
             },
-            row(pageSessionsLabel) { work, s in sessionsCell(work, tool: s.tool, priced: priced) },
+            row(pageSessionsLabel) { work, s in sessionsCell(work, tool: s.tool) },
         ]
+        return rows
     }
 
     /// `the 30 days before`.
@@ -75,6 +95,7 @@ extension HistoryDisplay {
         return "\(arrow) \(figure) vs \(Self.before(period))"
     }
 
+    /// `24 of 30 days`, the squares on `7 days` and `30 days`, then `Busiest Wed Dec 9`.
     static func activeDaysCell(_ work: HistoryWorkFacts.Work, _ s: ToolSummary, period: HistoryPeriod,
                                dates: PageDates) -> Cell {
         let n = work.activeDays
@@ -84,10 +105,73 @@ extension HistoryDisplay {
         } else {
             lines = [Line(n == 1 ? "1 day" : "\(n) days", .value)]
         }
-        if period != .twelveMonths, let busiest = work.busiestDay {
+        if let busiest = work.busiestDay {
             lines.append(Line("Busiest \(dates.weekdayMonthDay(busiest.start))", .detail))
         }
-        return Cell(lines)
+        let squares = period == .twelveMonths ? [] : daySquares(work, s, dates: dates).map(\.square)
+        return Cell(lines, squares: squares)
+    }
+
+    // MARK: - Squares
+
+    /// One square per local day of the period, oldest first. A day with work is filled, 1 to 4
+    /// against the tool's busiest day; a day the records cover without work is outlined; a day
+    /// before the records start without work is blank.
+    static func daySquares(_ work: HistoryWorkFacts.Work, _ s: ToolSummary,
+                           dates: PageDates) -> [(day: Date, square: HistoryPage.DaySquare)] {
+        guard let facts = s.workFacts else { return [] }
+        let calendar = dates.calendar
+        let first = calendar.startOfDay(for: facts.start)
+        let tokens = Dictionary(work.days.map { (calendar.startOfDay(for: $0.start), $0.tokens) },
+                                uniquingKeysWith: +)
+        let busiest = tokens.values.max() ?? 0
+        let recordsFrom = facts.recordsFrom.map(calendar.startOfDay)
+        var out: [(Date, HistoryPage.DaySquare)] = []
+        for i in 0..<facts.daysInRange {
+            guard let day = calendar.date(byAdding: .day, value: i, to: first).map(calendar.startOfDay) else { continue }
+            let tip = dates.weekdayMonthDay(day)
+            if let t = tokens[day], t > 0, busiest > 0 {
+                out.append((day, HistoryPage.DaySquare(.filled(level: level(t, of: busiest)),
+                                                       tip: "\(tip) · \(Fmt.tokens(t))")))
+            } else if facts.isCovered || (recordsFrom.map { day >= $0 } ?? false) {
+                out.append((day, HistoryPage.DaySquare(.outlined, tip: "\(tip) · no work")))
+            } else {
+                out.append((day, .blank))
+            }
+        }
+        return out
+    }
+
+    /// 1 to 4: a quarter of the busiest day's tokens or less is 1, the busiest day 4.
+    static func level(_ tokens: Int, of busiest: Int) -> Int {
+        guard busiest > 0 else { return 1 }
+        return min(4, Int(4 * Double(tokens) / Double(busiest)) + 1)
+    }
+
+    /// `12 months`: the day squares as weeks, Sunday first, with month names over the columns and
+    /// `Mon` `Wed` `Fri` beside the rows. Nil: no squares to draw.
+    static func yearGrid(_ work: HistoryWorkFacts.Work, _ s: ToolSummary,
+                         dates: PageDates) -> HistoryPage.DayGrid? {
+        let days = daySquares(work, s, dates: dates)
+        guard let first = days.first else { return nil }
+        let calendar = dates.calendar
+        // Weeks start on Sunday, as the familiar contribution calendar draws them.
+        let lead = calendar.component(.weekday, from: first.day) - 1
+        var cells = Array(repeating: HistoryPage.DaySquare.blank, count: lead) + days.map(\.square)
+        cells += Array(repeating: .blank, count: (7 - cells.count % 7) % 7)
+        let weeks = stride(from: 0, to: cells.count, by: 7).map { Array(cells[$0 ..< $0 + 7]) }
+        var months: [HistoryPage.DayGrid.Label] = []
+        for (i, entry) in days.enumerated() {
+            let column = (lead + i) / 7
+            let date = calendar.component(.day, from: entry.day)
+            let sunday = calendar.component(.weekday, from: entry.day) == 1
+            guard i == 0 || (sunday && date <= 7) else { continue }
+            months.append(.init(column, dates.monthShort(entry.day)))
+        }
+        // The first column's month gives way to the next one when they would overlap.
+        if months.count > 1, months[1].index - months[0].index < 3 { months.removeFirst() }
+        return HistoryPage.DayGrid(weeks: weeks, months: months,
+                                   weekdays: [.init(1, "Mon"), .init(3, "Wed"), .init(5, "Fri")])
     }
 
     /// A whole count with a thousands separator: `1,164`.
@@ -100,14 +184,10 @@ extension HistoryDisplay {
         return f.string(from: NSNumber(value: count)) ?? "\(count)"
     }
 
-    /// `164 sessions · est. token value $1,460`, the count grouped like other whole numbers
-    /// (`1,164 sessions`); Codex counts threads. With no price table, the count alone.
-    static func sessionsCell(_ work: HistoryWorkFacts.Work, tool: Tool, priced: Bool) -> Cell {
+    /// `164 sessions`, the count grouped like other whole numbers (`1,164 sessions`); Codex counts
+    /// threads.
+    static func sessionsCell(_ work: HistoryWorkFacts.Work, tool: Tool) -> Cell {
         let noun = tool == .codex ? "thread" : "session"
-        var text = "\(groupedCount(work.sessions)) \(work.sessions == 1 ? noun : noun + "s")"
-        if priced {
-            text += " · est. token value \(work.valueIsApproximate ? "≈ " : "")\(recapDollars(work.value))"
-        }
-        return Cell([Line(text, .small)])
+        return Cell([Line("\(groupedCount(work.sessions)) \(work.sessions == 1 ? noun : noun + "s")", .small)])
     }
 }
