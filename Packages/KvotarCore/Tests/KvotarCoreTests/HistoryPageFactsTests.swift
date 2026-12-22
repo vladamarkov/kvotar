@@ -245,6 +245,24 @@ final class HistoryPageFactsTests: XCTestCase {
         XCTAssertEqual(tokens(found), 100)
     }
 
+    /// Cancelled during the first tool's limits read (the window closed): the attempt stops at
+    /// the next read, so no other limits read, no work read and no pricing follow.
+    func testACancelledAttemptStopsAtTheNextRead() async throws {
+        try await twoAccounts()
+        let reader = try await reader()
+        let limitReads = PageReadCounter(), workReads = PageReadCounter()
+        SQLiteStore.historyEvidenceFaultForTesting = { part in
+            guard part == .firstRun else { return }
+            limitReads.add()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        SQLiteStore.historyWorkHookForTesting = { part in if part == .owner { workReads.add() } }
+        let found = await page(reader)
+        XCTAssertNil(found)
+        XCTAssertEqual(limitReads.count, 1, "the other tool's limits are not read")
+        XCTAssertEqual(workReads.count, 0, "no work is read")
+    }
+
     /// A read nobody waits for is not repeated: cancelled during an attempt that must be read
     /// again, it returns nothing after that attempt.
     func testACancelledReadIsNotRepeated() async throws {

@@ -116,6 +116,28 @@ final class HistoryWindowControllerTests: XCTestCase {
         XCTAssertEqual(presented, 3)
     }
 
+    /// Closed during a year's read and opened again before it returns: the new `30 days` load
+    /// waits for that read to end, so two never run at once, and the year never shows.
+    func testAQuickReopenNeverRunsTwoLoads() async throws {
+        let controller = make()
+        controller.show()
+        await land()
+        controller.viewModel.select(.twelveMonths)
+        await settle()
+        controller.windowForTesting?.close()
+        controller.show()
+        await settle()
+        XCTAssertEqual(loads, [.thirtyDays, .twelveMonths], "nothing new while the year still reads")
+        XCTAssertEqual(waiting.count, 1)
+        waiting.removeFirst().resume(returning: page(.twelveMonths))
+        await settle()
+        XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays, "the year never shows")
+        XCTAssertEqual(loads, [.thirtyDays, .twelveMonths, .thirtyDays], "then one 30-day load")
+        await land()
+        XCTAssertTrue(waiting.isEmpty)
+        controller.windowForTesting?.close()
+    }
+
     /// The page keeps at least 560 × 420 of content (docs/spec/history-v2.md, "The look"): after
     /// layout, after a resize below it, and after a saved frame that was smaller. SwiftUI never
     /// sizes the window.

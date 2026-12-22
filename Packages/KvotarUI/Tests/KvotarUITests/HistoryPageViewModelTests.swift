@@ -17,12 +17,18 @@ final class HistoryPageViewModelTests: XCTestCase {
         private(set) var calls: [Call] = []
         private(set) var periods: [HistoryPeriod] = []
         private(set) var cancelled = 0
+        /// The most calls unanswered at one time: a cancelled call still runs until answered, as
+        /// a real read runs to its next check.
+        private(set) var mostAtOnce = 0
         private var answered = 0
 
         func load(_ period: HistoryPeriod) async -> HistoryPage? {
             periods.append(period)
             return await withTaskCancellationHandler {
-                await withCheckedContinuation { calls.append(Call(period: period, continuation: $0)) }
+                await withCheckedContinuation {
+                    calls.append(Call(period: period, continuation: $0))
+                    mostAtOnce = max(mostAtOnce, unanswered)
+                }
             } onCancel: {
                 Task { @MainActor in self.cancelled += 1 }
             }
@@ -256,20 +262,44 @@ final class HistoryPageViewModelTests: XCTestCase {
         XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
     }
 
-    /// A pass that starts and ends during a read: the start empties the page and loads again at
-    /// once; the owners assigned at its end owe one more load, whose page is the one shown.
-    func testAPassStartingAndEndingMidReadShowsOnlyTheLaterRead() async {
+    /// A pass starts during a refresh and its owners are assigned while the replacement load
+    /// still waits for the refresh to end: the replacement reads after the owners, so nothing
+    /// more is owed. The read from before the pass never shows.
+    func testOwnersAssignedWhileTheReplacementWaitsOweNothing() async {
         await opened()
         model.reloadAfterChange()
         await settle()
         model.accountChanged(reload: true)          // the pass's hold starts
         model.reloadAfterChange()                   // the owners are assigned when it ends
+        await settle()
+        XCTAssertEqual(loader.unanswered, 1, "the replacement waits for the cancelled read")
         await loader.answer(page(.thirtyDays, account: 0))
         XCTAssertNil(model.page, "the read from before the pass never shows")
         await loader.answer(page(.thirtyDays, account: 1))
-        await loader.answer(page(.thirtyDays, account: 2))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 2), "the read after the owners landed")
+        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
+        XCTAssertEqual(loader.periods.count, 3, "no load more")
         XCTAssertEqual(loader.unanswered, 0)
+        XCTAssertEqual(loader.mostAtOnce, 1)
+    }
+
+    /// The rows change after the replacement started reading: one more load, after it. Its page
+    /// shows meanwhile, then the later one.
+    func testAChangeAfterTheReplacementStartedReadingOwesOneLoad() async {
+        await opened()
+        model.reloadAfterChange()
+        await settle()
+        model.accountChanged(reload: true)
+        await loader.answer(page(.thirtyDays, account: 0))
+        XCTAssertNil(model.page)
+        XCTAssertEqual(loader.unanswered, 1, "the replacement reads")
+        model.reloadAfterChange()
+        await loader.answer(page(.thirtyDays, account: 1))
+        XCTAssertEqual(model.page, page(.thirtyDays, account: 1), "the replacement's page shows meanwhile")
+        await loader.answer(page(.thirtyDays, account: 2))
+        XCTAssertEqual(model.page, page(.thirtyDays, account: 2))
+        XCTAssertEqual(loader.periods.count, 4)
+        XCTAssertEqual(loader.unanswered, 0)
+        XCTAssertEqual(loader.mostAtOnce, 1)
     }
 
     // MARK: Closing (round 3)
@@ -293,6 +323,46 @@ final class HistoryPageViewModelTests: XCTestCase {
         await loader.answer(page(.thirtyDays))
         XCTAssertEqual(loader.unanswered, 0)
         XCTAssertFalse(model.isLoading)
+    }
+
+    /// Closed during a year's read and opened again before that read returns: the new `30 days`
+    /// load starts only once the year's read has ended, whose page never shows. One load at a
+    /// time throughout.
+    func testAQuickReopenWaitsForTheCancelledRead() async {
+        await opened()
+        model.select(.twelveMonths)
+        await settle()
+        model.close()
+        await open()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths], "nothing new while the year still reads")
+        XCTAssertEqual(model.target, .thirtyDays)
+        await loader.answer(page(.twelveMonths))
+        XCTAssertEqual(model.page?.period, .thirtyDays, "the year's page never shows")
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths, .thirtyDays], "then exactly one 30-day load")
+        await loader.answer(page(.thirtyDays, account: 1))
+        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
+        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(loader.unanswered, 0)
+        XCTAssertEqual(loader.mostAtOnce, 1)
+    }
+
+    /// The same with an account change in an open window: the new account's load waits for the
+    /// cancelled read, and the old account's page never comes back.
+    func testAnAccountChangeWaitsForTheCancelledRead() async {
+        await opened()
+        model.select(.twelveMonths)
+        await settle()
+        model.accountChanged(reload: true)
+        await settle()
+        XCTAssertNil(model.page)
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths])
+        await loader.answer(page(.twelveMonths, account: 0))
+        XCTAssertNil(model.page, "the old account's year never shows")
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths, .twelveMonths], "one load of the period asked for")
+        await loader.answer(page(.twelveMonths, account: 1))
+        XCTAssertEqual(model.page, page(.twelveMonths, account: 1))
+        XCTAssertEqual(loader.unanswered, 0)
+        XCTAssertEqual(loader.mostAtOnce, 1)
     }
 
     // MARK: A choice taken back is not a refresh (round 3)

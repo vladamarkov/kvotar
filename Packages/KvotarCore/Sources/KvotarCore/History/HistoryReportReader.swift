@@ -108,6 +108,12 @@ public struct HistoryReportReader: Sendable {
                                      work: nil, recordsFrom: nil, isCovered: false, isUnread: true,
                                      ownerKnown: false), failure?.owner)
         }
+        // A read nobody waits for is not priced: the facts are dropped by the caller.
+        if Task.isCancelled {
+            return (HistoryWorkFacts(tool: tool, start: start, end: end, daysInRange: spans.days.count,
+                                     work: nil, recordsFrom: nil, isCovered: false, isUnread: true,
+                                     ownerKnown: false), read.history)
+        }
         let report = await DailyLocalReportReader.fold(
             tool: tool, read: read.cells, population: DateInterval(start: start, end: max(start, end)),
             valueEngine: valueEngine)
@@ -146,16 +152,20 @@ public struct HistoryReportReader: Sendable {
             var limits: [Tool: HistoryLimitFacts] = [:], work: [Tool: HistoryWorkFacts] = [:]
             var owners: [Tool: [SQLiteStore.HistoryOwner?]] = [:]
             for tool in Tool.allCases {
+                // Between the expensive reads: a cancelled attempt stops at the next one.
+                if Task.isCancelled { return nil }
                 let read = await ownedLimitFacts(tool: tool, from: start, until: end, calendar: calendar)
                 limits[tool] = read.facts
                 owners[tool, default: []].append(read.owner)
             }
             await betweenPageReadsForTesting?()
             for tool in Tool.allCases {
+                if Task.isCancelled { return nil }
                 let read = await ownedWorkFacts(tool: tool, from: start, until: end, calendar: calendar)
                 work[tool] = read.facts
                 owners[tool, default: []].append(read.owner)
             }
+            if Task.isCancelled { return nil }
             let stamp = await valueEngine.tableStamp()
             await afterPageReadsForTesting?()
             var oneAccount = true

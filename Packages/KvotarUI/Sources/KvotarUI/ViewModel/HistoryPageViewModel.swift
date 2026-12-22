@@ -7,7 +7,8 @@ import KvotarCore
 ///
 /// - Every ordinary open starts on `30 days` (`prepareForOpen`); a focus keeps the period.
 /// - One load at a time. A reload asked while a load of the period asked for runs is answered by
-///   that load. Rows that changed while a load ran (`reloadAfterChange`) owe exactly one more load.
+///   that load. Rows that changed while a load read (`reloadAfterChange`) owe exactly one more
+///   load; a load still waiting to read will read them anyway.
 ///   A period asked for while another loads is read when that load lands, if it is still asked
 ///   for and not already on screen: a choice taken back reads nothing.
 /// - A load never blanks the page. The page and the period it shows are committed together when
@@ -16,7 +17,8 @@ import KvotarCore
 ///   (`isDimmed`), hidden from accessibility, with a small progress mark beside the switch; a
 ///   period that could not be read sets the switch back.
 /// - Closing the window drops the running load and anything owed; the page stays for the next
-///   open, which loads `30 days`.
+///   open, which loads `30 days`. A dropped load is cancelled and kept until it has ended: the
+///   next load waits for it, so two never read at once.
 /// - An account change empties the page at once, open window or not, and drops what was read
 ///   before it. Only an open window loads again; a closed one loads at its next open.
 @MainActor
@@ -42,11 +44,18 @@ public final class HistoryPageViewModel: ObservableObject {
     private let load: (HistoryPeriod) async -> HistoryPage?
     private var running: Task<Void, Never>?
     private var runningPeriod: HistoryPeriod?
+    /// The running load has begun to read: before that, a change to the rows is read anyway.
+    private var reading = false
+    /// The last load dropped by a close or an account change, until it has ended.
+    private var retiring: Task<Void, Never>?
     /// Raised at every account change and every close: a load begun under another value is
     /// dropped when it lands.
     private var generation = 0
-    /// The rows changed while a load ran: one more load of the period asked for is owed.
+    /// The rows changed while a load read: one more load of the period asked for is owed.
     private var refreshOwed = false
+    /// The rows changed before the running load began to read: that load reads them, so only a
+    /// load of another period than the one asked for leaves a refresh owed.
+    private var changedBeforeRead = false
 
     public init(load: @escaping (HistoryPeriod) async -> HistoryPage?) {
         self.load = load
@@ -75,7 +84,8 @@ public final class HistoryPageViewModel: ObservableObject {
     /// The rows changed: one more load, after the running one if any, keeping the period and the
     /// page until it lands.
     public func reloadAfterChange() {
-        if running != nil { refreshOwed = true } else { start() }
+        guard running != nil else { return start() }
+        if reading { refreshOwed = true } else { changedBeforeRead = true }
     }
 
     /// The reader picked a period. The switch moves now; the page follows when it lands. Back to
@@ -106,19 +116,30 @@ public final class HistoryPageViewModel: ObservableObject {
 
     private func stop() {
         generation += 1
-        running?.cancel()
+        if let running {
+            running.cancel()
+            retiring = running
+        }
         running = nil
+        reading = false
         runningPeriod = nil
         refreshOwed = false
+        changedBeforeRead = false
         isLoading = false
     }
 
     private func start() {
-        let period = target, generation = generation
+        let period = target, generation = generation, previous = retiring
         runningPeriod = period
         refreshOwed = false
+        changedBeforeRead = false
+        reading = false
         isLoading = true
         running = Task { [weak self, load] in
+            // A dropped load still reading ends first: never two reads at once.
+            await previous?.value
+            guard !Task.isCancelled, let model = self, generation == model.generation else { return }
+            model.reading = true
             let result = await load(period)
             self?.landed(result, period: period, generation: generation)
         }
@@ -129,6 +150,7 @@ public final class HistoryPageViewModel: ObservableObject {
         guard generation == self.generation else { return }
         running = nil
         runningPeriod = nil
+        reading = false
         isLoading = false
         if period == target {
             if let result {
@@ -138,7 +160,10 @@ public final class HistoryPageViewModel: ObservableObject {
                 target = shown
             }
         }
-        // Owed: the rows changed meanwhile, or another period is asked for and not on screen.
-        if refreshOwed || (target != period && target != shown) { start() }
+        // Owed: the rows changed while it read, or before it read and it was another period's,
+        // or another period is asked for and not on screen.
+        if refreshOwed || (changedBeforeRead && target != period) || (target != period && target != shown) {
+            start()
+        }
     }
 }
