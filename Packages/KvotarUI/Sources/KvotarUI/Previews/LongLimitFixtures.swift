@@ -29,10 +29,14 @@ struct LongLimitFixture {
     /// The tier the fixture's inputs must produce, or `nil` where the frame is deliberately about
     /// a limit with no assessment.
     var expectedTier: LongLimitAssessment.Tier?
+    /// Set on a frame before the first poll: the row is the loading row and the tab the loading
+    /// tab, whatever the snapshot says.
+    var loading = false
 
     static let now = Date(timeIntervalSince1970: 1_789_000_000)
 
     var menuBar: ToolMenuBarDisplay {
+        if loading { return DisplayFormatter.loadingMenuBar(tool) }
         if staleAsOf != nil {
             return DisplayFormatter.staleMenuBar(tool: tool, state: state, snapshot: snapshot,
                                                  now: Self.now)
@@ -46,14 +50,16 @@ struct LongLimitFixture {
     }
 
     var claude: ClaudeDisplayState {
-        DisplayFormatter.claude(state: state, snapshot: snapshot, forecast: forecast,
+        if loading { return ClaudeDisplayState(dot: .grey, phase: .loading) }
+        return DisplayFormatter.claude(state: state, snapshot: snapshot, forecast: forecast,
                                 staleAsOf: staleAsOf,
                                 pollAsOf: staleAsOf ?? Self.now.addingTimeInterval(-35),
                                 now: Self.now)
     }
 
     var codex: CodexDisplayState {
-        DisplayFormatter.codex(state: state, snapshot: snapshot, forecast: forecast,
+        if loading { return CodexDisplayState(dot: .grey, phase: .loading) }
+        return DisplayFormatter.codex(state: state, snapshot: snapshot, forecast: forecast,
                                staleAsOf: staleAsOf,
                                pollAsOf: staleAsOf ?? Self.now.addingTimeInterval(-35),
                                now: Self.now)
@@ -345,7 +351,8 @@ extension LongLimitFixture {
     /// The fixture the `KVOTAR_MENU_BAR_FIXTURE` override names, or nil — every frame, in the
     /// set or outside it.
     static func named(_ name: String) -> LongLimitFixture? {
-        (all + outsideTheRankSet + teamCredits + pairFrames).first { $0.name == name }
+        (all + outsideTheRankSet + teamCredits + pairFrames + placeholderFrames)
+            .first { $0.name == name }
     }
 
     /// What the `KVOTAR_MENU_BAR_FIXTURE` override forces, per tool: both rows for a pair, one
@@ -480,6 +487,64 @@ extension LongLimitFixture {
         codexWeeklyOnlyRed, claudeStaleReading,
     ]
 
+    // MARK: Placeholder frames — one mark, one meaning
+
+    /// Claude's overnight shape: the provider says no five-hour window is open, a calm weekly
+    /// beside it. `CL —`, the solid dot in ink.
+    static let claudeNoWindow = LongLimitFixture(
+        name: "claude-no-window", tool: .claude, state: .nullWindow,
+        snapshot: QuotaSnapshot(tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil,
+                                primaryWindowSeconds: 18_000, secondaryUsedPct: 20,
+                                secondaryResetsAt: now.addingTimeInterval(days(4)),
+                                rateLimitReached: false, extraUsage: .disabled, source: .oauth,
+                                email: "owner@example.com", planType: "max"),
+        forecast: nil, expectedTier: .onPace)
+
+    /// Codex with no window open and a calm weekly: `CX —`.
+    static let codexNoWindow = LongLimitFixture(
+        name: "codex-no-window", tool: .codex, state: .nullWindow,
+        snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                                primaryWindowSeconds: 18_000, secondaryUsedPct: 20,
+                                secondaryResetsAt: now.addingTimeInterval(days(4)),
+                                secondaryWindowSeconds: 604_800, rateLimitReached: false,
+                                source: .appServerRPC, planType: "plus"),
+        forecast: nil, expectedTier: .onPace)
+
+    /// A cached Codex reading whose five-hour window ended an hour ago, nothing else usable
+    /// beside it: no reading, `CX ––`, the hollow grey ring.
+    static let codexNoReading = LongLimitFixture(
+        name: "codex-no-reading", tool: .codex, state: .idleFallback,
+        snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: 40,
+                                primaryResetsAt: now.addingTimeInterval(-3600),
+                                primaryWindowSeconds: 18_000, secondaryUsedPct: nil,
+                                secondaryResetsAt: nil, rateLimitReached: false,
+                                source: .appServerRPC, planType: "plus"),
+        forecast: nil, staleAsOf: now.addingTimeInterval(-3 * 3600), expectedTier: nil)
+
+    /// Claude before its first poll: `CL …` and the loading tab.
+    static let claudeLoading = LongLimitFixture(
+        name: "claude-loading", tool: .claude, state: .idleFallback,
+        snapshot: QuotaSnapshot(tool: .claude, primaryUsedPct: nil, primaryResetsAt: nil,
+                                secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                rateLimitReached: nil, source: .oauth),
+        forecast: nil, expectedTier: nil, loading: true)
+
+    /// A Codex spend control with no window, no monthly pool and no reset: a hard block with
+    /// no number. `CX —` with the red dot; the gauges draw the no-window frame and mark in red.
+    static let codexSpendControlNoWindow = LongLimitFixture(
+        name: "codex-spend-control-no-window", tool: .codex, state: .spendControl,
+        snapshot: QuotaSnapshot(tool: .codex, primaryUsedPct: nil, primaryResetsAt: nil,
+                                secondaryUsedPct: nil, secondaryResetsAt: nil,
+                                rateLimitReached: false, spendControlReached: true,
+                                source: .appServerRPC, planType: "plus"),
+        forecast: nil, expectedTier: nil)
+
+    /// The placeholder frames only the pairs use. The live ones state the rank their numbers
+    /// produce (`WeeklySlotTests`); the stale and loading ones have no live rank to state.
+    static let placeholderFrames: [LongLimitFixture] = [
+        claudeNoWindow, codexNoWindow, codexNoReading, claudeLoading, codexSpendControlNoWindow,
+    ]
+
     /// The visual check's cases: each names both rows, and the popover follows them.
     static let pairs: [LongLimitFixturePair] = [
         LongLimitFixturePair(name: "pair-claude-amber-over-codex-five-hour",
@@ -502,5 +567,13 @@ extension LongLimitFixture {
                              claude: claudeCalm, codex: codexWeeklyOnlyRed),
         LongLimitFixturePair(name: "pair-claude-stale-reading",
                              claude: claudeStaleReading, codex: codexCalmFiveHour),
+        LongLimitFixturePair(name: "pair-no-window-and-no-reading",
+                             claude: claudeNoWindow, codex: codexNoReading),
+        LongLimitFixturePair(name: "pair-loading-and-healthy",
+                             claude: claudeLoading, codex: codexCalmFiveHour),
+        LongLimitFixturePair(name: "pair-both-no-window",
+                             claude: claudeNoWindow, codex: codexNoWindow),
+        LongLimitFixturePair(name: "pair-codex-red-placeholder",
+                             claude: claudeCalm, codex: codexSpendControlNoWindow),
     ]
 }
