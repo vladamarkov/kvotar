@@ -33,7 +33,7 @@ final class HistoryPageSpeedTests: PlanCheckTestCase {
         guard enabled else { return }
         try await seed()
         try await counts()
-        try await measure(limit: 0.7)
+        try await measure()
     }
 
     // MARK: Seeding
@@ -196,8 +196,9 @@ final class HistoryPageSpeedTests: PlanCheckTestCase {
     private static func f(_ d: Duration) -> String { String(format: "%.3f", seconds(d)) }
 
     /// Per period: one warm-up, five timed runs of one `limitFacts` and one `workFacts` call (each
-    /// over both tools); the median gates. Then one split run per tool.
-    private func measure(limit: Double) async throws {
+    /// over both tools); the median gates: 0.7 s for 7 and 30 days, 1.2 s for 12 months, the
+    /// engineering thresholds the coordinator set. Then one split run per tool.
+    private func measure() async throws {
         let reader = HistoryReportReader(store: store, valueEngine: try await engine())
         let now = base + Double(days) * day + 20 * hour
         for period in Period.allCases {
@@ -228,7 +229,7 @@ final class HistoryPageSpeedTests: PlanCheckTestCase {
             let line = "\(period.rawValue): median \(String(format: "%.3f", runs[2])) s, runs "
                 + runs.map { String(format: "%.3f", $0) }.joined(separator: " ")
             say(line)
-            XCTAssertLessThanOrEqual(runs[2], limit, line)
+            XCTAssertLessThanOrEqual(runs[2], period == .twelveMonths ? 1.2 : 0.7, line)
 
             for tool in Tool.allCases {
                 let clock = Int(now.timeIntervalSince1970), fromInt = Int(from.timeIntervalSince1970)
