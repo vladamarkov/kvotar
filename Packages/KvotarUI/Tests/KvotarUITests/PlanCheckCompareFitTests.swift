@@ -126,6 +126,35 @@ final class PlanCheckCompareFitTests: XCTestCase {
         XCTAssertFalse(same(full[2], red) || same(full[3], red), "\(full)")
     }
 
+    /// Review 2, finding 1: one point of use past the allowance shows red, at 1x and 2x (the
+    /// review's 14% week at 13% on a 200% scale, 200 pt wide), and the allowance's marker still
+    /// shows above and below the bar.
+    func testAOnePointOverflowIsRed() throws {
+        func image(_ view: some View, scale: CGFloat) throws -> NSBitmapImageRep {
+            let renderer = ImageRenderer(content: view.frame(width: 200, height: 14))
+            renderer.scale = scale
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        }
+        func near(_ a: NSColor?, _ b: NSColor?) -> Bool {
+            guard let a = a?.usingColorSpace(.sRGB), let b = b?.usingColorSpace(.sRGB) else { return false }
+            return abs(a.redComponent - b.redComponent) < 0.02 && abs(a.greenComponent - b.greenComponent) < 0.02
+                && abs(a.blueComponent - b.blueComponent) < 0.02 && a.alphaComponent > 0.98
+        }
+        let red = try image(Rectangle().fill(Theme.red), scale: 1).colorAt(x: 100, y: 7)
+        let marker = try image(Rectangle().fill(Theme.textSecondary), scale: 1).colorAt(x: 100, y: 7)
+        for scale: CGFloat in [1, 2] {
+            let rep = try image(PlanCheckCompareRail(fill: 14.0 / 200, track: 13.0 / 200), scale: scale)
+            let s = Int(scale)
+            // x 13 to 14 pt is the overflow; the bar spans y 3 to 11 pt.
+            for x in (13 * s)..<(14 * s) {
+                XCTAssertTrue(near(rep.colorAt(x: x, y: 7 * s), red), "\(scale)x: \(String(describing: rep.colorAt(x: x, y: 7 * s)))")
+                XCTAssertTrue(near(rep.colorAt(x: x, y: 1 * s), marker), "\(scale)x: the marker above the bar")
+                XCTAssertTrue(near(rep.colorAt(x: x, y: 13 * s), marker), "\(scale)x: the marker below the bar")
+            }
+            XCTAssertFalse(near(rep.colorAt(x: 12 * s, y: 7 * s), red), "\(scale)x: within the allowance")
+        }
+    }
+
     func testTheHeaderKeepsItsHeightForEveryTarget() throws {
         let state = try XCTUnwrap(PlanCheckPreviews.state("compare-max-ultra", table: PlanCheckTestTable.load()))
         let vm = state.viewModel

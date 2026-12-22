@@ -232,8 +232,10 @@ extension PlanCheckDisplay {
         let reference = result.compare(target: .custom(percent: 100), range: .twelve, table: plans.table)
         let rail = max(maximum, reference.weeks.compactMap(\.use).max() ?? 0)
         let labels = periodLabels(comparison.weeks)
+        // One name per limit for the whole sheet: rows, title, lead and Details say the same.
+        let names = limitLabels(comparison)
         let limits = compareLimits(comparison, plans: plans, targetName: targetName, target: target,
-                                   labels: labels, rail: rail)
+                                   labels: labels, names: names, rail: rail)
         let onName: String
         switch effective {
         case .plan: onName = targetName
@@ -241,7 +243,7 @@ extension PlanCheckDisplay {
         case .custom(let p): onName = "\(percentText(p))% of your allowance"
         }
         let verdict = compareSummary(comparison, plans: plans, targetName: targetName, target: target,
-                                     onName: onName, labels: labels)
+                                     onName: onName, labels: labels, names: names)
         let rowsTitle: String
         switch effective {
         case .plan: rowsTitle = "Usage on \(targetName)"
@@ -374,7 +376,7 @@ extension PlanCheckDisplay {
     /// Every limit on record, its range's weeks newest first, each on its own dates.
     static func compareLimits(_ c: PlanComparison.Result, plans: PlanCheckPlans, targetName: String,
                               target: PlanComparison.Target?, labels: [PlanCheckLimit: [LimitWeeks.Week: String]],
-                              rail: Double) -> [PlanCheckCompareSheet.Limit] {
+                              names: [PlanCheckLimit: LimitLabel], rail: Double) -> [PlanCheckCompareSheet.Limit] {
         var order: [PlanCheckLimit] = []
         for w in c.weeks where !order.contains(w.limit) { order.append(w.limit) }
         // The account's weekly limit first, then its 5-hour limit, then each model; a model whose
@@ -385,7 +387,8 @@ extension PlanCheckDisplay {
         }
         order = order.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
         return order.map { limit in
-            let name = limitTitle(limit)
+            let label = names[limit] ?? LimitLabel(bare: limitName(limit), full: limitName(limit))
+            let name = label.heading
             let weeks = c.weeks.filter { $0.limit == limit }
             let projected = weeks.contains(where: \.projected)
             var note: String?
@@ -402,7 +405,7 @@ extension PlanCheckDisplay {
                 } else if let model = limit.model {
                     note = "No published figure says how much \(model) use \(targetName) includes, so these weeks aren’t projected. A custom allowance applies to it."
                 } else {
-                    note = "Kvotar has no published ratio for \(targetName)’s \(limitName(limit)) limit, so these weeks aren’t projected."
+                    note = "Kvotar has no published ratio for \(targetName)’s \(label.full) limit, so these weeks aren’t projected."
                 }
             }
             let rows = weeks.map { w -> PlanCheckCompareSheet.Row in
@@ -449,8 +452,10 @@ extension PlanCheckDisplay {
     /// first line. The price difference is the selection's own line, never said again here.
     static func compareSummary(_ c: PlanComparison.Result, plans: PlanCheckPlans, targetName: String,
                                target: PlanComparison.Target?, onName: String,
-                               labels: [PlanCheckLimit: [LimitWeeks.Week: String]]) -> Verdict {
+                               labels: [PlanCheckLimit: [LimitWeeks.Week: String]],
+                               names: [PlanCheckLimit: LimitLabel]) -> Verdict {
         let n = c.range.rawValue
+        func named(_ l: PlanCheckLimit) -> String { names[l]?.full ?? limitName(l) }
         func label(_ w: PlanComparison.Week) -> String {
             labels[w.limit]?[w.period] ?? "Week to \(Fmt.monthDay(Date(timeIntervalSince1970: TimeInterval(w.period.end - 1))))"
         }
@@ -464,7 +469,11 @@ extension PlanCheckDisplay {
             if case .custom(let p) = target, p != 100 { return "at \(onName)" }
             return "on \(onName)"
         }()
-        var lines: [String] = []
+        // Each line with the fact it says: an outcome line by its place, an unknown by the
+        // unknown itself (its limit included), so two limits' facts never merge by their words.
+        var facts: [(id: String, text: String)] = []
+        var lines: [String] { facts.map(\.text) }
+        func say(_ text: String, _ id: String? = nil) { facts.append((id ?? "outcome-\(facts.count)", text)) }
         var title: String
         var lead: String?
         // The facts the lead already says, kept out of Details: every cap or every reset where the
@@ -474,27 +483,27 @@ extension PlanCheckDisplay {
         case .tooSmall(let limit, let weeks, let worst):
             // The current plan selected: say which of its limits was too small.
             title = target == nil
-                ? "Your \(limitName(limit)) limit is too small on \(planName(plans) ?? "your current plan")."
+                ? "Your \(named(limit)) limit is too small on \(planName(plans) ?? "your current plan")."
                 : "\(targetName) looks too small."
             let periods = Array(Set(c.weeks.filter { $0.limit == limit && $0.share != nil }.map(\.period)))
             let counted = periods.count
             // Rows labelled as windows are counted as windows, as the gap line counts them.
             let noun = unit(c, periods) == "windows" ? (counted == 1 ? "window" : "windows") : (counted == 1 ? "week" : "weeks")
-            lines.append("Your \(limitName(limit)) use would have been over it in \(weeks) of \(counted) \(noun). The busiest was \(when(worst)), at \(share(worst)).")
+            say("Your \(named(limit)) use would have been over it in \(weeks) of \(counted) \(noun). The busiest was \(when(worst)), at \(share(worst)).")
         case .full(let limit, let worst):
             title = "Your busiest week would use the full allowance."
-            lines.append("Your \(limitName(limit)) use in \(when(worst)) would fill it exactly, with no room to spare.")
+            say("Your \(named(limit)) use in \(when(worst)) would fill it exactly, with no room to spare.")
         case .fits(let busiest):
             title = c.fitsEveryLimit ? "\(targetName) would fit every limit in these weeks." : "Your weekly use would fit."
             if let busiest {
-                lines.append("Your busiest week, \(when(busiest)), would use about \(share(busiest)) of the \(limitName(busiest.limit)) allowance.")
-                lines += otherLimits(c, besides: busiest.limit)
+                say("Your busiest week, \(when(busiest)), would use about \(share(busiest)) of the \(named(busiest.limit)) allowance.")
+                for line in otherLimits(c, besides: busiest.limit, names: names) { say(line) }
             }
         case .demandUnknown(let minimum):
             title = "Kvotar can’t tell whether this would be enough."
             if let minimum, let s = minimum.share {
                 // The figure first: the recorded minimum on the selected allowance.
-                let name = causeName(minimum.limit, in: c)
+                let name = names[minimum.limit]?.bare ?? limitName(minimum.limit)
                 let use = s.estimated ? "Estimated \(name) use"
                     : "\(name.prefix(1).uppercased() + name.dropFirst()) use"
                 // Demand is unknown, so the figure is a minimum: `at least 73%`; a bound already
@@ -507,17 +516,17 @@ extension PlanCheckDisplay {
                 let at = week.hasPrefix("Week to ") ? "week to " + week.dropFirst("Week to ".count) : week
                 title = "\(use) \(on), \(at): \(figure)."
             }
-            (lead, said) = demandCause(c, minimum: minimum)
+            (lead, said) = demandCause(c, minimum: minimum, names: names)
         case .oversized(let busiest):
             title = "\(targetName) looks larger than you need."
-            lines.append("Even your busiest week, \(when(busiest)), would use about \(share(busiest)) of it. Your current plan already covered every week shown.")
-            lines += otherLimits(c, besides: busiest.limit)
+            say("Even your busiest week, \(when(busiest)), would use about \(share(busiest)) of it. Your current plan already covered every week shown.")
+            for line in otherLimits(c, besides: busiest.limit, names: names) { say(line) }
         case .noUsablePeriods:
             title = "No week in the last \(n) has a reading to compare."
-            lines.append("Kvotar compares plans from completed weeks with readings, and none of these has one yet.")
+            say("Kvotar compares plans from completed weeks with readings, and none of these has one yet.")
         }
         if case .plan(let id) = target, let line = ratioLine(plans, to: id, name: targetName) {
-            lines.append(line)
+            say(line)
         }
         let outcomeHasNoFigures: Bool = { if case .noUsablePeriods = c.outcome { return true } else { return false } }()
         // Only what could reverse the outcome (ruling 18): "too small" rests on a recorded
@@ -530,32 +539,37 @@ extension PlanCheckDisplay {
         // A partial fit: what keeps the whole plan from fitting stays under the title, direct
         // contrary evidence first (use past or near the allowance, a reset that kept a limit
         // open, disruption reported), then a limit not compared, then missing or uncertain weeks.
-        var constraint: (rank: Int, line: String)?
-        func consider(_ rank: Int?, _ line: String) {
+        var constraint: (rank: Int, line: String, id: String)?
+        func consider(_ rank: Int?, _ line: String, _ id: String) {
             guard let rank, rank < (constraint?.rank ?? .max) else { return }
-            constraint = (rank, line)
+            constraint = (rank, line, id)
         }
+        var leadID: String?
         for unknown in c.unknowns {
             if tooSmall, !reversesTooSmall(unknown) { continue }
             if said(unknown) { continue }
             if case .gaps = unknown, let gapLine {
                 if !saidGaps, !outcomeHasNoFigures {
-                    lines.append(gapLine)
-                    consider(fitRank(unknown), gapLine)
+                    say(gapLine, "gaps")
+                    consider(fitRank(unknown), gapLine, "gaps")
                 }
                 saidGaps = true
                 continue
             }
-            if let line = unknownLine(unknown, c: c, targetName: targetName, outcomeHasNoFigures: outcomeHasNoFigures) {
-                lines.append(line)
-                consider(fitRank(unknown), line)
+            if let line = unknownLine(unknown, c: c, targetName: targetName, outcomeHasNoFigures: outcomeHasNoFigures,
+                                      names: names) {
+                say(line, "\(unknown)")
+                consider(fitRank(unknown), line, "\(unknown)")
             }
         }
-        if case .fits = c.outcome, !c.fitsEveryLimit, let constraint { lead = constraint.line }
-        if lead == nil { lead = lines.first }
+        if case .fits = c.outcome, !c.fitsEveryLimit, let constraint { lead = constraint.line; leadID = constraint.id }
+        if lead == nil, let first = facts.first { lead = first.text; leadID = first.id }
+        // Each fact once, by what it is; the lead's own fact stays out of Details.
         var details: [String] = []
-        for line in lines where line != lead && !details.contains(line) { details.append(line) }
-        return Verdict(title: title, lead: lead, details: details, summary: lines.contains(where: { $0 == lead }) ? lines : [lead].compactMap { $0 } + lines)
+        var seen: Set<String> = leadID.map { [$0] } ?? []
+        for fact in facts where seen.insert(fact.id).inserted { details.append(fact.text) }
+        return Verdict(title: title, lead: lead, details: details,
+                       summary: leadID.map { id in facts.contains { $0.id == id } } == true ? lines : [lead].compactMap { $0 } + lines)
     }
 
     /// What keeps a fit from being a whole-plan fit, by how directly it contradicts it: 0 direct
@@ -575,24 +589,82 @@ extension PlanCheckDisplay {
         }
     }
 
-    /// A limit as the cause line and the figure-first title name it: a model alone (`Fable`),
-    /// with its window where the model has more than one limit on record (`m 5-hour`,
-    /// `m weekly`); an account limit by its window (`weekly`).
-    static func causeName(_ l: PlanCheckLimit, in c: PlanComparison.Result) -> String {
-        guard let model = l.model else { return limitName(l) }
-        let meters = Set(c.weeks.map(\.limit).filter { $0.model == model })
-        guard meters.count > 1 else { return model }
-        if l.isWeekly { return "\(model) weekly" }
-        if l.isFiveHour { return "\(model) 5-hour" }
-        return "\(model) " + (DisplayFormatter.windowGrain(seconds: l.seconds)?.lowercased() ?? "limit")
+    /// A limit's one name on a Compare sheet, in two renderings worked out together so they
+    /// never disagree: `bare` where the sentence says the window itself (the figure-first title,
+    /// the cause line: `Fable hit its limit`) and `full` where it doesn't (the row heading and the
+    /// sentences that say `limit` or `allowance` after it: `Your Fable weekly limit`).
+    struct LimitLabel: Equatable {
+        let bare: String
+        let full: String
+        /// The row group's heading: `Fable weekly`, `Weekly`.
+        var heading: String { full.prefix(1).uppercased() + full.dropFirst() }
+    }
+
+    /// Every limit on the sheet named once, the shortest form unique on it: an account limit by
+    /// its window (`weekly`); a model alone where it has one limit (`Fable`, with `Fable weekly`
+    /// as its full form), by model and window where it has several (`m 5-hour`, `m weekly`);
+    /// and where model and window still collide (a second occurrence of one model's limit), each
+    /// with its ordinal in occurrence order (`m 5-hour (1st)`, `m 5-hour (2nd)`). The tab's own
+    /// limits list has no wording for such a pair, so the ordinal is plain.
+    static func limitLabels(_ c: PlanComparison.Result) -> [PlanCheckLimit: LimitLabel] {
+        var all: [PlanCheckLimit] = []
+        func add(_ l: PlanCheckLimit?) { if let l, !all.contains(l) { all.append(l) } }
+        for w in c.weeks { add(w.limit) }
+        add(c.deciding)
+        for u in c.unknowns {
+            switch u {
+            case .gaps(let l, _), .notWatched(let l, _), .openWeek(let l), .openWeekRescued(let l),
+                 .openWeekExceeded(let l), .openWeekNearlyFull(let l, _, _):
+                add(l)
+            default: break
+            }
+        }
+        func window(_ l: PlanCheckLimit) -> String {
+            if l.isWeekly { return "weekly" }
+            if l.isMonthly { return "monthly" }
+            return DisplayFormatter.windowGrain(seconds: l.seconds)?.lowercased() ?? "limit"
+        }
+        var labels: [PlanCheckLimit: LimitLabel] = [:]
+        for l in all {
+            guard let model = l.model else {
+                labels[l] = .init(bare: limitName(l), full: limitName(l))
+                continue
+            }
+            let full = "\(model) \(window(l))"
+            let several = all.filter { $0.model == model }.count > 1
+            labels[l] = .init(bare: several ? full : model, full: full)
+        }
+        // Still colliding: each in occurrence order, then by slot, with its ordinal.
+        for full in Set(labels.values.map(\.full)) {
+            let same = all.filter { labels[$0]?.full == full }
+            guard same.count > 1 else { continue }
+            let ordered = same.sorted { ($0.occurrence ?? 1, $0.slot ?? "") < ($1.occurrence ?? 1, $1.slot ?? "") }
+            for (i, l) in ordered.enumerated() {
+                let suffix = " (\(ordinal(i + 1)))"
+                // A collision means one model with several limits: both forms carry the window.
+                let full = labels[l]!.full + suffix
+                labels[l] = .init(bare: full, full: full)
+            }
+        }
+        return labels
+    }
+
+    /// `1st`, `2nd`, `3rd`, `4th`.
+    static func ordinal(_ n: Int) -> String {
+        let tens = n % 100
+        let suffix = (11...13).contains(tens) ? "th" : [1: "st", 2: "nd", 3: "rd"][n % 10] ?? "th"
+        return "\(n)\(suffix)"
     }
 
     /// Why demand is unknown, said on the limits it happened to, each with its own count: `Fable
     /// hit its limit in 2 weeks, so actual demand is unknown.` A full limit first, then a reset
     /// that kept a limit open (a saved reset and a window cut short counted apart), then the open
     /// week; else the recorded figure is only a minimum. With it, the facts it says.
-    static func demandCause(_ c: PlanComparison.Result, minimum: PlanComparison.Week?)
+    static func demandCause(_ c: PlanComparison.Result, minimum: PlanComparison.Week?,
+                            names: [PlanCheckLimit: LimitLabel])
         -> (String?, (PlanComparison.Unknown) -> Bool) {
+        func bare(_ l: PlanCheckLimit) -> String { names[l]?.bare ?? limitName(l) }
+        func full(_ l: PlanCheckLimit) -> String { names[l]?.full ?? limitName(l) }
         func weeks(_ k: Int) -> String { k == 1 ? "1 week" : "\(k) weeks" }
         func order(_ limits: [PlanCheckLimit]) -> [PlanCheckLimit] {
             var seen: [PlanCheckLimit] = []
@@ -611,8 +683,8 @@ extension PlanCheckDisplay {
         if !capped.isEmpty {
             let parts = order(capped.map(\.limit)).map { l -> String in
                 let k = count(capped, l)
-                if l.model != nil { return "\(causeName(l, in: c)) hit its limit in \(weeks(k))" }
-                return "your \(limitName(l)) limit was full in \(weeks(k))"
+                if l.model != nil { return "\(bare(l)) hit its limit in \(weeks(k))" }
+                return "your \(full(l)) limit was full in \(weeks(k))"
             }
             return (sentence(parts, ", so actual demand is unknown."),
                     { if case .capped = $0 { return true } else { return false } })
@@ -620,7 +692,7 @@ extension PlanCheckDisplay {
         let rescued = c.weeks.filter { $0.rescued && !$0.capped }
         if !rescued.isEmpty {
             let parts = order(rescued.map(\.limit)).map { l -> String in
-                let name = l.model != nil ? "\(causeName(l, in: c)) limit" : "\(limitName(l)) limit"
+                let name = l.model != nil ? "\(bare(l)) limit" : "\(full(l)) limit"
                 // A Codex window that ended early under pressure proves no saved reset (ruling
                 // 23c): the two kinds are counted apart.
                 let early = count(rescued.filter(\.period.endedEarly), l)
@@ -637,10 +709,10 @@ extension PlanCheckDisplay {
         }
         for u in c.unknowns {
             if case .openWeek(let l) = u {
-                return ("Your \(limitName(l)) limit already reached 100% this week, so actual demand is unknown.", { $0 == u })
+                return ("Your \(full(l)) limit already reached 100% this week, so actual demand is unknown.", { $0 == u })
             }
             if case .openWeekRescued(let l) = u {
-                return ("This week a saved reset already refilled your \(limitName(l)) limit, so actual demand is unknown.", { $0 == u })
+                return ("This week a saved reset already refilled your \(full(l)) limit, so actual demand is unknown.", { $0 == u })
             }
         }
         guard minimum != nil else { return (nil, { _ in false }) }
@@ -677,13 +749,14 @@ extension PlanCheckDisplay {
 
     /// The busiest week of each other projected limit: `On the 5-hour limit, your busiest week
     /// would use about 60%.`
-    static func otherLimits(_ c: PlanComparison.Result, besides limit: PlanCheckLimit) -> [String] {
+    static func otherLimits(_ c: PlanComparison.Result, besides limit: PlanCheckLimit,
+                            names: [PlanCheckLimit: LimitLabel]) -> [String] {
         var seen: [PlanCheckLimit] = []
         for w in c.weeks where w.limit != limit && w.share != nil && !seen.contains(w.limit) { seen.append(w.limit) }
         return seen.compactMap { other in
             guard let top = c.weeks.filter({ $0.limit == other && $0.share?.assumed == false })
                 .max(by: { ($0.share?.value ?? 0) < ($1.share?.value ?? 0) }), let s = top.share else { return nil }
-            return "On the \(limitName(other)) limit, your busiest week would use \(s.atLeast ? "at least" : "about") \(shareText(s).replacingOccurrences(of: "≥", with: "")) of it."
+            return "On the \(names[other]?.full ?? limitName(other)) limit, your busiest week would use \(s.atLeast ? "at least" : "about") \(shareText(s).replacingOccurrences(of: "≥", with: "")) of it."
         }
     }
 
@@ -727,7 +800,9 @@ extension PlanCheckDisplay {
     /// One unknown that could change the outcome, in plain words; nil where the summary or the
     /// rows already say it.
     static func unknownLine(_ u: PlanComparison.Unknown, c: PlanComparison.Result, targetName: String,
-                            outcomeHasNoFigures: Bool) -> String? {
+                            outcomeHasNoFigures: Bool, names: [PlanCheckLimit: LimitLabel]? = nil) -> String? {
+        let names = names ?? limitLabels(c)
+        func limitName(_ l: PlanCheckLimit) -> String { names[l]?.full ?? PlanCheckDisplay.limitName(l) }
         func weeks(_ k: Int) -> String { k == 1 ? "1 week" : "\(k) weeks" }
         switch u {
         case .noRatio(let limit, let why):

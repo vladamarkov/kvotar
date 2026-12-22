@@ -354,6 +354,13 @@ struct PlanCheckCompareRail: View {
             ZStack(alignment: .leading) {
                 if let fill, let track {
                     Capsule().fill(Theme.segmentTrack).frame(height: 8)
+                    // The allowance's end, drawn as the old 100% line was: readable without
+                    // relying on the grey track's contrast. It sits under the bar's own layers,
+                    // so it shows above and below the bar and never covers use past the
+                    // allowance, however short.
+                    Rectangle().fill(Theme.textSecondary)
+                        .frame(width: 1, height: 14)
+                        .offset(x: Swift.min(w - 1, w * track))
                     Capsule().fill(Theme.meterTrack).frame(width: w * min(1, track), height: 8)
                     let within = min(fill, track)
                     if within > 0 {
@@ -364,11 +371,6 @@ struct PlanCheckCompareRail: View {
                             .frame(width: w * (min(1, fill) - track), height: 8)
                             .offset(x: w * track)
                     }
-                    // The allowance's end, drawn as the old 100% line was: readable without
-                    // relying on the grey track's contrast against the rail.
-                    Rectangle().fill(Theme.textSecondary)
-                        .frame(width: 1, height: 14)
-                        .offset(x: Swift.min(w - 1, w * track))
                 }
             }
             .frame(maxHeight: .infinity)

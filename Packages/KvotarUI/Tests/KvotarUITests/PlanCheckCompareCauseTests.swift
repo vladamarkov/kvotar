@@ -101,6 +101,87 @@ final class PlanCheckCompareCauseTests: XCTestCase {
         XCTAssertEqual(pro100.largerEnd, "Larger: Pro 200 · $200/mo")
     }
 
+    /// Review 2, finding 2: two entries of one model on one window (occurrences nil and 2), the
+    /// first full in one week and the second in two. Each has one name on the sheet, with its
+    /// ordinal, the same in the title, the lead and the rows.
+    func testTwoOccurrencesOfOneModelLimitAreNumbered() throws {
+        let f = try twins(capped: true)
+        let s = sheet(f, .custom(percent: 150))
+        XCTAssertEqual(s.summaryTitle, "M 5-hour (1st) use at 150% of your allowance, week to Feb 5: at least 66%.")
+        XCTAssertEqual(s.lead, "M 5-hour (1st) hit its limit in 1 week and M 5-hour (2nd) hit its limit in 2 weeks, so actual demand is unknown.")
+        XCTAssertEqual(s.limits.map(\.name), ["M 5-hour (1st)", "Weekly", "5-hour", "M 5-hour (2nd)"])
+        func full(_ name: String) -> Int {
+            s.limits.first { $0.name == name }?.rows.filter { $0.notes.contains("Full on your plan") }.count ?? -1
+        }
+        XCTAssertEqual(full("M 5-hour (1st)"), 1, "the row named (1st) is the one full once")
+        XCTAssertEqual(full("M 5-hour (2nd)"), 2)
+        XCTAssertEqual(sheet(f, nil).summaryTitle, "M 5-hour (1st) use on Plus, week to Feb 5: at least 100%.")
+    }
+
+    /// Review 2, finding 2: the weekly limit and both entries full in the open week. The weekly
+    /// leads; each entry's fact is said once in Details, by its own name.
+    func testThreeLimitsFullThisWeekAreEachSaidOnce() throws {
+        let f = try twins(capped: false)
+        for target in [PlanComparison.Target.custom(percent: 150), nil] {
+            let s = sheet(f, target)
+            XCTAssertEqual(s.lead, "Your weekly limit already reached 100% this week, so actual demand is unknown.")
+            XCTAssertEqual(s.details.filter { $0.hasSuffix("already reached 100% this week.") },
+                           ["Your M 5-hour (1st) limit already reached 100% this week.",
+                            "Your M 5-hour (2nd) limit already reached 100% this week."], "\(s.details)")
+        }
+    }
+
+    /// One name per limit on every fixture's sheet: unique, and the row heading is that name.
+    func testEveryLimitHasOneUniqueNameOnItsSheet() throws {
+        let table = try PlanCheckTestTable.load()
+        let fixtures = F.names.compactMap { F.fixture($0, table: table) } + [try twins(capped: true), try twins(capped: false), try meters()]
+        for f in fixtures {
+            let c = f.result.compare(target: .custom(percent: 100), range: .eight, table: table)
+            let names = PlanCheckDisplay.limitLabels(c)
+            XCTAssertEqual(Set(names.values.map(\.full)).count, names.count, "\(f.name): \(names)")
+            XCTAssertEqual(Set(names.values.map(\.bare)).count, names.count, "\(f.name): \(names)")
+            for limit in sheet(f, nil).limits {
+                XCTAssertEqual(limit.name, names[limit.limit]?.heading, f.name)
+            }
+        }
+    }
+
+    /// Codex with two model entries both named `M` on a 5-hour window (occurrences nil and 2,
+    /// as ReadingRunsTests stores them), quiet account limits. `capped`: the first full in one
+    /// completed week, the second in two; else quiet completed weeks and the weekly limit and both
+    /// entries full in the open week.
+    private func twins(capped: Bool) throws -> F.Fixture {
+        let (d, h) = (F.day, F.hour)
+        let table = try PlanCheckTestTable.load()
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let end = 45 * d
+        var t = 0.0
+        while t < end {
+            let due = (t / (7 * d)).rounded(.down) * 7 * d + 7 * d
+            let open = due > end
+            let first = capped ? (16 * d..<16 * d + 4 * h).contains(t) : open && t >= end - d
+            let second = capped ? (9 * d..<9 * d + 4 * h).contains(t) || (30 * d..<30 * d + 4 * h).contains(t)
+                : open && t >= end - d
+            let weekly: Double = !capped && open && t >= end - d ? 100 : 20
+            let base = r.codex(five: F.L(4, t + 5 * h), weekly: F.L(weekly, due), at: t)
+            let entry = { (full: Bool) in
+                AdditionalRateLimit(id: nil, name: "M", usedPercent: full ? 100 : 5, resetsAt: F.base + t + 5 * h,
+                                    primaryWindowSeconds: 18_000)
+            }
+            let reached: Bool = first || second || weekly >= 100
+            let snapshot = QuotaSnapshot(tool: .codex, primaryUsedPct: base.primaryUsedPct,
+                                         primaryResetsAt: base.primaryResetsAt, primaryWindowSeconds: 18_000,
+                                         secondaryUsedPct: base.secondaryUsedPct,
+                                         secondaryResetsAt: base.secondaryResetsAt, secondaryWindowSeconds: 604_800,
+                                         rateLimitReached: reached, additionalRateLimits: [entry(first), entry(second)],
+                                         accountKey: base.accountKey, provenance: base.provenance)
+            r.write(snapshot, at: t)
+            t += 4 * h
+        }
+        let result = r.evaluate(asOf: end, table: table)
+        return .init(name: "twins", result: result, context: .init(email: nil, table: table, now: F.base + end))
+    }
+
     /// Codex Pro 100 read every four hours for three weeks.
     private func codex() throws -> F.Fixture {
         let d = F.day
