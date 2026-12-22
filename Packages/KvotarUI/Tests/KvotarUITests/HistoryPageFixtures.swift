@@ -218,7 +218,8 @@ class HistoryPageTestCase: XCTestCase {
               activeDays: Int = 24, busiest: String? = nil, previous: Int? = nil, sessions: Int = 164,
               value: Double = 1_460, approximate: Bool = false, projects: [(String?, Int)]? = nil,
               models: [(String?, Int)]? = nil, recordsFrom: String? = "2025-01-01", covered: Bool? = nil,
-              ownerKnown: Bool = true, on activeDates: [String]? = nil) -> Work {
+              ownerKnown: Bool = true, on activeDates: [String]? = nil,
+              daily: [(String, Int)]? = nil) -> Work {
         let periodStart = start(period)
         let total = dayCount(period)
         let today = calendar.startOfDay(for: now)
@@ -227,6 +228,9 @@ class HistoryPageTestCase: XCTestCase {
         }.reversed()
         if let activeDates {
             days = activeDates.map { Work.Day(start: d($0), tokens: max(1, tokens / activeDates.count)) }
+        }
+        if let daily {
+            days = daily.map { Work.Day(start: d($0.0), tokens: $0.1) }.sorted { $0.start < $1.start }
         }
         if let busiest, let i = days.firstIndex(where: { $0.start == d(busiest) }) {
             days[i] = Work.Day(start: days[i].start, tokens: days[i].tokens + 1)

@@ -103,7 +103,8 @@ extension HistoryDisplay {
         return "\(arrow) \(figure) vs \(Self.before(period))"
     }
 
-    /// `24 of 30 days`, the squares on `7 days` and `30 days`, then `Busiest Wed Dec 9`.
+    /// `24 of 30 days`, the squares on `7 days` and `30 days`, then `Busiest Wed Dec 9`; on
+    /// `12 months`, `Busiest month Oct · busiest week Oct 11 – 17`.
     static func activeDaysCell(_ work: HistoryWorkFacts.Work, _ s: ToolSummary, period: HistoryPeriod,
                                dates: PageDates) -> Cell {
         let n = work.activeDays
@@ -113,11 +114,56 @@ extension HistoryDisplay {
         } else {
             lines = [Line(n == 1 ? "1 day" : "\(n) days", .value)]
         }
-        if let busiest = work.busiestDay {
+        if period == .twelveMonths {
+            if let busiest = busiestMonthAndWeek(work, s, dates: dates) { lines.append(Line(busiest, .detail)) }
+        } else if let busiest = work.busiestDay {
             lines.append(Line("Busiest \(dates.weekdayMonthDay(busiest.start))", .detail))
         }
         let squares = period == .twelveMonths ? [] : daySquares(work, s, dates: dates).map(\.square)
         return Cell(lines, squares: squares)
+    }
+
+    /// `12 months`: `Busiest month Oct · busiest week Oct 11 – 17`. The month is the calendar
+    /// month with the most tokens in the period, a month cut by the period's edges counting what
+    /// lies inside it, named with its year where the period holds that month name twice. The
+    /// week is the year grid's Sunday-to-Saturday column with the most tokens, written as its
+    /// first and last day inside the period (`Dec 27 – Jan 2`; one day where the column holds
+    /// one). Ties go to the most recent. Nil with no work.
+    static func busiestMonthAndWeek(_ work: HistoryWorkFacts.Work, _ s: ToolSummary,
+                                    dates: PageDates) -> String? {
+        let calendar = dates.calendar
+        var months: [Date: Int] = [:], weeks: [Date: Int] = [:]
+        for day in work.days where day.tokens > 0 {
+            let start = calendar.startOfDay(for: day.start)
+            if let month = calendar.date(from: calendar.dateComponents([.year, .month], from: start)) {
+                months[month, default: 0] += day.tokens
+            }
+            let back = calendar.component(.weekday, from: start) - 1
+            if let sunday = calendar.date(byAdding: .day, value: -back, to: start).map(calendar.startOfDay) {
+                weeks[sunday, default: 0] += day.tokens
+            }
+        }
+        let latest = { (a: (key: Date, value: Int), b: (key: Date, value: Int)) in (a.value, a.key) < (b.value, b.key) }
+        guard let month = months.max(by: latest)?.key, let sunday = weeks.max(by: latest)?.key else { return nil }
+
+        // The period's own days, so the week is cut where the period is.
+        let period = daySquares(work, s, dates: dates).map(\.day)
+        let saturday = calendar.date(byAdding: .day, value: 6, to: sunday).map(calendar.startOfDay) ?? sunday
+        let first = max(sunday, period.first ?? sunday), last = min(saturday, period.last ?? saturday)
+        let week: String
+        if calendar.isDate(first, inSameDayAs: last) {
+            week = dates.monthDay(first)
+        } else if calendar.isDate(first, equalTo: last, toGranularity: .month) {
+            week = "\(dates.monthDay(first)) – \(calendar.component(.day, from: last))"
+        } else {
+            week = "\(dates.monthDay(first)) – \(dates.monthDay(last))"
+        }
+
+        let name = dates.monthShort(month)
+        let twice = Set(period.compactMap { calendar.date(from: calendar.dateComponents([.year, .month], from: $0)) })
+            .filter { dates.monthShort($0) == name }.count > 1
+        let monthText = twice ? "\(name) \(calendar.component(.year, from: month))" : name
+        return "Busiest month \(monthText) · busiest week \(week)"
     }
 
     // MARK: - Squares

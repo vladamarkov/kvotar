@@ -392,7 +392,7 @@ with nothing in any column leaves the table, except `Tokens`:
 |---|---|
 | `Tokens` | The displayed tokens of the period, large. Under it, the change: `↑ 12% vs the 30 days before`, `↓ 5% …`, or `About the same as the 30 days before` under 1 % |
 | `Est. token value` | `$1,460` in the large figure type, then small `at API rates · not a bill`. Only with a valid price table and priced work; a column whose work no rate priced is blank there, never `$0` |
-| `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. Then the day squares, then `Busiest Wed Dec 9`. On `12 months` the row spans both columns (below), with a block only for a tool that has work; a year with no work has no `Active days` row |
+| `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. Then the day squares, then `Busiest Wed Dec 9`. On `12 months` the row spans both columns (below), and the line beside each tool's count reads `Busiest month Oct · busiest week Oct 11 – 17` (below), with a block only for a tool that has work; a year with no work has no `Active days` row |
 | `Top projects by tokens` | Three project rows, name and tokens, grouped as the popover groups them ([local usage](local-usage.md)) |
 | `Top models by tokens` | Two model rows, name and tokens |
 | `Sessions` | Small: `164 sessions` (Codex: `threads`), grouped by thousands (`1,164 sessions`) |
@@ -403,7 +403,7 @@ with nothing in any column leaves the table, except `Tokens`:
   the tool's records start, without work, are blank; any recorded day with work is filled. On `7
   days` and `30 days` they are one row under the count, 8 pt squares. On `12 months` the row spans
   both tool columns and stacks one labelled grid per tool, 9 pt squares: the tool's name, its count
-  and its busiest day above; month names over the columns; `Mon` `Wed` `Fri` at the left; weeks as
+  and its busiest month and week above; month names over the columns; `Mon` `Wed` `Fri` at the left; weeks as
   columns starting on Sunday; a `Less ▢▢▢▢▢ More` key under the last grid. No squares for a column
   whose work was not read or that has none. Where they cannot fit their column (the 30-day row and
   the year grid at the 560-pt minimum) the words stand alone.
@@ -413,7 +413,16 @@ with nothing in any column leaves the table, except `Tokens`:
   page it never showed. The square under the pointer is worked out from the point alone
   (`HistorySquareHit`): each square owns its place and the gap after it, and a blank square is no
   day. The label is drawn over the whole page, so no row covers it. The squares and the label are
-  hidden from VoiceOver: the spoken cell keeps the count and the busiest day.
+  hidden from VoiceOver: the spoken cell keeps the count and the busiest day (on `12 months`, the
+  busiest month and week).
+- **The busiest month and week** (`12 months`, the maintainer's decision of 22 December 2026). The
+  month is the calendar month with the most tokens in the period; a month the period's edges cut
+  counts what lies inside it. Its short name, with its year only where the period holds that name
+  twice (`Dec 2025`). The week is the year grid's Sunday-to-Saturday column with the most tokens,
+  written as its first and last day inside the period: `Oct 11 – 17`, `Sep 27 – Oct 3`,
+  `Dec 28 – Jan 3` across the year, one day (`Dec 20`) where the column holds one. Ties go to the
+  most recent. Partial history changes nothing in the rule. `7 days` and `30 days` keep
+  `Busiest Wed Dec 16`.
 - **The change line needs a fair comparison.** It is shown only when the period before, of the same
   length, lies wholly inside the tool's local coverage and belongs to the same account. Otherwise
   it is left out. It is never shown where either period is partly covered. The period before has as
@@ -518,7 +527,7 @@ Dark on every Mac. The window keeps its title bar; everything under it uses thes
 | Contrast (measured) | WCAG ratio on the page, on a panel, and under the glow at its brightest: text 18.4 / 17.5 / 15.2; secondary 12.1 / 11.5 / 10.0; notes 7.9 / 7.5 / 6.5; eyebrow 12.3 / 11.7 / 10.2; Claude 8.6 / 8.2 / 7.1; Codex 9.5 / 9.0 / 7.8. Every pair passes 4.5 : 1 (`HistoryPageThemeTests`) |
 
 Nothing on the page carries meaning by colour alone: a square's brightness repeats what the count,
-the busiest day and its hover label say. The squares are the only picture.
+the busiest day (month and week) and its hover label say. The squares are the only picture.
 
 ## What goes away
 

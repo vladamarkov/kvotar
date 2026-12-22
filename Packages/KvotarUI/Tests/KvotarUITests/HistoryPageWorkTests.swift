@@ -65,16 +65,60 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
         XCTAssertEqual(notCovered.workScope[.claude], "Current account · this Mac")
     }
 
-    /// The busiest day on every period, 12 months too.
+    /// The busiest day on `7 days` and `30 days`; on `12 months`, the busiest month and week.
     func testActiveDays() {
         XCTAssertEqual(cell(page([], [work(busiest: "2026-12-09")]), "Active days"), ["24 of 30 days", "Busiest Wed Dec 9"])
         XCTAssertEqual(cell(page([], [work(period: .sevenDays, activeDays: 1, busiest: "2026-12-18")], period: .sevenDays),
                             "Active days"), ["1 of 7 days", "Busiest Fri Dec 18"])
         XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 81, busiest: "2026-12-09",
                                            recordsFrom: "2026-09-20")], period: .twelveMonths), "Active days"),
-                       ["81 days", "Busiest Wed Dec 9"])
+                       ["81 days", "Busiest month Oct · busiest week Dec 6 – 12"])
         XCTAssertEqual(cell(page([], [work(period: .twelveMonths, activeDays: 1, recordsFrom: "2026-09-20", on: ["2026-12-01"])],
-                                 period: .twelveMonths), "Active days"), ["1 day", "Busiest Tue Dec 1"])
+                                 period: .twelveMonths), "Active days"), ["1 day", "Busiest month Dec 2026 · busiest week Nov 29 – Dec 5"])
+    }
+
+    /// `12 months`, the maintainer's rule: the line beside the count names the busiest calendar
+    /// month and the busiest Sunday-to-Saturday column of the grid.
+    private func busiest(_ daily: [(String, Int)]) -> String? {
+        cell(page([], [work(period: .twelveMonths, daily: daily)], period: .twelveMonths), "Active days").last
+    }
+
+    func testTheBusiestMonthAndWeek() {
+        // Oct 12 and 14 share the column Sun Oct 11 – Sat Oct 17; Nov 3 alone is more than either.
+        XCTAssertEqual(busiest([("2026-10-12", 500), ("2026-10-14", 300), ("2026-11-03", 600)]),
+                       "Busiest month Oct · busiest week Oct 11 – 17")
+        // A week across two months is written with both.
+        XCTAssertEqual(busiest([("2026-09-30", 500), ("2026-10-02", 500), ("2026-06-10", 900)]),
+                       "Busiest month Jun · busiest week Sep 27 – Oct 3")
+    }
+
+    /// A week across the new year, a month the period holds twice, and the period's own edge:
+    /// the week is written as its days inside the period, one day where it holds one.
+    func testTheBusiestWeekAcrossYearsAndEdges() {
+        XCTAssertEqual(busiest([("2025-12-30", 500), ("2026-01-01", 500)]),
+                       "Busiest month Jan · busiest week Dec 28 – Jan 3")
+        XCTAssertEqual(busiest([("2025-12-21", 900), ("2026-01-05", 100)]),
+                       "Busiest month Dec 2025 · busiest week Dec 21 – 27")
+        // The period starts on Saturday Dec 20, 2025: its column holds that one day.
+        XCTAssertEqual(busiest([("2025-12-20", 1_000)]), "Busiest month Dec 2025 · busiest week Dec 20")
+    }
+
+    /// Ties go to the most recent month and week; nothing else changes the rule.
+    func testTheBusiestTiesGoToTheMostRecent() {
+        XCTAssertEqual(busiest([("2026-03-04", 400), ("2026-05-06", 400)]),
+                       "Busiest month May · busiest week May 3 – 9")
+        let partial = cell(page([], [work(period: .twelveMonths, recordsFrom: "2026-09-20", covered: false,
+                                          daily: [("2026-10-12", 500), ("2026-11-03", 400)])], period: .twelveMonths),
+                           "Active days")
+        XCTAssertEqual(partial.last, "Busiest month Oct · busiest week Oct 11 – 17", "partial history changes nothing")
+    }
+
+    /// The spoken block says the same line.
+    func testTheSpokenYearBlockNamesTheBusiestMonthAndWeek() {
+        let p = page([], [work(period: .twelveMonths, daily: [("2026-10-12", 500)])], period: .twelveMonths)
+        let row = try! XCTUnwrap(row(p, "Active days"))
+        XCTAssertTrue(p.spokenBlock(row, row.across[0]).hasSuffix("Busiest month Oct · busiest week Oct 11 – 17"),
+                      p.spokenBlock(row, row.across[0]))
     }
 
     func testTopProjectsAndModels() {

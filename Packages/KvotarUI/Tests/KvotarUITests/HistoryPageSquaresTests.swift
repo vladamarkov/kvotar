@@ -113,7 +113,7 @@ final class HistoryPageSquaresTests: HistoryPageTestCase {
                           work(.codex, period: .twelveMonths)], period: .twelveMonths)
         let row = try! XCTUnwrap(row(p, "Active days"))
         XCTAssertEqual(row.across.map(\.name), ["Claude", "Codex"])
-        XCTAssertEqual(row.across[0].lines.map(\.text), ["24 of 365 days", "Busiest Wed Dec 9"])
+        XCTAssertEqual(row.across[0].lines.map(\.text), ["24 of 365 days", "Busiest month Dec 2026 · busiest week Dec 6 – 12"])
         XCTAssertEqual(row.cells.map(\.squares), [[], []], "the cells keep the words only")
         let g = try! XCTUnwrap(grid(p))
         XCTAssertTrue(g.weeks.allSatisfy { $0.count == 7 })
