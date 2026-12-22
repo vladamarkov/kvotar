@@ -65,6 +65,7 @@ final class PopoverFooterRenderTests: XCTestCase {
     private func width(of run: ClosedRange<Int>) -> Int { run.upperBound - run.lowerBound }
 
     func testTheFooterIsTheWordAndOneChevron() throws {
+        XCTAssertEqual(DisplayFormatter.historyLinkLabel, "History", "the footer's word")
         for dark in [false, true] {
             let drawn = PopoverFooterView().environmentObject(AppViewModel())
             let height = NSHostingView(rootView: drawn.frame(width: Self.width)).fittingSize.height
