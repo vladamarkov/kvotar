@@ -872,7 +872,9 @@ final class SQLiteStoreAccountsTests: XCTestCase {
     }
 
     /// Claude's weekly scoped limits (one per model) are stored under the reading's account: a
-    /// reading with none stores none, and each account's readings carry its own key.
+    /// reading with none stores none, and each account's readings carry its own key. History's
+    /// read of the models' limits (`readHistoryEvidence`) follows the owner: the first account
+    /// also shows the rows from before accounts were tracked, a later one only its own.
     func testClaudeScopedWeeklyLimitsAreTheAccountsOwn() async throws {
         let a = claudeKey("user-synthetic-0001"), b = claudeKey("user-synthetic-0002")
         let week = base.addingTimeInterval(5 * 86_400)
@@ -886,7 +888,22 @@ final class SQLiteStoreAccountsTests: XCTestCase {
         }
         try await reading(nil, opus: 5, at: 0)
         try await reading(a, opus: 20, at: 60)
+        let since = Int(base.timeIntervalSince1970) - 1, clock = Int(base.timeIntervalSince1970) + 3_600
+        func shown() async throws -> (live: AccountKey?, models: [SQLiteStore.HistoryEvidence.Reading]) {
+            let evidence = try await store.readHistoryEvidence(tool: .claude, since: since,
+                                                               changesSince: since, clock: clock)
+            return (evidence.owner?.live, try XCTUnwrap(evidence.readings).models)
+        }
+        var history = try await shown()
+        XCTAssertEqual(history.live, a)
+        XCTAssertEqual(history.models.map(\.percent), [5, 20], "the first account shows the older rows")
+        XCTAssertEqual(history.models.map(\.seconds), [7 * 86_400, 7 * 86_400])
+
         try await reading(b, opus: 70, at: 120)
+        history = try await shown()
+        XCTAssertEqual(history.live, b)
+        XCTAssertEqual(history.models.map(\.percent), [70], "a later account shows only its own")
+
         let rows = try await store.withPool { pool in
             try pool.read { db in
                 try Row.fetchAll(db, sql: """

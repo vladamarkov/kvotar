@@ -3,7 +3,7 @@ import KvotarCore
 @testable import KvotarUI
 
 /// One fact, one answer on every surface. A few ordinary accounts are written through the real
-/// poll writer into a store; History's report and the Plan check then read that store, and the
+/// poll writer into a store; History's limit facts and the Plan check then read that store, and the
 /// window, the popover line and the request are drawn from the Plan check's result. Weekly hits,
 /// blocks, plan names and the dates each surface prints must agree. Every reading is invented.
 final class PlanCheckSurfacesAgreeTests: XCTestCase {
@@ -39,6 +39,25 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         let heading: String
         let line: String?
         var message: String? = nil
+        /// The stops the account's readings hold, written down from how they were recorded, not
+        /// from any reader: newest first.
+        var stops: [Stop] = []
+    }
+
+    /// One stop: the time of its first reading of the full limit, the window the row names, whether
+    /// a reading showed access open in the 10 minutes before it, and the row's value.
+    private struct Stop {
+        let at: TimeInterval
+        let grain: String?
+        var underWay = true
+        let value: String
+
+        var row: LabeledRow {
+            let at = F.base + self.at
+            let clock = underWay ? "already under way at \(Fmt.clock(at))" : Fmt.clock(at)
+            return LabeledRow(label: ([Fmt.monthDay(at)] + [grain].compactMap { $0 } + [clock]).joined(separator: " · "),
+                              value: value)
+        }
     }
 
     private func accounts() -> [Account] {
@@ -51,7 +70,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         codexWeekly.weeklyRunOut(before: F.deadline(week: 2))
         out.append(Account(name: "codex weekly", recorder: codexWeekly, word: "plus",
                            heading: "Your weekly limit keeps running out.",
-                           line: "Keep Plus for now"))
+                           line: "Keep Plus for now",
+                           stops: [F.deadline(week: 0), F.deadline(week: 2)].map {
+                               Stop(at: $0 - 30 * minute, grain: "Weekly", value: "closed about 30m")
+                           }))
 
         // Codex Plus: the 5-hour limit closed access on four days.
         let codexFive = F.Recorder(tool: .codex, account: F.codexKey)
@@ -59,7 +81,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         for d in [44.0, 50, 53, 56] { codexFive.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
         out.append(Account(name: "codex 5-hour", recorder: codexFive, word: "plus",
                            heading: "Your 5-hour limit keeps running out.",
-                           line: "Keep Plus for now"))
+                           line: "Keep Plus for now",
+                           stops: [56.0, 53, 50, 44].map {
+                               Stop(at: $0 * day + 9 * hour, grain: "5-hour", value: "closed about 59m")
+                           }))
 
         // Claude Pro: the weekly limit read 100 % once with usage credits on (not spent).
         let on = ExtraUsage(isEnabled: true, monthlyLimit: 5_000, usedCredits: 10, currency: "USD",
@@ -73,8 +98,11 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                                                extra: on, at: t), at: t)
             t += 5 * minute
         }
+        // Access stayed open on credits: a stop with no closing, which the closings below leave out.
         out.append(Account(name: "claude once on credits", recorder: claudeOnce, word: "pro",
-                           heading: "Your weekly limit ran out once.", line: "Keep Pro for now"))
+                           heading: "Your weekly limit ran out once.", line: "Keep Pro for now",
+                           stops: [Stop(at: d - 30 * minute, grain: "Weekly", underWay: false,
+                                        value: "limit spent · usage credits were available")]))
 
         // Claude Team, the company pays: the weekly limit closed access in two weeks.
         let team = F.Recorder(tool: .claude, account: F.claudeKey)
@@ -96,7 +124,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                                From Kvotar, the app that tracks my limits:
                                Week to Mar 8: reached 100% on Mar 8; access was closed
                                Week to Feb 22: reached 100% on Feb 22; access was closed
-                               """))
+                               """,
+                           stops: [F.deadline(week: 1), F.deadline(week: 3)].map {
+                               Stop(at: $0 - 30 * minute, grain: "Weekly", value: "closed about 30m")
+                           }))
 
         // Claude Pro: 98 % two minutes before a weekly reset, then 100 % with that old reset 30
         // seconds after it, as a poll at the boundary can read; then the new week at 2 %.
@@ -107,8 +138,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(100, b), at: b + 30), at: b + 30)
         stale.write(stale.claude(five: L(5, b + 5 * hour), weekly: L(2, b + 7 * day), at: b + 10 * minute),
                     at: b + 10 * minute)
+        // The 100 % read past its reset is still a closing; its reading named no window.
         out.append(Account(name: "claude past its reset", recorder: stale, word: "pro",
-                           heading: "This plan fits.", line: "Keep Pro"))
+                           heading: "This plan fits.", line: "Keep Pro",
+                           stops: [Stop(at: b + 30, grain: nil, underWay: false, value: "closed about 10m")]))
 
         // Claude Pro, still blocked: the weekly limit at 100 % for the last two hours, no
         // credits, its reset three days away.
@@ -121,7 +154,8 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         }
         out.append(Account(name: "claude blocked now", recorder: blocked, word: "pro",
                            heading: "Your weekly limit is blocking new requests.",
-                           line: "Review access options"))
+                           line: "Review access options",
+                           stops: [Stop(at: end - 2 * hour, grain: "Weekly", value: "still closed")]))
 
         // Claude Pro, quiet: nothing ran out.
         let quiet = F.Recorder(tool: .claude, account: F.claudeKey)
@@ -144,8 +178,10 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         try JSONEncoder().encode(table).write(to: bundle.appendingPathComponent("pricing.json"))
         let engine = EstimatedValueEngine(store: store, bundle: try XCTUnwrap(Bundle(url: bundle)))
         let reader = HistoryReportReader(store: store, valueEngine: engine)
-        // History's 30 days, and the page's closings of them.
-        let from = now.addingTimeInterval(-TimeInterval(HistoryReport.periodDays) * day)
+        // Plan Check's rolling 30 days back from `now`. The page's own period starts at local
+        // midnight 29 days back; the closings are read here for Plan Check's bounds, so both
+        // sides count the same instants.
+        let from = now.addingTimeInterval(-TimeInterval(PlanCheckRules.periodDays) * day)
         let facts = await reader.limitFacts(from: now.addingTimeInterval(-365 * day), until: now)
         // The closings of the same dates.
         let same = await reader.limitFacts(from: from, until: now)
@@ -242,11 +278,14 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
                                                                       planBadge: badge, table: table, now: now))
             let (from, facts, closed) = try await history(store, tool: r.tool, now: now)
 
-            // Blocks: every one inside History's 30 days, and the panel's rows are theirs.
+            // Blocks: exactly the stops the readings were written to hold, at their dates, and the
+            // panel's rows are those stops' rows.
             let blocks = result.evidence.blocks
+            XCTAssertEqual(blocks.sorted { $0.firedAt > $1.firedAt }.map(\.firedAt),
+                           account.stops.map { F.base + $0.at }, name)
             XCTAssertTrue(blocks.allSatisfy { $0.firedAt >= from }, name)
             XCTAssertEqual(panel.why.allStops.isEmpty ? panel.why.stops : panel.why.allStops,
-                           blocks.sorted { $0.firedAt > $1.firedAt }.map(HistoryDisplay.blockRow), name)
+                           account.stops.map(\.row), name)
 
             // Weekly hits: the first reading at 100 % of each finished window, where History's
             // period and the Plan check's weeks both reach. The page lists finished windows only;
@@ -270,8 +309,9 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
             }
 
             // The page's limit facts of the same dates: the same closings, and the same weeks,
-            // window by window.
+            // window by window. A stop on credits has no closing, so it is no closed stop.
             let closings = blocks.filter { !$0.closings.isEmpty }
+            XCTAssertEqual(closed?.stops ?? 0, account.stops.filter { !$0.value.hasPrefix("limit spent") }.count, name)
             XCTAssertEqual(closed?.stops, closings.count, name)
             XCTAssertEqual(closed?.lastAt, closings.flatMap(\.closings).map(\.startAt).max(), name)
             XCTAssertEqual(closed?.withoutLength, closings.filter { $0.closedSeconds == nil }.count, name)
@@ -332,6 +372,7 @@ final class PlanCheckSurfacesAgreeTests: XCTestCase {
         XCTAssertGreaterThan(compared.hits, 0)
         XCTAssertGreaterThan(compared.weeks, 30, "weeks were compared")
         XCTAssertGreaterThan(compared.closings, 5, "closings were compared")
+        XCTAssertEqual(compared.blocks, 11, "every stop of every account")
     }
 
     /// The weeks no run alone can date: one replaced before its reset, one OpenAI's saved report

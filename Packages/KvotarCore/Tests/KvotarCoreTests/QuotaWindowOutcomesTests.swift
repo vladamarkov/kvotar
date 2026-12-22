@@ -78,6 +78,15 @@ final class QuotaWindowOutcomesTests: XCTestCase {
                        "the group is anchored on the provider's latest word")
     }
 
+    /// The span's edge to the second: anchors at R−60, R, R+1 and R+60 span 120 s and are one
+    /// window; at R+61 the span would be 121 s, so the last opens a second.
+    func testAGroupSpansAtMost120Seconds() {
+        let r = resetsAt
+        let at = { (offsets: [TimeInterval]) in offsets.map { r.addingTimeInterval($0) } }
+        XCTAssertEqual(QuotaWindowOutcomes.grouped(at([-60, 0, 1, 60])).count, 1)
+        XCTAssertEqual(QuotaWindowOutcomes.grouped(at([-60, 0, 1, 61])), [at([-60, 0, 1]), at([61])])
+    }
+
     // MARK: - Width
 
     func testStoredWidthsStayDistinctAcrossWindows() {

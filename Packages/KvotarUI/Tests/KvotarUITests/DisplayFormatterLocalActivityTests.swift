@@ -799,4 +799,16 @@ final class DisplayFormatterLocalActivityTests: XCTestCase {
         XCTAssertEqual(hidden.map { $0.name }, ["p6", "p7"])
         XCTAssertFalse(hidden.contains { $0.isMostRecent })
     }
+
+    // MARK: - Token counts
+
+    /// `Fmt.tokens` has a billions tier: a month of heavy use passes a billion tokens, and both
+    /// Today's line and the History page's Tokens cell print it.
+    func testTokensFormatterHasABillionsTier() {
+        XCTAssertEqual(Fmt.tokens(540), "540")
+        XCTAssertEqual(Fmt.tokens(980_000), "980k")
+        XCTAssertEqual(Fmt.tokens(1_200_000), "1.2M")
+        XCTAssertEqual(Fmt.tokens(999_900_000), "999.9M")
+        XCTAssertEqual(Fmt.tokens(1_681_427_641), "1.68B")
+    }
 }
