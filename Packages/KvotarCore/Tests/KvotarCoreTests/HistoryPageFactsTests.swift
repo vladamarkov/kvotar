@@ -24,6 +24,7 @@ final class HistoryPageFactsTests: XCTestCase {
     }
 
     override func tearDown() {
+        SQLiteStore.historyWorkHookForTesting = nil
         store = nil
         for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
     }
@@ -182,6 +183,66 @@ final class HistoryPageFactsTests: XCTestCase {
     }
 
     /// An owner that keeps changing: out of attempts, no page at all, never a mixed one.
+    // MARK: Each read resolves an owner (round 3)
+
+    private struct Refused: Error {}
+
+    /// The work read's owner lookup fails once: that attempt resolved no owner for the work and
+    /// is read again, never published as unread work.
+    func testAFailedOwnerLookupIsReadAgain() async throws {
+        try await twoAccounts()
+        var reader = try await reader()
+        let attempts = PageReadCounter(), failures = PageReadCounter()
+        reader.betweenPageReadsForTesting = { attempts.add() }
+        SQLiteStore.historyWorkHookForTesting = { part in
+            if part == .owner, failures.count == 0 { failures.add(); throw Refused() }
+        }
+        let found = await page(reader)
+        XCTAssertEqual(attempts.count, 2, "the attempt without an owner is thrown away")
+        XCTAssertEqual(found?.work[.claude]?.isUnread, false)
+        XCTAssertEqual(tokens(found), 100)
+    }
+
+    /// An owner that can never be looked up: out of attempts, no page.
+    func testAnOwnerThatCannotBeLookedUpGivesNoPage() async throws {
+        try await twoAccounts()
+        let reader = try await reader()
+        SQLiteStore.historyWorkHookForTesting = { part in if part == .owner { throw Refused() } }
+        let found = await page(reader)
+        XCTAssertNil(found)
+    }
+
+    /// A source that fails after the owner was looked up keeps that owner: the page is published
+    /// on the first attempt, its work said to be unread.
+    func testASourceFailureAfterTheOwnerIsPublishedAsUnread() async throws {
+        try await twoAccounts()
+        var reader = try await reader()
+        let attempts = PageReadCounter()
+        reader.betweenPageReadsForTesting = { attempts.add() }
+        SQLiteStore.historyWorkHookForTesting = { part in if part == .cells { throw Refused() } }
+        let found = await page(reader)
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(found?.work[.claude]?.isUnread, true, "the unread wording stays")
+        XCTAssertEqual(peak(found), 74, "the limits are still A's")
+    }
+
+    /// A read nobody waits for is not repeated: cancelled during an attempt that must be read
+    /// again, it returns nothing after that attempt.
+    func testACancelledReadIsNotRepeated() async throws {
+        try await twoAccounts()
+        var reader = try await reader()
+        let attempts = PageReadCounter()
+        let switcher = switcher, b = accountB, a = accountA
+        reader.betweenPageReadsForTesting = {
+            attempts.add()
+            await switcher.to(attempts.count % 2 == 1 ? b : a, minutesAgo: 9 - Double(attempts.count))
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let found = await page(reader)
+        XCTAssertNil(found)
+        XCTAssertEqual(attempts.count, 1)
+    }
+
     func testAnOwnerThatKeepsChangingGivesNoPage() async throws {
         try await twoAccounts()
         var reader = try await reader()

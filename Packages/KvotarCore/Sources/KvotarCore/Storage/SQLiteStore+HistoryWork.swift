@@ -24,6 +24,13 @@ extension SQLiteStore {
         var previous: ModelTokenTotals
     }
 
+    /// A work read that failed after its owner was looked up: the owner it resolved, so the
+    /// History page can still tell whose read it was (one account per page), and the cause.
+    struct HistoryWorkFailure: Error {
+        let owner: HistoryOwner
+        let underlying: Error
+    }
+
     /// Tests only: called before each part is read. A throw fails the whole read; a write made
     /// there by another connection must not be seen.
     enum HistoryWorkPart: Sendable, CaseIterable { case owner, recordsStart, cells, days, previous }
@@ -52,6 +59,7 @@ extension SQLiteStore {
                 let clock = Int(period.until.timeIntervalSince1970)
                 let history: HistoryOwner = try part(.owner) { try Self.historyOwner(db, tool: tool) }
                 let owner = history.localOwner
+                do {
                 let (oldest, watched): (Int?, Int?) = try part(.recordsStart) {
                     query?("oldestRequest")
                     let oldest = try Self.oldestRequest(db, tool: tool, owner: owner, before: clock)
@@ -70,6 +78,9 @@ extension SQLiteStore {
                 }
                 return HistoryWorkRead(owner: owner, history: history, oldestRequest: oldest,
                                        firstWatched: watched, cells: read.cells, days: sums, previous: before)
+                } catch {
+                    throw HistoryWorkFailure(owner: history, underlying: error)
+                }
             }
         }
     }

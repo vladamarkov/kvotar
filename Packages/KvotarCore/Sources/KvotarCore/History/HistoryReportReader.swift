@@ -56,7 +56,8 @@ public struct HistoryReportReader: Sendable {
         await ownedLimitFacts(tool: tool, from: start, until: end, calendar: calendar).facts
     }
 
-    /// The same, with the owner the read's own transaction resolved; nil where it failed.
+    /// The same, with the owner the read's own transaction resolved. A part that fails after the
+    /// lookup keeps it; nil where the lookup or the whole transaction failed.
     func ownedLimitFacts(tool: Tool, from start: Date, until end: Date,
                          calendar: Calendar) async -> (facts: HistoryLimitFacts, owner: SQLiteStore.HistoryOwner?) {
         let from = Int(start.timeIntervalSince1970), clock = Int(end.timeIntervalSince1970)
@@ -89,7 +90,8 @@ public struct HistoryReportReader: Sendable {
         await ownedWorkFacts(tool: tool, from: start, until: end, calendar: calendar).facts
     }
 
-    /// The same, with the owner the read's own transaction resolved; nil where it failed.
+    /// The same, with the owner the read's own transaction resolved: also for a read that failed
+    /// after the owner was looked up; nil where the lookup itself failed.
     func ownedWorkFacts(tool: Tool, from start: Date, until end: Date,
                         calendar: Calendar) async -> (facts: HistoryWorkFacts, owner: SQLiteStore.HistoryOwner?) {
         let spans = HistoryWorkFacts.Spans(from: start, until: end, calendar: calendar)
@@ -98,11 +100,13 @@ public struct HistoryReportReader: Sendable {
             read = try await store.readHistoryWork(tool: tool, period: spans.period, days: spans.days,
                                                    previous: spans.previous)
         } catch {
+            let failure = error as? SQLiteStore.HistoryWorkFailure
             Logger.warning("Work facts were not read", component: .sqliteStore,
-                           metadata: ["tool": tool.rawValue, "error": SQLiteStore.errorKind(error)])
+                           metadata: ["tool": tool.rawValue,
+                                      "error": SQLiteStore.errorKind(failure?.underlying ?? error)])
             return (HistoryWorkFacts(tool: tool, start: start, end: end, daysInRange: spans.days.count,
                                      work: nil, recordsFrom: nil, isCovered: false, isUnread: true,
-                                     ownerKnown: false), nil)
+                                     ownerKnown: false), failure?.owner)
         }
         let report = await DailyLocalReportReader.fold(
             tool: tool, read: read.cells, population: DateInterval(start: start, end: max(start, end)),
@@ -131,11 +135,14 @@ public struct HistoryReportReader: Sendable {
     /// their own transaction; after both, the owner is looked up once more. The facts are
     /// returned only when, for every tool, the three agree. Otherwise the attempt is thrown away
     /// and read again, a bounded number of times; then nil, never a page that mixes two
-    /// accounts. A read that failed resolved no owner and carries no account's figures: it is
-    /// left out of the comparison, and the facts say it was not read.
+    /// accounts. Each read must have resolved its owner: one whose lookup failed is read again
+    /// like a mismatch. A source that failed after the lookup keeps the owner, and the facts say
+    /// that source was not read.
     public func pageFacts(from start: Date, until end: Date,
                           calendar: Calendar = .current) async -> HistoryPageFacts? {
         for _ in 0..<Self.pageAttempts {
+            // A read nobody waits for any more is not repeated.
+            if Task.isCancelled { return nil }
             var limits: [Tool: HistoryLimitFacts] = [:], work: [Tool: HistoryWorkFacts] = [:]
             var owners: [Tool: [SQLiteStore.HistoryOwner?]] = [:]
             for tool in Tool.allCases {
@@ -154,7 +161,7 @@ public struct HistoryReportReader: Sendable {
             var oneAccount = true
             for tool in Tool.allCases {
                 guard let after = try? await store.historyOwner(tool: tool),
-                      owners[tool, default: []].allSatisfy({ $0 == nil || $0 == after }) else {
+                      owners[tool, default: []].allSatisfy({ $0 == after }) else {
                     oneAccount = false
                     break
                 }
