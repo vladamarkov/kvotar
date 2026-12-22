@@ -14,24 +14,17 @@ public enum HistoryDisplay {
     /// declines to call `/private/tmp` a project.
     public static let noProjectLabel = "(no project)"
 
-    /// One row of *What changed*: a stored change as it is, or the one shape this surface builds
-    /// out of two — a provider restructuring its windows in a single poll. The detector records
-    /// that as a `window_width_changed` on the primary slot **and** a `window_added` on the
+    /// One change the popover's change line names: a stored change as it is, or the one shape it
+    /// builds out of two — a provider restructuring its windows in a single poll. The detector
+    /// records that as a `window_width_changed` on the primary slot **and** a `window_added` on the
     /// secondary, at the same instant; read one at a time they contradict each other (*weekly
     /// window now 5 hours* beside *weekly window added*, the 2026-08-25 Codex change). The fold is
-    /// display-only: nothing is stored differently and the day strip counts the folded entry.
+    /// display-only: nothing is stored differently.
     enum ChangeEntry: Equatable {
         case single(HistoryReport.AccountChange)
         /// `before` / `after` are the widths in seconds of every window the provider carried, in
         /// slot order, as far as the two rows say — `nil` where a row carried no usable width.
         case restructured(at: Date, before: [Int?], after: [Int?])
-
-        var at: Date {
-            switch self {
-            case .single(let c): return c.at
-            case .restructured(let at, _, _): return at
-            }
-        }
     }
 
     /// The stored changes, with each same-instant width-change + window-added pair folded into

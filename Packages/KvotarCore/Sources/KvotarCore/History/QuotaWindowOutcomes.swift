@@ -245,13 +245,6 @@ public enum QuotaWindowOutcomes {
         return groups
     }
 
-    /// The reset anchors behind each window `compute` folds from `points`, by the same grouping,
-    /// each group's anchors ascending: its last anchor is its window's `resetsAt`. Lets a past
-    /// reading be tested against a window's recorded resets without folding anything again.
-    static func anchorGroups(_ points: [QuotaSeriesPoint]) -> [[Date]] {
-        groupedByAnchor(points).map { Array(Set($0.map(\.resetsAt))).sorted() }
-    }
-
     // MARK: - Classification
 
     private static func outcome(
