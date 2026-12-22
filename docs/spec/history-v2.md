@@ -79,6 +79,9 @@ revisions):
 20. **Three pages in memory.** The window holds `7 days`, `30 days` and `12 months` while it is
     open, so a switch is instant once they are read.
 21. **The window opens at 860 × 640** once more, and the page is capped at 960 pt wide, centred.
+22. **No closing, no `Unavailable` row,** even where a stop record could not be read (M2 and the
+    plan review's item 3); the failure is said under the tool's name instead. An earlier build kept
+    the row for the failure alone; code review 4 withdrew that.
 
 ## Why it exists
 
@@ -97,13 +100,16 @@ From top to bottom:
    `Partial history` mark when it applies.
 3. **Limits table.**
 4. **Work table.**
-5. **Footer:** two note lines and the Plan Check link.
+5. **Footer:** one note line and the Plan Check link.
 
 Both tables have a label column and one column per tool, Claude then Codex. A tool with nothing in
 either table for the period has no column. A tool with limit facts and no local work keeps its
 column and reads `No local work` in the Work table's first row; its other Work rows are empty. A
-tool with local work and no limit facts keeps its column and reads `No limit readings for these
-dates` in the Limits table's first row.
+tool with local work and no limit to show keeps its column and reads `No completed limit windows to
+show` once, in the first Limits row where its cell is free: never in another tool's model row,
+whose blank says the model is not this tool's; with no free cell, in a row of its own at the top
+with no label. Its `Unavailable` cell and its coverage lines still say what its access record
+allows.
 
 The window keeps its lifecycle ([History window](history.md#opening-and-living)): one window,
 closing hides it, a read never blanks the page, an account change empties it. The loading and empty
@@ -114,25 +120,38 @@ lines keep their words. Whose history is shown follows the one-account-per-tool 
 - **Three pages in memory.** While the window is open it holds a page for each period. An open
   reads `30 days`, then `7 days` and `12 months` behind it; a period the reader picks always goes
   first. Closing the window drops all three; nothing is kept on disk.
-- **One worker, one read at a time.** It always reads the page wanted now: the one asked for, then
-  `30 days`, `7 days`, `12 months`, each while it is not held or is stale. The period is picked
-  just before the read starts, after any owner-pass wait and after a dropped read has ended
-  (`PollCoordinator.historyPage(pick:)` calls back once): a change to the rows before that is read
-  anyway, a change after it leaves that page stale, owing it exactly one more read. A page that
-  could not be read is not tried again by itself: the next focus, new rows, or asking for it does.
-- **Stale together.** New rows (a poll, local ingestion, a backfill, owners assigned, imported
-  readings) and a new local day make every held page stale. They stay on screen and are read again
-  quietly, the page shown first, keeping the reader's scroll position. Writes are gathered over
-  about 1.5 s into one refresh. The local day is checked on wake, at midnight, on a clock or zone
-  change and on focus. A focus with fresh pages reads nothing.
+- **One worker, one read at a time.** It always reads the page wanted now: the one asked for while
+  it is not held, then the others not held (`30 days`, `7 days`, `12 months`), then the stale ones,
+  the one read longest ago first and the one asked for first among equals. A stream of changes so
+  cannot keep the other two from being read. The period is picked just before the read starts,
+  after any owner-pass wait and after a dropped read has ended (`PollCoordinator.historyPage(pick:)`
+  calls back once), and the page is stamped with the writes counted and the local day at that
+  moment: a write before the pick is in what it reads, a write after it leaves that page stale,
+  owing it exactly one more read.
+- **A read that gives nothing** keeps what the page held, with its old stamp, so it stays stale and
+  on screen. It is not tried again by itself: a write after it, a new local day, a focus or asking
+  for it does, once each.
+- **Stale together.** Every committed write the page reads makes every held page stale: a poll,
+  every local flush the watchers commit (an ordinary turn in a session already seen too), stop
+  evidence that a Codex report commits between polls, a backfill, owners assigned (one notice per
+  pass), imported readings. The write is counted the moment it is committed; the window lets the
+  worker read for it when about 1.5 s have passed since the first write of a burst, so a burst is
+  one refresh, and a page whose read was picked after the write is not read again for it. Held
+  pages stay on screen and are read again quietly, keeping the reader's scroll position. A page
+  read on another local day is stale; one already read on the new day is not, however often the
+  day is checked (on wake, at midnight, on a clock or zone change and on focus). A focus with fresh
+  pages reads nothing.
 - **Closing stops the window's work.** The running read is cancelled and its result dropped, and
   nothing is read while the window is closed. A cancelled read stops at its next step: before
   each tool's limits read, each work read and the pricing, between attempts, and while it waits on
   an owner pass. A read dropped by a close or an account change is kept until it has ended, and the
   next read waits for it: two never read at once.
 - **An account change empties the page and all three held pages at once,** and nothing read before
-  it comes back. An open window reads again on the same period; a closed one reads nothing until its
-  next open. A pass that holds local reads for a first account does the same at its start.
+  it comes back. The coordinator tells the window in the same step that moves the account, before
+  its first suspension, and a History read waits while the switch is being published, so neither a
+  held page nor a new read can show the outgoing account. An open window reads again on the same
+  period; a closed one reads nothing until its next open. A pass that holds local reads for a first
+  account does the same at its start.
 - **One account per tool on one page.** The limit facts and the work facts are read in two
   transactions; the page is kept only when both name the same account for each tool and a look
   after them still does. Each transaction must resolve its owner: one whose owner lookup failed is
@@ -268,9 +287,9 @@ The first level that applies gives the headline and its supporting line.
 | # | When | Headline | Supporting line |
 |---|---|---|---|
 | 1 | A tool was unavailable in the period | `Claude was unavailable 4 times` (`once`, `twice`) | `Last on Dec 10 · about 4h 5m in total.` (the total only when every length is known), then the other tool's own count: `Codex was unavailable twice.` |
-| 2 | Nothing unavailable, and a limit was reached | `Claude reached its weekly limit twice` | The other tool's named hit (`Codex reached its GPT-6 weekly limit once.`), else `Work continued on usage credits.` or `Access stayed open.` |
+| 2 | Nothing unavailable, and a limit was reached | `Claude reached its weekly limit twice` | The other tool's own highest-priority hit, of whatever kind (`Codex reached its 5-hour limit once.`), else `Work continued on usage credits.` or `Access stayed open.` |
 | 3 | Nothing reached, a limit window ended | `Claude’s highest weekly reading was 95%` | The runner-up the same way: `Codex’s highest weekly reading was 55%.`; left out when there is none |
-| 4 | No limit window, work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` |
+| 4 | No limit window, work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` only where every shown tool's limit record was read and holds no reading at all; otherwise none, and the Limits table says `No completed limit windows to show` |
 | 4b | No limit window, no work | The newest dated change (`Claude’s plan changed Pro → Max on Dec 14`), else `Kvotar couldn’t read its records just now` | — |
 | 5 | Nothing at all | The empty line of today's window | — |
 
@@ -280,8 +299,9 @@ The first level that applies gives the headline and its supporting line.
   the account's weekly limit, the provider's monthly window, the calendar month, a model's weekly
   limit, the 5-hour limit. One tool is named, the one with more reached windows of that kind (Claude
   on a tie). A model is named by the model the tool reached most often (on a tie by name, then by
-  key, an unnamed one last): `Claude reached its Fable weekly limit once`, or `Claude reached one
-  of its model limits once`. The provider's month is `monthly`, the calendar month
+  key, an unnamed one last), as its row names it, with its number where a tool has two models of
+  one name: `Claude reached its Fable weekly limit once`, `Claude reached its Fable 2 weekly limit
+  once`, or `Claude reached one of its model limits once`. The provider's month is `monthly`, the calendar month
   `calendar-month`.
 - **The access sentence** speaks of exactly the named tool's counted hits: `Work continued on usage
   credits.` when the stop record shows credit spending at every one, `Access stayed open.` when it
@@ -290,7 +310,8 @@ The first level that applies gives the headline and its supporting line.
 - **Level 3 ranks the highest raw reading** of every shown limit window that ended in the period,
   any limit. Ties go to the latest end, then the built priority, then Claude, then the model key. A
   limit whose only record is a reading that names no reset leads with its date: `Claude’s highest
-  weekly reading was 93% on Dec 4`. A calendar month hidden behind a provider window never leads.
+  weekly reading was 93% on Dec 4`. A calendar month hidden behind a provider window never leads,
+  nor one whose cell shows only that the readings could not be read.
   `No stop recorded` is gone.
 - **Level 4** counts the days of the tools whose work was read; where the other tool's work could not
   be read the line names the tool: `Claude: 5 active days out of 30`. Where any shown tool's work is
@@ -314,11 +335,17 @@ Under each tool's name, the coverage lines say where its records start inside th
 | `Monthly limit` | The same shapes by month (`Reached in 2 of 3 months`, `Month ending Dec 1`, `No monthly window ended in this period`). Beside a provider window, the calendar month adds one small line when it was reached: `Calendar-month limit reached once` |
 | `<Model> weekly limit` | One row per tool and model, the other tool's cell blank. The weekly shapes |
 | `5-hour limit` | `Reached in 3 windows`, then `Last window at 100% ended Dec 10` (the latest reached window's end). None reached: `Highest reading 88%`. No denominator |
-| `Unavailable` | Only when a tool has a closing that starts in the period, or its stop record could not be read. `4 times · last Dec 10`, then `About 4h 5m in total`, or `Total duration unknown`. The other tool: `None recorded`; `None recorded since Dec 16` when its record starts inside the period (instants compared); `No access records for these dates` when it has none; the unread line on a failed read |
+| `Unavailable` | Only when a tool has a closing that starts in the period. `4 times · last Dec 10`, then `About 4h 5m in total`, or `Total duration unknown`. Every other column shown, one of work alone too: `None recorded`; `None recorded since Dec 16` when its record starts inside the period (instants compared); `No access records for these dates` when it has none; the unread line on a failed read |
 | `Changes` | At most two summaries per tool. Plan: `Plan changed Pro → Max on Dec 18`; several: `Plan changed twice · last Max → Pro on Dec 8`. Account: `Account changed on Dec 8`, `Account changed twice · last Dec 8` (never an email or a key). Under the plan summary, outside the cap, the plan counts |
 
-- **A tool with no limit window** reads `No completed limit windows to show` in its first row; with
-  no row at all on the page, the table holds that line alone.
+- **A tool with no limit window** reads `No completed limit windows to show` once, in its first
+  free cell (above); with no row at all on the page, the table holds that line alone.
+- **A stop record that could not be read** makes no `Unavailable` row on its own. Where the row is
+  shown, its cell says so; where it is not, the line `Access records couldn’t be read just now`
+  stands under the tool's name.
+- **A monthly cell that shows only a failed read** shows nothing of the calendar month's readings
+  below 100 %; the headline does not rank them and the caution does not count them. A reached
+  calendar month still adds its small line.
 - **One caution line** under the table when any counted window's ending is not known: `Based on
   recorded readings. Some limits may have been reached between readings.`
 - **Counted once.** A week counts once per limit, however many times the limit was reached in it. A
@@ -360,8 +387,8 @@ with nothing in any column leaves the table, except `Tokens`:
 | Row | Each cell says |
 |---|---|
 | `Tokens` | The displayed tokens of the period, large. Under it, the change: `↑ 12% vs the 30 days before`, `↓ 5% …`, or `About the same as the 30 days before` under 1 % |
-| `Est. token value` | `$1,460` in the large figure type, then small `at API rates · not a bill`. Only with a valid price table and priced work |
-| `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. Then the day squares, then `Busiest Wed Dec 9`. On `12 months` the row spans both columns (below) |
+| `Est. token value` | `$1,460` in the large figure type, then small `at API rates · not a bill`. Only with a valid price table and priced work; a column whose work no rate priced is blank there, never `$0` |
+| `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. Then the day squares, then `Busiest Wed Dec 9`. On `12 months` the row spans both columns (below), with a block only for a tool that has work; a year with no work has no `Active days` row |
 | `Top projects by tokens` | Three project rows, name and tokens, grouped as the popover groups them ([local usage](local-usage.md)) |
 | `Top models by tokens` | Two model rows, name and tokens |
 | `Sessions` | Small: `164 sessions` (Codex: `threads`), grouped by thousands (`1,164 sessions`) |
@@ -392,6 +419,9 @@ with nothing in any column leaves the table, except `Tokens`:
   999%` above 999 % before rounding, `↑ 999%` at exactly 999 %; a half rounds away from zero
   (1,000,000 → 1,145,000 is `↑ 15%`). Each is decided on the two token counts themselves, in exact
   whole-number arithmetic that holds for any two counts, however large. No line when the range before held no work.
+- **Priced quietly.** The page's reads use the popover's rates and arithmetic, but a model with no
+  row of its own is neither logged nor recorded in `unpriced_models`: the worker reads periods the
+  reader never chose ([estimated value](estimated-value.md#unpriced-models)).
 - **With no price table** there is no value row and the footer has no price date. A table stamp
   that is not exactly three numbers naming a real day (`2026-02-30`, `2026-extra-12-01`) counts as
   no table. No `≈` and no fallback note: a value priced partly at a fallback rate is shown as any
@@ -416,7 +446,8 @@ most Macs. The page says so in three places and nowhere else.
   2, 2026`, or `Partial history · records on this Mac start Jul 2, 2026 (Claude) and Apr 29, 2026
   (Codex)`. A start that is not established gives no date: `Partial history` alone. Work that could
   not be read makes no mark.
-- **The coverage lines under each tool's name in the Limits table,** each only when its record
+- **The coverage lines under each tool's name in the Limits table,** for every column shown, one of
+  work alone too, each only when its record
   starts inside the period (after its first instant): `Weekly readings since Sep 13` and `Access
   records since Dec 16`, each on its own line and tested on its own. A date in a year other than
   that of the period's last day carries its year (`Access records since Dec 20, 2025`). A source
@@ -537,7 +568,6 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
 | Speed | Measured again in the look round: a cold read and a warm switch, `speed-4` of the build job. The account's whole record of limits is read for every period. A release build reading both tools from a realistic made-up year (per tool 122,640 polls, 200,020 requests, 2,007 sessions) took, median of five: `7 days` 0.50 s before the step-D read changes and 0.42 s after, `30 days` 0.58 and 0.48 s, `12 months` 1.59 and 1.02 s. What is left at `7 days` and `30 days` is the limits read, about 0.2 s per tool. A stress year with a reading run for every poll took 3.5, 4.4 and 14.0 s before, and was not timed again. It grows with the record (`HistoryPageSpeedTests`, opt-in) | Bound the deadline matching of the window building to the windows that can end near each reading |
-| A stale page during a switch | The coordinator moves its account counter, resets and tells History in that order, so a page of the previous account can stay on screen until the account change empties it. A mixed page is never shown | None scheduled |
 | A monthly limit with no month in the period | An account whose only limit is monthly and whose last month ended before the period shows no `Monthly limit` row, so nothing on the page says it has one | None scheduled |
 
 ## How it lands
@@ -614,8 +644,9 @@ network request, a migration or a command.
   name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
   whose work the footer speaks of. Tests: `HistoryPage*Tests`, which also sweep every string of
   every page they build. The size check spares, by role and place, only the Work table's token and
-  value figures, the values of its ranked lines and the squares' tooltips; it checks every other
-  string, the Work table's labels, names and detail lines included. The sweep also refuses the words
+  value figures, the values of its ranked lines and the squares' tooltips, chosen by where each
+  stands and never by its text; it checks every other string, the Work table's labels, names and
+  detail lines included, and a string outside the Work table that reads like one of its figures. The sweep also refuses the words
   the look round took off the page: `Access closed`, `stop`, `ran out`, `partly seen`, `fallback`,
   `peaked` and `≈`.
 - Every string comes typed from the model; the view computes nothing, as today
@@ -632,7 +663,10 @@ network request, a migration or a command.
   `PollCoordinator.historyPage(pick:)` reads both tools under one `now` and the current calendar,
   behind the same owner-pass wait and account checks as before, through
   `HistoryReportReader.pageFacts`; `onHistoryRecordsChanged` and `onHistoryDayMayHaveChanged`
-  tell the window of writes and turns of the clock.
+  tell the window of writes and turns of the clock (`HistoryWindowController.listen(to:)` wires
+  them for the app and its tests). The attribution engine reports every committed flush
+  (`AttributionEngine.setStoredObserver`), and an accepted Codex report that changed stop evidence
+  raises the same notice.
 - The view is new; the controller and the account-change rule are kept.
 - Proof: `HistoryPageSnapshots` draws every case at 860 × 640, at full height at 860 and 560 pt
   wide, and the longest at 560 × 420, plus the switch mid-read and the first read;
@@ -640,7 +674,10 @@ network request, a migration or a command.
   `KVOTAR_SNAPSHOT_DIR` set it writes the pictures. `HistoryPageThemeTests` pins the look and its
   contrast; `HistoryPageViewModelTests`, `HistoryWindowControllerTests`, `HistoryPageFactsTests`
   and the coordinator's History page tests pin the loads, closing, both ways in and the minimum
-  size. Every fixture the pictures draw is checked for facts no read gives (a full reading without
+  size; the coordinator's tests drive real writes with the window open (a watcher's ordinary turn,
+  a Codex report between polls), the real owner-pass wait with the controller's own timer, and an
+  account switch paused mid-publish. `HistoryPageTruthTests` pins the lines code review 4 found
+  false. Every fixture the pictures draw is checked for facts no read gives (a full reading without
   its hit, projects over the total). `PopoverFooterRenderTests` reads the drawn footer: the word
   once and one chevron.
 - Done when the old modes can no longer be reached, both doors (the menu item and the popover
@@ -666,6 +703,9 @@ Each is a synthetic fixture and the page it must give. `30 days` unless said.
 | Weekly limit reached twice, work went on with credits both times, nothing unavailable | `Claude reached its weekly limit twice` | `Work continued on usage credits.`; no `Unavailable` row |
 | Both tools watched, nothing reached | `Claude’s highest weekly reading was 81%` | `Codex’s highest weekly reading was 55%.` |
 | Fresh install today, 30 days of local work, no limit records | `<n> active days out of 30` | `Kvotar has no limit readings for these dates.`; the Limits table says `No completed limit windows to show` |
+| First day: work today and a weekly reading today, no window ended | `1 active day` | No supporting line; the Limits table says `No completed limit windows to show` |
+| Claude unavailable; Codex has work only, its access record starting Dec 16 | `Claude was unavailable …` | Codex's `Unavailable` cell `None recorded since Dec 16`; `Access records since Dec 16` under its name; its `No completed limit windows to show` |
+| `12 months`, limits and no work for either tool | By levels 1–3 | `No local work`; no `Active days` row, no squares |
 | `12 months` on a Mac watched for three months | By levels 1–3 over the covered dates | `Partial history · …`; `Weekly readings since <date>`; no change line; `Active days` without a denominator; blank squares before the records |
 | Only Claude installed | Any | One column; no Codex name anywhere |
 | Codex unavailable, no local work | Any | Codex column in both tables; `No local work` |

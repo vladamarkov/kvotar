@@ -110,10 +110,12 @@ copy read `% used` and every value is labelled. No chart mixes the two, and Hist
 unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExperience.swift`) The
 Plan check's week bars follow the same exception: recorded use, labelled `% used`. The History
 page that replaces the window's modes ([History v2](history-v2.md#the-limits-table)) has no
-quota chart: each percentage is a highest reading, named as one in the words around it. Its only
-picture is the Work table's day squares, which show tokens per day and no percentage
-([History v2](history-v2.md#the-work-table)). A reading from 99.5 % up to 100 % reads `99%` there:
-only a reading at 100 % has `reached` the limit.
+quota chart. Each percentage is named in the words around it: a highest reading (`Highest
+reading 81%`, `Claude’s highest weekly reading was 95%`), or the dated end of a 5-hour window that
+reached its limit (`Last window at 100% ended Dec 10`), which is no highest reading but the record
+of one window at its limit. Its only picture is the Work table's day squares, which show tokens per
+day and no percentage ([History v2](history-v2.md#the-work-table)). A reading from 99.5 % up to
+100 % reads `99%` there: only a reading at 100 % has `reached` the limit.
 
 Tests: `ExplanationRegistryTests.testBridgeLineReadsLeftThenUsed`,
 `UserNotificationPresenterTests.testNoBodyContainsPercentUsed` and the `…SaysLeft` /

@@ -187,6 +187,12 @@ tool with no fallback row it answers true although the value is $0 (`HistoryRepo
 Every `(tool, model)` pair priced at the fallback is recorded, so a maintainer learns which row to
 add. A log line rotates away; the record stays.
 
+- **Except the History page's reads.** Its worker reads periods in the background that the reader
+  never chose, so its pricing is quiet: the same rates and arithmetic, with no warning logged and
+  nothing handed to the collector (`EstimatedValueEngine.value(for:tool:quiet:)`;
+  `HistoryReportReaderTests.testThePagesPricingLeavesNoTrace`). The old History modes' report, read
+  when asked for, still records.
+
 - `UnpricedModelCollector` buffers pairs in memory with first seen, last seen and a count
   (`UnpricedModelsTests.testFallbackMissIsCollected`, `testExactMatchIsNotCollected`,
   `testRepeatObservationsMergeInTheCollector`).
@@ -311,9 +317,11 @@ organization plan: a student's plan is their own
 means the personal note (`isOrganizationPlan`; untested). Reason:
 on a seat someone else pays for, "your spend" is wrong.
 
-The History window uses its own fixed line, `Priced at published API rates for each model. Not a
-bill.` (`HistoryDisplay.pricingNote`, `HistoryDisplay.recapNotABill`); its layout is the
-[History window](history.md#weekly-recap)'s.
+The History window's old modes used their own fixed line, `Priced at published API rates for each
+model. Not a bill.` (`HistoryDisplay.pricingNote`, `HistoryDisplay.recapNotABill`; the
+[History window](history.md#weekly-recap)'s layout). The History page that replaces them says
+`at API rates · not a bill` under its value row
+([History v2](history-v2.md#the-work-table)).
 
 ## Rejected alternatives
 
