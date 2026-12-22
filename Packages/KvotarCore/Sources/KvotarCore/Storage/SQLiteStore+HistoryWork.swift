@@ -36,8 +36,18 @@ extension SQLiteStore {
     enum HistoryWorkPart: Sendable, CaseIterable { case owner, recordsStart, cells, days, previous }
     nonisolated(unsafe) static var historyWorkHookForTesting: ((HistoryWorkPart) throws -> Void)?
 
-    /// Tests only: called with the name of each query the work read runs, in order.
-    nonisolated(unsafe) static var historyWorkQueryHookForTesting: ((String) -> Void)?
+    /// One query over the stored requests, as it is executed: which kind, and the range of
+    /// request times it reads (unix seconds, start included, end excluded).
+    struct LocalEventQuery: Sendable, Equatable {
+        enum Kind: String, Sendable { case oldest, grouped, sum, daily }
+        let kind: Kind
+        let since: Int
+        let until: Int
+    }
+
+    /// Tests only: called at the execution of every query over the stored requests that the work
+    /// reads and the popover's report run, in order.
+    nonisolated(unsafe) static var localEventQueryHookForTesting: ((LocalEventQuery) -> Void)?
 
     /// The work of the account History shows for `tool` over `period`, cut into `days`, with the
     /// sum of `previous`. Every bound is a whole second, start included, end excluded; the end of
@@ -55,24 +65,19 @@ extension SQLiteStore {
                     try Self.historyWorkHookForTesting?(part)
                     return try read()
                 }
-                let query = Self.historyWorkQueryHookForTesting
                 let clock = Int(period.until.timeIntervalSince1970)
                 let history: HistoryOwner = try part(.owner) { try Self.historyOwner(db, tool: tool) }
                 let owner = history.localOwner
                 do {
                 let (oldest, watched): (Int?, Int?) = try part(.recordsStart) {
-                    query?("oldestRequest")
                     let oldest = try Self.oldestRequest(db, tool: tool, owner: owner, before: clock)
-                    query?("firstWatched")
                     return (oldest, try Self.firstWatched(db, tool: tool, before: clock))
                 }
                 let read: (cells: DailyLocalRead, days: [ModelTokenTotals]) = try part(.cells) {
-                    query?("cells")
                     return try Self.historyCells(db, tool: tool, period: period, days: days, owner: owner)
                 }
                 let sums: [ModelTokenTotals] = try part(.days) { read.days }
                 let before: ModelTokenTotals = try part(.previous) {
-                    query?("previous")
                     return try Self.tokenSum(db, tool: tool, since: previous.since, until: previous.until,
                                              owner: owner)
                 }
@@ -141,6 +146,7 @@ extension SQLiteStore {
 
         let filter = LocalOwnerFilter(owner)
         let ownerCondition = owner == nil ? "" : "AND local_sessions.session_id IS NOT NULL \(filter.sessions())"
+        localEventQueryHookForTesting?(.init(kind: .grouped, since: start, until: end))
         let rows = try Row.fetchCursor(db, sql: """
             SELECT kvotar_history_day(local_usage_events.recorded_at) AS day,
                    local_usage_events.session_id AS session,
@@ -215,6 +221,7 @@ extension SQLiteStore {
     private static func oldestRequest(_ db: Database, tool: Tool, owner: LocalOwner?,
                                       before clock: Int) throws -> Int? {
         let filter = LocalOwnerFilter(owner)
+        localEventQueryHookForTesting?(.init(kind: .oldest, since: Int.min, until: clock))
         return try Int.fetchOne(db, sql: filter.eventTimeExtremeSQL("MIN") ?? """
             SELECT MIN(recorded_at) FROM local_usage_events WHERE tool = ?
             """, arguments: StatementArguments([tool.rawValue] + filter.arguments))
@@ -258,6 +265,8 @@ extension SQLiteStore {
             WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
               AND local_usage_events.recorded_at < ? \(filter.sessions())
             """)
+        localEventQueryHookForTesting?(.init(kind: .sum, since: Int(since.timeIntervalSince1970),
+                                             until: Int(until.timeIntervalSince1970)))
         let row = try Row.fetchOne(statement, arguments: StatementArguments([
             tool.rawValue, Int(since.timeIntervalSince1970), Int(until.timeIntervalSince1970),
         ] + filter.arguments))

@@ -97,6 +97,7 @@ extension SQLiteStore {
         guard end > start else { return DailyLocalRead(rows: [], sessionCount: 0) }
         let filter = LocalOwnerFilter(owner)
         let arguments = StatementArguments([tool.rawValue, start, end] + filter.arguments)
+        localEventQueryHookForTesting?(.init(kind: .daily, since: start, until: end))
         let rows = try Row.fetchAll(db, sql: """
             SELECT \(Self.effectiveProject) AS project,
                    COALESCE(local_usage_events.model, local_sessions.model) AS model,
@@ -129,6 +130,7 @@ extension SQLiteStore {
                     cacheReadTokens: row["cache_read_tokens"]),
                 latestEventAt: Date(timeIntervalSince1970: TimeInterval(latest)))
         }
+        localEventQueryHookForTesting?(.init(kind: .daily, since: start, until: end))
         let surfaces = try Row.fetchAll(db, sql: """
             SELECT COALESCE(local_usage_events.surface_bucket,
                             local_sessions.surface_bucket) AS bucket,
@@ -164,6 +166,7 @@ extension SQLiteStore {
                     cacheReadTokens: row["cache_read_tokens"]),
                 latestEventAt: Date(timeIntervalSince1970: TimeInterval(latest)))
         }
+        localEventQueryHookForTesting?(.init(kind: .daily, since: start, until: end))
         let sessions = try Int.fetchOne(db, sql: """
             SELECT COUNT(DISTINCT session_id) FROM local_usage_events
             WHERE tool = ? AND recorded_at >= ? AND recorded_at < ?

@@ -17,7 +17,7 @@ final class HistoryWorkOnePassTests: XCTestCase {
     }
 
     override func tearDown() {
-        SQLiteStore.historyWorkQueryHookForTesting = nil
+        SQLiteStore.localEventQueryHookForTesting = nil
         store = nil
         for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + s) }
     }
@@ -219,29 +219,86 @@ final class HistoryWorkOnePassTests: XCTestCase {
 
     // MARK: One pass
 
-    /// The period's requests are read by one query whatever its length; no query runs per day.
-    func testTheWorkReadRunsOneCellsQueryPerPeriod() async throws {
+    /// Codex's requests, and Claude's with part of their cache writes kept for an hour: the one
+    /// pass gives what the step B read gives, the one-hour amounts included, for every period and
+    /// zone. No account is known, as on a fresh install.
+    func testTheOnePassReadAgreesForCodexAndOneHourCacheWrites() async throws {
+        var n = 0
+        func event(_ tool: Tool, _ iso: String, input: Int, write: Int = 0, hour: Int? = nil,
+                   model: String, session: String) -> TokenEvent {
+            n += 1
+            return TokenEvent(tool: tool, sessionId: session, project: "/work/\(tool.rawValue)", model: model,
+                              surfaceBucket: "CLI", startedAt: d(iso), inputTokens: input, outputTokens: 5,
+                              cacheCreationTokens: write, cacheCreation1hTokens: hour, cacheReadTokens: 3,
+                              recordedAt: d(iso), dedupKey: "mixed-\(n)")
+        }
+        var events: [TokenEvent] = []
+        for (i, iso) in ["2026-03-28T23:30:00Z", "2026-03-29T00:30:00Z", "2026-03-31T21:30:00Z",
+                         "2026-04-01T09:00:00Z", "2026-02-10T10:00:00Z", "2025-08-01T10:00:00Z",
+                         "2025-03-01T10:00:00Z"].enumerated() {
+            events.append(event(.codex, iso, input: 200 + i, model: i % 2 == 0 ? "codex-model-a" : "codex-model-b",
+                                session: "codex-\(i / 2)"))
+            events.append(event(.claude, iso, input: 300 + i, write: 1_000 + i, hour: i % 3 == 0 ? nil : 400 + i,
+                                model: "exact-model", session: "claude-\(i / 2)"))
+        }
+        try await store.writeTokenEvents(events)
+        var compared = 0
+        for tool in [Tool.codex, .claude] {
+            for zone in ["UTC", "Europe/Belgrade"] {
+                let calendar = Self.calendar(zone)
+                for days in [7, 30, nil] as [Int?] {
+                    let spans = HistoryWorkFacts.Spans(from: start(days: days, calendar: calendar), until: now,
+                                                       calendar: calendar)
+                    let note = "\(tool.rawValue), \(zone), \(days.map { "\($0) days" } ?? "12 months")"
+                    let one = try await store.readHistoryWork(tool: tool, period: spans.period, days: spans.days,
+                                                              previous: spans.previous)
+                    let byDays = try await store.readHistoryWorkByDays(tool: tool, period: spans.period,
+                                                                       days: spans.days, previous: spans.previous)
+                    XCTAssertEqual(one.oldestRequest, byDays.oldestRequest, note)
+                    XCTAssertEqual(sorted(one.cells.rows), sorted(byDays.cells.rows), note)
+                    XCTAssertEqual(one.cells.sessionCount, byDays.cells.sessionCount, note)
+                    XCTAssertEqual(one.days, byDays.days, note)
+                    XCTAssertEqual(one.previous, byDays.previous, note)
+                    XCTAssertGreaterThan(one.cells.rows.count, 0, note)
+                    if tool == .claude {
+                        let hour = one.cells.rows.map(\.totals.cacheCreation1hTokens).reduce(0, +)
+                        XCTAssertGreaterThan(hour, 0, "\(note): one-hour writes are read")
+                        XCTAssertEqual(one.days.map(\.cacheCreation1hTokens).reduce(0, +), hour, note)
+                    }
+                    compared += 1
+                }
+            }
+        }
+        XCTAssertEqual(compared, 12)
+    }
+
+    /// The queries over the stored requests, counted where they run: one for where the records
+    /// start, one grouped pass over the period, and one sum of the range before it; never one per
+    /// day, whatever the period's length.
+    func testTheWorkReadRunsOneGroupedQueryPerPeriod() async throws {
         try await seed()
-        var seen: [String: [String]] = [:]
         let calendar = Self.calendar("UTC")
-        for days in [7, nil] as [Int?] {
+        for days in [7, 30, nil] as [Int?] {
             let from = start(days: days, calendar: calendar)
             let spans = HistoryWorkFacts.Spans(from: from, until: now, calendar: calendar)
-            let names = Names()
-            SQLiteStore.historyWorkQueryHookForTesting = { names.add($0) }
+            let queries = Queries()
+            SQLiteStore.localEventQueryHookForTesting = { queries.add($0) }
             _ = try await store.readHistoryWork(tool: .claude, period: spans.period, days: spans.days,
                                                 previous: spans.previous)
-            SQLiteStore.historyWorkQueryHookForTesting = nil
-            seen[days.map(String.init) ?? "year"] = names.all
+            SQLiteStore.localEventQueryHookForTesting = nil
+            let seconds = { (date: Date) in Int(date.timeIntervalSince1970) }
+            XCTAssertEqual(queries.all.map(\.kind), [.oldest, .grouped, .sum], "\(days ?? 365) days")
+            XCTAssertEqual(queries.all.dropFirst().first, .init(kind: .grouped, since: seconds(spans.period.since),
+                                                                until: seconds(spans.period.until)))
+            XCTAssertEqual(queries.all.last, .init(kind: .sum, since: seconds(spans.previous.since),
+                                                   until: seconds(spans.previous.until)), "the range before")
         }
-        XCTAssertEqual(seen["7"], ["oldestRequest", "firstWatched", "cells", "previous"])
-        XCTAssertEqual(seen["year"], seen["7"], "365 days read as 7 do")
     }
 }
 
-private final class Names: @unchecked Sendable {
+private final class Queries: @unchecked Sendable {
     private let lock = NSLock()
-    private var names: [String] = []
-    func add(_ name: String) { lock.lock(); names.append(name); lock.unlock() }
-    var all: [String] { lock.lock(); defer { lock.unlock() }; return names }
+    private var queries: [SQLiteStore.LocalEventQuery] = []
+    func add(_ query: SQLiteStore.LocalEventQuery) { lock.lock(); queries.append(query); lock.unlock() }
+    var all: [SQLiteStore.LocalEventQuery] { lock.lock(); defer { lock.unlock() }; return queries }
 }
