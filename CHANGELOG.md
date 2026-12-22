@@ -5,7 +5,7 @@ the line of their change.
 
 ## Unreleased
 
-## [0.3.0 beta.17 (26)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.17) — 2026-12-21
+## [0.3.0 beta.18 (27)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.18) — 2026-12-22
 
 - Kvotar no longer warns of a usage jump when Codex briefly withdraws a weekly limit and brings
   it back, and a held jump warning reads `Usage jumped recently.` instead of `+0%`.
@@ -33,6 +33,10 @@ the line of their change.
   read once and marked with where it came from: Codex's earlier limit windows, from its own
   records, and the Claude desktop app's earlier readings, as dots. Where Claude has no such
   records but older Claude Code work, it says when its limit history starts.
+- Resuming or forking an old session no longer records a limit it hit days ago as if it were hit
+  now, or makes Kvotar read your quota early.
+- **Quit Kvotar** and ⌘Q work while Compare plans or another Plan Check panel is open. An unfinished
+  form in it is not kept.
 
 ## [0.3.0 beta.16 (25)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.16) — 2026-12-18
 
